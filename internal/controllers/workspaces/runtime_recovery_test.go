@@ -42,7 +42,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // ROOT CAUSE: a terminal owned runtime is never Ready, but the original
@@ -160,11 +159,7 @@ func TestWorkspaceExecTerminalPodBecomesLost(t *testing.T) {
 			require.Empty(t, processRuntime.startedRequest.ID)
 			require.Nil(t, process.Status.ExitCode, "runtime exit is not a known child exit")
 			// An RPC that completed after the loss observation cannot resurrect it.
-			scope, scopeErr := reconcilex.NewScope(process.DeepCopy(), reconciler.kube())
-			require.NoError(t, scopeErr)
-			require.NoError(t, applyRuntimeState(ctx, scope, &workspaceobj.ResolvedProcessTarget{}, processruntime.State{Phase: testRuntimeRunningPhase}))
-			require.NoError(t, scope.Flush(ctx))
-			require.NoError(t, kubeClient.Get(ctx, request.NamespacedName, process))
+			workspaceobj.ApplyRuntimeState(process, &workspaceobj.ResolvedProcessTarget{}, processruntime.State{Phase: testRuntimeRunningPhase})
 			require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, process.Status.Phase)
 		})
 	}
@@ -529,6 +524,8 @@ func TestRuntimePodDelete(t *testing.T) {
 				pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = "obsolete"
 				require.NoError(t, c.Update(ctx, pod))
 			case loseWriter:
+				pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = "obsolete"
+				pod.Annotations[workspaceobj.WorkspaceWriteWorktreesAnnotation] = `["mounted-tree"]`
 				tree := &repositoriesv1alpha1.Worktree{
 					Name:      mountedTree,
 					Namespace: ws.Namespace,
@@ -549,16 +546,7 @@ func TestRuntimePodDelete(t *testing.T) {
 				require.NoError(t, c.Update(ctx, pod))
 			}
 
-			var err error
-			if action == loseWriter {
-				resolved := &workspaceobj.ResolvedWorkspace{
-					WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
-				}
-				err = fixture.reconciler.reconcileRunningWriteClaims(ctx, ws, resolved, pod, pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
-			} else {
-				_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			}
-
+			_, err := fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.True(t, apierrors.IsConflict(err), "expected a UID conflict, got %v", err)
 
 			current := new(corev1.Pod)

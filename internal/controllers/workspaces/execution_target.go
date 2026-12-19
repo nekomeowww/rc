@@ -18,7 +18,6 @@ package workspaces
 
 import (
 	"context"
-	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -84,22 +83,4 @@ func retentionTargetForProcess(kind workspacesv1alpha1.WorkspaceExecTargetKind) 
 
 		return []reconcile.Request{{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}}
 	}
-}
-
-// ensureExecutionCompletedAt starts the result window of a terminal record
-// that has no completion time. Creation time is never used as completion.
-func (r *WorkspaceExecReconciler) ensureExecutionCompletedAt(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) error {
-	if process.Status.CompletedAt != nil {
-		return nil
-	}
-
-	now := metav1.Now()
-	process.Status.CompletedAt = &now
-
-	wrapErr := r.Status().Update(ctx, process)
-	if wrapErr != nil {
-		return fmt.Errorf("update: %w", wrapErr)
-	}
-
-	return nil
 }

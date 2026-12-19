@@ -20,6 +20,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,6 +54,8 @@ const (
 )
 
 type recordingProcessRuntime struct {
+	startErr       error
+	starts         int
 	startedTarget  processruntime.Target
 	startedRequest processruntime.StartRequest
 	stoppedTarget  processruntime.Target
@@ -66,7 +69,8 @@ func (processRuntime *recordingProcessRuntime) Start(_ context.Context, target p
 	processRuntime.startedTarget = target
 	processRuntime.startedRequest = request
 
-	return processRuntime.startState, nil
+	processRuntime.starts++
+	return processRuntime.startState, processRuntime.startErr
 }
 
 func (processRuntime *recordingProcessRuntime) Inspect(context.Context, processruntime.Target, string) (processruntime.State, error) {
@@ -485,6 +489,80 @@ func TestDeletingActiveWorkspaceExecStopsOriginalRuntimeBeforeRemovingFinalizer(
 			requirements.True(apierrors.IsNotFound(kubeClient.Get(ctx, key, process)), "deletion waits for the stop, not for transcript cleanup")
 			requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 			requirements.NotNil(workspace.Status.LastExecutionCompletedAt)
+		})
+	}
+}
+
+func TestWorkspaceExecStartRecovery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		remove  bool
+		phase   workspacesv1alpha1.WorkspaceExecPhase
+	}{
+		{name: "retries the same execution identity on the original runtime", phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
+		{name: "rejects a replacement with the same Pod name", replace: true, phase: workspacesv1alpha1.WorkspaceExecPhaseLost},
+		{name: "waits without replay when the target disappears", remove: true, phase: workspacesv1alpha1.WorkspaceExecPhasePending},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			require := require.New(t)
+			assert := assert.New(t)
+			workspace, pod := runningWorkspace("claimed", time.Now())
+			workspace.UID = "owner"
+			pod.UID = "original"
+			process := &workspacesv1alpha1.WorkspaceExec{
+				Name:       "execute",
+				Namespace:  workspace.Namespace,
+				UID:        "command",
+				Finalizers: []string{executionFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceExecSpec{
+					TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
+					Command:   []string{"true"},
+				},
+			}
+			kube := newRetentionTestClient(t, workspace, pod, process)
+			runtimeClient := &recordingProcessRuntime{
+				startErr:   context.DeadlineExceeded,
+				startState: processruntime.State{Phase: testRuntimeRunningPhase},
+			}
+			r := &WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: kube.Scheme(), Runtime: runtimeClient}
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
+			_, err := r.Reconcile(ctx, req)
+			require.ErrorIs(err, context.DeadlineExceeded)
+			require.NoError(kube.Get(ctx, req.NamespacedName, process))
+			require.Equal(string(pod.UID), process.Status.RuntimePodUID)
+			require.Equal(workspacesv1alpha1.WorkspaceExecPhaseStarting, process.Status.Phase)
+			require.Equal(string(process.UID), runtimeClient.startedRequest.UID)
+			runtimeClient.startErr = nil
+			switch {
+			case tc.replace:
+				require.NoError(kube.Delete(ctx, pod))
+				pod.ResourceVersion = ""
+				pod.UID = "replacement"
+				require.NoError(kube.Create(ctx, pod))
+			case tc.remove:
+				require.NoError(kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
+				workspace.Finalizers = nil
+				require.NoError(kube.Update(ctx, workspace))
+				require.NoError(kube.Delete(ctx, workspace))
+			}
+			result, err := r.Reconcile(ctx, req)
+			require.NoError(err)
+			require.NoError(kube.Get(ctx, req.NamespacedName, process))
+			assert.Equal(tc.phase, process.Status.Phase)
+			assert.Equal("original", process.Status.RuntimePodUID)
+			if tc.replace || tc.remove {
+				assert.Equal(1, runtimeClient.starts)
+			} else {
+				assert.Equal(2, runtimeClient.starts)
+				assert.Equal(string(process.UID), runtimeClient.startedRequest.UID)
+			}
+			if tc.remove {
+				assert.Positive(result.RequeueAfter)
+			}
 		})
 	}
 }

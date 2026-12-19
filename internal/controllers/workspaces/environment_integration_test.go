@@ -168,6 +168,21 @@ system:
 	testDefaultRunnerImage = "registry.example.com/rc/runner:default"
 )
 
+// lostPendingDelete drops the API response after the pending commit is gone,
+// before the controller can publish CommittedRequest.
+type lostPendingDelete struct {
+	client.Client
+	pending string
+}
+
+func (c lostPendingDelete) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	err := c.Client.Delete(ctx, obj, opts...)
+	if err == nil && obj.GetName() == c.pending {
+		return errors.New("lost pending commit delete response")
+	}
+	return err
+}
+
 // environmentFixture creates WorkspaceEnvironments in a fresh namespace and
 // stands in for the kubelet and the volume provisioner, which envtest lacks.
 type environmentFixture struct {
@@ -202,6 +217,7 @@ func newEnvironmentFixture() *environmentFixture {
 		namespace: namespace.Name,
 		reconciler: &WorkspaceEnvironmentReconciler{
 			Client:        reader,
+			APIReader:     k8sClient,
 			Scheme:        k8sClient.Scheme(),
 			RCKubeImage:   testRCKubeImage,
 			EnvToolsImage: "ghcr.io/example/rc/env-tools:test",
@@ -1152,8 +1168,22 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		fixture.commit(declared)
 		fixture.writePendingCommit(declared, edited, workspacesv1alpha1.EnvironmentActivation{})
-		committed := fixture.reconcile(declared)
+		interrupted := &WorkspaceEnvironmentReconciler{
+			Client: lostPendingDelete{
+				Client:  fixture.reconciler.Client,
+				pending: workspacesv1alpha1.EnvironmentPendingCommitName(declared.Name),
+			},
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
+		}
+		_, lost := interrupted.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(declared)})
+		Expect(lost).To(MatchError(ContainSubstring("lost pending commit delete response")))
+		Expect(fixture.get(declared).Status.CurrentRevision).To(Equal(int64(1)))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
+		Expect(source.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]).To(Equal(edited))
 		fixture.reconcile(declared)
+		committed := fixture.reconcile(declared)
+		Expect(committed.Status.CommittedRequest).To(Equal(committed.Spec.Commit))
 
 		Expect(committed.Status.CurrentRevision).To(Equal(int64(2)))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
@@ -1388,7 +1418,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		By("releasing the pin")
 		Expect(k8sClient.Delete(ctx, workspace)).To(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(fixture.reconciler.collectEnvironmentRevisions(ctx, client.ObjectKeyFromObject(environment))).To(Succeed())
+			fixture.reconcile(environment)
 			g.Expect(revisionNumbers(fixture.get(environment).Status.Revisions)).To(Equal([]int64{5, 4, 3}))
 		}).Should(Succeed())
 	})

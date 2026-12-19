@@ -289,14 +289,31 @@ func TestEnvironmentRejectsForeignDraftBeforeMountOrCommit(t *testing.T) {
 	draft := environmentVolumeClaim(environment, "foreign", "current")
 	draft.OwnerReferences = []metav1.OwnerReference{{Kind: "WorkspaceEnvironment", Name: environment.Name, UID: "previous-incarnation", Controller: new(true)}}
 	draft.Status.Phase = corev1.ClaimBound
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment).WithObjects(environment, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, new(workspacesv1alpha1.WorkspaceExec)).WithObjects(environment, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	// Matching clone metadata used to be enough to mount another owner's draft.
-	_, reason, message, err := (&WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}).resolveEnvironmentProcessTarget(t.Context(), &workspacesv1alpha1.WorkspaceExec{
-		Namespace: environment.Namespace, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}},
-	})
+	process := &workspacesv1alpha1.WorkspaceExec{
+		Name:       "draft-exec",
+		Namespace:  environment.Namespace,
+		Finalizers: []string{executionFinalizer},
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{
+			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, Name: environment.Name},
+			Command:   []string{testTrueValue},
+		},
+	}
+	r := &WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, Runtime: new(recordingProcessRuntime)}
+	require.NoError(t, kube.Create(t.Context(), process))
+	req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
+	_, err := r.Reconcile(t.Context(), req)
 	require.NoError(t, err)
-	require.Equal(t, "VolumeClaimConflict", reason)
-	require.Contains(t, message, "previous-incarnation")
+	require.NoError(t, kube.Get(t.Context(), req.NamespacedName, process))
+	ready := meta.FindStatusCondition(process.Status.Conditions, workspacesv1alpha1.WorkspaceExecConditionReady)
+	require.NotNil(t, ready)
+	require.Equal(t, "VolumeClaimConflict", ready.Reason)
+	require.Contains(t, ready.Message, "previous-incarnation")
+	process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
+	require.NoError(t, kube.Update(t.Context(), process))
+	_, err = r.Reconcile(t.Context(), req)
+	require.NoError(t, err)
 	_, err = (&WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme}).Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(environment), environment))
@@ -346,7 +363,7 @@ func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 
 // ROOT CAUSE:
 //
-// WorkspaceExecReconciler.resolveEnvironmentProcessTarget created the draft
+// WorkspaceExecReconciler created the draft
 // PVC with environmentVolumeClaim, which passed an empty EnvDefaults and did
 // not inspect the source PVC's Spec.VolumeMode. When managerConfig defaulted
 // env storage to Block while environment.Spec.Storage.VolumeMode was nil,
@@ -360,11 +377,11 @@ func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 func TestEnvironmentCloneVolumeMode(t *testing.T) {
 	t.Parallel()
 
-	newFixture := func(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment) *environmentsFixture {
+	newFixture := func(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment, objects ...client.Object) *environmentsFixture {
 		t.Helper()
 
 		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: env.Name})
-		f := newEnvironmentsFixture(t, ws, env)
+		f := newEnvironmentsFixture(t, ws, append(objects, env)...)
 		source := f.claim(env.Status.Revisions[0].VolumeClaimName)
 		source.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
 		require.NoError(t, f.client.Update(t.Context(), source))
@@ -391,17 +408,29 @@ func TestEnvironmentCloneVolumeMode(t *testing.T) {
 
 		env := testHomeEnvironmentWith(revision)
 		env.Status.CurrentVolumeClaimName = testHomeRevision
-		f := newFixture(t, env)
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:       "draft-exec",
+			Namespace:  env.Namespace,
+			Finalizers: []string{executionFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, Name: env.Name},
+				Command:   []string{testTrueValue},
+			},
+		}
+		f := newFixture(t, env, process)
 		r := &WorkspaceExecReconciler{
+			Runtime:   new(recordingProcessRuntime),
 			Client:    f.client,
 			APIReader: f.client,
 			Scheme:    f.client.Scheme(),
 		}
-		exec := &workspacesv1alpha1.WorkspaceExec{Namespace: env.Namespace}
-		exec.Spec.TargetRef.Name = env.Name
-		_, reason, _, err := r.resolveEnvironmentProcessTarget(t.Context(), exec)
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
+		_, err := r.Reconcile(t.Context(), req)
 		require.NoError(t, err)
-		assert.Equal(t, reasonTargetNotReady, reason)
+		require.NoError(t, f.client.Get(t.Context(), req.NamespacedName, process))
+		ready := meta.FindStatusCondition(process.Status.Conditions, workspacesv1alpha1.WorkspaceExecConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, reasonTargetNotReady, ready.Reason)
 		checkClone(t, f.claim(volumeclaim.Name(volumeclaim.EnvironmentDraft, env.Name, 2)), testHomeRevision)
 	})
 
@@ -768,5 +797,90 @@ func TestReconcileEditorLifecycle(t *testing.T) {
 		pvcs := new(corev1.PersistentVolumeClaimList)
 		require.NoError(t, kubeClient.List(ctx, pvcs, client.InNamespace(testNamespace)))
 		assert.NotEmpty(t, pvcs.Items, "current PVC reconciliation must not be starved while waiting on EditorIdleTimeout")
+	})
+}
+
+// ROOT CAUSE:
+//
+// A cached Workspace list could omit a durable revision pin. Confirm pins
+// with a live list before deleting revision content or dropping its record.
+func TestEnvironmentRevisionRetention(t *testing.T) {
+	t.Parallel()
+	t.Run("checks live pins and retries partial cleanup before removing history", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		const currentName = "retained"
+		const originalName = "original"
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:      "retention",
+			Namespace: testNamespace,
+			UID:       "retention-uid",
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:   testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        4,
+				CurrentVolumeClaimName: currentName,
+				Revisions: []workspacesv1alpha1.EnvironmentRevision{
+					{Revision: 4, VolumeClaimName: currentName},
+					{Revision: 3, VolumeClaimName: currentName},
+					{Revision: 2, VolumeClaimName: currentName},
+					{Revision: 1, VolumeClaimName: originalName, EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: originalName}},
+				},
+			},
+		}
+		current := environmentVolumeClaim(env, currentName, "")
+		current.Status.Phase = corev1.ClaimBound
+		original := environmentVolumeClaim(env, originalName, "")
+		content := &corev1.ConfigMap{Name: originalName, Namespace: testNamespace}
+		for _, obj := range []client.Object{current, original, content} {
+			require.NoError(controllerutil.SetControllerReference(env, obj, scheme))
+		}
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "consumer",
+			Namespace: testNamespace,
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Environments: []workspacesv1alpha1.PinnedEnvironment{{Name: env.Name, Revision: 1}},
+			},
+		}
+		live := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(env, current).WithObjects(env, current, original, content, workspace).Build()
+		failed := false
+		cached := interceptor.NewClient(live, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*workspacesv1alpha1.WorkspaceList); ok {
+					return nil
+				}
+				return c.List(ctx, list, opts...)
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok && !failed {
+					failed = true
+					return stderrors.New("PVC deletion interrupted")
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		r := &WorkspaceEnvironmentReconciler{Client: cached, APIReader: live, Scheme: scheme}
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
+		res, err := r.Reconcile(ctx, req)
+		require.NoError(err)
+		require.Zero(res)
+		require.NoError(live.Get(ctx, client.ObjectKeyFromObject(content), content))
+		require.NoError(live.Delete(ctx, workspace))
+		_, err = r.Reconcile(ctx, req)
+		require.ErrorContains(err, "PVC deletion interrupted")
+		require.True(apierrors.IsNotFound(live.Get(ctx, client.ObjectKeyFromObject(content), content)))
+		require.NoError(live.Get(ctx, req.NamespacedName, env))
+		require.Len(env.Status.Revisions, 4)
+		res, err = r.Reconcile(ctx, req)
+		require.NoError(err)
+		require.Zero(res)
+		require.True(apierrors.IsNotFound(live.Get(ctx, client.ObjectKeyFromObject(original), original)))
+		require.NoError(live.Get(ctx, req.NamespacedName, env))
+		require.Len(env.Status.Revisions, 3)
+		require.NoError(live.Get(ctx, client.ObjectKeyFromObject(current), current))
 	})
 }

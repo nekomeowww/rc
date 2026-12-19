@@ -22,16 +22,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1/executionretention"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -48,76 +43,28 @@ type ActivityReader interface {
 	LastActivity(ctx context.Context, target processruntime.Target) (processruntime.Activity, error)
 }
 
-// historyRetention sends each running target's executionRetention to its
-// supervisor at most once per interval. The supervisor owns its history; a
-// stopped target has nothing to prune. Pass times are kept per runtime Pod, so
-// a replaced runtime is pruned at once, and live in memory, so a controller
-// restart prunes each running supervisor once more.
+// historyRetention tracks diagnostic pruning by Pod UID. A replacement
+// runtime or controller restart permits an immediate pass.
 type historyRetention struct {
-	reader client.Reader
-	pruner HistoryPruner
 	mutex  sync.Mutex
 	pruned map[types.UID]time.Time
-	clk    clock.PassiveClock
 }
 
-func newHistoryRetention(reader client.Reader, pruner HistoryPruner, clk clock.PassiveClock) *historyRetention {
-	if clk == nil {
-		clk = clock.RealClock{}
-	}
-
-	return &historyRetention{
-		reader: reader,
-		pruner: pruner,
-		pruned: make(map[types.UID]time.Time),
-		clk:    clk,
-	}
-}
-
-// reconcile returns when the target needs its next pass. Zero means the target
-// has no running runtime and needs no timed pass.
-func (retention *historyRetention) reconcile(ctx context.Context, target client.Object, podName string, policy *workspacesv1alpha1.ExecutionRetentionPolicy) time.Duration {
-	if retention.pruner == nil || podName == "" || !target.GetDeletionTimestamp().IsZero() {
-		return 0
-	}
-
-	pod := new(corev1.Pod)
-
-	err := retention.reader.Get(ctx, client.ObjectKey{Namespace: target.GetNamespace(), Name: podName}, pod)
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			logf.FromContext(ctx).Error(err, "Could not read runtime Pod for history retention", "pod", podName)
-		}
-
-		return 0
-	}
-
-	if pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
-		return 0
-	}
-
-	now := retention.clk.Now()
+func (retention *historyRetention) next(uid types.UID, now time.Time) time.Duration {
 	retention.mutex.Lock()
-	last, seen := retention.pruned[pod.UID]
-	retention.mutex.Unlock()
-
-	if seen && now.Sub(last) < historyPruneInterval {
+	defer retention.mutex.Unlock()
+	if last, seen := retention.pruned[uid]; seen && now.Sub(last) < historyPruneInterval {
 		return historyPruneInterval - now.Sub(last)
 	}
+	return 0
+}
 
-	platform, err := rcplatform.FromPod(pod)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "Could not resolve runtime platform for history retention", "pod", podName)
-		return 0
-	}
-	// A failed pass is retried on the next interval rather than in a tight
-	// loop: history is diagnostic.
-	err = retention.pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, workspaceobj.RuntimeContainerName), executionretention.Policy(policy))
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "Could not prune process history", "pod", podName)
-	}
-
+func (retention *historyRetention) record(podUID types.UID, now time.Time) {
 	retention.mutex.Lock()
+	defer retention.mutex.Unlock()
+	if retention.pruned == nil {
+		retention.pruned = make(map[types.UID]time.Time)
+	}
 	// Entries of replaced runtimes age out instead of accumulating.
 	for uid, at := range retention.pruned {
 		if now.Sub(at) > 2*historyPruneInterval {
@@ -125,8 +72,21 @@ func (retention *historyRetention) reconcile(ctx context.Context, target client.
 		}
 	}
 
-	retention.pruned[pod.UID] = now
-	retention.mutex.Unlock()
+	retention.pruned[podUID] = now
+}
 
-	return historyPruneInterval
+// historyTarget reads the live Pod, since names can survive replacement.
+func historyTarget(ctx context.Context, reader client.Reader, key client.ObjectKey) (types.UID, processruntime.Target, error) {
+	pod := new(corev1.Pod)
+	if err := reader.Get(ctx, key, pod); err != nil {
+		return "", processruntime.Target{}, client.IgnoreNotFound(err)
+	}
+	if pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
+		return "", processruntime.Target{}, nil
+	}
+	platform, err := rcplatform.FromPod(pod)
+	if err != nil {
+		return "", processruntime.Target{}, err
+	}
+	return pod.UID, platform.ProcessTarget(pod.Namespace, pod.Name, workspaceobj.RuntimeContainerName), nil
 }

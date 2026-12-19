@@ -30,61 +30,65 @@ var testGPUResources = workspaceobj.GPUResourceNames{
 	Cores:  "gpu.example.com/gpucores",
 }
 
-func TestRuntimePodRequestsGPUThroughConfiguredResourceNames(t *testing.T) {
+func TestWorkspaceGPU(t *testing.T) {
 	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	fixture.reconciler.GPUResources = testGPUResources
-	fixture.workspace.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{
-		Count:  1,
-		Memory: new(resource.MustParse("1500Mi")),
-		Cores:  ptr.To(int32(10)),
-	}
-	fixture.workspace.Spec.Resources = corev1.ResourceRequirements{
-		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi")},
-	}
-	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
 
-	fixture.reconcile(t)
-
-	pod := new(corev1.Pod)
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
-
-	var resources corev1.ResourceRequirements
-
-	for _, container := range pod.Spec.Containers {
-		if container.Name == workspaceobj.RuntimeContainerName {
-			resources = container.Resources
+	t.Run("requests GPUs through the configured resource names", func(t *testing.T) {
+		t.Parallel()
+		fixture := newAdmissionFixture(t, true)
+		fixture.reconciler.GPUResources = testGPUResources
+		fixture.workspace.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{
+			Count:  1,
+			Memory: new(resource.MustParse("1500Mi")),
+			Cores:  ptr.To(int32(10)),
 		}
-	}
+		fixture.workspace.Spec.Resources = corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi")},
+		}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
 
-	want := corev1.ResourceList{
-		testGPUResources.Count:  resource.MustParse("1"),
-		testGPUResources.Memory: resource.MustParse("1500"),
-		testGPUResources.Cores:  resource.MustParse("10"),
-	}
-	for name, quantity := range want {
-		assert.Zero(t, quantity.Cmp(resources.Limits[name]), "limit %s", name)
-		assert.Zero(t, quantity.Cmp(resources.Requests[name]), "request %s", name)
-	}
+		fixture.reconcile(t)
 
-	memory := resource.MustParse("8Gi")
-	assert.Zero(t, memory.Cmp(resources.Limits[corev1.ResourceMemory]), "keep spec.resources")
-	assert.NotContains(t, resources.Limits, corev1.ResourceName("nvidia.com/gpu"), "use only the configured names")
-}
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
 
-func TestWorkspaceResourcesWithoutGPUKeepsTheTopologyHash(t *testing.T) {
-	t.Parallel()
+		var resources corev1.ResourceRequirements
 
-	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
-		Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
-	}}}
-	before, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{})
-	require.NoError(t, err)
+		for _, container := range pod.Spec.Containers {
+			if container.Name == workspaceobj.RuntimeContainerName {
+				resources = container.Resources
+			}
+		}
 
-	after, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
-	require.NoError(t, err)
+		want := corev1.ResourceList{
+			testGPUResources.Count:  resource.MustParse("1"),
+			testGPUResources.Memory: resource.MustParse("1500"),
+			testGPUResources.Cores:  resource.MustParse("10"),
+		}
+		for name, quantity := range want {
+			assert.Zero(t, quantity.Cmp(resources.Limits[name]), "limit %s", name)
+			assert.Zero(t, quantity.Cmp(resources.Requests[name]), "request %s", name)
+		}
 
-	assert.Equal(t, before, after, "configuring GPU resource names does not replace Pods without spec.gpu")
+		memory := resource.MustParse("8Gi")
+		assert.Zero(t, memory.Cmp(resources.Limits[corev1.ResourceMemory]), "keep spec.resources")
+		assert.NotContains(t, resources.Limits, corev1.ResourceName("nvidia.com/gpu"), "use only the configured names")
+	})
+
+	t.Run("keeps the topology hash without a GPU", func(t *testing.T) {
+		t.Parallel()
+
+		workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+		}}}
+		before, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{})
+		require.NoError(t, err)
+
+		after, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
+		require.NoError(t, err)
+
+		assert.Equal(t, before, after, "configuring GPU resource names does not replace Pods without spec.gpu")
+	})
 }
 
 // ROOT CAUSE:

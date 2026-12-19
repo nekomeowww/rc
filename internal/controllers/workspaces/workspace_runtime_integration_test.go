@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -121,46 +120,6 @@ var _ = Describe("Workspace image upgrades", func() {
 	})
 })
 
-var _ = Describe("Runtime operating system API", func() {
-	It("defaults Linux, accepts Windows and Darwin, and prevents changing a persisted OS", func() {
-		namespace := &corev1.Namespace{GenerateName: "runtime-os-"}
-		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
-
-		workspace := &workspacesv1alpha1.Workspace{
-			Name: "desktop", Namespace: namespace.Name,
-			Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
-		}
-		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
-		workspace.Spec.OS = corev1.Linux
-		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
-
-		darwin := &workspacesv1alpha1.Workspace{
-			Name: "mac", Namespace: namespace.Name,
-			Spec: workspacesv1alpha1.WorkspaceSpec{OS: "darwin", Image: "example/macos:26.3"},
-		}
-		Expect(k8sClient.Create(ctx, darwin)).To(Succeed())
-
-		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			Name: "default", Namespace: namespace.Name,
-			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testLinuxImage, Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
-		}
-		Expect(k8sClient.Create(ctx, environment)).To(Succeed())
-		Expect(environment.Spec.OS).To(Equal(corev1.Linux))
-		environment.Spec.OS = corev1.Windows
-		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, environment))).To(BeTrue())
-
-		credential := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "configs.rc.ayaka.io/v1alpha1", "kind": "Credential",
-			"metadata": map[string]any{"name": "windows-file", "namespace": namespace.Name},
-			"spec": map[string]any{"type": "Process", "process": map[string]any{"files": []any{
-				map[string]any{"mountPath": `C:\home\agent\.tool\auth.json`, "dataRef": map[string]any{"name": "fixture", "key": "auth"}},
-			}}},
-		}}
-		Expect(k8sClient.Create(ctx, credential)).To(Succeed(), "Windows credential paths pass the generated CRD schema")
-	})
-})
-
 // testNoOpScript is a lifecycle script that does nothing and succeeds.
 const testNoOpScript = "true"
 
@@ -228,41 +187,5 @@ var _ = Describe("Injected rc-kube", func() {
 		editor, err := environmentEditorPod(environment, "injected-draft-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, editor)).To(Succeed(), "the API server accepts the editor Pod")
-	})
-})
-
-var _ = Describe("Workspace runtime Pod metadata API", func() {
-	It("rejects keys reserved for rc and accepts other labels, annotations, and priority", func() {
-		namespace := &corev1.Namespace{GenerateName: "pod-metadata-"}
-		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
-
-		workspace := &workspacesv1alpha1.Workspace{
-			Name: "pod-metadata", Namespace: namespace.Name,
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				PriorityClassName: "workspace-high",
-				PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
-					Labels:      map[string]string{"example.com/tenant": testTenantA},
-					Annotations: map[string]string{"karpenter.sh/do-not-disrupt": testTrueValue},
-				},
-			},
-		}
-		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
-
-		for _, key := range []string{
-			workspaceobj.WorkspaceManagedByLabel,
-			"rc.ayaka.io/repository",
-		} {
-			workspace.Spec.PodMetadata.Labels = map[string]string{key: testForgedValue}
-			Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue(), key)
-		}
-
-		workspace.Spec.PodMetadata.Labels = nil
-		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceobj.WorkspaceTopologyAnnotation: testForgedValue}
-		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
-		workspace.Spec.PodMetadata.Annotations = map[string]string{"notrc.ayaka.io/tenant": testTenantA}
-		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
-		workspace.Spec.PriorityClassName = "Not_A_Name"
-		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
 	})
 })

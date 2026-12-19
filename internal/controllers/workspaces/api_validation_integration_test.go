@@ -1,25 +1,61 @@
 //go:build integration
 
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package workspaces
 
 import (
 	"context"
 	"time"
 
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/executorlease"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+var _ = Describe("WorkspaceExec API validation", func() {
+	It("allows a stop transition when optional execution fields are absent", func() {
+		process := &workspacesv1alpha1.WorkspaceExec{
+			GenerateName: "validation-", Namespace: testAPINamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: "workspace"},
+				Command:   []string{testTrueValue}, DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
+			},
+		}
+		Expect(k8sClient.Create(ctx, process)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, process) })
+
+		current := new(workspacesv1alpha1.WorkspaceExec)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(process), current)).To(Succeed())
+		current.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
+		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+	})
+})
 
 var _ = Describe("Workspace lifecycle API", func() {
 	It("keeps both clocks disabled by default and validates explicit durations", func() {
@@ -187,5 +223,167 @@ var _ = Describe("Workspace lifecycle API", func() {
 		admitted, err = executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(admitted).To(BeFalse())
+	})
+})
+
+var _ = Describe("Runtime operating system API", func() {
+	It("defaults Linux, accepts Windows and Darwin, and prevents changing a persisted OS", func() {
+		namespace := &corev1.Namespace{GenerateName: "runtime-os-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name: "desktop", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
+		}
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
+		workspace.Spec.OS = corev1.Linux
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
+
+		darwin := &workspacesv1alpha1.Workspace{
+			Name: "mac", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceSpec{OS: "darwin", Image: "example/macos:26.3"},
+		}
+		Expect(k8sClient.Create(ctx, darwin)).To(Succeed())
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name: "default", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testLinuxImage, Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}},
+		}
+		Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+		Expect(environment.Spec.OS).To(Equal(corev1.Linux))
+		environment.Spec.OS = corev1.Windows
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, environment))).To(BeTrue())
+
+		credential := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "configs.rc.ayaka.io/v1alpha1", "kind": "Credential",
+			"metadata": map[string]any{"name": "windows-file", "namespace": namespace.Name},
+			"spec": map[string]any{"type": "Process", "process": map[string]any{"files": []any{
+				map[string]any{"mountPath": `C:\home\agent\.tool\auth.json`, "dataRef": map[string]any{"name": "fixture", "key": "auth"}},
+			}}},
+		}}
+		Expect(k8sClient.Create(ctx, credential)).To(Succeed(), "Windows credential paths pass the generated CRD schema")
+	})
+})
+
+var _ = Describe("Workspace runtime Pod metadata API", func() {
+	It("rejects keys reserved for rc and accepts other labels, annotations, and priority", func() {
+		namespace := &corev1.Namespace{GenerateName: "pod-metadata-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name: "pod-metadata", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				PriorityClassName: "workspace-high",
+				PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
+					Labels:      map[string]string{"example.com/tenant": testTenantA},
+					Annotations: map[string]string{"karpenter.sh/do-not-disrupt": testTrueValue},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
+
+		for _, key := range []string{
+			workspaceobj.WorkspaceManagedByLabel,
+			"rc.ayaka.io/repository",
+		} {
+			workspace.Spec.PodMetadata.Labels = map[string]string{key: testForgedValue}
+			Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue(), key)
+		}
+
+		workspace.Spec.PodMetadata.Labels = nil
+		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceobj.WorkspaceTopologyAnnotation: testForgedValue}
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
+		workspace.Spec.PodMetadata.Annotations = map[string]string{"notrc.ayaka.io/tenant": testTenantA}
+		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
+		workspace.Spec.PriorityClassName = "Not_A_Name"
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
+	})
+})
+
+var _ = Describe("Environments API", func() {
+	It("defaults an Environment's scope to Home and keeps it immutable", func() {
+		namespace := &corev1.Namespace{GenerateName: "environment-scope-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name: "py", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:   testLinuxImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+				ShellHooks: []workspacesv1alpha1.EnvironmentShellHook{{
+					Name:   testShellHookName,
+					Script: "alias ll='ls -l'",
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+		Expect(environment.Spec.Scope).To(Equal(workspacesv1alpha1.EnvironmentScopeHome))
+
+		environment.Spec.Scope = workspacesv1alpha1.EnvironmentScopePrefix
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, environment))).To(BeTrue(), "scope is immutable")
+	})
+
+	It("requires every activation shell hook to set exactly one of path and name", func() {
+		namespace := &corev1.Namespace{GenerateName: "environment-activation-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name: "py", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:   testLinuxImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+			},
+		}
+		Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+
+		environment.Status.Activation = &workspacesv1alpha1.EnvironmentActivation{ShellHooks: []workspacesv1alpha1.EnvironmentActivationShellHook{{
+			Path: "/home/user/.rc/hooks/pixi.sh",
+			Name: testShellHookName,
+		}}}
+		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, environment))).To(BeTrue(), "path and name together are rejected")
+
+		environment.Status.Activation.ShellHooks[0].Name = ""
+		Expect(k8sClient.Status().Update(ctx, environment)).To(Succeed())
+
+		environment.Status.Revisions = []workspacesv1alpha1.EnvironmentRevision{{
+			Revision: 1,
+			Activation: &workspacesv1alpha1.EnvironmentActivation{ShellHooks: []workspacesv1alpha1.EnvironmentActivationShellHook{{
+				Path: "/home/user/.rc/hooks/pixi.sh",
+				Name: testShellHookName,
+			}}},
+		}}
+		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, environment))).To(BeTrue(), "a revision's activation follows the same rule")
+
+		environment.Status.Revisions[0].Activation.ShellHooks[0].Path = ""
+		Expect(k8sClient.Status().Update(ctx, environment)).To(Succeed())
+	})
+
+	It("accepts unique environment names with at most one default per Workspace", func() {
+		namespace := &corev1.Namespace{GenerateName: "workspace-environments-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name: "dev", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+					{Name: testHomeEnvironment},
+					{Name: "py", Default: true},
+					{Name: "node", Default: true},
+				},
+			},
+		}
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, workspace))).To(BeTrue(), "two defaults are rejected")
+
+		workspace.Spec.Environments[2].Name = "py"
+		workspace.Spec.Environments[2].Default = false
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, workspace))).To(BeTrue(), "duplicate names are rejected")
+
+		workspace.Spec.Environments[2].Name = "node"
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 	})
 })

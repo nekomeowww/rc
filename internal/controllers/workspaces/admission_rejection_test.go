@@ -141,189 +141,193 @@ func rejectKind[T client.Object](groupResource schema.GroupResource, cause error
 	}
 }
 
-// ROOT CAUSE:
-// A quota or admission policy refusing the runtime Pod used to surface only as
-// a reconcile error, so the Workspace looked like it was still starting and a
-// caller waiting for Ready waited without any explanation.
-func TestRuntimePodAdmissionRejectionIsPublishedAndRetried(t *testing.T) {
+func TestAdmissionRejection(t *testing.T) {
 	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(testQuotaMessage))
 
-	result := fixture.reconcile(t)
+	// ROOT CAUSE:
+	// A quota or admission policy refusing the runtime Pod used to surface only as
+	// a reconcile error, so the Workspace looked like it was still starting and a
+	// caller waiting for Ready waited without any explanation.
+	t.Run("publishes and retries a rejected runtime Pod", func(t *testing.T) {
+		t.Parallel()
+		fixture := newAdmissionFixture(t, true)
+		fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(testQuotaMessage))
 
-	ready := fixture.ready(t)
-	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
-	assert.Contains(t, ready.Message, "Workspace runtime Pod was rejected by the API server")
-	assert.Contains(t, ready.Message, testQuotaMessage, "the message names the quota and the exceeded resource")
-	assert.Equal(t, fixture.workspace.Generation, ready.ObservedGeneration)
-	assert.Equal(t, fixture.workspace.Generation, fixture.workspace.Status.ObservedGeneration)
-	assert.Equal(t, admissionRetryInitial, result.RequeueAfter)
-	assert.Equal(t, 1, fixture.creates)
-	assert.Empty(t, fixture.workspace.Status.RuntimePodName, "no runtime Pod was created")
+		result := fixture.reconcile(t)
 
-	// An unrelated event inside the backoff does not repeat the create.
-	fixture.clock.Step(2 * time.Second)
-	result = fixture.reconcile(t)
-	assert.Equal(t, 1, fixture.creates)
-	assert.Equal(t, admissionRetryInitial-2*time.Second, result.RequeueAfter)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, fixture.ready(t).Reason)
+		ready := fixture.ready(t)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
+		assert.Contains(t, ready.Message, "Workspace runtime Pod was rejected by the API server")
+		assert.Contains(t, ready.Message, testQuotaMessage, "the message names the quota and the exceeded resource")
+		assert.Equal(t, fixture.workspace.Generation, ready.ObservedGeneration)
+		assert.Equal(t, fixture.workspace.Generation, fixture.workspace.Status.ObservedGeneration)
+		assert.Equal(t, admissionRetryInitial, result.RequeueAfter)
+		assert.Equal(t, 1, fixture.creates)
+		assert.Empty(t, fixture.workspace.Status.RuntimePodName, "no runtime Pod was created")
 
-	// A still-exhausted quota doubles the wait, up to the bound.
-	fixture.clock.Step(admissionRetryInitial)
-	result = fixture.reconcile(t)
-	assert.Equal(t, 2, fixture.creates)
-	assert.Equal(t, 2*admissionRetryInitial, result.RequeueAfter)
-
-	for range 6 {
-		fixture.clock.Step(result.RequeueAfter)
+		// An unrelated event inside the backoff does not repeat the create.
+		fixture.clock.Step(2 * time.Second)
 		result = fixture.reconcile(t)
-	}
+		assert.Equal(t, 1, fixture.creates)
+		assert.Equal(t, admissionRetryInitial-2*time.Second, result.RequeueAfter)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, fixture.ready(t).Reason)
 
-	assert.Equal(t, admissionRetryMax, result.RequeueAfter)
+		// A still-exhausted quota doubles the wait, up to the bound.
+		fixture.clock.Step(admissionRetryInitial)
+		result = fixture.reconcile(t)
+		assert.Equal(t, 2, fixture.creates)
+		assert.Equal(t, 2*admissionRetryInitial, result.RequeueAfter)
 
-	// Once the quota frees up, the next retry creates the Pod without user action.
-	fixture.reject = nil
-	fixture.clock.Step(result.RequeueAfter)
-	fixture.reconcile(t)
-
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)))
-	ready = fixture.ready(t)
-	assert.Equal(t, workspaceobj.ReasonStarting, ready.Reason, "a successful create clears AdmissionRejected")
-
-	_, pending := fixture.reconciler.admissionRetries.pending(admissionRetryKey(fixture.workspace, admissionObjectRuntimePod))
-	assert.False(t, pending)
-}
-
-func TestRuntimePodAdmissionRejectionRetriesAtOnceAfterSpecChange(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(`violates PodSecurity "restricted:latest"`))
-	fixture.reconcile(t)
-	require.Equal(t, 1, fixture.creates)
-
-	fixture.workspace.Spec.DefaultWorkingDirectory = "/workspace/code"
-	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
-
-	fixture.workspace.Generation++ // The fake client does not advance generation.
-	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
-	fixture.reject = nil
-	fixture.reconcile(t)
-
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)), "a new generation is not held back by the old backoff")
-}
-
-func TestRuntimePodServerErrorStaysReconcileError(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	fixture.reject = func(obj client.Object) error {
-		if _, isPod := obj.(*corev1.Pod); !isPod {
-			return nil
+		for range 6 {
+			fixture.clock.Step(result.RequeueAfter)
+			result = fixture.reconcile(t)
 		}
 
-		return apierrors.NewInternalError(errors.New("failed calling webhook: connection refused"))
-	}
+		assert.Equal(t, admissionRetryMax, result.RequeueAfter)
 
-	_, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
+		// Once the quota frees up, the next retry creates the Pod without user action.
+		fixture.reject = nil
+		fixture.clock.Step(result.RequeueAfter)
+		fixture.reconcile(t)
 
-	require.Error(t, err, "a server fault retries through the controller rate limiter")
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)))
+		ready = fixture.ready(t)
+		assert.Equal(t, workspaceobj.ReasonStarting, ready.Reason, "a successful create clears AdmissionRejected")
 
-	if ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); ready != nil {
-		assert.NotEqual(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
-	}
-}
+		_, pending := fixture.reconciler.admissionRetries.pending(admissionRetryKey(fixture.workspace, admissionObjectRuntimePod))
+		assert.False(t, pending)
+	})
 
-func TestHomeVolumeClaimAdmissionRejectionIsPublished(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, false)
+	t.Run("retries a rejected runtime Pod at once after a spec change", func(t *testing.T) {
+		t.Parallel()
+		fixture := newAdmissionFixture(t, true)
+		fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(`violates PodSecurity "restricted:latest"`))
+		fixture.reconcile(t)
+		require.Equal(t, 1, fixture.creates)
 
-	const storageQuota = "exceeded quota: storage, requested: requests.storage=1Gi, used: requests.storage=10Gi, limited: requests.storage=10Gi"
+		fixture.workspace.Spec.DefaultWorkingDirectory = "/workspace/code"
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
 
-	fixture.reject = rejectKind[*corev1.PersistentVolumeClaim](corev1.Resource(string(corev1.ResourcePersistentVolumeClaims)), errors.New(storageQuota))
+		fixture.workspace.Generation++ // The fake client does not advance generation.
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+		fixture.reject = nil
+		fixture.reconcile(t)
 
-	result := fixture.reconcile(t)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)), "a new generation is not held back by the old backoff")
+	})
 
-	ready := fixture.ready(t)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
-	assert.Contains(t, ready.Message, storageQuota)
+	t.Run("keeps a server error as a reconcile error", func(t *testing.T) {
+		t.Parallel()
+		fixture := newAdmissionFixture(t, true)
+		fixture.reject = func(obj client.Object) error {
+			if _, isPod := obj.(*corev1.Pod); !isPod {
+				return nil
+			}
 
-	storage := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
-	require.NotNil(t, storage)
-	assert.Equal(t, metav1.ConditionFalse, storage.Status)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, storage.Reason)
-	assert.Equal(t, admissionRetryInitial, result.RequeueAfter)
-	assert.Empty(t, fixture.workspace.Status.HomeVolumeClaimName, "a rejected home is not recorded, so it is not reported as lost later")
+			return apierrors.NewInternalError(errors.New("failed calling webhook: connection refused"))
+		}
 
-	fixture.reject = nil
-	fixture.clock.Step(result.RequeueAfter)
-	fixture.reconcile(t)
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
 
-	assert.Equal(t, "Provisioning", fixture.ready(t).Reason)
-	require.NotEmpty(t, fixture.workspace.Status.HomeVolumeClaimName)
-	home := client.ObjectKey{Name: fixture.workspace.Status.HomeVolumeClaimName, Namespace: fixture.workspace.Namespace}
-	require.NoError(t, fixture.client.Get(fixture.ctx, home, new(corev1.PersistentVolumeClaim)))
-}
+		require.Error(t, err, "a server fault retries through the controller rate limiter")
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
 
-func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	runtimePod := &corev1.Pod{
-		Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-		Spec: corev1.PodSpec{NodeName: "admission-node"},
-		Status: corev1.PodStatus{
-			Phase:      corev1.PodRunning,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-		},
-	}
-	fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(`violates PodSecurity "baseline:latest": privileged`))
+		if ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); ready != nil {
+			assert.NotEqual(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
+		}
+	})
 
-	const mountName = "rejected"
+	t.Run("publishes a rejected home PersistentVolumeClaim", func(t *testing.T) {
+		t.Parallel()
+		fixture := newAdmissionFixture(t, false)
 
-	mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
+		const storageQuota = "exceeded quota: storage, requested: requests.storage=1Gi, used: requests.storage=10Gi, limited: requests.storage=10Gi"
 
-	result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		fixture.reject = rejectKind[*corev1.PersistentVolumeClaim](corev1.Resource(string(corev1.ResourcePersistentVolumeClaims)), errors.New(storageQuota))
 
-	require.NoError(t, err)
-	assert.False(t, result.ready)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, result.reason)
-	assert.Contains(t, result.message, "Hot Worktree mount rejected Pod was rejected by the API server")
-	assert.Contains(t, result.message, "privileged")
-}
+		result := fixture.reconcile(t)
 
-func TestAdmissionRejectedClassifiesCreateErrors(t *testing.T) {
-	t.Parallel()
+		ready := fixture.ready(t)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
+		assert.Contains(t, ready.Message, storageQuota)
 
-	pods := testPods
-	terminating := apierrors.NewForbidden(pods, "runtime", errors.New("namespace is being terminated"))
+		storage := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
+		require.NotNil(t, storage)
+		assert.Equal(t, metav1.ConditionFalse, storage.Status)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, storage.Reason)
+		assert.Equal(t, admissionRetryInitial, result.RequeueAfter)
+		assert.Empty(t, fixture.workspace.Status.HomeVolumeClaimName, "a rejected home is not recorded, so it is not reported as lost later")
 
-	terminating.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: corev1.NamespaceTerminatingCause}}
+		fixture.reject = nil
+		fixture.clock.Step(result.RequeueAfter)
+		fixture.reconcile(t)
 
-	for _, testCase := range []struct {
-		name     string
-		err      error
-		rejected bool
-	}{
-		{name: "quota", err: apierrors.NewForbidden(pods, "runtime", errors.New(testQuotaMessage)), rejected: true},
-		{name: "policy reported as invalid", err: apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, "runtime", field.ErrorList{field.Forbidden(field.NewPath("spec"), "denied by policy")}), rejected: true},
-		{name: "namespace terminating", err: terminating, rejected: false},
-		{name: "webhook unreachable", err: apierrors.NewInternalError(errors.New("failed calling webhook")), rejected: false},
-		{name: "server timeout", err: apierrors.NewServerTimeout(pods, "create", 1), rejected: false},
-		{name: "throttled", err: apierrors.NewTooManyRequests("slow down", 1), rejected: false},
-		{name: "already exists", err: apierrors.NewAlreadyExists(pods, "runtime"), rejected: false},
-	} {
-		assert.Equal(t, testCase.rejected, admissionRejected(testCase.err), testCase.name)
-	}
-}
+		assert.Equal(t, "Provisioning", fixture.ready(t).Reason)
+		require.NotEmpty(t, fixture.workspace.Status.HomeVolumeClaimName)
+		home := client.ObjectKey{Name: fixture.workspace.Status.HomeVolumeClaimName, Namespace: fixture.workspace.Namespace}
+		require.NoError(t, fixture.client.Get(fixture.ctx, home, new(corev1.PersistentVolumeClaim)))
+	})
 
-func TestAdmissionRejectionMessageIsBounded(t *testing.T) {
-	t.Parallel()
+	t.Run("reports a rejected hot-mount helper Pod", func(t *testing.T) {
+		t.Parallel()
+		fixture := newAdmissionFixture(t, true)
+		runtimePod := &corev1.Pod{
+			Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
+			Spec: corev1.PodSpec{NodeName: "admission-node"},
+			Status: corev1.PodStatus{
+				Phase:      corev1.PodRunning,
+				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			},
+		}
+		fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(`violates PodSecurity "baseline:latest": privileged`))
 
-	err := apierrors.NewForbidden(testPods, "runtime", errors.New(strings.Repeat("é", 4*admissionMessageLimit)))
+		const mountName = "rejected"
 
-	message := admissionRejectionMessage("Workspace runtime Pod", err)
+		mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
 
-	assert.Len(t, []rune(message), admissionMessageLimit)
-	assert.True(t, strings.HasSuffix(message, "..."))
+		result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+
+		require.NoError(t, err)
+		assert.False(t, result.ready)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, result.reason)
+		assert.Contains(t, result.message, "Hot Worktree mount rejected Pod was rejected by the API server")
+		assert.Contains(t, result.message, "privileged")
+	})
+
+	t.Run("classifies create errors", func(t *testing.T) {
+		t.Parallel()
+
+		pods := testPods
+		terminating := apierrors.NewForbidden(pods, "runtime", errors.New("namespace is being terminated"))
+
+		terminating.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: corev1.NamespaceTerminatingCause}}
+
+		for _, testCase := range []struct {
+			name     string
+			err      error
+			rejected bool
+		}{
+			{name: "quota", err: apierrors.NewForbidden(pods, "runtime", errors.New(testQuotaMessage)), rejected: true},
+			{name: "policy reported as invalid", err: apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, "runtime", field.ErrorList{field.Forbidden(field.NewPath("spec"), "denied by policy")}), rejected: true},
+			{name: "namespace terminating", err: terminating, rejected: false},
+			{name: "webhook unreachable", err: apierrors.NewInternalError(errors.New("failed calling webhook")), rejected: false},
+			{name: "server timeout", err: apierrors.NewServerTimeout(pods, "create", 1), rejected: false},
+			{name: "throttled", err: apierrors.NewTooManyRequests("slow down", 1), rejected: false},
+			{name: "already exists", err: apierrors.NewAlreadyExists(pods, "runtime"), rejected: false},
+		} {
+			assert.Equal(t, testCase.rejected, admissionRejected(testCase.err), testCase.name)
+		}
+	})
+
+	t.Run("bounds the published message", func(t *testing.T) {
+		t.Parallel()
+
+		err := apierrors.NewForbidden(testPods, "runtime", errors.New(strings.Repeat("é", 4*admissionMessageLimit)))
+
+		message := admissionRejectionMessage("Workspace runtime Pod", err)
+
+		assert.Len(t, []rune(message), admissionMessageLimit)
+		assert.True(t, strings.HasSuffix(message, "..."))
+	})
 }

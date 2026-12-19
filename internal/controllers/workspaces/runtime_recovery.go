@@ -21,101 +21,28 @@ import (
 	"fmt"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-// recoverRuntime runs before dependency resolution: losing a Worktree
-// or Environment must not hide a terminal runtime or block its cleanup.
-//
-// Call stack:
-// Reconcile -> recoverRuntime -> workspaceobj.PlanTerminalRuntime
-//
-//	-> persistTerminalRuntimePlan -> removeHotMounts -> Delete (UID precondition)
-func (r *WorkspaceReconciler) recoverRuntime(ctx *workspaceContext, hotMountImage string) error {
-	workspace := ctx.Object()
-	observedGeneration := ctx.Generation()
-	if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		return nil
-	}
-
-	kube := ctx.Kube()
-	podStore := workspacemodel.NewRuntimePodStore(kube)
-
-	pod, err := podStore.GetOneOf(ctx, workspace)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-
-		return fmt.Errorf("get: %w", err)
-	}
-
-	if !metav1.IsControlledBy(pod, workspace) || !conditions.IsPodTerminal(pod) {
-		return nil
-	}
-
-	bound, err := workspacemodel.NewExecStore(kube).HasActiveOnPod(ctx, workspace, pod)
-	if err != nil {
-		return fmt.Errorf("list: %w", err)
-	}
-
-	plan := workspaceobj.PlanTerminalRuntime(pod, bound)
-
-	err = r.persistTerminalRuntimePlan(ctx, workspace, observedGeneration, plan)
-	if err != nil {
-		return err
-	}
-
-	if !plan.Replace {
-		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
-	}
-	// Do not release write reservations until the old runtime AND every helper
-	// have disappeared. Failed helpers require their existing node cleanup Pods.
-	removed, err := r.removeHotMounts(ctx, workspace, hotMountImage)
-	if err != nil {
-		return err
-	}
-
-	if !removed {
-		plan.Message += "; waiting for old Worktree mounts to unmount"
-
-		err = r.persistTerminalRuntimePlan(ctx, workspace, observedGeneration, plan)
-		if err != nil {
-			return err
-		}
-
-		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
-	}
-
-	if pod.DeletionTimestamp.IsZero() {
-		err = podStore.DeleteOneWithUID(ctx, pod)
-		if err != nil {
-			return fmt.Errorf("delete terminal Workspace runtime Pod: %w", err)
-		}
-	}
-
-	return reconcilex.RequeueAfter(workspaceDependencyRequeue)
-}
 
 // persistTerminalRuntimePlan records the real exit diagnosis before cleanup.
 // No retry history is needed: the Pod and executions are re-observed on restart.
 func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, workspace *workspacesv1alpha1.Workspace, observedGeneration int64, plan *workspaceobj.TerminalRuntimePlan) error {
 	current := new(workspacesv1alpha1.Workspace)
 
-	err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current)
+	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), current)
 	if err != nil {
 		return fmt.Errorf("get: %w", err)
 	}
 
+	if current.UID != workspace.UID {
+		return reconcilex.Stop()
+	}
 	previous := current.DeepCopy()
 	before := captureWorkspaceStatusSnapshot(current)
 

@@ -84,11 +84,11 @@ func refusal(worktree *repositoriesv1alpha1.Worktree, result holdset.Result) (st
 	return workspaceobj.ReasonWorktreeInUse, fmt.Sprintf("Worktree %s is held for writing by %s; the writable mount starts after it is released", worktree.Name, strings.Join(holders, ", "))
 }
 
-// verifyWriteClaims confirms that this Workspace still holds every Worktree
+// admitRuntimeWriters confirms that this Workspace still holds every Worktree
 // the running Pod writes, admitting writable mounts not yet in use. lost means
 // a Worktree the runtime or a helper already uses is held by someone else;
 // otherwise a refusal is a conflict to report while the runtime keeps running.
-func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod, claims []workspaceobj.WorkspaceWriteClaim) (bool, string, string, error) {
+func (r *WorkspaceReconciler) admitRuntimeWriters(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod, claims []workspaceobj.WorkspaceWriteClaim) (bool, string, string, error) {
 	names := make([]string, 0, len(claims))
 	for _, claim := range claims {
 		names = append(names, claim.Worktree)
@@ -207,16 +207,6 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 	}
 
 	return claims, nil
-}
-
-// hotMountsGone verifies teardown outside the cache before releasing admission.
-func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
-	if err != nil {
-		return false, fmt.Errorf("list: %w", err)
-	}
-
-	return len(helpers) == 0, nil
 }
 
 // releaseWorktreeMounts discovers cleanup candidates only during topology change

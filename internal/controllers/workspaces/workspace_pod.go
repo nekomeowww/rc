@@ -68,7 +68,11 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 
 	// The environments' volumes and the activation are in place before
 	// the runtime Pod that mounts them.
-	reason, message, err := r.materializeEnvironments(ctx, workspace, resolved)
+	err = r.createEnvironmentClaims(ctx, workspace, resolved)
+	if err != nil {
+		return err
+	}
+	reason, message, err := r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)
 	if err != nil {
 		return err
 	}

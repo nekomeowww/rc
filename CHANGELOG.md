@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.59.1](https://github.com/nekomeowww/rc/compare/v0.59.0...v0.59.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **environments:** verify live ownership and completion before promoting or collecting revisions ([57f90fb](https://github.com/nekomeowww/rc/commit/57f90fb0794ea67c3c01d31160288e14f857094d))
+* **workspaces:** collect unpinned revisions independently of the editor lifecycle ([f950276](https://github.com/nekomeowww/rc/commit/f950276b1462de12ad4692a40cf48f3acd455561))
+* **workspaces:** finish an interrupted warm adoption even when pool selection changes ([4014112](https://github.com/nekomeowww/rc/commit/4014112b5025304fe0dbfbdfdde177fbeda8a935))
+* **workspaces:** recheck result retention against live executions before deletion ([952ac56](https://github.com/nekomeowww/rc/commit/952ac563a6495bab32cf95c80a42ffe59ee30675))
+* **workspaces:** retain Outdated when dependency rejection prevents comparison ([99bb527](https://github.com/nekomeowww/rc/commit/99bb52760da74b70b58e43f043397eb10e9e1890))
+* **workspaces:** verify image checkpoints and publish status for the observed generation ([7418e2c](https://github.com/nekomeowww/rc/commit/7418e2cb30d3f917f7f92d57c02147df45b4c14e))
+* **worktreeexec:** verify execution ownership and live consumers before releasing a writer ([394c4ff](https://github.com/nekomeowww/rc/commit/394c4ff416d284a7a49b3f5a82cfa1e7d9e22a8e))
+
 ## [0.59.0](https://github.com/nekomeowww/rc/compare/v0.58.0...v0.59.0) (2026-12-18)
 
 

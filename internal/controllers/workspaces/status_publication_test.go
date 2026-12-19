@@ -22,6 +22,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
@@ -39,275 +40,277 @@ func countStatusWrites(base client.WithWatch, writes *int) client.WithWatch {
 	})
 }
 
-func TestLifecycleDeadlines(t *testing.T) {
+func TestWorkspaceStatus(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	created := now.Add(-2 * time.Hour)
-	at := func(t time.Time) *time.Time { return &t }
-	suspended := func(ws *workspacesv1alpha1.Workspace, reason string) {
-		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-		ws.Status.SuspendedAt = &metav1.Time{Time: now.Add(-30 * time.Minute)}
-		ws.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reason}}
-	}
+	t.Run("reports StorageReady as bound, lost, or conflicting", func(t *testing.T) {
+		t.Parallel()
+		fixture := newRuntimeRecoveryFixture(t)
+		storage := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
+		require.NotNil(t, storage)
+		assert.Equal(t, metav1.ConditionTrue, storage.Status)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimBound, storage.Reason)
 
-	completion := metav1.NewTime(now.Add(-time.Minute))
-	for _, tc := range []struct {
-		name      string
-		configure func(*workspacesv1alpha1.Workspace)
-		processes workspaceobj.WorkspaceProcesses
-		want      workspaceobj.WorkspaceDeadlines
-	}{
-		{name: "idle timeout", want: workspaceobj.WorkspaceDeadlines{IdleSuspendAt: at(now.Add(-10*time.Minute + time.Hour))}},
-		{name: "idle disabled", configure: func(ws *workspacesv1alpha1.Workspace) { ws.Spec.IdleTimeout = &metav1.Duration{} }},
-		{name: "active blocks idle", processes: workspaceobj.WorkspaceProcesses{Active: 1, Any: true}},
-		{name: "suspended confirmed", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) }, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(now.Add(30 * time.Minute))}},
-		{name: "suspended still stopping", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, "Stopping") }},
-		{name: "suspended without opt-in", configure: func(ws *workspacesv1alpha1.Workspace) {
-			suspended(ws, workspaceobj.ReasonSuspended)
-			ws.Spec.DeleteAfterSuspended = nil
-		}},
-		{name: "active blocks suspended deletion", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) }, processes: workspaceobj.WorkspaceProcesses{Active: 2, Any: true}},
-		{name: "temporary never started", configure: func(ws *workspacesv1alpha1.Workspace) {
-			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(created.Add(workspaceobj.TemporaryWorkspaceStartTimeout))}},
-		{name: "temporary without completion time", configure: func(ws *workspacesv1alpha1.Workspace) {
-			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, processes: workspaceobj.WorkspaceProcesses{Any: true}, want: workspaceobj.WorkspaceDeadlines{Recheck: workspaceobj.TemporaryWorkspaceCleanupDelay}},
-		{name: "temporary completed", configure: func(ws *workspacesv1alpha1.Workspace) {
-			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, processes: workspaceobj.WorkspaceProcesses{Any: true, LastCompletion: &completion}, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(completion.Add(workspaceobj.TemporaryWorkspaceCleanupDelay))}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		home := new(corev1.PersistentVolumeClaim)
+		homeKey := client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Status.HomeVolumeClaimName}
+		require.NoError(t, fixture.client.Get(fixture.ctx, homeKey, home))
+		home.OwnerReferences[0].UID = "previous-workspace"
+		require.NoError(t, fixture.client.Update(fixture.ctx, home))
+		fixture.reconcile(t)
+		storage = meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
+		assert.Equal(t, metav1.ConditionFalse, storage.Status)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, storage.Reason)
 
-			ws := lifecycleWorkspace(now)
-			ws.CreationTimestamp = metav1.NewTime(created)
+		require.NoError(t, fixture.client.Delete(fixture.ctx, home))
+		fixture.reconcile(t)
+		storage = meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
+		assert.Equal(t, metav1.ConditionFalse, storage.Status)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
+		assert.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, homeKey, new(corev1.PersistentVolumeClaim))), "never recreate a lost home")
+	})
 
-			ws.Status.LastActivityTime = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	t.Run("reports a missing runtime before replacement", func(t *testing.T) {
+		t.Parallel()
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.setPodReady(t, "ready-runtime")
+		fixture.reconcile(t)
+		require.True(t, meta.IsStatusConditionTrue(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+		fixture.reconcile(t)
+		ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, ready.Reason)
+		assert.Contains(t, ready.Message, fixture.pod.Name)
+		fixture.reconcile(t)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)), "replace the missing runtime")
+		assert.Equal(t, workspaceobj.ReasonStarting, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
+	})
 
-			if tc.configure != nil {
-				tc.configure(ws)
+	t.Run("names the blockers of a blocked deletion", func(t *testing.T) {
+		t.Parallel()
+
+		const foreignFinalizer = "example.com/keep"
+
+		fixture := newRuntimeRecoveryFixture(t)
+		execution := &workspacesv1alpha1.WorkspaceExec{
+			Name: "still-running", Namespace: fixture.workspace.Namespace,
+			Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name}, Command: []string{testTrueValue}},
+			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, execution))
+		fixture.workspace.Finalizers = append(fixture.workspace.Finalizers, foreignFinalizer)
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
+
+		fixture.reconcile(t)
+		blocked := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
+		require.NotNil(t, blocked)
+		assert.Equal(t, metav1.ConditionTrue, blocked.Status)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForExecutions, blocked.Reason)
+		assert.Contains(t, blocked.Message, execution.Name)
+
+		writes := 0
+		fixture.reconciler.Client = countStatusWrites(fixture.client, &writes)
+		fixture.reconcile(t)
+		assert.Zero(t, writes, "no patch while the blocker is unchanged")
+
+		require.NoError(t, fixture.client.Delete(fixture.ctx, execution))
+		fixture.reconcile(t)
+		blocked = meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
+		require.NotNil(t, blocked)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForPods, blocked.Reason)
+		assert.Equal(t, 1, writes, "a changed blocker is one status patch")
+		assert.Contains(t, blocked.Message, fixture.pod.Name)
+
+		fixture.reconcile(t)
+		assert.Nil(t, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked), "clear the blocker when the finalizer is done")
+		assert.Equal(t, []string{foreignFinalizer}, fixture.workspace.Finalizers)
+	})
+
+	// This case changes the spec while
+	// a reconcile runs, as `rcctl workspace mount` does, and expects the status
+	// to describe the generation the reconcile read: a client waiting for the new
+	// generation must not take a status computed from the old spec as its own.
+	t.Run("observes the generation it reconciled", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+		workspace := lifecycleWorkspace(now)
+		workspace.Generation = 7
+		workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
+		scheme := runtime.NewScheme()
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+		require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+		require.NoError(t, clientgoscheme.AddToScheme(scheme))
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithObjects(workspace).Build()
+		reads := 0
+		kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if err != nil {
+				return err
 			}
 
-			assert.Equal(t, tc.want, lifecycleDeadlines(ws, tc.processes))
-		})
-	}
-}
+			if read, ok := obj.(*workspacesv1alpha1.Workspace); ok {
+				reads++
+				if reads == 1 {
+					// The reconcile reads the spec before the mount was added.
+					read.Generation = 6
+				}
+			}
 
-func TestRetentionPublishesLifecycleOnlyOnChange(t *testing.T) {
-	t.Parallel()
+			return nil
+		}})
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	ready := now.Add(-10 * time.Minute)
-	workspace := lifecycleWorkspace(now)
-	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour + 500*time.Millisecond}
-	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(ready)}}
-	base := lifecycleClient(t, workspace).(client.WithWatch)
-	persisted, delay := reconcileLifecycle(t, base, now)
-	require.NotNil(t, persisted.Status.Lifecycle)
-	assert.Equal(t, 50*time.Minute+500*time.Millisecond, delay, "RequeueAfter and status share one deadline")
-	assert.Equal(t, ready.Add(time.Hour+time.Second), persisted.Status.Lifecycle.IdleSuspendAt.UTC())
-	assert.Nil(t, persisted.Status.Lifecycle.DeleteAt)
-	assert.Zero(t, persisted.Status.Lifecycle.ActiveExecutions)
-
-	writes := 0
-	_, _ = reconcileLifecycle(t, countStatusWrites(base, &writes), now.Add(time.Minute))
-	assert.Zero(t, writes, "unchanged lifecycle and history must not patch status")
-
-	require.NoError(t, base.Create(context.Background(), lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseRunning)))
-	persisted, delay = reconcileLifecycle(t, base, now.Add(2*time.Minute))
-	assert.Equal(t, int32(1), persisted.Status.Lifecycle.ActiveExecutions)
-	assert.Nil(t, persisted.Status.Lifecycle.IdleSuspendAt, "active executions block idle suspension")
-	assert.Zero(t, delay)
-}
-
-func TestRetentionPublishesSuspendedDeleteDeadline(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	workspace := lifecycleWorkspace(now)
-	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended}}
-	persisted, delay := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
-	require.NotNil(t, persisted.Status.SuspendedAt, "stamp a legacy suspension in the same patch")
-	assert.Equal(t, now.Add(time.Hour), persisted.Status.Lifecycle.DeleteAt.UTC())
-	assert.Equal(t, time.Hour, delay)
-}
-
-func TestWorkspaceStorageReadyReportsBoundLostAndConflict(t *testing.T) {
-	t.Parallel()
-	fixture := newRuntimeRecoveryFixture(t)
-	storage := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
-	require.NotNil(t, storage)
-	assert.Equal(t, metav1.ConditionTrue, storage.Status)
-	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimBound, storage.Reason)
-
-	home := new(corev1.PersistentVolumeClaim)
-	homeKey := client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Status.HomeVolumeClaimName}
-	require.NoError(t, fixture.client.Get(fixture.ctx, homeKey, home))
-	home.OwnerReferences[0].UID = "previous-workspace"
-	require.NoError(t, fixture.client.Update(fixture.ctx, home))
-	fixture.reconcile(t)
-	storage = meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
-	assert.Equal(t, metav1.ConditionFalse, storage.Status)
-	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, storage.Reason)
-
-	require.NoError(t, fixture.client.Delete(fixture.ctx, home))
-	fixture.reconcile(t)
-	storage = meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageReady)
-	assert.Equal(t, metav1.ConditionFalse, storage.Status)
-	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)
-	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
-	assert.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, homeKey, new(corev1.PersistentVolumeClaim))), "never recreate a lost home")
-}
-
-func TestWorkspaceReportsRuntimeMissingBeforeReplacement(t *testing.T) {
-	t.Parallel()
-	fixture := newRuntimeRecoveryFixture(t)
-	fixture.setPodReady(t, "ready-runtime")
-	fixture.reconcile(t)
-	require.True(t, meta.IsStatusConditionTrue(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
-	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
-	fixture.reconcile(t)
-	ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, ready.Reason)
-	assert.Contains(t, ready.Message, fixture.pod.Name)
-	fixture.reconcile(t)
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)), "replace the missing runtime")
-	assert.Equal(t, workspaceobj.ReasonStarting, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
-}
-
-func TestWorkspaceDeletionBlockedNamesBlockers(t *testing.T) {
-	t.Parallel()
-
-	const foreignFinalizer = "example.com/keep"
-
-	fixture := newRuntimeRecoveryFixture(t)
-	execution := &workspacesv1alpha1.WorkspaceExec{
-		Name: "still-running", Namespace: fixture.workspace.Namespace,
-		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name}, Command: []string{testTrueValue}},
-		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
-	}
-	require.NoError(t, fixture.client.Create(fixture.ctx, execution))
-	fixture.workspace.Finalizers = append(fixture.workspace.Finalizers, foreignFinalizer)
-	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
-	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
-
-	fixture.reconcile(t)
-	blocked := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
-	require.NotNil(t, blocked)
-	assert.Equal(t, metav1.ConditionTrue, blocked.Status)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForExecutions, blocked.Reason)
-	assert.Contains(t, blocked.Message, execution.Name)
-
-	writes := 0
-	fixture.reconciler.Client = countStatusWrites(fixture.client, &writes)
-	fixture.reconcile(t)
-	assert.Zero(t, writes, "no patch while the blocker is unchanged")
-
-	require.NoError(t, fixture.client.Delete(fixture.ctx, execution))
-	fixture.reconcile(t)
-	blocked = meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
-	require.NotNil(t, blocked)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForPods, blocked.Reason)
-	assert.Equal(t, 1, writes, "a changed blocker is one status patch")
-	assert.Contains(t, blocked.Message, fixture.pod.Name)
-
-	fixture.reconcile(t)
-	assert.Nil(t, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked), "clear the blocker when the finalizer is done")
-	assert.Equal(t, []string{foreignFinalizer}, fixture.workspace.Finalizers)
-}
-
-func TestEnvironmentStorageReadyReportsBoundAndLost(t *testing.T) {
-	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	environment := &workspacesv1alpha1.WorkspaceEnvironment{
-		Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid",
-		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
-	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-	reconciler := &WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme}
-	key := client.ObjectKeyFromObject(environment)
-	reconcileEnvironment := func() *metav1.Condition {
-		t.Helper()
-		_, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
-		require.NoError(t, kube.Get(t.Context(), key, environment))
 
-		return meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionStorageReady)
-	}
-	storage := reconcileEnvironment()
-	assert.Equal(t, "Provisioning", storage.Reason)
-
-	claim := new(corev1.PersistentVolumeClaim)
-	claimKey := client.ObjectKey{Namespace: testNamespace, Name: environment.Status.CurrentVolumeClaimName}
-	require.NoError(t, kube.Get(t.Context(), claimKey, claim))
-	claim.Status.Phase = corev1.ClaimBound
-	require.NoError(t, kube.Status().Update(t.Context(), claim))
-
-	storage = reconcileEnvironment()
-	assert.Equal(t, metav1.ConditionTrue, storage.Status)
-	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimBound, storage.Reason)
-
-	require.NoError(t, kube.Delete(t.Context(), claim))
-
-	storage = reconcileEnvironment()
-	assert.Equal(t, metav1.ConditionFalse, storage.Status)
-	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)
-	assert.True(t, apierrors.IsNotFound(kube.Get(t.Context(), claimKey, new(corev1.PersistentVolumeClaim))), "never recreate committed content")
+		persisted := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+		assert.Equal(t, int64(6), persisted.Status.ObservedGeneration, "the status describes the spec the reconcile read")
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, int64(6), ready.ObservedGeneration)
+		assert.False(t, conditions.ReadyAtGeneration(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady, 7, persisted.Status.ObservedGeneration),
+			"a client waiting for generation 7 keeps waiting")
+	})
 }
 
-// TestWorkspaceStatusObservesTheGenerationItReconciled changes the spec while
-// a reconcile runs, as `rcctl workspace mount` does, and expects the status
-// to describe the generation the reconcile read: a client waiting for the new
-// generation must not take a status computed from the old spec as its own.
-func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
+func TestEnvironmentStatus(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	workspace := lifecycleWorkspace(now)
-	workspace.Generation = 7
-	workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
-	scheme := runtime.NewScheme()
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
-	require.NoError(t, clientgoscheme.AddToScheme(scheme))
-	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-		WithObjects(workspace).Build()
-	reads := 0
-	kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		err := c.Get(ctx, key, obj, opts...)
-		if err != nil {
-			return err
+	t.Run("reports StorageReady as bound or lost", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid",
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
 		}
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme}
+		key := client.ObjectKeyFromObject(environment)
+		reconcileEnvironment := func() *metav1.Condition {
+			t.Helper()
+			_, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			require.NoError(t, kube.Get(t.Context(), key, environment))
 
-		if read, ok := obj.(*workspacesv1alpha1.Workspace); ok {
-			reads++
-			if reads == 1 {
-				// The reconcile reads the spec before the mount was added.
-				read.Generation = 6
-			}
+			return meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionStorageReady)
 		}
+		storage := reconcileEnvironment()
+		assert.Equal(t, "Provisioning", storage.Reason)
 
-		return nil
-	}})
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
+		claim := new(corev1.PersistentVolumeClaim)
+		claimKey := client.ObjectKey{Namespace: testNamespace, Name: environment.Status.CurrentVolumeClaimName}
+		require.NoError(t, kube.Get(t.Context(), claimKey, claim))
+		claim.Status.Phase = corev1.ClaimBound
+		require.NoError(t, kube.Status().Update(t.Context(), claim))
 
-	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
-	require.NoError(t, err)
+		storage = reconcileEnvironment()
+		assert.Equal(t, metav1.ConditionTrue, storage.Status)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimBound, storage.Reason)
 
-	persisted := new(workspacesv1alpha1.Workspace)
-	require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
-	assert.Equal(t, int64(6), persisted.Status.ObservedGeneration, "the status describes the spec the reconcile read")
-	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-	require.NotNil(t, ready)
-	assert.Equal(t, int64(6), ready.ObservedGeneration)
-	assert.False(t, conditions.ReadyAtGeneration(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady, 7, persisted.Status.ObservedGeneration),
-		"a client waiting for generation 7 keeps waiting")
+		require.NoError(t, kube.Delete(t.Context(), claim))
+
+		storage = reconcileEnvironment()
+		assert.Equal(t, metav1.ConditionFalse, storage.Status)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)
+		assert.True(t, apierrors.IsNotFound(kube.Get(t.Context(), claimKey, new(corev1.PersistentVolumeClaim))), "never recreate committed content")
+	})
+}
+
+// ROOT CAUSE:
+//
+// In WorkspaceReconciler.setWorkspaceStatus, the `reason == reasonStarting`
+// branch unconditionally overwrote `current.Status.RuntimePodName = current.Name`.
+// When a Workspace had adopted a WarmPool Pod (whose name differs from the
+// Workspace name) and was still starting (for example waiting for readiness),
+// setWorkspaceStatus clobbered Status.RuntimePodName, causing the next
+// reconcile to miss the adopted Pod and create a second runtime Pod on the same
+// Home PVC. In addition, pre-pod-creation wake paths (stopping a warm-suspend
+// hold Pod or cancelling archive Jobs) passed reasonStarting and stamped
+// Status.RuntimePodName before any runtime Pod existed.
+//
+// Guard reasonStarting with `if current.Status.RuntimePodName == ""` and use
+// reasonProvisioning when waiting for hold Pods or archive Jobs to clear before
+// creating the runtime Pod.
+func TestSetWorkspaceStatus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves adopted warm pool runtime pod name while starting", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		adoptedPodName := "warm-pool-pod-abc12"
+
+		fixture.workspace.Status.RuntimePodName = adoptedPodName
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
+
+		err := fixture.reconciler.setWorkspaceStatus(
+			fixture.ctx,
+			client.ObjectKeyFromObject(fixture.workspace),
+			&workspaceobj.ResolvedWorkspace{
+				Image:         testRuntimeImage,
+				HomeClaimName: fixture.workspace.Status.HomeVolumeClaimName,
+			},
+			metav1.ConditionFalse,
+			workspaceobj.ReasonStarting,
+			"Workspace runtime Pod is starting",
+		)
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
+		assert.Equal(t, adoptedPodName, updated.Status.RuntimePodName)
+	})
+
+	t.Run("does not stamp runtime pod name while waiting for warm-suspend hold pod to stop", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+
+		fixture.workspace.Status.RuntimePodName = ""
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
+
+		holdPod := &corev1.Pod{
+			Name:       storagearchive.HoldPodName(fixture.workspace),
+			Namespace:  fixture.workspace.Namespace,
+			Finalizers: []string{"example.com/hold-test"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       fixture.workspace.Name,
+					UID:        fixture.workspace.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{
+						Name:  "hold",
+						Image: testRuntimeImage,
+					},
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, holdPod))
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{
+			Namespace: fixture.workspace.Namespace,
+			Name:      fixture.workspace.Name,
+		})
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
+		assert.Empty(t, updated.Status.RuntimePodName, "RuntimePodName must stay empty until a runtime Pod exists")
+	})
 }

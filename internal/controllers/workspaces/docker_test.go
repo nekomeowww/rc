@@ -19,16 +19,24 @@ package workspaces
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	testingclock "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -213,5 +221,569 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			},
 		}, hold.Spec.Tolerations)
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
+	})
+}
+
+func TestDockerVolumeClaim(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// adoptedWarmDockerClaimName and deleteEphemeralDockerPVC derived the adopted
+	// warm Docker PVC name from workspace.Status.RuntimePodName + "-docker". When
+	// a Workspace suspended, setWorkspaceStatus cleared Status.RuntimePodName, so
+	// deleteEphemeralDockerPVC missed the adopted PVC (leaking it permanently) and
+	// a warm wake could not rediscover or reuse it.
+	//
+	// Label ephemeral/warm Docker PVCs with workspaceManagedByLabel and a
+	// dedicated ephemeral-docker role label on creation and WarmPool claim, and
+	// discover/delete them via label selector rather than Status.RuntimePodName.
+	t.Run("tracks the ephemeral docker PVC", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			roleLabel = "workspaces.rc.ayaka.io/volume-role"
+			roleValue = "ephemeral-docker"
+		)
+
+		t.Run("deletes adopted warm docker PVC after suspend clears RuntimePodName", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			scheme := newArchiveTestScheme(t)
+
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "docker-leak-ws",
+				Namespace: testNamespace,
+				UID:       "docker-leak-ws-uid",
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					// Cleared by suspend.
+					RuntimePodName: "",
+				},
+			}
+
+			warmDockerPVC := &corev1.PersistentVolumeClaim{
+				Name:      "warmpool-xyz-docker",
+				Namespace: testNamespace,
+				Labels: map[string]string{
+					workspaceobj.WorkspaceManagedByLabel: ws.Name,
+					roleLabel:                            roleValue,
+				},
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: workspacesv1alpha1.GroupVersion.String(),
+						Kind:       testArchiveKind,
+						Name:       ws.Name,
+						UID:        ws.UID,
+						Controller: new(true),
+					},
+				},
+			}
+
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(ws, warmDockerPVC).
+				Build()
+
+			reconciler := &WorkspaceReconciler{
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+			}
+
+			require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
+
+			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
+			assert.True(t, apierrors.IsNotFound(err), "adopted warm docker PVC must be deleted even after RuntimePodName is cleared")
+		})
+
+		t.Run("reuses adopted warm docker PVC on warm wake when RuntimePodName is empty", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			scheme := newArchiveTestScheme(t)
+
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "docker-wake-ws",
+				Namespace: testNamespace,
+				UID:       "docker-wake-ws-uid",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+						Enabled: true,
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					RuntimePodName: "",
+				},
+			}
+
+			warmDockerPVC := &corev1.PersistentVolumeClaim{
+				Name:      "warmpool-abc-docker",
+				Namespace: testNamespace,
+				Labels: map[string]string{
+					workspaceobj.WorkspaceManagedByLabel: ws.Name,
+					roleLabel:                            roleValue,
+				},
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: workspacesv1alpha1.GroupVersion.String(),
+						Kind:       testArchiveKind,
+						Name:       ws.Name,
+						UID:        ws.UID,
+						Controller: new(true),
+					},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Phase: corev1.ClaimBound,
+				},
+			}
+
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(ws, warmDockerPVC).
+				Build()
+
+			reconciler := &WorkspaceReconciler{
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Docker: workspaceobj.DockerConfig{
+					RuntimeClass: testResizeNonKataRuntimeClass,
+					StorageClass: auditTestStorageClass,
+				},
+			}
+
+			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			require.NoError(t, err)
+
+			resolved := &workspaceobj.ResolvedWorkspace{
+				Runtime:    linuxRuntime,
+				RuntimeDef: new(workspaceobj.PlannedRuntimeDefinition),
+			}
+			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
+			require.NoError(t, err)
+			assert.Empty(t, reason)
+			assert.Empty(t, msg)
+			require.NotNil(t, resolved.Docker)
+			assert.Equal(t, warmDockerPVC.Name, resolved.Docker.DataClaimName, "warm wake must reuse adopted warm docker PVC by label")
+		})
+
+		t.Run("labels warm pool docker PVC with ephemeral-docker role on creation", func(t *testing.T) {
+			t.Parallel()
+
+			pool := &workspacesv1alpha1.WorkspaceWarmPool{
+				Name:      "pool-a",
+				Namespace: testNamespace,
+			}
+			_, pvc := workspaceobj.BuildWarmPoolDockerResources(
+				pool,
+				"pool-a-001",
+				workspaceobj.DockerConfig{
+					RuntimeClass: testResizeNonKataRuntimeClass,
+					StorageClass: auditTestStorageClass,
+				},
+				true,
+				&workspaceobj.PlannedRuntimeDefinition{},
+			)
+			require.NotNil(t, pvc)
+			assert.Equal(t, roleValue, pvc.Labels[roleLabel])
+		})
+	})
+
+	// ROOT CAUSE:
+	//
+	// reconcileWorkspaceDocker set podCfg.BlockVolume from the desired
+	// useBlockVolume flag even when reusing an existing ephemeral or adopted warm
+	// Docker PVC whose immutable Spec.VolumeMode differed (for example after a
+	// cluster config change from Filesystem to Block or vice versa). Mounting a
+	// Filesystem PVC as a raw block device (or vice versa) fails Pod startup.
+	//
+	// Return the actual blockVolume boolean from reconciled/adopted Docker PVCs
+	// based on claim.Spec.VolumeMode and assign it to podCfg.BlockVolume.
+	t.Run("follows the docker volume mode", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("uses actual VolumeMode of reused ephemeral docker PVC instead of desired config", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			scheme := newArchiveTestScheme(t)
+			fsMode := corev1.PersistentVolumeFilesystem
+
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "docker-mode-ephemeral-ws",
+				Namespace: testNamespace,
+				UID:       "docker-mode-ephemeral-ws-uid",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+						Enabled: true,
+					},
+				},
+			}
+
+			ephemeralPVC := &corev1.PersistentVolumeClaim{
+				Name:      workspaceobj.WorkspaceDockerEphemeralClaimName(ws.Name),
+				Namespace: testNamespace,
+				Labels: map[string]string{
+					workspaceobj.WorkspaceManagedByLabel:  ws.Name,
+					workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
+				},
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: workspacesv1alpha1.GroupVersion.String(),
+						Kind:       testArchiveKind,
+						Name:       ws.Name,
+						UID:        ws.UID,
+						Controller: new(true),
+					},
+				},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					VolumeMode: &fsMode,
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Phase: corev1.ClaimBound,
+				},
+			}
+
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(ws, ephemeralPVC).
+				Build()
+
+			reconciler := &WorkspaceReconciler{
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Docker: workspaceobj.DockerConfig{
+					RuntimeClass: testResizeNonKataRuntimeClass,
+					StorageClass: auditTestStorageClass,
+				},
+			}
+
+			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			require.NoError(t, err)
+
+			resolved := &workspaceobj.ResolvedWorkspace{
+				Runtime: linuxRuntime,
+				RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
+					UseBlockDocker: true,
+				},
+			}
+
+			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
+			require.NoError(t, err)
+			assert.Empty(t, reason)
+			assert.Empty(t, msg)
+			require.NotNil(t, resolved.Docker)
+			assert.False(t, resolved.Docker.BlockVolume, "must match existing Filesystem PVC instead of desired Block mode")
+		})
+
+		t.Run("uses actual VolumeMode of adopted warm docker PVC instead of desired config", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			scheme := newArchiveTestScheme(t)
+			blockMode := corev1.PersistentVolumeBlock
+
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "docker-mode-warm-ws",
+				Namespace: testNamespace,
+				UID:       "docker-mode-warm-ws-uid",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+						Enabled: true,
+					},
+				},
+			}
+
+			warmPVC := &corev1.PersistentVolumeClaim{
+				Name:      "warmpool-block-docker",
+				Namespace: testNamespace,
+				Labels: map[string]string{
+					workspaceobj.WorkspaceManagedByLabel:  ws.Name,
+					workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
+				},
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: workspacesv1alpha1.GroupVersion.String(),
+						Kind:       testArchiveKind,
+						Name:       ws.Name,
+						UID:        ws.UID,
+						Controller: new(true),
+					},
+				},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					VolumeMode: &blockMode,
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Phase: corev1.ClaimBound,
+				},
+			}
+
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(ws, warmPVC).
+				Build()
+
+			reconciler := &WorkspaceReconciler{
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Docker: workspaceobj.DockerConfig{
+					RuntimeClass: testResizeNonKataRuntimeClass,
+					StorageClass: auditTestStorageClass,
+				},
+			}
+
+			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			require.NoError(t, err)
+
+			resolved := &workspaceobj.ResolvedWorkspace{
+				Runtime: linuxRuntime,
+				RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
+					UseBlockDocker: false,
+				},
+			}
+
+			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
+			require.NoError(t, err)
+			assert.Empty(t, reason)
+			assert.Empty(t, msg)
+			require.NotNil(t, resolved.Docker)
+			assert.True(t, resolved.Docker.BlockVolume, "must match existing Block PVC instead of desired Filesystem mode")
+		})
+	})
+
+	// ROOT CAUSE:
+	//
+	// reconcileDockerPVC previously stamped workspaceVolumeRoleEphemeralDocker on
+	// explicit persistent spec.docker.volume PVCs. Because deleteEphemeralDockerPVC
+	// deletes every Workspace-owned PVC with that label on suspend/archive,
+	// suspending a Workspace destroyed persistent Docker data.
+	//
+	// Only ephemeral and WarmPool Docker PVCs carry the ephemeral-docker role
+	// label, so persistent spec.docker.volume PVCs survive suspension.
+	t.Run("keeps a persistent docker PVC across suspension", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		scheme := newArchiveTestScheme(t)
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-persist-docker",
+			Namespace: testNamespace,
+			UID:       "ws-persist-docker-uid",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+					Enabled: true,
+					Volume: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("5Gi"),
+					},
+				},
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(ws).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+		}
+
+		claimName, reason, message, err := reconciler.reconcileDockerPVC(ctx, ws, *ws.Spec.Docker.Volume, workspaceobj.DockerConfig{})
+		require.NoError(t, err)
+		assert.Equal(t, workspaceobj.WorkspaceDockerClaimName(ws.Name), claimName)
+		assert.NotEmpty(t, reason)
+		assert.NotEmpty(t, message)
+
+		require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
+
+		claim := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{
+			Namespace: ws.Namespace,
+			Name:      claimName,
+		}, claim))
+		assert.NotEqual(t, workspaceobj.WorkspaceVolumeRoleEphemeralDocker, claim.Labels[workspaceobj.WorkspaceVolumeRoleLabel])
+	})
+
+	t.Run("keeps an ephemeral docker PVC during warm suspend and deletes it otherwise", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+
+		t.Run("RetainedOnWarmSuspendAndDeletedOnArchiveComplete", func(t *testing.T) {
+			t.Parallel()
+
+			scheme := newWarmWakeTestScheme(t)
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-warm",
+				Namespace:  testNamespace,
+				UID:        types.UID("uid-ws-warm"),
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+					Docker:       &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Archive: &workspacesv1alpha1.StorageArchiveSpec{
+							Enabled:        true,
+							AfterSuspended: &metav1.Duration{Duration: time.Hour},
+						},
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					HomeVolumeClaimName: "ws-warm-home",
+					SuspendedAt:         ptr.To(metav1.NewTime(now)),
+				},
+			}
+
+			homePVC := &corev1.PersistentVolumeClaim{
+				Name:      "ws-warm-home",
+				UID:       "warm-home-uid",
+				Namespace: testNamespace,
+				Status:    corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+			dockerPVC := &corev1.PersistentVolumeClaim{
+				Name:      workspaceobj.WorkspaceDockerEphemeralClaimName(ws.Name),
+				Namespace: testNamespace,
+				Status:    corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(ws, dockerPVC, scheme))
+
+			fc := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithStatusSubresource(ws, homePVC, dockerPVC).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithObjects(ws, homePVC, dockerPVC).
+				Build()
+
+			r := &WorkspaceReconciler{
+				Client:      fc,
+				APIReader:   fc,
+				Scheme:      scheme,
+				RunnerImage: testWarmWakeRunnerImage,
+				RCKubeImage: testWarmWakeRCKubeImage,
+				Clock:       testingclock.NewFakeClock(now),
+				Docker: workspaceobj.DockerConfig{
+					RuntimeClass: "kata-clh",
+					StorageClass: "local-lvm",
+				},
+				StorageArchive: storagearchive.Config{
+					DefaultBucket:      "archive-bucket",
+					DefaultRegion:      "us-east-1",
+					RepoPasswordSecret: "test-secret",
+				},
+			}
+
+			// 1. Warm suspend retains <ws>-docker-ephemeral.
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+			assert.Equal(t, time.Hour, res.RequeueAfter)
+
+			gotDockerPVC := new(corev1.PersistentVolumeClaim)
+			require.NoError(t, fc.Get(context.Background(), client.ObjectKeyFromObject(dockerPVC), gotDockerPVC), "ephemeral docker PVC must be retained during WarmSuspended")
+
+			// 2. Completing archive Job deletes both home PVC and <ws>-docker-ephemeral.
+			job := &batchv1.Job{
+				Name:      storagearchive.PushJobName(ws),
+				Namespace: testNamespace,
+				UID:       "archive-push-job-uid",
+				OwnerReferences: []metav1.OwnerReference{
+					*metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind(testArchiveKind)),
+				},
+				Status: batchv1.JobStatus{
+					Succeeded: 1,
+					Conditions: []batchv1.JobCondition{
+						{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+					},
+				},
+			}
+			require.NoError(t, fc.Create(context.Background(), job))
+
+			wsLatest := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, fc.Get(context.Background(), client.ObjectKeyFromObject(ws), wsLatest))
+			wsLatest.Status.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+				State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+			}
+			require.NoError(t, fc.Status().Update(context.Background(), wsLatest))
+
+			// Remove hold pod so reconcileArchiveJob reaches completeArchiveJob.
+			holdPod := &corev1.Pod{Name: storagearchive.HoldPodName(ws), Namespace: testNamespace}
+			require.NoError(t, fc.Delete(context.Background(), holdPod))
+
+			r.Clock = testingclock.NewFakeClock(now.Add(2 * time.Hour))
+			_, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+
+			err = fc.Get(context.Background(), client.ObjectKeyFromObject(dockerPVC), new(corev1.PersistentVolumeClaim))
+			assert.True(t, apierrors.IsNotFound(err), "ephemeral docker PVC must be deleted when archiving completes")
+		})
+
+		t.Run("DeletedOnSuspendWhenArchiveDisabled", func(t *testing.T) {
+			t.Parallel()
+
+			scheme := newWarmWakeTestScheme(t)
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-noarchive",
+				Namespace:  testNamespace,
+				UID:        types.UID("uid-ws-noarchive"),
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+					Docker:       &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("10Gi"),
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					HomeVolumeClaimName: "ws-noarchive-home",
+				},
+			}
+
+			homePVC := &corev1.PersistentVolumeClaim{
+				Name:      "ws-noarchive-home",
+				Namespace: testNamespace,
+				Status:    corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+			dockerPVC := &corev1.PersistentVolumeClaim{
+				Name:      workspaceobj.WorkspaceDockerEphemeralClaimName(ws.Name),
+				Namespace: testNamespace,
+				Status:    corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(ws, dockerPVC, scheme))
+
+			fc := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithStatusSubresource(ws, homePVC, dockerPVC).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithObjects(ws, homePVC, dockerPVC).
+				Build()
+
+			r := &WorkspaceReconciler{
+				Client:      fc,
+				APIReader:   fc,
+				Scheme:      scheme,
+				RunnerImage: testWarmWakeRunnerImage,
+				RCKubeImage: testWarmWakeRCKubeImage,
+				Clock:       testingclock.NewFakeClock(now),
+				Docker: workspaceobj.DockerConfig{
+					RuntimeClass: "kata-clh",
+					StorageClass: "local-lvm",
+				},
+			}
+
+			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+
+			err = fc.Get(context.Background(), client.ObjectKeyFromObject(dockerPVC), new(corev1.PersistentVolumeClaim))
+			assert.True(t, apierrors.IsNotFound(err), "ephemeral docker PVC must be deleted on suspend when archive is disabled")
+		})
 	})
 }

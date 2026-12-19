@@ -116,78 +116,200 @@ func TestValidateWorkspacePodMetadata(t *testing.T) {
 	}
 }
 
-func TestApplyWorkspacePodMetadataKeepsManagedKeysAndRemovesStaleKeys(t *testing.T) {
+func TestApplyWorkspacePodMetadata(t *testing.T) {
 	t.Parallel()
-	assertions := assert.New(t)
-	pod := &corev1.Pod{
-		Labels: map[string]string{
-			workspaceobj.WorkspaceManagedByLabel: testWorkspaceName,
-		},
-		Annotations: map[string]string{
-			workspaceobj.WorkspaceTopologyAnnotation: "topology",
-			testForeignAnnotation:                    "keep",
-		}}
 
-	changed := workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
-		Labels: map[string]string{
-			testTenantLabel:                      testTenantA,
-			workspaceobj.WorkspaceManagedByLabel: testForgedValue,
-		},
-		Annotations: map[string]string{
-			testDoNotDisrupt:                         testTrueValue,
-			workspaceobj.WorkspaceTopologyAnnotation: testForgedValue,
-		},
+	t.Run("keeps managed keys and removes stale keys", func(t *testing.T) {
+		t.Parallel()
+		assertions := assert.New(t)
+		pod := &corev1.Pod{
+			Labels: map[string]string{
+				workspaceobj.WorkspaceManagedByLabel: testWorkspaceName,
+			},
+			Annotations: map[string]string{
+				workspaceobj.WorkspaceTopologyAnnotation: "topology",
+				testForeignAnnotation:                    "keep",
+			}}
+
+		changed := workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
+			Labels: map[string]string{
+				testTenantLabel:                      testTenantA,
+				workspaceobj.WorkspaceManagedByLabel: testForgedValue,
+			},
+			Annotations: map[string]string{
+				testDoNotDisrupt:                         testTrueValue,
+				workspaceobj.WorkspaceTopologyAnnotation: testForgedValue,
+			},
+		})
+
+		assertions.True(changed, "apply new keys")
+		assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "rc label wins over a reserved user key")
+		assertions.Equal("topology", pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "rc annotation wins over a reserved user key")
+		assertions.Equal(testTenantA, pod.Labels[testTenantLabel])
+		assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt])
+		assertions.JSONEq(`{"labels":["example.com/tenant"],"annotations":["karpenter.sh/do-not-disrupt"]}`, pod.Annotations[workspaceobj.WorkspacePodMetadataAnnotation], "record only the applied user keys")
+		assertions.False(workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
+			Labels:      map[string]string{testTenantLabel: testTenantA},
+			Annotations: map[string]string{testDoNotDisrupt: testTrueValue},
+		}), "an unchanged spec does not change the Pod")
+
+		changed = workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
+			Annotations: map[string]string{testCostCenter: "42"},
+		})
+
+		assertions.True(changed, "remove keys that are no longer requested")
+		assertions.NotContains(pod.Labels, testTenantLabel)
+		assertions.NotContains(pod.Annotations, testDoNotDisrupt)
+		assertions.Equal("42", pod.Annotations[testCostCenter])
+		assertions.Equal("keep", pod.Annotations[testForeignAnnotation], "keep keys that rc did not apply")
+		assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel])
+
+		assertions.True(workspaceobj.ApplyWorkspacePodMetadata(pod, nil), "clearing podMetadata removes the applied keys")
+		assertions.NotContains(pod.Annotations, testCostCenter)
+		assertions.NotContains(pod.Annotations, workspaceobj.WorkspacePodMetadataAnnotation, "drop the record when nothing is applied")
+		assertions.Equal("keep", pod.Annotations[testForeignAnnotation])
 	})
-
-	assertions.True(changed, "apply new keys")
-	assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "rc label wins over a reserved user key")
-	assertions.Equal("topology", pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "rc annotation wins over a reserved user key")
-	assertions.Equal(testTenantA, pod.Labels[testTenantLabel])
-	assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt])
-	assertions.JSONEq(`{"labels":["example.com/tenant"],"annotations":["karpenter.sh/do-not-disrupt"]}`, pod.Annotations[workspaceobj.WorkspacePodMetadataAnnotation], "record only the applied user keys")
-	assertions.False(workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
-		Labels:      map[string]string{testTenantLabel: testTenantA},
-		Annotations: map[string]string{testDoNotDisrupt: testTrueValue},
-	}), "an unchanged spec does not change the Pod")
-
-	changed = workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
-		Annotations: map[string]string{testCostCenter: "42"},
-	})
-
-	assertions.True(changed, "remove keys that are no longer requested")
-	assertions.NotContains(pod.Labels, testTenantLabel)
-	assertions.NotContains(pod.Annotations, testDoNotDisrupt)
-	assertions.Equal("42", pod.Annotations[testCostCenter])
-	assertions.Equal("keep", pod.Annotations[testForeignAnnotation], "keep keys that rc did not apply")
-	assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel])
-
-	assertions.True(workspaceobj.ApplyWorkspacePodMetadata(pod, nil), "clearing podMetadata removes the applied keys")
-	assertions.NotContains(pod.Annotations, testCostCenter)
-	assertions.NotContains(pod.Annotations, workspaceobj.WorkspacePodMetadataAnnotation, "drop the record when nothing is applied")
-	assertions.Equal("keep", pod.Annotations[testForeignAnnotation])
 }
 
-func TestPriorityClassSupportKeepsExistingTopologyHash(t *testing.T) {
+func TestWorkspacePodMetadata(t *testing.T) {
 	t.Parallel()
 
-	workspace := &workspacesv1alpha1.Workspace{}
-	resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
+	t.Run("keeps the existing topology hash with priority class support", func(t *testing.T) {
+		t.Parallel()
 
-	baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	// Adding priorityClassName kept the hash of existing Pods, so that
-	// upgrade did not replace them. Injecting rc-kube changed it once.
-	assert.Equal(t, testLinuxTopologyHash, baseHash)
+		workspace := &workspacesv1alpha1.Workspace{}
+		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
 
-	workspace.Spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{Labels: map[string]string{testTenantLabel: testTenantA}}
-	metadataHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.Equal(t, baseHash, metadataHash, "metadata is updated in place and is not part of the topology")
+		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		require.NoError(t, err)
+		// Adding priorityClassName kept the hash of existing Pods, so that
+		// upgrade did not replace them. Injecting rc-kube changed it once.
+		assert.Equal(t, testLinuxTopologyHash, baseHash)
 
-	workspace.Spec.PriorityClassName = testPriorityClass
-	priorityHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.NotEqual(t, baseHash, priorityHash, "priority is immutable on a Pod and changes the topology")
+		workspace.Spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{Labels: map[string]string{testTenantLabel: testTenantA}}
+		metadataHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		require.NoError(t, err)
+		assert.Equal(t, baseHash, metadataHash, "metadata is updated in place and is not part of the topology")
+
+		workspace.Spec.PriorityClassName = testPriorityClass
+		priorityHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		require.NoError(t, err)
+		assert.NotEqual(t, baseHash, priorityHash, "priority is immutable on a Pod and changes the topology")
+	})
+
+	t.Run("patches the runtime in place", func(t *testing.T) {
+		t.Parallel()
+		assertions := assert.New(t)
+		requirements := require.New(t)
+		ctx := context.Background()
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
+			PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
+				Labels:      map[string]string{testTenantLabel: testTenantA},
+				Annotations: map[string]string{testDoNotDisrupt: testTrueValue},
+			},
+		})
+
+		fixture.reconcile(t)
+
+		pod := new(corev1.Pod)
+		requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
+		assertions.Equal(testTenantA, pod.Labels[testTenantLabel], "apply user labels at creation")
+		assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt], "apply user annotations at creation")
+		assertions.Equal(fixture.workspace.Name, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "keep the rc label")
+		topology := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation]
+		requirements.NotEmpty(topology)
+
+		pod.Annotations[testForeignAnnotation] = "keep"
+		requirements.NoError(fixture.client.Update(ctx, pod), "simulate another controller annotating the Pod")
+
+		fixture.updateSpec(t, func(spec *workspacesv1alpha1.WorkspaceSpec) {
+			spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{
+				Labels:      map[string]string{testTenantLabel: "team-b"},
+				Annotations: map[string]string{testCostCenter: "42"},
+			}
+		})
+		fixture.reconcile(t)
+
+		updated := new(corev1.Pod)
+		requirements.NoError(fixture.client.Get(ctx, fixture.key, updated), "keep the runtime Pod")
+		assertions.Zero(fixture.podDeletes.Load(), "a metadata change never deletes the runtime Pod")
+		assertions.Equal(topology, updated.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "a metadata change keeps the topology")
+		assertions.Equal("team-b", updated.Labels[testTenantLabel], "update a label in place")
+		assertions.Equal("42", updated.Annotations[testCostCenter], "add an annotation in place")
+		assertions.NotContains(updated.Annotations, testDoNotDisrupt, "remove an annotation dropped from the spec")
+		assertions.Equal("keep", updated.Annotations[testForeignAnnotation], "keep annotations rc did not apply")
+		assertions.Equal(fixture.workspace.Name, updated.Labels[workspaceobj.WorkspaceManagedByLabel])
+		assertions.Equal(workspaceobj.ReasonStarting, fixture.readyReason(t))
+	})
+
+	t.Run("rolls an idle runtime on a priority class change", func(t *testing.T) {
+		t.Parallel()
+		assertions := assert.New(t)
+		requirements := require.New(t)
+		ctx := context.Background()
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
+
+		fixture.reconcile(t)
+
+		pod := new(corev1.Pod)
+		requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
+		assertions.Empty(pod.Spec.PriorityClassName)
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name: "priority-roll", Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: fixture.workspace.Name,
+				},
+				Command: []string{testTrueValue},
+			},
+			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
+		}
+		requirements.NoError(fixture.client.Create(ctx, process))
+		requirements.NoError(fixture.client.Status().Update(ctx, process))
+
+		fixture.updateSpec(t, func(spec *workspacesv1alpha1.WorkspaceSpec) {
+			spec.PriorityClassName = testPriorityClass
+			spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{
+				Labels: map[string]string{testTenantLabel: testTenantA},
+			}
+		})
+		fixture.reconcile(t)
+
+		blocked := new(corev1.Pod)
+		requirements.NoError(fixture.client.Get(ctx, fixture.key, blocked), "keep a runtime Pod with active executions")
+		assertions.Zero(fixture.podDeletes.Load(), "never restart a runtime Pod with active executions")
+		assertions.Equal("TopologyChangeBlocked", fixture.readyReason(t), "report the waiting priority change")
+		assertions.Empty(blocked.Spec.PriorityClassName)
+		assertions.Equal(testTenantA, blocked.Labels[testTenantLabel], "metadata still updates while the roll waits")
+
+		requirements.NoError(fixture.client.Delete(ctx, process), "finish the active execution")
+		fixture.reconcile(t)
+		assertions.True(apierrors.IsNotFound(fixture.client.Get(ctx, fixture.key, new(corev1.Pod))), "replace the idle runtime Pod")
+		assertions.Equal(int32(1), fixture.podDeletes.Load())
+		assertions.Equal("Replacing", fixture.readyReason(t))
+
+		fixture.reconcile(t)
+
+		replacement := new(corev1.Pod)
+		requirements.NoError(fixture.client.Get(ctx, fixture.key, replacement), "create the replacement runtime Pod")
+		assertions.Equal(testPriorityClass, replacement.Spec.PriorityClassName, "the replacement uses the new PriorityClass")
+		assertions.Equal(testTenantA, replacement.Labels[testTenantLabel])
+	})
+
+	t.Run("rejects reserved keys before creating the runtime", func(t *testing.T) {
+		t.Parallel()
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
+			PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
+				Annotations: map[string]string{workspaceobj.WorkspaceRuntimePolicyAnnotation: testForgedValue},
+			},
+		})
+
+		fixture.reconcile(t)
+
+		assert.True(t, apierrors.IsNotFound(fixture.client.Get(context.Background(), fixture.key, new(corev1.Pod))), "create no runtime Pod")
+		assert.Equal(t, workspaceobj.ReasonReservedPodMetadataKey, fixture.readyReason(t))
+	})
 }
 
 type podMetadataFixture struct {
@@ -278,118 +400,4 @@ func (fixture podMetadataFixture) readyReason(t *testing.T) string {
 	require.NotNil(t, ready)
 
 	return ready.Reason
-}
-
-func TestWorkspacePodMetadataChangePatchesRuntimeInPlace(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	ctx := context.Background()
-	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
-		PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
-			Labels:      map[string]string{testTenantLabel: testTenantA},
-			Annotations: map[string]string{testDoNotDisrupt: testTrueValue},
-		},
-	})
-
-	fixture.reconcile(t)
-
-	pod := new(corev1.Pod)
-	requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
-	assertions.Equal(testTenantA, pod.Labels[testTenantLabel], "apply user labels at creation")
-	assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt], "apply user annotations at creation")
-	assertions.Equal(fixture.workspace.Name, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "keep the rc label")
-	topology := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation]
-	requirements.NotEmpty(topology)
-
-	pod.Annotations[testForeignAnnotation] = "keep"
-	requirements.NoError(fixture.client.Update(ctx, pod), "simulate another controller annotating the Pod")
-
-	fixture.updateSpec(t, func(spec *workspacesv1alpha1.WorkspaceSpec) {
-		spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{
-			Labels:      map[string]string{testTenantLabel: "team-b"},
-			Annotations: map[string]string{testCostCenter: "42"},
-		}
-	})
-	fixture.reconcile(t)
-
-	updated := new(corev1.Pod)
-	requirements.NoError(fixture.client.Get(ctx, fixture.key, updated), "keep the runtime Pod")
-	assertions.Zero(fixture.podDeletes.Load(), "a metadata change never deletes the runtime Pod")
-	assertions.Equal(topology, updated.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "a metadata change keeps the topology")
-	assertions.Equal("team-b", updated.Labels[testTenantLabel], "update a label in place")
-	assertions.Equal("42", updated.Annotations[testCostCenter], "add an annotation in place")
-	assertions.NotContains(updated.Annotations, testDoNotDisrupt, "remove an annotation dropped from the spec")
-	assertions.Equal("keep", updated.Annotations[testForeignAnnotation], "keep annotations rc did not apply")
-	assertions.Equal(fixture.workspace.Name, updated.Labels[workspaceobj.WorkspaceManagedByLabel])
-	assertions.Equal(workspaceobj.ReasonStarting, fixture.readyReason(t))
-}
-
-func TestWorkspacePriorityClassChangeRollsIdleRuntime(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	ctx := context.Background()
-	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
-
-	fixture.reconcile(t)
-
-	pod := new(corev1.Pod)
-	requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
-	assertions.Empty(pod.Spec.PriorityClassName)
-	process := &workspacesv1alpha1.WorkspaceExec{
-		Name: "priority-roll", Namespace: testNamespace,
-		Spec: workspacesv1alpha1.WorkspaceExecSpec{
-			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
-				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
-				Name: fixture.workspace.Name,
-			},
-			Command: []string{testTrueValue},
-		},
-		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
-	}
-	requirements.NoError(fixture.client.Create(ctx, process))
-	requirements.NoError(fixture.client.Status().Update(ctx, process))
-
-	fixture.updateSpec(t, func(spec *workspacesv1alpha1.WorkspaceSpec) {
-		spec.PriorityClassName = testPriorityClass
-		spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{
-			Labels: map[string]string{testTenantLabel: testTenantA},
-		}
-	})
-	fixture.reconcile(t)
-
-	blocked := new(corev1.Pod)
-	requirements.NoError(fixture.client.Get(ctx, fixture.key, blocked), "keep a runtime Pod with active executions")
-	assertions.Zero(fixture.podDeletes.Load(), "never restart a runtime Pod with active executions")
-	assertions.Equal("TopologyChangeBlocked", fixture.readyReason(t), "report the waiting priority change")
-	assertions.Empty(blocked.Spec.PriorityClassName)
-	assertions.Equal(testTenantA, blocked.Labels[testTenantLabel], "metadata still updates while the roll waits")
-
-	requirements.NoError(fixture.client.Delete(ctx, process), "finish the active execution")
-	fixture.reconcile(t)
-	assertions.True(apierrors.IsNotFound(fixture.client.Get(ctx, fixture.key, new(corev1.Pod))), "replace the idle runtime Pod")
-	assertions.Equal(int32(1), fixture.podDeletes.Load())
-	assertions.Equal("Replacing", fixture.readyReason(t))
-
-	fixture.reconcile(t)
-
-	replacement := new(corev1.Pod)
-	requirements.NoError(fixture.client.Get(ctx, fixture.key, replacement), "create the replacement runtime Pod")
-	assertions.Equal(testPriorityClass, replacement.Spec.PriorityClassName, "the replacement uses the new PriorityClass")
-	assertions.Equal(testTenantA, replacement.Labels[testTenantLabel])
-}
-
-func TestWorkspaceRejectsReservedPodMetadataBeforeCreatingRuntime(t *testing.T) {
-	t.Parallel()
-	fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
-		PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
-			Annotations: map[string]string{workspaceobj.WorkspaceRuntimePolicyAnnotation: testForgedValue},
-		},
-	})
-
-	fixture.reconcile(t)
-
-	assert.True(t, apierrors.IsNotFound(fixture.client.Get(context.Background(), fixture.key, new(corev1.Pod))), "create no runtime Pod")
-	assert.Equal(t, workspaceobj.ReasonReservedPodMetadataKey, fixture.readyReason(t))
 }

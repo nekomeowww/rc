@@ -51,558 +51,562 @@ const (
 	testSysboxGlob         = "sysbox-*"
 )
 
-func TestWorkspaceRuntimeDefinitionBlockHomeRejection(t *testing.T) {
+func TestWorkspaceRuntimeDefinition(t *testing.T) {
 	t.Parallel()
+
+	t.Run("rejects a block home", func(t *testing.T) {
+		t.Parallel()
+
+		// ROOT CAUSE:
+		//
+		// workspaceRuntimeDefinitionInput previously passed resolved.homeBlockVolume
+		// (which is only populated after fetching an existing Home PVC), so a new
+		// Sysbox Workspace requesting volumeMode=Block created the PVC before
+		// rejecting, and a pre-existing Block Home PVC switched to Sysbox bypassed
+		// validation completely.
+		//
+		// Checking resolved.storage.VolumeModeOrDefault() up front rejects new
+		// Workspaces before PVC creation, and re-validating after fetching an
+		// existing Home PVC rejects pre-existing Block PVCs switched to Sysbox.
+		t.Run("rejects new Sysbox Workspace with Block home storage before PVC creation", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-sysbox-new-block",
+				Namespace:  testNamespace,
+				UID:        "uid-sysbox-new-block",
+				Generation: 1,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testSysboxRuntimeClass),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size:       resource.MustParse("1Gi"),
+						VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
+					},
+				},
+			}
+
+			kube := k8stest.NewFakeClientBuilder(t, ws).
+				WithStatusSubresource(ws).
+				Build()
+
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
+
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+
+			updated := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
+			ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, metav1.ConditionFalse, ready.Status)
+			assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
+			assert.Contains(t, ready.Message, "volumeMode=Block")
+
+			pvcs := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
+			assert.Empty(t, pvcs.Items, "must reject before creating a Block home PVC")
+		})
+
+		t.Run("rejects pre-existing Block home PVC switched to Sysbox", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-sysbox-existing-block",
+				Namespace:  testNamespace,
+				UID:        "uid-sysbox-existing-block",
+				Generation: 2,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testSysboxRuntimeClass),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					HomeVolumeClaimName: volumeclaim.Name(volumeclaim.WorkspaceHome, "ws-sysbox-existing-block", 0),
+				},
+			}
+			homePVC := &corev1.PersistentVolumeClaim{
+				Name:      ws.Status.HomeVolumeClaimName,
+				Namespace: testNamespace,
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					VolumeMode:  ptr.To(corev1.PersistentVolumeBlock),
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+					},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Phase: corev1.ClaimBound,
+				},
+			}
+
+			scheme := k8stest.NewScheme(t)
+			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+			kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
+				WithStatusSubresource(ws, homePVC).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				Build()
+
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
+
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+
+			updated := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
+			ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, metav1.ConditionFalse, ready.Status)
+			assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
+			assert.Contains(t, ready.Message, "volumeMode=Block")
+
+			pods := new(corev1.PodList)
+			require.NoError(t, kube.List(ctx, pods, client.InNamespace(testNamespace)))
+			assert.Empty(t, pods.Items, "must not create a Sysbox runtime Pod mounting a Block home PVC")
+		})
+
+		t.Run("allows existing Filesystem home PVC on Sysbox when manager default homeVolumeMode is Block", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-sysbox-existing-fs",
+				Namespace:  testNamespace,
+				UID:        "uid-sysbox-existing-fs",
+				Generation: 2,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testSysboxRuntimeClass),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					HomeVolumeClaimName: volumeclaim.Name(volumeclaim.WorkspaceHome, "ws-sysbox-existing-fs", 0),
+				},
+			}
+			homePVC := &corev1.PersistentVolumeClaim{
+				Name:      ws.Status.HomeVolumeClaimName,
+				Namespace: testNamespace,
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					VolumeMode:  ptr.To(corev1.PersistentVolumeFilesystem),
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+					},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{
+					Phase: corev1.ClaimBound,
+				},
+			}
+
+			scheme := k8stest.NewScheme(t)
+			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+			store, err := managerconfig.NewStore(
+				managerconfig.ManagerConfig{},
+				[]byte("rollouts:\n  homeVolumeMode:\n    default: Block\n"),
+				"rv-1",
+			)
+			require.NoError(t, err)
+
+			kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
+				WithStatusSubresource(ws, homePVC).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				Build()
+
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				Config:      store,
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
+
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+
+			updated := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
+			ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
+
+			pods := new(corev1.PodList)
+			require.NoError(t, kube.List(ctx, pods, client.InNamespace(testNamespace)))
+			assert.Len(t, pods.Items, 1)
+		})
+
+		t.Run("allows custom privileged Docker RuntimeDefinition when --docker-runtime-class is empty", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			customRC := "custom-vm"
+			rd := &configsv1alpha1.RuntimeDefinition{
+				Name: "custom-vm-dind",
+				Spec: configsv1alpha1.RuntimeDefinitionSpec{
+					Match: configsv1alpha1.RuntimeDefinitionMatch{
+						RuntimeClasses: []string{customRC},
+					},
+					Capabilities: &runtimedef.Capabilities{
+						Docker: &runtimedef.DockerCapability{
+							Privileged: &runtimedef.DockerCapabilityPrivileged{},
+						},
+					},
+				},
+			}
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-custom-dind",
+				Namespace:  testNamespace,
+				UID:        "uid-custom-dind",
+				Generation: 1,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(customRC),
+					Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					HomeVolumeClaimName: volumeclaim.Name(volumeclaim.WorkspaceHome, "ws-custom-dind", 0),
+				},
+			}
+			homePVC := &corev1.PersistentVolumeClaim{
+				Name:      ws.Status.HomeVolumeClaimName,
+				Namespace: testNamespace,
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+					},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+
+			scheme := k8stest.NewScheme(t)
+			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+			kube := k8stest.NewFakeClientBuilder(t, rd, ws, homePVC).
+				WithStatusSubresource(ws, homePVC).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				Build()
+
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
+
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
+
+			pod := new(corev1.Pod)
+			require.NoError(t, kube.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: ws.Name}, pod))
+			require.NotNil(t, pod.Spec.RuntimeClassName)
+			assert.Equal(t, customRC, *pod.Spec.RuntimeClassName)
+		})
+	})
 
 	// ROOT CAUSE:
 	//
-	// workspaceRuntimeDefinitionInput previously passed resolved.homeBlockVolume
-	// (which is only populated after fetching an existing Home PVC), so a new
-	// Sysbox Workspace requesting volumeMode=Block created the PVC before
-	// rejecting, and a pre-existing Block Home PVC switched to Sysbox bypassed
-	// validation completely.
+	// WorkspaceReconciler.prepareWorkspace previously called applyHomeStorageDefaults
+	// before planRuntimeDefinition, stamping cluster-default storage.volumeMode=Block
+	// onto resolved.storage.VolumeMode. planRuntimeDefinition could no longer tell
+	// whether Block came from an explicit spec.storage.volumeMode or from cluster
+	// defaults, so new Workspaces and WorkspaceWarmPools using a Filesystem-only
+	// RuntimeClass (such as sysbox-runc or a Filesystem-only RuntimeDefinition) were
+	// rejected with IncompatibleRuntimeCapabilities even though the user never
+	// requested Block.
 	//
-	// Checking resolved.storage.VolumeModeOrDefault() up front rejects new
-	// Workspaces before PVC creation, and re-validating after fetching an
-	// existing Home PVC rejects pre-existing Block PVCs switched to Sysbox.
-	t.Run("rejects new Sysbox Workspace with Block home storage before PVC creation", func(t *testing.T) {
+	// Deferring default volumeMode resolution into planRuntimeDefinition lets unset
+	// spec.storage.volumeMode fall back to a RuntimeDefinition-supported mode
+	// (preferring Filesystem) while still rejecting explicit incompatible requests.
+	t.Run("falls back to the runtime default volume mode", func(t *testing.T) {
 		t.Parallel()
 
-		ctx := context.Background()
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-sysbox-new-block",
-			Namespace:  testNamespace,
-			UID:        "uid-sysbox-new-block",
-			Generation: 1,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size:       resource.MustParse("1Gi"),
-					VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
-				},
-			},
+		newBlockDefaultStore := func(t *testing.T) *managerconfig.Store {
+			t.Helper()
+
+			store, err := managerconfig.NewStore(
+				managerconfig.ManagerConfig{},
+				[]byte("defaults:\n  workspace:\n    storage:\n      volumeMode: Block\n"),
+				"rv-block-default",
+			)
+			require.NoError(t, err)
+
+			return store
 		}
 
-		kube := k8stest.NewFakeClientBuilder(t, ws).
-			WithStatusSubresource(ws).
-			Build()
+		t.Run("falls back to Filesystem when volumeMode is unset, cluster default is Block, and RuntimeClass is sysbox-runc", func(t *testing.T) {
+			t.Parallel()
 
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
-
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
-
-		updated := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
-		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
-		assert.Contains(t, ready.Message, "volumeMode=Block")
-
-		pvcs := new(corev1.PersistentVolumeClaimList)
-		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
-		assert.Empty(t, pvcs.Items, "must reject before creating a Block home PVC")
-	})
-
-	t.Run("rejects pre-existing Block home PVC switched to Sysbox", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-sysbox-existing-block",
-			Namespace:  testNamespace,
-			UID:        "uid-sysbox-existing-block",
-			Generation: 2,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
-				},
-			},
-			Status: workspacesv1alpha1.WorkspaceStatus{
-				HomeVolumeClaimName: volumeclaim.Name(volumeclaim.WorkspaceHome, "ws-sysbox-existing-block", 0),
-			},
-		}
-		homePVC := &corev1.PersistentVolumeClaim{
-			Name:      ws.Status.HomeVolumeClaimName,
-			Namespace: testNamespace,
-			Spec: corev1.PersistentVolumeClaimSpec{
-				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-				VolumeMode:  ptr.To(corev1.PersistentVolumeBlock),
-				Resources: corev1.VolumeResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
-				},
-			},
-			Status: corev1.PersistentVolumeClaimStatus{
-				Phase: corev1.ClaimBound,
-			},
-		}
-
-		scheme := k8stest.NewScheme(t)
-		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
-
-		kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
-			WithStatusSubresource(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			Build()
-
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
-
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
-
-		updated := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
-		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
-		assert.Contains(t, ready.Message, "volumeMode=Block")
-
-		pods := new(corev1.PodList)
-		require.NoError(t, kube.List(ctx, pods, client.InNamespace(testNamespace)))
-		assert.Empty(t, pods.Items, "must not create a Sysbox runtime Pod mounting a Block home PVC")
-	})
-
-	t.Run("allows existing Filesystem home PVC on Sysbox when manager default homeVolumeMode is Block", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-sysbox-existing-fs",
-			Namespace:  testNamespace,
-			UID:        "uid-sysbox-existing-fs",
-			Generation: 2,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
-				},
-			},
-			Status: workspacesv1alpha1.WorkspaceStatus{
-				HomeVolumeClaimName: volumeclaim.Name(volumeclaim.WorkspaceHome, "ws-sysbox-existing-fs", 0),
-			},
-		}
-		homePVC := &corev1.PersistentVolumeClaim{
-			Name:      ws.Status.HomeVolumeClaimName,
-			Namespace: testNamespace,
-			Spec: corev1.PersistentVolumeClaimSpec{
-				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-				VolumeMode:  ptr.To(corev1.PersistentVolumeFilesystem),
-				Resources: corev1.VolumeResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
-				},
-			},
-			Status: corev1.PersistentVolumeClaimStatus{
-				Phase: corev1.ClaimBound,
-			},
-		}
-
-		scheme := k8stest.NewScheme(t)
-		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
-
-		store, err := managerconfig.NewStore(
-			managerconfig.ManagerConfig{},
-			[]byte("rollouts:\n  homeVolumeMode:\n    default: Block\n"),
-			"rv-1",
-		)
-		require.NoError(t, err)
-
-		kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
-			WithStatusSubresource(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			Build()
-
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			Config:      store,
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
-
-		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
-
-		updated := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
-		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		require.NotNil(t, ready)
-		assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
-
-		pods := new(corev1.PodList)
-		require.NoError(t, kube.List(ctx, pods, client.InNamespace(testNamespace)))
-		assert.Len(t, pods.Items, 1)
-	})
-
-	t.Run("allows custom privileged Docker RuntimeDefinition when --docker-runtime-class is empty", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-		customRC := "custom-vm"
-		rd := &configsv1alpha1.RuntimeDefinition{
-			Name: "custom-vm-dind",
-			Spec: configsv1alpha1.RuntimeDefinitionSpec{
-				Match: configsv1alpha1.RuntimeDefinitionMatch{
-					RuntimeClasses: []string{customRC},
-				},
-				Capabilities: &runtimedef.Capabilities{
-					Docker: &runtimedef.DockerCapability{
-						Privileged: &runtimedef.DockerCapabilityPrivileged{},
+			ctx := context.Background()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-sysbox-default-fallback",
+				Namespace:  testNamespace,
+				UID:        "uid-sysbox-default-fallback",
+				Generation: 1,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testSysboxRuntimeClass),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
 					},
 				},
-			},
-		}
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-custom-dind",
-			Namespace:  testNamespace,
-			UID:        "uid-custom-dind",
-			Generation: 1,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(customRC),
-				Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
-				},
-			},
-			Status: workspacesv1alpha1.WorkspaceStatus{
-				HomeVolumeClaimName: volumeclaim.Name(volumeclaim.WorkspaceHome, "ws-custom-dind", 0),
-			},
-		}
-		homePVC := &corev1.PersistentVolumeClaim{
-			Name:      ws.Status.HomeVolumeClaimName,
-			Namespace: testNamespace,
-			Spec: corev1.PersistentVolumeClaimSpec{
-				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-				Resources: corev1.VolumeResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
-				},
-			},
-			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
-		}
+			}
 
-		scheme := k8stest.NewScheme(t)
-		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+			kube := k8stest.NewFakeClientBuilder(t, ws).
+				WithStatusSubresource(ws).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				Build()
 
-		kube := k8stest.NewFakeClientBuilder(t, rd, ws, homePVC).
-			WithStatusSubresource(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			Build()
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				Config:      newBlockDefaultStore(t),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
 
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
+			updated := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
+			ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 
-		pod := new(corev1.Pod)
-		require.NoError(t, kube.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: ws.Name}, pod))
-		require.NotNil(t, pod.Spec.RuntimeClassName)
-		assert.Equal(t, customRC, *pod.Spec.RuntimeClassName)
-	})
-}
+			pvcs := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
+			require.Len(t, pvcs.Items, 1)
+			require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
+			assert.Equal(t, corev1.PersistentVolumeFilesystem, *pvcs.Items[0].Spec.VolumeMode)
+		})
 
-// ROOT CAUSE:
-//
-// WorkspaceReconciler.prepareWorkspace previously called applyHomeStorageDefaults
-// before planRuntimeDefinition, stamping cluster-default storage.volumeMode=Block
-// onto resolved.storage.VolumeMode. planRuntimeDefinition could no longer tell
-// whether Block came from an explicit spec.storage.volumeMode or from cluster
-// defaults, so new Workspaces and WorkspaceWarmPools using a Filesystem-only
-// RuntimeClass (such as sysbox-runc or a Filesystem-only RuntimeDefinition) were
-// rejected with IncompatibleRuntimeCapabilities even though the user never
-// requested Block.
-//
-// Deferring default volumeMode resolution into planRuntimeDefinition lets unset
-// spec.storage.volumeMode fall back to a RuntimeDefinition-supported mode
-// (preferring Filesystem) while still rejecting explicit incompatible requests.
-func TestWorkspaceDefaultVolumeModeRuntimeFallback(t *testing.T) {
-	t.Parallel()
+		t.Run("falls back to Filesystem for custom Filesystem-only RuntimeDefinition when volumeMode is unset", func(t *testing.T) {
+			t.Parallel()
 
-	newBlockDefaultStore := func(t *testing.T) *managerconfig.Store {
-		t.Helper()
-
-		store, err := managerconfig.NewStore(
-			managerconfig.ManagerConfig{},
-			[]byte("defaults:\n  workspace:\n    storage:\n      volumeMode: Block\n"),
-			"rv-block-default",
-		)
-		require.NoError(t, err)
-
-		return store
-	}
-
-	t.Run("falls back to Filesystem when volumeMode is unset, cluster default is Block, and RuntimeClass is sysbox-runc", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-sysbox-default-fallback",
-			Namespace:  testNamespace,
-			UID:        "uid-sysbox-default-fallback",
-			Generation: 1,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
-				},
-			},
-		}
-
-		kube := k8stest.NewFakeClientBuilder(t, ws).
-			WithStatusSubresource(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			Build()
-
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			Config:      newBlockDefaultStore(t),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
-
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
-
-		updated := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
-		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		require.NotNil(t, ready)
-		assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
-
-		pvcs := new(corev1.PersistentVolumeClaimList)
-		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
-		require.Len(t, pvcs.Items, 1)
-		require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
-		assert.Equal(t, corev1.PersistentVolumeFilesystem, *pvcs.Items[0].Spec.VolumeMode)
-	})
-
-	t.Run("falls back to Filesystem for custom Filesystem-only RuntimeDefinition when volumeMode is unset", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-		customRC := "gvisor-fs-only"
-		rd := &configsv1alpha1.RuntimeDefinition{
-			Name: "gvisor-fs-only",
-			Spec: configsv1alpha1.RuntimeDefinitionSpec{
-				Match: configsv1alpha1.RuntimeDefinitionMatch{
-					RuntimeClasses: []string{customRC},
-				},
-				Capabilities: &runtimedef.Capabilities{
-					Storage: &runtimedef.StorageCapability{
-						Volume: runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
+			ctx := context.Background()
+			customRC := "gvisor-fs-only"
+			rd := &configsv1alpha1.RuntimeDefinition{
+				Name: "gvisor-fs-only",
+				Spec: configsv1alpha1.RuntimeDefinitionSpec{
+					Match: configsv1alpha1.RuntimeDefinitionMatch{
+						RuntimeClasses: []string{customRC},
+					},
+					Capabilities: &runtimedef.Capabilities{
+						Storage: &runtimedef.StorageCapability{
+							Volume: runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
+						},
 					},
 				},
-			},
-		}
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-gvisor-default-fallback",
-			Namespace:  testNamespace,
-			UID:        "uid-gvisor-default-fallback",
-			Generation: 1,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(customRC),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
+			}
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-gvisor-default-fallback",
+				Namespace:  testNamespace,
+				UID:        "uid-gvisor-default-fallback",
+				Generation: 1,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(customRC),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
+					},
 				},
-			},
-		}
+			}
 
-		kube := k8stest.NewFakeClientBuilder(t, rd, ws).
-			WithStatusSubresource(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			Build()
+			kube := k8stest.NewFakeClientBuilder(t, rd, ws).
+				WithStatusSubresource(ws).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				Build()
 
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			Config:      newBlockDefaultStore(t),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				Config:      newBlockDefaultStore(t),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
 
-		pvcs := new(corev1.PersistentVolumeClaimList)
-		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
-		require.Len(t, pvcs.Items, 1)
-		require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
-		assert.Equal(t, corev1.PersistentVolumeFilesystem, *pvcs.Items[0].Spec.VolumeMode)
-	})
+			pvcs := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
+			require.Len(t, pvcs.Items, 1)
+			require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
+			assert.Equal(t, corev1.PersistentVolumeFilesystem, *pvcs.Items[0].Spec.VolumeMode)
+		})
 
-	t.Run("still rejects explicit volumeMode=Block on Filesystem-only RuntimeDefinition even with Block default", func(t *testing.T) {
-		t.Parallel()
+		t.Run("still rejects explicit volumeMode=Block on Filesystem-only RuntimeDefinition even with Block default", func(t *testing.T) {
+			t.Parallel()
 
-		ctx := context.Background()
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-sysbox-explicit-block",
-			Namespace:  testNamespace,
-			UID:        "uid-sysbox-explicit-block",
-			Generation: 1,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size:       resource.MustParse("1Gi"),
-					VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
+			ctx := context.Background()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-sysbox-explicit-block",
+				Namespace:  testNamespace,
+				UID:        "uid-sysbox-explicit-block",
+				Generation: 1,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testSysboxRuntimeClass),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size:       resource.MustParse("1Gi"),
+						VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
+					},
 				},
-			},
-		}
+			}
 
-		kube := k8stest.NewFakeClientBuilder(t, ws).
-			WithStatusSubresource(ws).
-			Build()
+			kube := k8stest.NewFakeClientBuilder(t, ws).
+				WithStatusSubresource(ws).
+				Build()
 
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			Config:      newBlockDefaultStore(t),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				Config:      newBlockDefaultStore(t),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
 
-		updated := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
-		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
-		assert.Contains(t, ready.Message, "volumeMode=Block")
+			updated := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
+			ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, metav1.ConditionFalse, ready.Status)
+			assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
+			assert.Contains(t, ready.Message, "volumeMode=Block")
 
-		pvcs := new(corev1.PersistentVolumeClaimList)
-		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
-		assert.Empty(t, pvcs.Items)
-	})
+			pvcs := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
+			assert.Empty(t, pvcs.Items)
+		})
 
-	t.Run("keeps Block when volumeMode is unset, cluster default is Block, and RuntimeClass supports Block", func(t *testing.T) {
-		t.Parallel()
+		t.Run("keeps Block when volumeMode is unset, cluster default is Block, and RuntimeClass supports Block", func(t *testing.T) {
+			t.Parallel()
 
-		ctx := context.Background()
-		ws := &workspacesv1alpha1.Workspace{
-			Name:       "ws-kata-default-block",
-			Namespace:  testNamespace,
-			UID:        "uid-kata-default-block",
-			Generation: 1,
-			Finalizers: []string{workspaceFinalizer},
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testKataRuntimeClass),
-				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
+			ctx := context.Background()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "ws-kata-default-block",
+				Namespace:  testNamespace,
+				UID:        "uid-kata-default-block",
+				Generation: 1,
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testKataRuntimeClass),
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
+					},
 				},
-			},
-		}
+			}
 
-		kube := k8stest.NewFakeClientBuilder(t, ws).
-			WithStatusSubresource(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			Build()
+			kube := k8stest.NewFakeClientBuilder(t, ws).
+				WithStatusSubresource(ws).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				Build()
 
-		r := &WorkspaceReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			Config:      newBlockDefaultStore(t),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				Config:      newBlockDefaultStore(t),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-		require.NoError(t, err)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.NoError(t, err)
 
-		pvcs := new(corev1.PersistentVolumeClaimList)
-		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
-		require.Len(t, pvcs.Items, 1)
-		require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
-		assert.Equal(t, corev1.PersistentVolumeBlock, *pvcs.Items[0].Spec.VolumeMode)
-	})
+			pvcs := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
+			require.Len(t, pvcs.Items, 1)
+			require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
+			assert.Equal(t, corev1.PersistentVolumeBlock, *pvcs.Items[0].Spec.VolumeMode)
+		})
 
-	t.Run("falls back to Filesystem for WorkspaceWarmPool when volumeMode is unset and cluster default is Block", func(t *testing.T) {
-		t.Parallel()
+		t.Run("falls back to Filesystem for WorkspaceWarmPool when volumeMode is unset and cluster default is Block", func(t *testing.T) {
+			t.Parallel()
 
-		ctx := context.Background()
-		pool := &workspacesv1alpha1.WorkspaceWarmPool{
-			Name:       "pool-sysbox-default-fallback",
-			Namespace:  testNamespace,
-			UID:        "uid-pool-sysbox-default-fallback",
-			Generation: 1,
-			Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
-				Replicas:         1,
-				Image:            testRunnerImage,
-				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
-				Storage: workspacesv1alpha1.PersistentStorageSpec{
-					Size: resource.MustParse("1Gi"),
+			ctx := context.Background()
+			pool := &workspacesv1alpha1.WorkspaceWarmPool{
+				Name:       "pool-sysbox-default-fallback",
+				Namespace:  testNamespace,
+				UID:        "uid-pool-sysbox-default-fallback",
+				Generation: 1,
+				Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+					Replicas:         1,
+					Image:            testRunnerImage,
+					RuntimeClassName: ptr.To(testSysboxRuntimeClass),
+					Storage: workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("1Gi"),
+					},
 				},
-			},
-		}
+			}
 
-		kube := k8stest.NewFakeClientBuilder(t, pool).
-			WithStatusSubresource(pool).
-			Build()
+			kube := k8stest.NewFakeClientBuilder(t, pool).
+				WithStatusSubresource(pool).
+				Build()
 
-		r := &WorkspaceWarmPoolReconciler{
-			Client:      kube,
-			APIReader:   kube,
-			Scheme:      kube.Scheme(),
-			Config:      newBlockDefaultStore(t),
-			RunnerImage: testRunnerImage,
-			RCKubeImage: testRCKubeImage,
-		}
+			r := &WorkspaceWarmPoolReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      kube.Scheme(),
+				Config:      newBlockDefaultStore(t),
+				RunnerImage: testRunnerImage,
+				RCKubeImage: testRCKubeImage,
+			}
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
-		require.NoError(t, err)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
+			require.NoError(t, err)
 
-		updated := new(workspacesv1alpha1.WorkspaceWarmPool)
-		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(pool), updated))
-		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		require.NotNil(t, ready)
-		assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
+			updated := new(workspacesv1alpha1.WorkspaceWarmPool)
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(pool), updated))
+			ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 
-		pvcs := new(corev1.PersistentVolumeClaimList)
-		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
-		require.Len(t, pvcs.Items, 1)
-		require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
-		assert.Equal(t, corev1.PersistentVolumeFilesystem, *pvcs.Items[0].Spec.VolumeMode)
+			pvcs := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
+			require.Len(t, pvcs.Items, 1)
+			require.NotNil(t, pvcs.Items[0].Spec.VolumeMode)
+			assert.Equal(t, corev1.PersistentVolumeFilesystem, *pvcs.Items[0].Spec.VolumeMode)
+		})
 	})
 }
 

@@ -1359,10 +1359,10 @@ func TestWarmAdoption(t *testing.T) {
 		check.Empty(f.ws.Status.HomeVolumeClaimName)
 	})
 }
-func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.RuntimePodInputs {
+func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.RuntimePlan {
 	t.Helper()
 
-	res := &workspaceobj.RuntimePodInputs{
+	res := &workspaceobj.RuntimePlan{
 		Runtime:       platform,
 		Image:         image,
 		ManagerConfig: cfg,

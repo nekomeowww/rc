@@ -66,7 +66,7 @@ type PlannedRuntimeDefinition struct {
 	DockerUnprivileged bool
 }
 
-func (resolved *RuntimePodInputs) ApplyRuntimeDefinition(plan *PlannedRuntimeDefinition) error {
+func (resolved *RuntimePlan) ApplyRuntimeDefinition(plan *PlannedRuntimeDefinition) error {
 	if resolved.Runtime.OS() == corev1.Linux {
 		merged, err := rcplatform.Resolve(rcplatform.Target{
 			OS:        corev1.Linux,
@@ -316,7 +316,7 @@ func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDe
 
 // ResolveRuntime applies placement, storage defaults and GPU requirements
 // before a Workspace can claim a warm Pod or create storage.
-func (resolved *RuntimePodInputs) ResolveRuntime(
+func (resolved *RuntimePlan) ResolveRuntime(
 	workspace *workspacesv1alpha1.Workspace,
 	home *corev1.PersistentVolumeClaim,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
@@ -358,7 +358,7 @@ func (resolved *RuntimePodInputs) ResolveRuntime(
 
 func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *RuntimePodInputs,
+	resolved *RuntimePlan,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 ) (*PlannedRuntimeDefinition, *PlanRejection) {
 	in := cfg.RuntimeInput(runtimeDefs)

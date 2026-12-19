@@ -106,7 +106,7 @@ rollouts:
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.True(t, cfg.Docker.Lazy)
 
-		resolved := &workspaceobj.RuntimePodInputs{
+		resolved := &workspaceobj.RuntimePlan{
 			Runtime:       testRCPlatform(t),
 			Image:         cfg.RunnerImage().ToValue(),
 			RCKubeImage:   cfg.RCKubeImage().ToValue(),
@@ -119,7 +119,7 @@ rollouts:
 		require.NotNil(t, claim.Spec.VolumeMode)
 		assert.Equal(t, corev1.PersistentVolumeBlock, *claim.Spec.VolumeMode)
 
-		pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
+		pod, err := workspaceobj.BuildRuntimePod(ws, &workspaceobj.RuntimePodInputs{RuntimePlan: *resolved})
 		require.NoError(t, err)
 
 		rawAnn := pod.Annotations[workspaceobj.WorkspaceRolloutsAnnotation]
@@ -147,7 +147,7 @@ rollouts:
 		}
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
-		resolved := &workspaceobj.RuntimePodInputs{
+		resolved := &workspaceobj.RuntimePlan{
 			Runtime:       testRCPlatform(t),
 			Image:         cfg.RunnerImage().ToValue(),
 			HomeClaimName: "ws-explicit-home",

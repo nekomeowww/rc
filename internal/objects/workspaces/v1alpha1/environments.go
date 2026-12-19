@@ -144,7 +144,7 @@ func homeImage(environment *workspacesv1alpha1.WorkspaceEnvironment, revision wo
 // of the Home environment. A Workspace whose runtime image is recorded keeps
 // its pin; a new one takes the current revision: a Clone of its volume, or
 // on Linux its captured image with the image's home as the seed.
-func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
+func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePlan, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
 	resolved.Environment = environment.Name
 	ready := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
 
@@ -194,7 +194,7 @@ func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *R
 // MountEnvironments adds the volumes, mounts, and replay initializers of
 // the Prefix environments, and the environments ConfigMap with the
 // activation file, to the runtime of a Workspace that lists environments.
-func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha1.Workspace) error {
+func (deps *PodDependencies) MountEnvironments(resolved *RuntimePlan, workspace *workspacesv1alpha1.Workspace) error {
 	if len(workspace.Spec.Environments) == 0 {
 		return nil
 	}
@@ -228,7 +228,7 @@ func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha
 			volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: prefix.Pinned.VolumeClaimName}
 			mount.ReadOnly = false
 
-			resolved.Initializers = append(resolved.Initializers, WorkspaceInitializer{
+			deps.Initializers = append(deps.Initializers, WorkspaceInitializer{
 				Name:  fmt.Sprintf("rc-env-replay-%d", index),
 				Image: resolved.Image,
 				Action: lifecycle.Action{Command: []string{
@@ -249,15 +249,15 @@ func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha
 			return fmt.Errorf("WorkspaceEnvironment %s has unknown materialization %q", name, prefix.Pinned.Materialization)
 		}
 
-		resolved.Volumes = append(resolved.Volumes, volume)
-		resolved.VolumeMounts = append(resolved.VolumeMounts, mount)
+		deps.Volumes = append(deps.Volumes, volume)
+		deps.VolumeMounts = append(deps.VolumeMounts, mount)
 	}
 
 	replays := lo.ContainsBy(resolved.Prefixes, func(prefix PrefixEnvironment) bool {
 		return prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationReplay
 	})
 	if replays && resolved.EnvToolsImage != "" {
-		resolved.Volumes = append(resolved.Volumes, corev1.Volume{
+		deps.Volumes = append(deps.Volumes, corev1.Volume{
 			Name: EnvironmentToolsVolumeName,
 			Image: &corev1.ImageVolumeSource{
 				Reference:  resolved.EnvToolsImage,
@@ -266,7 +266,7 @@ func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha
 		})
 		// NOTICE: the env-tools image keeps its files under
 		// EnvToolsDirectory, and an image volume mounts the image's root.
-		resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{
+		deps.VolumeMounts = append(deps.VolumeMounts, corev1.VolumeMount{
 			Name:      EnvironmentToolsVolumeName,
 			MountPath: rcplatform.EnvToolsDirectory,
 			SubPath:   strings.TrimPrefix(rcplatform.EnvToolsDirectory, "/"),
@@ -274,18 +274,18 @@ func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha
 		})
 	}
 
-	resolved.Volumes = append(resolved.Volumes, corev1.Volume{
+	deps.Volumes = append(deps.Volumes, corev1.Volume{
 		Name: EnvironmentConfigVolumeName,
 		ConfigMap: &corev1.ConfigMapVolumeSource{
 			Name: EnvironmentConfigMapName(workspace),
 		},
 	})
-	resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{
+	deps.VolumeMounts = append(deps.VolumeMounts, corev1.VolumeMount{
 		Name:      EnvironmentConfigVolumeName,
 		MountPath: runtime.EnvironmentConfigPath(),
 		ReadOnly:  true,
 	})
-	resolved.activationFile = runtime.EnvironmentConfigFile(EnvironmentActivationKey)
+	deps.activationFile = runtime.EnvironmentConfigFile(EnvironmentActivationKey)
 
 	return nil
 }
@@ -293,7 +293,7 @@ func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha
 // ActivatedWorkspace returns workspace with the pins the runtime Pod is
 // created with, without the environments that predate status.revisions:
 // they record no activation.
-func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) *workspacesv1alpha1.Workspace {
+func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePlan) *workspacesv1alpha1.Workspace {
 	byName := lo.SliceToMap(resolved.Environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) (string, workspacesv1alpha1.WorkspaceEnvironment) {
 		return environment.Name, environment
 	})
@@ -309,7 +309,7 @@ func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *Runti
 // pin is kept, the Home environment is pinned once its home exists, and
 // every Prefix environment once it is resolved. Pins of environments no
 // longer in spec.environments are dropped.
-func (resolved *RuntimePodInputs) PinEnvironments(workspace *workspacesv1alpha1.Workspace) []workspacesv1alpha1.PinnedEnvironment {
+func (resolved *RuntimePlan) PinEnvironments(workspace *workspacesv1alpha1.Workspace) []workspacesv1alpha1.PinnedEnvironment {
 	listed := lo.SliceToMap(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) (string, bool) {
 		return entry.Name, true
 	})

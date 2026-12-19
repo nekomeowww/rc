@@ -45,7 +45,10 @@ func TestComputeTopologyHash(t *testing.T) {
 		t.Parallel()
 
 		workspace := &workspacesv1alpha1.Workspace{}
-		resolved := &workspaceobj.RuntimePodInputs{Runtime: testRCPlatform(t), Image: testRunnerImage}
+		resolved := &workspaceobj.RuntimePodInputs{
+			Runtime: testRCPlatform(t),
+			Image:   testRunnerImage,
+		}
 
 		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 		require.NoError(t, err)
@@ -147,10 +150,14 @@ func TestComputeTopologyHash(t *testing.T) {
 		workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
 			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
 		}}}
-		before, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.RuntimePodInputs{})
+		before, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.RuntimePodInputs{
+			RuntimePlan: workspaceobj.RuntimePlan{},
+		})
 		require.NoError(t, err)
 
-		after, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.RuntimePodInputs{GPUResources: testGPUResources})
+		after, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.RuntimePodInputs{
+			GPUResources: testGPUResources,
+		})
 		require.NoError(t, err)
 
 		assert.Equal(t, before, after, "configuring GPU resource names does not replace Pods without spec.gpu")
@@ -169,7 +176,10 @@ func TestComputeTopologyHash(t *testing.T) {
 				Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: firstMount, Path: firstMount}},
 			},
 		}
-		resolved := &workspaceobj.RuntimePodInputs{Runtime: testRCPlatform(t), Image: testRunnerImage}
+		resolved := &workspaceobj.RuntimePodInputs{
+			Runtime: testRCPlatform(t),
+			Image:   testRunnerImage,
+		}
 		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, "00a91221ed6ed3c1fa84ea61df8776d479c0b230f8c903495aed55a13bc0c386", baseHash, "controller upgrade changes the runtime topology")
@@ -232,7 +242,10 @@ func TestComputeTopologyHash(t *testing.T) {
 
 		workspace := serviceWorkspace()
 		workspace.Spec.Services = nil
-		plain := &workspaceobj.RuntimePodInputs{Runtime: platform, Image: testLinuxImage}
+		plain := &workspaceobj.RuntimePodInputs{
+			Runtime: platform,
+			Image:   testLinuxImage,
+		}
 		withoutServices, err := workspaceobj.ComputeTopologyHash(workspace, plain)
 		require.NoError(t, err)
 
@@ -243,7 +256,12 @@ func TestComputeTopologyHash(t *testing.T) {
 
 		workspace = serviceWorkspace()
 		services, environment, _, _ := workspaceobj.CompileWorkspaceServices(workspace)
-		withServices := &workspaceobj.RuntimePodInputs{Runtime: platform, Image: testLinuxImage, Services: services, ServiceEnvironment: environment}
+		withServices := &workspaceobj.RuntimePodInputs{
+			Runtime:            platform,
+			Image:              testLinuxImage,
+			Services:           services,
+			ServiceEnvironment: environment,
+		}
 		first, err := workspaceobj.ComputeTopologyHash(workspace, withServices)
 		require.NoError(t, err)
 		assert.NotEqual(t, withoutServices, first, "adding a service takes a new runtime")
@@ -253,9 +271,9 @@ func TestComputeTopologyHash(t *testing.T) {
 		withServices = &workspaceobj.RuntimePodInputs{
 			Runtime:            platform,
 			Image:              testLinuxImage,
+			RCKubeImage:        testRCKubeImage,
 			Services:           services,
 			ServiceEnvironment: environment,
-			RCKubeImage:        testRCKubeImage,
 		}
 		second, err := workspaceobj.ComputeTopologyHash(workspace, withServices)
 		require.NoError(t, err)
@@ -272,7 +290,10 @@ func TestComputeTopologyHash(t *testing.T) {
 		t.Parallel()
 
 		workspace := &workspacesv1alpha1.Workspace{}
-		resolved := &workspaceobj.RuntimePodInputs{Runtime: testRCPlatform(t), Image: testRunnerImage}
+		resolved := &workspaceobj.RuntimePodInputs{
+			Runtime: testRCPlatform(t),
+			Image:   testRunnerImage,
+		}
 
 		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 		require.NoError(t, err)
@@ -317,7 +338,10 @@ func TestComputeTopologyHash(t *testing.T) {
 				require.NoError(t, err)
 
 				workspace := &workspacesv1alpha1.Workspace{}
-				resolved := &workspaceobj.RuntimePodInputs{Runtime: platform, Image: testRunnerImage}
+				resolved := &workspaceobj.RuntimePodInputs{
+					Runtime: platform,
+					Image:   testRunnerImage,
+				}
 
 				hash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 				require.NoError(t, err)

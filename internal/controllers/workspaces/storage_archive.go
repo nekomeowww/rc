@@ -69,7 +69,7 @@ func (r *WorkspaceReconciler) deleteArchivedHome(ctx context.Context, claim *cor
 	return nil
 }
 
-func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs, mgrCfg workspaceobj.ReconciledManagerConfig) error {
+func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePlan, mgrCfg workspaceobj.ReconciledManagerConfig) error {
 	if resolved == nil || resolved.HomeClaimName == "" {
 		return nil
 	}
@@ -290,7 +290,7 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *workspaceobj.RuntimePodInputs,
+	resolved *workspaceobj.RuntimePlan,
 	pod *corev1.Pod,
 ) (time.Duration, error) {
 	if !storagearchive.Enabled(workspace) || !storagearchive.IsRestoring(workspace) || resolved.Runtime.OS() != corev1.Linux {

@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -875,4 +876,85 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 	require.Equal(t, previous.Reason, recovered.Reason)
 	require.NotNil(t, ws.Status.DataPlane)
 	require.Equal(t, secret.Name, ws.Status.DataPlane.AccessTokenSecretName)
+}
+
+// ROOT CAUSE:
+//
+// Status publication fetched the latest resource version by name and wrote a
+// plan computed for a different UID or an older set of revision pins. Refuse
+// stale writes before they can replace another reconciliation's decisions.
+func TestWorkspaceStatusSnapshot(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		staleUID bool
+		wantErr  string
+	}{
+		{name: "rejects a replacement Workspace", staleUID: true, wantErr: "changed identity"},
+		{name: "preserves a concurrently recorded Prefix revision", wantErr: "changed Environment pins"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			prefix := testPrefixEnvironment(testEnvironmentNode, workspacesv1alpha1.EnvironmentRevision{Revision: 2, Image: testCapturedImage})
+			ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: prefix.Name})
+			ws.Finalizers = []string{workspaceFinalizer}
+			ws.Status.Environments = []workspacesv1alpha1.PinnedEnvironment{{Name: prefix.Name, Revision: 1}}
+			f := newEnvironmentsFixture(t, ws, prefix)
+			base, ok := f.client.(client.WithWatch)
+			require.True(t, ok)
+
+			f.reconciler.Client = interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					err := c.Get(ctx, key, obj, opts...)
+					cached, ok := obj.(*workspacesv1alpha1.Workspace)
+					if err != nil || !ok {
+						return err
+					}
+
+					if tc.staleUID {
+						cached.UID = "previous"
+					} else {
+						cached.Status.Environments = nil
+					}
+
+					return nil
+				},
+			})
+
+			_, err := f.reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: f.key})
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, ws.Status, f.workspace().Status)
+		})
+	}
+}
+
+// ROOT CAUSE:
+//
+// A Prefix rejection discarded a completed Home comparison. Publish the
+// higher-priority drift without committing any partial resolution results.
+func TestWorkspaceEnvironmentDrift(t *testing.T) {
+	t.Parallel()
+
+	home := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{Revision: 2, Image: testCapturedImage})
+	prefix := testPrefixEnvironment(testEnvironmentNode, workspacesv1alpha1.EnvironmentRevision{Revision: 2, Image: testCapturedImage})
+	ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: home.Name}, workspacesv1alpha1.WorkspaceEnvironmentReference{Name: prefix.Name})
+	ws.Generation = 4
+	ws.Status.RuntimeImage = testLinuxImage
+	ws.Status.Environments = []workspacesv1alpha1.PinnedEnvironment{
+		{Name: home.Name, Revision: 1},
+		{Name: prefix.Name, Revision: 1},
+	}
+	ws.Status.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneStatus{AccessTokenSecretName: "published-token"}
+	f := newEnvironmentsFixture(t, ws, home, prefix)
+	f.reconcile()
+	require.Equal(t, "EnvironmentRevisionMissing", f.ready().Reason)
+	current := f.workspace()
+	assert.Equal(t, ws.Status.Environments, current.Status.Environments)
+	assert.Equal(t, ws.Status.DataPlane, current.Status.DataPlane)
+	drift := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
+	require.NotNil(t, drift)
+	assert.Equal(t, "EnvironmentAdvanced", drift.Reason)
+	assert.Equal(t, ws.Generation, drift.ObservedGeneration)
 }

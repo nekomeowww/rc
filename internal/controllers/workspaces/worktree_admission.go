@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -236,38 +235,4 @@ func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspa
 	}
 
 	return worktrees.ReleaseLegacyWriteLeases(ctx, r.Client, r.APIReader, workspace.Namespace, workspace.Name, workspace.UID, keepLeases)
-}
-
-// releaseOldWorktreeMounts checkpoints the successfully reconciled mount
-// generation on the runtime Pod. Generation survives intermediate status updates
-// and changes again if a partially admitted topology is reverted. Only acknowledge
-// it after cleanup succeeds, so failures/restarts retry without scanning on Ready.
-// It releases unmounted Worktrees and downgrades writers that became read-only.
-func (r *WorkspaceReconciler) releaseOldWorktreeMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pod *corev1.Pod, keep map[string]holdset.Mode) error {
-	const annotation = "workspaces.rc.ayaka.io/worktree-mount-generation"
-
-	generation := strconv.FormatInt(workspace.Generation, 10)
-	if pod.Annotations[annotation] == generation {
-		return nil
-	}
-
-	err := r.releaseWorktreeMounts(ctx, workspace, keep)
-	if err != nil {
-		return err
-	}
-
-	before := pod.DeepCopy()
-
-	if pod.Annotations == nil {
-		pod.Annotations = make(map[string]string)
-	}
-
-	pod.Annotations[annotation] = generation
-
-	wrapErr := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if wrapErr != nil {
-		return fmt.Errorf("patch: %w", wrapErr)
-	}
-
-	return nil
 }

@@ -21,6 +21,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const lifecycleExecutionName = "execution"
@@ -434,7 +435,10 @@ func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 	kubeClient := lifecycleClient(t, workspace)
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 	key := client.ObjectKeyFromObject(workspace)
-	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
+	scope, err := reconcilex.NewScope(workspace, reconcilex.NewKube(kubeClient))
+	require.NoError(t, err)
+	ctx := &workspaceContext{Context: t.Context(), Scope: scope}
+	require.NoError(t, reconciler.setWorkspaceStatus(ctx, key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
 
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
@@ -443,7 +447,7 @@ func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 	assert.True(t, workspace.Status.Conditions[0].LastTransitionTime.Equal(&persisted.Status.Conditions[0].LastTransitionTime), "Ready=False does not transition when its reason changes")
 	firstSuspension := persisted.Status.SuspendedAt.DeepCopy()
 
-	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
+	require.NoError(t, reconciler.setWorkspaceStatus(ctx, key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
 	assert.Equal(t, firstSuspension, persisted.Status.SuspendedAt, "reconciliation does not restart the clock")
 }

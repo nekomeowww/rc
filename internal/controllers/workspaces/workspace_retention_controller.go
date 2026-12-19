@@ -260,7 +260,8 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 	var reason string
 	switch {
 	case deadlines.MaxRunSuspendAt != nil && !now.Before(*deadlines.MaxRunSuspendAt):
-		if err := ctx.Checkpoint(); err != nil {
+		err = ctx.Checkpoint()
+		if err != nil {
 			return err
 		}
 		// Maximum run overrides activity. Request each stop before suspending
@@ -337,6 +338,7 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 
 			return reconcilex.RequeueAfter(deadline.Sub(now))
 		}
+
 		err := ctx.Checkpoint()
 		if err != nil {
 			return err
@@ -344,13 +346,15 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 
 		reason = workspacesv1alpha1.WorkspaceAutomaticSuspendIdle
 	case deadlines.DeleteAt != nil && !now.Before(*deadlines.DeleteAt):
-		if err := ctx.Checkpoint(); err != nil {
+		err = ctx.Checkpoint()
+		if err != nil {
 			return err
 		}
 
 		candidate := ctx.Object().DeepCopy()
 		gate := workspaceadmission.Gate{Client: r.Client, Reader: ctx.Kube().LiveReader()}
-		if err := gate.Close(ctx, candidate); err != nil {
+		err = gate.Close(ctx, candidate)
+		if err != nil {
 			return err
 		}
 		// An execution may have appeared while recording activity. The cached

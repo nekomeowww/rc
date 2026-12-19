@@ -75,10 +75,9 @@ const (
 	verbWatch                         = "watch"
 )
 
-// RuntimePodInputs supplies the runtime builders and the shared topology
-// calculation. Consumers receive the assembled value without controller
-// progress, recovery instructions or pending status writes.
-type RuntimePodInputs struct {
+// RuntimePlan describes platform, image, environment and storage selection.
+// Suspension and WarmPool matching need no runtime Pod dependencies.
+type RuntimePlan struct {
 	Runtime rcplatform.Runtime
 	// Image is the image of the current or next runtime Pod. It is
 	// status.runtimeImage once that is recorded, so an image change does not
@@ -95,11 +94,8 @@ type RuntimePodInputs struct {
 	materialization workspacesv1alpha1.EnvironmentMaterialization
 	// Environments are the WorkspaceEnvironments of spec.environments, and
 	// Prefixes the Prefix ones with their pins, in spec order.
-	Environments []workspacesv1alpha1.WorkspaceEnvironment
-	Prefixes     []PrefixEnvironment
-	// activationFile is the runtime activation file that rc-kube reads,
-	// and empty for a Workspace without environments.
-	activationFile    string
+	Environments      []workspacesv1alpha1.WorkspaceEnvironment
+	Prefixes          []PrefixEnvironment
 	Revision          int64
 	Storage           workspacesv1alpha1.PersistentStorageSpec
 	SourceClaimName   string
@@ -109,22 +105,10 @@ type RuntimePodInputs struct {
 	HomeVolume      homeVolumeInput
 	HomeBlockVolume bool
 
-	VolumeMounts         []corev1.VolumeMount
-	Volumes              []corev1.Volume
-	StaticWorktreeMounts []workspacesv1alpha1.WorkspaceMount
-	Outdated             bool
+	Outdated bool
 
-	ServiceAccount        string
-	AutomountSAToken      bool
-	WriteClaims           []WorkspaceWriteClaim
-	Initializers          []WorkspaceInitializer
-	BeforeStop            []lifecycle.Action
-	Services              []processruntime.Service
-	ServiceEnvironment    []corev1.EnvVar
-	CredentialMounts      []corev1.VolumeMount
-	CredentialEnvironment []corev1.EnvVar
-	HomeHostPath          string
-	podLevelResources     bool
+	HomeHostPath      string
+	podLevelResources bool
 	// LXCFSDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	LXCFSDir string
@@ -141,15 +125,38 @@ type RuntimePodInputs struct {
 	// EnvToolsImage provides the overlay tools of replayed environments on
 	// Linux, and is empty for other operating systems.
 	EnvToolsImage string
+	ManagerConfig ReconciledManagerConfig
+}
+
+// PodDependencies contains the mounts, identity and commands for one runtime Pod.
+type PodDependencies struct {
+	// activationFile is the runtime activation file that rc-kube reads,
+	// and empty for a Workspace without environments.
+	activationFile        string
+	VolumeMounts          []corev1.VolumeMount
+	Volumes               []corev1.Volume
+	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
+	ServiceAccount        string
+	AutomountSAToken      bool
+	WriteClaims           []WorkspaceWriteClaim
+	Initializers          []WorkspaceInitializer
+	BeforeStop            []lifecycle.Action
+	Services              []processruntime.Service
+	ServiceEnvironment    []corev1.EnvVar
+	CredentialMounts      []corev1.VolumeMount
+	CredentialEnvironment []corev1.EnvVar
 	// NeedyImage is set when the runtime runs a needy executor.
 	NeedyImage string
-	// DataPlane configures the E2B envd Data Plane on the runtime Pod.
+}
+
+// RuntimePodInputs binds a completed plan to its Pod dependencies and sidecars.
+// Pod creation and topology comparison consume the same snapshot.
+type RuntimePodInputs struct {
+	RuntimePlan
+	PodDependencies
+
 	DataPlane *rcplatform.WorkspaceDataPlanePodConfig
-
-	// Docker configures the DinD Native Sidecar when spec.docker.enabled is true.
-	Docker *rcplatform.WorkspaceDockerPodConfig
-
-	ManagerConfig ReconciledManagerConfig
+	Docker    *rcplatform.WorkspaceDockerPodConfig
 }
 
 // WorkspaceStatusUpdate contains only values for the status subresource.
@@ -218,7 +225,7 @@ func NeedsHomeProvisioning(workspace *workspacesv1alpha1.Workspace) bool {
 // RestoreImageFromHome restores the original image and revision
 // from the home PVC annotations when status has not recorded them yet,
 // including a home cloned before status.environments existed.
-func (resolved *RuntimePodInputs) RestoreImageFromHome(
+func (resolved *RuntimePlan) RestoreImageFromHome(
 	workspace *workspacesv1alpha1.Workspace,
 	home *corev1.PersistentVolumeClaim,
 ) {
@@ -299,7 +306,7 @@ func resolveLifecycleAction(action workspacesv1alpha1.WorkspaceLifecycleAction) 
 	}, nil
 }
 
-func BuildHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) *corev1.PersistentVolumeClaim {
+func BuildHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePlan) *corev1.PersistentVolumeClaim {
 	volumeMode := resolved.Storage.VolumeModeOrDefault()
 
 	claim := &corev1.PersistentVolumeClaim{
@@ -696,13 +703,13 @@ func setOrRemoveWorkspaceCondition(conditions *[]metav1.Condition, conditionType
 
 // ImageChangePending reports whether the runtime uses an image other than the
 // desired image of a blank Workspace.
-func (resolved *RuntimePodInputs) ImageChangePending() bool {
+func (resolved *RuntimePlan) ImageChangePending() bool {
 	return resolved.DesiredImage != "" && resolved.DesiredImage != resolved.Image
 }
 
 // ImageDriftCondition reports drift that can be established before observing
 // the runtime Pod. A nil result leaves any previous observation intact.
-func (resolved *RuntimePodInputs) ImageDriftCondition() *metav1.Condition {
+func (resolved *RuntimePlan) ImageDriftCondition() *metav1.Condition {
 	if resolved == nil {
 		return nil
 	}
@@ -727,7 +734,7 @@ func (resolved *RuntimePodInputs) ImageDriftCondition() *metav1.Condition {
 
 // RuntimeDriftCondition includes the manager comparison for a running Pod.
 // A Workspace without a runtime only needs the image comparison.
-func (resolved *RuntimePodInputs) RuntimeDriftCondition(managerChanged bool) *metav1.Condition {
+func (resolved *RuntimePlan) RuntimeDriftCondition(managerChanged bool) *metav1.Condition {
 	if resolved == nil {
 		return nil
 	}

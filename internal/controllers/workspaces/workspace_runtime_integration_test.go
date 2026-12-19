@@ -192,12 +192,15 @@ var _ = Describe("Injected rc-kube", func() {
 		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, RunnerImage: testRunnerImage, RCKubeImage: testRCKubeImage}
 		resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
 		Expect(err).NotTo(HaveOccurred())
-		resolved.Initializers, resolved.BeforeStop, err = workspaceobj.PlanLifecycle(workspace.Spec.Lifecycle, resolved.Image)
+
+		var deps workspaceobj.PodDependencies
+
+		deps.Initializers, deps.BeforeStop, err = workspaceobj.PlanLifecycle(workspace.Spec.Lifecycle, resolved.Image)
 		Expect(err).NotTo(HaveOccurred())
 
 		resolved.HomeClaimName = workspace.Name
 
-		pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+		pod, err := workspaceobj.BuildRuntimePod(workspace, &workspaceobj.RuntimePodInputs{RuntimePlan: *resolved, PodDependencies: deps})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, pod)).To(Succeed(), "the API server accepts the ImageVolume and its mounts")
 

@@ -86,7 +86,7 @@ func ObservedPVCResizeCondition(
 	return nil
 }
 
-func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) rcplatform.Placement {
+func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePlan) rcplatform.Placement {
 	if resolved != nil && resolved.RuntimeDef != nil {
 		placement := resolved.RuntimeDef.Placement
 		// Archive hold Pods and push/restore Jobs always run on native runc.

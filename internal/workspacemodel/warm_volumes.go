@@ -37,7 +37,7 @@ import (
 
 // ListMatchingPods filters live idle Pods by readiness and runtime compatibility.
 // Check the volume identities only when the controller attempts each candidate.
-func (s *WarmPoolStore) ListMatchingPods(ctx context.Context, workspace *workspacesv1alpha1.Workspace, poolName, templateKey string, inputs *workspaceobj.RuntimePodInputs) ([]corev1.Pod, error) {
+func (s *WarmPoolStore) ListMatchingPods(ctx context.Context, workspace *workspacesv1alpha1.Workspace, poolName, templateKey string, inputs *workspaceobj.RuntimePlan) ([]corev1.Pod, error) {
 	runtimeHash, err := inputs.ManagerConfig.WarmRuntimeHash(inputs.RuntimeDef)
 	if err != nil {
 		return nil, err
@@ -57,6 +57,7 @@ func (s *WarmPoolStore) ListMatchingPods(ctx context.Context, workspace *workspa
 		// The versioned prefix must match even when the pool has not yet
 		// recycled stale Pods after a policy change.
 		template, ok := strings.CutPrefix(pod.Annotations[templateKey], runtimeHash+":")
+
 		return ok && len(template) == workspaceobj.WarmTemplateDigestLength && workspaceobj.WarmPodMatchesWorkspace(&pod, inputs, desired)
 	}), nil
 }
@@ -64,7 +65,7 @@ func (s *WarmPoolStore) ListMatchingPods(ctx context.Context, workspace *workspa
 // FindWarmVolumes checks a candidate against its live pool-owned volumes.
 // A nil Home means the candidate no longer matches. The pool template may
 // have changed or left class selection to Kubernetes.
-func (s *WarmPoolStore) FindWarmVolumes(ctx context.Context, pod *corev1.Pod, poolName string, inputs *workspaceobj.RuntimePodInputs) (*corev1.PersistentVolumeClaim, types.UID, error) {
+func (s *WarmPoolStore) FindWarmVolumes(ctx context.Context, pod *corev1.Pod, poolName string, inputs *workspaceobj.RuntimePlan) (*corev1.PersistentVolumeClaim, types.UID, error) {
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil || owner.Kind != "WorkspaceWarmPool" || owner.Name != poolName {
 		return nil, "", nil
@@ -74,8 +75,10 @@ func (s *WarmPoolStore) FindWarmVolumes(ctx context.Context, pod *corev1.Pod, po
 		home      *corev1.PersistentVolumeClaim
 		dockerUID types.UID
 	)
+
 	homeName := workspaceobj.PodHomeClaimName(pod)
 	class := inputs.Storage.StorageClassName
+
 	mode := inputs.RuntimeDef.HomeVolume.Effective
 	for _, name := range []string{homeName, workspaceobj.PodDockerClaimName(pod)} {
 		if name == "" {
@@ -123,7 +126,8 @@ func (s *WarmPoolStore) GetAdoptedVolume(ctx context.Context, workspace *workspa
 	pvc := ref.Observed
 	if pvc == nil || pvc.Name != ref.Name {
 		pvc = new(corev1.PersistentVolumeClaim)
-		if err := s.kube.GetLive(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: ref.Name}, pvc); err != nil {
+		err := s.kube.GetLive(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: ref.Name}, pvc)
+		if err != nil {
 			return nil, fmt.Errorf("get warm PVC %s during claim: %w", ref.Name, err)
 		}
 	}

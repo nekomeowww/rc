@@ -21,6 +21,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -202,6 +203,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		if r.GPUResources == (workspaceobj.GPUResourceNames{}) {
 			r.GPUResources = workspaceobj.DefaultGPUResourceNames()
 		}
+
 		err = r.GPUResources.Validate()
 		if err != nil {
 			return err
@@ -243,9 +245,38 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	// Release claims before dependency checks. A missing dependency must not keep
 	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	err := r.releaseClaims(ctx, workspace, cfg.HotMountImage)
-	if err != nil {
-		return err
+	_, err := workspacemodel.NewRuntimePodStore(ctx.Kube()).GetOneOf(ctx, workspace)
+	if err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("get Workspace runtime Pod before releasing mounts: %w", err)
+	}
+	if errors.IsNotFound(err) {
+		removed, err := r.removeHotMounts(ctx, workspace, cfg.HotMountImage)
+		if err != nil {
+			return err
+		}
+		// The running branch must publish RuntimeMissing once. Overwriting Ready
+		// here would erase the evidence that a previously healthy Pod vanished.
+		reportLoss := workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended &&
+			workspace.Status.RuntimePodName != "" &&
+			meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		if removed {
+			err = r.releaseWorktreeMounts(ctx, workspace, nil)
+			if err != nil {
+				return err
+			}
+
+			err = r.releaseRepositoryMounts(ctx, workspace)
+			if err != nil {
+				return err
+			}
+		} else if !reportLoss {
+			err = r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), nil, metav1.ConditionFalse, reasonUnmounting, "Previous Workspace Worktree mounts are stopping")
+			if err != nil {
+				return err
+			}
+
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
 	}
 
 	// Losing a Worktree or Environment must not hide a terminal runtime
@@ -305,7 +336,24 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 	environments := workspacemodel.EnvironmentQuery{Reader: r.Client, LiveReader: r.APIReader}
 	resolved, err := environments.ResolveRuntimeInputs(ctx, workspace, cfg)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), nil, rej)
+		// A later Prefix rejection cannot invalidate a completed Home comparison.
+		// Publish only the conditions, leaving the last committed pins intact.
+		ready := metav1.Condition{
+			Type:               workspacesv1alpha1.WorkspaceConditionReady,
+			ObservedGeneration: ctx.Generation(),
+			Status:             metav1.ConditionFalse,
+			Reason:             rej.Reason,
+			Message:            rej.Message,
+		}
+		err = r.writeWorkspaceStatus(ctx, ctx.Key(), nil, ready, resolved.ImageDriftCondition())
+		if err != nil {
+			return err
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
 	}
 	if err != nil {
 		return err
@@ -339,7 +387,15 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 	if home == nil && resolved.SourceClaimName != "" && workspaceobj.NeedsHomeProvisioning(workspace) {
 		sourceClaim, err := workspacemodel.GetCloneSource(ctx, r.APIReader, resolved.SourceEnvironment, resolved.SourceClaimName)
 		if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-			return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), &update, rej)
+			statusErr := r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), &update, metav1.ConditionFalse, rej.Reason, rej.Message)
+			if statusErr != nil {
+				return statusErr
+			}
+			if rej.Retryable {
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+			}
+
+			return reconcilex.Stop()
 		}
 		if err != nil {
 			return err
@@ -359,7 +415,15 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	err = resolved.ResolveRuntime(workspace, home, runtimeDefs)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), &update, rej)
+		statusErr := r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), &update, metav1.ConditionFalse, rej.Reason, rej.Message)
+		if statusErr != nil {
+			return statusErr
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
 	}
 	if err != nil {
 		return err
@@ -404,6 +468,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 			if err != nil {
 				return err
 			}
+
 			for i := range candidates {
 				idle := &candidates[i]
 				home, dockerUID, err := warmPoolStore.FindWarmVolumes(ctx, idle, poolName, resolved)
@@ -477,6 +542,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 				if volume.Name == "" {
 					continue
 				}
+
 				pvc, err := warmPoolStore.GetAdoptedVolume(ctx, workspace, candidate, volume)
 				if err != nil {
 					return err
@@ -608,7 +674,15 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 			// A home holds the Home environment it was created from, so another
 			// Home environment cannot take it over.
 			if rej, ok := workspaceobj.AsPlanRejection(workspaceobj.PlanHomeEnvironmentMatch(home, resolved)); ok {
-				return r.publishPlanRejection(ctx, key, ctx.Generation(), nil, rej)
+				statusErr := r.setWorkspaceStatusAtGeneration(ctx, key, ctx.Generation(), nil, metav1.ConditionFalse, rej.Reason, rej.Message)
+				if statusErr != nil {
+					return statusErr
+				}
+				if rej.Retryable {
+					return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+				}
+
+				return reconcilex.Stop()
 			}
 
 			resolved.RestoreImageFromHome(workspace, home)
@@ -665,23 +739,40 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 				return err
 			}
 
-			err = r.createEnvironmentClaims(ctx, workspace, resolved)
-			if err != nil {
-				return err
+			// Provision Prefix volumes in parallel with Home only after recording their pins.
+			for _, prefix := range resolved.Prefixes {
+				switch prefix.Pinned.Materialization {
+				case workspacesv1alpha1.EnvironmentMaterializationClone, workspacesv1alpha1.EnvironmentMaterializationReplay:
+					err := r.createEnvironmentClaim(ctx, workspace, prefix)
+					if err != nil {
+						return err
+					}
+				case workspacesv1alpha1.EnvironmentMaterializationImage:
+				}
 			}
 
 			return reconcilex.Stop()
 		}
 	}
 
-	err = resolved.MountEnvironments(workspace)
+	var deps workspaceobj.PodDependencies
+
+	err = deps.MountEnvironments(resolved, workspace)
 	if err != nil {
 		return err
 	}
 
 	err = workspaceobj.PlanMountConstraints(workspace.Spec.Mounts, resolved.Runtime.OS(), resolved.LXCFSDir)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), &update, rej)
+		statusErr := r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), &update, metav1.ConditionFalse, rej.Reason, rej.Message)
+		if statusErr != nil {
+			return statusErr
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
 	}
 	if err != nil {
 		return err
@@ -729,7 +820,15 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	credentials, err := workspacemodel.ResolvePodCredentials(ctx, r.Client, workspace, resolved.Runtime)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), &update, rej)
+		statusErr := r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), &update, metav1.ConditionFalse, rej.Reason, rej.Message)
+		if statusErr != nil {
+			return statusErr
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
 	}
 	if err != nil {
 		return err
@@ -737,7 +836,15 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	initializers, beforeStop, err := workspaceobj.PlanLifecycle(workspace.Spec.Lifecycle, resolved.Image)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), nil, rej)
+		statusErr := r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), nil, metav1.ConditionFalse, rej.Reason, rej.Message)
+		if statusErr != nil {
+			return statusErr
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
 	}
 	if err != nil {
 		return err
@@ -747,7 +854,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 			return r.setNotReady(ctx, ctx.Key(), update, "NeedyNotConfigured", "The manager has no needy image (--needy-image)", reconcilex.Stop())
 		}
 
-		resolved.NeedyImage = cfg.Effective.Needy.Image
+		deps.NeedyImage = cfg.Effective.Needy.Image
 	}
 
 	services, environment, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
@@ -757,26 +864,34 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	err = workspacemodel.CheckServiceReferences(ctx, r.Client, workspace.Namespace, environment)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), &update, rej)
+		statusErr := r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), &update, metav1.ConditionFalse, rej.Reason, rej.Message)
+		if statusErr != nil {
+			return statusErr
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
 	}
 	if err != nil {
 		return err
 	}
 
-	resolved.Volumes = append(resolved.Volumes, projected.Volumes...)
-	resolved.VolumeMounts = append(resolved.VolumeMounts, projected.VolumeMounts...)
-	resolved.Initializers = append(resolved.Initializers, projected.Initializers...)
+	deps.Volumes = append(deps.Volumes, projected.Volumes...)
+	deps.VolumeMounts = append(deps.VolumeMounts, projected.VolumeMounts...)
+	deps.Initializers = append(deps.Initializers, projected.Initializers...)
 
-	resolved.StaticWorktreeMounts = projected.StaticWorktreeMounts
+	deps.StaticWorktreeMounts = projected.StaticWorktreeMounts
 
-	resolved.WriteClaims = projected.WriteClaims
+	deps.WriteClaims = projected.WriteClaims
 
-	resolved.ApplyCredentials(credentials)
-	resolved.Initializers = append(resolved.Initializers, initializers...)
-	resolved.BeforeStop = append(resolved.BeforeStop, beforeStop...)
-	resolved.Services = services
-	resolved.ServiceEnvironment = environment
-	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(workspace, resolved.Runtime.OS())
+	deps.ApplyCredentials(credentials)
+	deps.Initializers = append(deps.Initializers, initializers...)
+	deps.BeforeStop = append(deps.BeforeStop, beforeStop...)
+	deps.Services = services
+	deps.ServiceEnvironment = environment
+	deps.ServiceAccount, deps.AutomountSAToken = workspaceobj.PlanServiceAccount(workspace, resolved.Runtime.OS())
 
 	// The cache is enough here: execution admission and pod-loss handling fence
 	// a process created after this snapshot.
@@ -788,11 +903,11 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		return r.suspendWorkspace(ctx, workspace, *resolved, home, update, processes.Active > 0)
 	}
 
-	return r.reconcileRunning(ctx, *resolved, home, projected, update, processes.Active > 0)
+	return r.reconcileRunning(ctx, *resolved, deps, home, projected, update, processes.Active > 0)
 }
 
 //nolint:gocyclo,nestif // Keep writer loss, replacement and readiness decisions next to their effects.
-func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs workspaceobj.RuntimePodInputs, home *corev1.PersistentVolumeClaim, projected workspacemodel.PodMounts, update workspaceobj.WorkspaceStatusUpdate, active bool) error {
+func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs workspaceobj.RuntimePlan, deps workspaceobj.PodDependencies, home *corev1.PersistentVolumeClaim, projected workspacemodel.PodMounts, update workspaceobj.WorkspaceStatusUpdate, active bool) error {
 	resolved := &inputs
 	workspace := ctx.Object()
 	key := ctx.Key()
@@ -803,12 +918,13 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		return r.setNotReady(ctx, key, update, reason, message, reconcilex.Stop())
 	}
 
-	if resolved.AutomountSAToken && resolved.ServiceAccount == workspaceobj.DefaultWorkspaceServiceAccount {
+	if deps.AutomountSAToken && deps.ServiceAccount == workspaceobj.DefaultWorkspaceServiceAccount {
 		access := workspacemodel.WorkspaceAccessStore{Client: r.Client}
 		err := access.ApplyServiceAccount(ctx, workspace.Namespace)
 		if err != nil {
 			return err
 		}
+
 		err = access.ApplyRole(ctx, workspace.Namespace)
 		if err != nil {
 			return err
@@ -817,7 +933,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		err = access.ApplyRoleBinding(ctx, workspace.Namespace)
 		if errors.IsInvalid(err) {
 			// RoleBinding.roleRef is immutable. Recreate a binding that points elsewhere.
-			err := access.DeleteRoleBinding(ctx, workspace.Namespace)
+			err = access.DeleteRoleBinding(ctx, workspace.Namespace)
 			if err != nil {
 				return err
 			}
@@ -829,6 +945,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		}
 	}
 
+	var dataPlane *rcplatform.WorkspaceDataPlanePodConfig
 	if spec := workspace.Spec.DataPlane; spec != nil && spec.Enabled {
 		podConfig, err := validateDataPlaneConfig(resolved.ManagerConfig.Effective.DataPlane, spec)
 		if err != nil {
@@ -848,7 +965,15 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		if ref := spec.AccessTokenSecretRef; ref != nil {
 			rej := checkDataPlaneToken(token, ref, errors.IsNotFound(err))
 			if rej != nil {
-				return r.publishPlanRejection(ctx, key, ctx.Generation(), &update, rej)
+				statusErr := r.setWorkspaceStatusAtGeneration(ctx, key, ctx.Generation(), &update, metav1.ConditionFalse, rej.Reason, rej.Message)
+				if statusErr != nil {
+					return statusErr
+				}
+				if rej.Retryable {
+					return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+				}
+
+				return reconcilex.Stop()
 			}
 		} else if errors.IsNotFound(err) {
 			token.Name = tokenName
@@ -865,7 +990,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 			}
 		}
 
-		resolved.DataPlane = podConfig
+		dataPlane = podConfig
 		update.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneStatus{AccessTokenSecretName: tokenName}
 	}
 
@@ -894,6 +1019,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 				if err != nil {
 					return fmt.Errorf("set Workspace owner on Docker PVC: %w", err)
 				}
+
 				err = r.Create(ctx, dockerClaim)
 				if err != nil {
 					return fmt.Errorf("create Workspace Docker PVC %s: %w", dockerClaim.Name, err)
@@ -955,7 +1081,12 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		}
 	}
 
-	resolved.Docker = dockerPod
+	podInputs := &workspaceobj.RuntimePodInputs{
+		RuntimePlan:     inputs,
+		PodDependencies: deps,
+		Docker:          dockerPod,
+		DataPlane:       dataPlane,
+	}
 
 	activeTemplateName := ""
 	if desired := resolved.GPUPlan.DesiredTemplate; desired != nil {
@@ -964,7 +1095,15 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 			return err
 		}
 		if draRej != nil {
-			return r.publishPlanRejection(ctx, key, ctx.Generation(), &update, draRej)
+			statusErr := r.setWorkspaceStatusAtGeneration(ctx, key, ctx.Generation(), &update, metav1.ConditionFalse, draRej.Reason, draRej.Message)
+			if statusErr != nil {
+				return statusErr
+			}
+			if draRej.Retryable {
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+			}
+
+			return reconcilex.Stop()
 		}
 
 		activeTemplateName = desired.Name
@@ -1009,18 +1148,31 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 			return r.setNotReady(ctx, key, update, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
 		}
 
+		// The Pod can disappear after the initial cleanup check. Release its old
+		// claims before acquiring the current mounts for a replacement Pod.
+		_, err = workspacemodel.NewRuntimePodStore(ctx.Kube()).GetOneOf(ctx, workspace)
+		if err == nil {
+			return reconcilex.NextLoop()
+		}
+		if !errors.IsNotFound(err) {
+			return fmt.Errorf("verify runtime Pod absence before replacement: %w", err)
+		}
+
 		removed, err := r.removeHotMounts(ctx, workspace, resolved.ManagerConfig.HotMountImage)
 		if err != nil {
 			return err
 		}
 
 		if !removed {
-			return r.setNotReady(ctx, key, update, "Unmounting", "Previous Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+			return r.setNotReady(ctx, key, update, reasonUnmounting, "Previous Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 		}
 
-		// The Pod can disappear after the initial cleanup check. Release its old
-		// claims before acquiring the current mounts for a replacement Pod.
-		err = r.releaseClaims(ctx, workspace, resolved.ManagerConfig.HotMountImage)
+		err = r.releaseWorktreeMounts(ctx, workspace, nil)
+		if err != nil {
+			return err
+		}
+
+		err = r.releaseRepositoryMounts(ctx, workspace)
 		if err != nil {
 			return err
 		}
@@ -1034,9 +1186,15 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 
 		// The environments' volumes and the activation are in place before
 		// the runtime Pod that mounts them.
-		err = r.createEnvironmentClaims(ctx, workspace, resolved)
-		if err != nil {
-			return err
+		for _, prefix := range resolved.Prefixes {
+			switch prefix.Pinned.Materialization {
+			case workspacesv1alpha1.EnvironmentMaterializationClone, workspacesv1alpha1.EnvironmentMaterializationReplay:
+				err := r.createEnvironmentClaim(ctx, workspace, prefix)
+				if err != nil {
+					return err
+				}
+			case workspacesv1alpha1.EnvironmentMaterializationImage:
+			}
 		}
 
 		reason, message, err := r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)
@@ -1089,6 +1247,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 			if storagearchive.Enabled(workspace) {
 				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 			}
+
 			err = r.deleteArchiveCredsSecret(ctx, workspace)
 			if err != nil {
 				return err
@@ -1183,6 +1342,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 					return err
 				}
 			}
+
 			_, err = r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass, archiveCfg)
 			if err != nil {
 				return err
@@ -1272,7 +1432,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 			}
 		}
 
-		pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+		pod, err := workspaceobj.BuildRuntimePod(workspace, podInputs)
 		if err != nil {
 			return err
 		}
@@ -1295,7 +1455,28 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 			// Nothing was created from the holders admitted above. Release them
 			// so a rejected Workspace does not block other writers or Repository
 			// updates while it waits for the cause to clear.
-			releaseErr := r.releaseClaims(ctx, workspace, resolved.ManagerConfig.HotMountImage)
+			_, readErr := workspacemodel.NewRuntimePodStore(ctx.Kube()).GetOneOf(ctx, workspace)
+			if readErr == nil {
+				return reconcilex.NextLoop()
+			}
+			if !errors.IsNotFound(readErr) {
+				return fmt.Errorf("verify runtime Pod absence after admission rejection: %w", readErr)
+			}
+
+			removed, releaseErr := r.removeHotMounts(ctx, workspace, resolved.ManagerConfig.HotMountImage)
+			if releaseErr != nil {
+				return releaseErr
+			}
+			if !removed {
+				return r.setNotReady(ctx, key, update, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(min(workspaceDependencyRequeue, r.admissionRetries.record(retryKey))))
+			}
+
+			releaseErr = r.releaseWorktreeMounts(ctx, workspace, nil)
+			if releaseErr != nil {
+				return releaseErr
+			}
+
+			releaseErr = r.releaseRepositoryMounts(ctx, workspace)
 			if releaseErr != nil {
 				return releaseErr
 			}
@@ -1318,7 +1499,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		return reconcilex.NextLoop()
 	}
 
-	expectedTopology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+	expectedTopology, err := workspaceobj.ComputeTopologyHash(workspace, podInputs)
 	if err != nil {
 		return err
 	}
@@ -1327,7 +1508,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		before := pod.DeepCopy()
 		pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
 		delete(pod.Annotations, warmPoolAdoptedTopologyPendingAnnotation)
-		err := r.Patch(ctx, pod, client.MergeFrom(before))
+		err := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
 		}
@@ -1337,7 +1518,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 		return r.setNotReady(ctx, key, update, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
-	currentClaims := resolved.WriteClaims
+	currentClaims := deps.WriteClaims
 	topologyChanged := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology
 	if topologyChanged {
 		currentClaims, err = r.workspacePodWriteClaims(ctx, pod)
@@ -1534,9 +1715,28 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 
 		r.admissionRetries.clear(hotMountRetryKey)
 
-		err = r.releaseOldWorktreeMounts(ctx, workspace, pod, modes)
-		if err != nil {
-			return err
+		// A generation checkpoint survives intermediate status updates and a
+		// topology revert. Acknowledge it only after releasing removed mounts and
+		// downgrading writers, so interrupted changes retry without scanning on Ready.
+		const annotation = "workspaces.rc.ayaka.io/worktree-mount-generation"
+
+		generation := strconv.FormatInt(workspace.Generation, 10)
+		if pod.Annotations[annotation] != generation {
+			err = r.releaseWorktreeMounts(ctx, workspace, modes)
+			if err != nil {
+				return err
+			}
+
+			before := pod.DeepCopy()
+			if pod.Annotations == nil {
+				pod.Annotations = make(map[string]string)
+			}
+
+			pod.Annotations[annotation] = generation
+			err = r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+			if err != nil {
+				return fmt.Errorf("checkpoint Workspace Pod mount generation: %w", err)
+			}
 		}
 	}
 
@@ -1544,7 +1744,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, inputs wor
 }
 
 func (r *WorkspaceReconciler) setNotReady(
-	ctx context.Context,
+	ctx *workspaceContext,
 	key types.NamespacedName,
 	update workspaceobj.WorkspaceStatusUpdate,
 	reason string,
@@ -1779,34 +1979,6 @@ func setDeletionBlockedCondition(workspace *workspacesv1alpha1.Workspace, reason
 	})
 }
 
-// releaseClaims keeps reservations while a runtime Pod exists. Once it and all
-// hot-mount helpers are absent, the Workspace releases parent mounts and every
-// Worktree holder. Helper cleanup is checked before relinquishing a writer.
-func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) error {
-	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get: %w", err)
-		}
-	} else {
-		return nil
-	}
-
-	// removeHotMounts verifies helper and cleanup Pod absence through the API
-	// reader; cached absence must not release another writer into an old mount.
-	removed, err := r.removeHotMounts(ctx, workspace, runnerImage)
-	if err != nil || !removed {
-		return err
-	}
-
-	err = r.releaseWorktreeMounts(ctx, workspace, nil)
-	if err != nil {
-		return err
-	}
-
-	return r.releaseRepositoryMounts(ctx, workspace)
-}
-
 // releaseRepositoryMounts drops this Workspace's mount reservations from every
 // Repository in its namespace, including Repositories no longer in its spec.
 // Call only after the runtime and hot-mount helpers are gone.
@@ -1834,25 +2006,6 @@ func (r *WorkspaceReconciler) releaseRepositoryMounts(ctx context.Context, works
 
 func (r *WorkspaceReconciler) clock() clock.PassiveClock {
 	return reconcilex.ClockOrReal(r.Clock)
-}
-
-func (r *WorkspaceReconciler) publishPlanRejection(
-	ctx context.Context,
-	key types.NamespacedName,
-	observedGeneration int64,
-	update *workspaceobj.WorkspaceStatusUpdate,
-	rej *workspaceobj.PlanRejection,
-) error {
-	err := r.setWorkspaceStatusAtGeneration(ctx, key, observedGeneration, update, metav1.ConditionFalse, rej.Reason, rej.Message)
-	if err != nil {
-		return err
-	}
-
-	if rej.Retryable {
-		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
-	}
-
-	return reconcilex.Stop()
 }
 
 func workspaceProcessState(ctx context.Context, kubeClient client.Reader, workspace *workspacesv1alpha1.Workspace) (bool, bool, *metav1.Time, error) {
@@ -1886,7 +2039,7 @@ func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, works
 }
 
 func (r *WorkspaceReconciler) setWorkspaceStatus(
-	ctx context.Context,
+	ctx *workspaceContext,
 	key types.NamespacedName,
 	update *workspaceobj.WorkspaceStatusUpdate,
 	readyStatus metav1.ConditionStatus,
@@ -1902,13 +2055,34 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(
 }
 
 func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
-	ctx context.Context,
+	ctx *workspaceContext,
 	key types.NamespacedName,
 	observedGeneration int64,
 	update *workspaceobj.WorkspaceStatusUpdate,
 	readyStatus metav1.ConditionStatus,
 	reason string,
 	message string,
+) error {
+	var drift *metav1.Condition
+	if update != nil {
+		drift = update.Outdated
+	}
+
+	return r.writeWorkspaceStatus(ctx, key, update, metav1.Condition{
+		Type:               workspacesv1alpha1.WorkspaceConditionReady,
+		ObservedGeneration: observedGeneration,
+		Status:             readyStatus,
+		Reason:             reason,
+		Message:            message,
+	}, drift)
+}
+
+func (r *WorkspaceReconciler) writeWorkspaceStatus(
+	ctx *workspaceContext,
+	key types.NamespacedName,
+	update *workspaceobj.WorkspaceStatusUpdate,
+	ready metav1.Condition,
+	drift *metav1.Condition,
 ) error {
 	current := new(workspacesv1alpha1.Workspace)
 
@@ -1917,6 +2091,15 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 		return fmt.Errorf("re-fetch Workspace before status update: %w", err)
 	}
 
+	observed := ctx.Object()
+	if current.UID != observed.UID {
+		return fmt.Errorf("workspace %s changed identity before status publication", key)
+	}
+	if !slices.Equal(current.Status.Environments, observed.Status.Environments) {
+		return fmt.Errorf("workspace %s changed Environment pins before status publication", key)
+	}
+
+	readyStatus, reason := ready.Status, ready.Reason
 	before := captureWorkspaceStatusSnapshot(current)
 	now := r.clock().Now()
 	// Ready=False transition times are shared by Stopping and Suspended. Track
@@ -1924,7 +2107,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 	previousReady := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	workspaceobj.UpdateWorkspaceLifecycleTimestamps(current, previousReady, readyStatus, reason, now)
 
-	generation := observedGeneration
+	generation := ready.ObservedGeneration
 	if generation <= 0 {
 		generation = current.Generation
 	}
@@ -1973,8 +2156,8 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 		update.ApplyResize(current, generation)
 	}
 
-	if update != nil && update.Outdated != nil {
-		outdated := update.Outdated.DeepCopy()
+	if drift != nil {
+		outdated := drift.DeepCopy()
 		outdated.ObservedGeneration = generation
 		meta.SetStatusCondition(&current.Status.Conditions, *outdated)
 	}
@@ -1982,7 +2165,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 	if readyStatus == metav1.ConditionTrue || reason == workspaceobj.ReasonSuspended {
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
 			Type: workspacesv1alpha1.WorkspaceConditionDegraded, Status: metav1.ConditionFalse,
-			ObservedGeneration: generation, Reason: reason, Message: message,
+			ObservedGeneration: generation, Reason: reason, Message: ready.Message,
 		})
 	}
 
@@ -1992,10 +2175,8 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 		meta.SetStatusCondition(&current.Status.Conditions, storage)
 	}
 
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-		Type: workspacesv1alpha1.WorkspaceConditionReady, Status: readyStatus,
-		ObservedGeneration: generation, Reason: reason, Message: message,
-	})
+	ready.ObservedGeneration = generation
+	meta.SetStatusCondition(&current.Status.Conditions, ready)
 
 	err = r.Status().Update(ctx, current)
 	if err != nil {

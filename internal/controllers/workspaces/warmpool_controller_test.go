@@ -873,7 +873,9 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 
 	wsMismatch := &workspacesv1alpha1.Workspace{
 		Finalizers: []string{workspaceFinalizer},
-		Name:       "ws-kata-4c", Namespace: testNamespace, UID: "ws-4c-uid",
+		Name:       "ws-kata-4c",
+		Namespace:  testNamespace,
+		UID:        "ws-4c-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Docker:      &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
 			Image:       testRunnerImage,
@@ -888,7 +890,9 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 
 	wsMatch := &workspacesv1alpha1.Workspace{
 		Finalizers: []string{workspaceFinalizer},
-		Name:       "ws-kata-2c", Namespace: testNamespace, UID: "ws-2c-uid",
+		Name:       "ws-kata-2c",
+		Namespace:  testNamespace,
+		UID:        "ws-2c-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:       testRunnerImage,
 			WarmPoolRef: &workspacesv1alpha1.LocalReference{Name: pool.Name},
@@ -1015,13 +1019,13 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		},
 	}
 
-	newResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.RuntimePodInputs {
+	newResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.RuntimePlan {
 		t.Helper()
 
 		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		res := &workspaceobj.RuntimePodInputs{
+		res := &workspaceobj.RuntimePlan{
 			Runtime: rt,
 			Image:   testRunnerImage,
 		}

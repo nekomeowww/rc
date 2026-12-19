@@ -24,10 +24,16 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
+// ROOT CAUSE:
+//
+// Pending helper cleanup returned the same nil error as completed release.
+// Missing dependency status then masked unfinished cleanup. Wait for cleanup
+// before checking dependencies.
 func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 	const missingEnvironmentReason = "EnvironmentNotFound"
 
@@ -51,7 +57,9 @@ func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 			}
 
 			workspace := &workspacesv1alpha1.Workspace{
-				Name: "dependency-blocked", Namespace: testNamespace, UID: testWorkspaceUID,
+				Name:      "dependency-blocked",
+				Namespace: testNamespace,
+				UID:       testWorkspaceUID,
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					Image:        testRuntimeImage,
 					DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
@@ -82,6 +90,33 @@ func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, busy, "a present Pod must retain the parent reservation")
 			require.NoError(t, c.Delete(ctx, pod))
+
+			cleaner := &corev1.Pod{
+				Name:       "mount-clean",
+				Namespace:  workspace.Namespace,
+				Finalizers: []string{"test/hold"},
+				Labels: map[string]string{
+					workspaceobj.WorkspaceManagedByLabel: workspace.Name,
+					workspacemodel.HotMountCleanupLabel:  workspaceobj.HotMountLabelValue,
+				},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(workspace, cleaner, scheme))
+			require.NoError(t, c.Create(ctx, cleaner))
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			assert.Equal(t, workspaceDependencyRequeue, result.RequeueAfter)
+			require.NoError(t, c.Get(ctx, key, workspace))
+			ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, reasonUnmounting, ready.Reason)
+
+			busy, err = gate.Busy(ctx, parent, "sync")
+			require.NoError(t, err)
+			require.True(t, busy, "a terminating cleaner retains the parent reservation")
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cleaner), cleaner))
+			require.NotNil(t, cleaner.DeletionTimestamp)
+			cleaner.Finalizers = nil
+			require.NoError(t, c.Update(ctx, cleaner))
 
 			// The old dependency checks returned before reservation cleanup. A missing
 			// dependency then blocked sync even after the runtime Pod disappeared.

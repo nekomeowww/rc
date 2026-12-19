@@ -29,6 +29,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
 func TestResolveWorkspaceCredentials(t *testing.T) {
@@ -162,10 +163,10 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 				codexPrimary, codexBackup, processCred, sshCred, httpCred, ws,
 			).
 			Build()
-		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+
 		resolved := newResolved(t)
 
-		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, resolved.Runtime)
+		credentials, err := workspacemodel.ResolvePodCredentials(t.Context(), fakeClient, ws, resolved.Runtime)
 		require.NoError(t, err)
 		resolved.ApplyCredentials(credentials)
 
@@ -245,9 +246,8 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		}
 
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
+		credentials, err := workspacemodel.ResolvePodCredentials(t.Context(), fakeClient, ws, newResolved(t).Runtime)
 		require.Error(t, err)
 		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)
 		assert.Contains(t, err.Error(), "missing-codex")
@@ -277,9 +277,9 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 				},
 			},
 		}
-		r := &WorkspaceReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()
 
-		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
+		credentials, err := workspacemodel.ResolvePodCredentials(t.Context(), fakeClient, ws, newResolved(t).Runtime)
 		rejection, ok := workspaceobj.AsPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "CredentialNotFound", rejection.Reason)
@@ -323,9 +323,8 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		}
 
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, credA, credB, ws).Build()
-		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
+		credentials, err := workspacemodel.ResolvePodCredentials(t.Context(), fakeClient, ws, newResolved(t).Runtime)
 		require.Error(t, err)
 		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)
 		assert.Contains(t, err.Error(), conflictToolPath)

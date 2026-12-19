@@ -42,12 +42,15 @@ import (
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
+	statusSubresource           = "status"
+	repositoryRootMountPath     = workspacemodel.RepositoryRootMountPath
 	lifecycleRepositoryTestName = "repository"
 	lifecycleToolTestName       = "tool"
 	testRunnerImage             = "ghcr.io/example/rc/runner:test"

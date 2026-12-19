@@ -114,6 +114,21 @@ func EnvironmentRevision(environment *workspacesv1alpha1.WorkspaceEnvironment, r
 	})
 }
 
+// SelectPrefixMaterialization picks the first usable source for an unpinned
+// Prefix revision. Only Linux supports mounting the captured image directly.
+func SelectPrefixMaterialization(revision workspacesv1alpha1.EnvironmentRevision, os corev1.OSName) workspacesv1alpha1.EnvironmentMaterialization {
+	switch {
+	case revision.VolumeClaimName != "":
+		return workspacesv1alpha1.EnvironmentMaterializationClone
+	case os == corev1.Linux && revision.Image != "":
+		return workspacesv1alpha1.EnvironmentMaterializationImage
+	case revision.EnvSpecRef != nil:
+		return workspacesv1alpha1.EnvironmentMaterializationReplay
+	default:
+		return ""
+	}
+}
+
 // homeImage is the runner image of a revision of a Home environment: its
 // captured image on Linux, which carries the system changes, or else the
 // Environment's image.

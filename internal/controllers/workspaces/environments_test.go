@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -510,6 +511,73 @@ func TestWorkspaceWithoutReplayMountsNoTools(t *testing.T) {
 	pod := fixture.start()
 
 	assert.Nil(t, findPodVolume(pod, workspaceobj.EnvironmentToolsVolumeName))
+}
+
+func TestHomeProvisioning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits for durable pins before creating the clone and reuses both claims on retry", func(t *testing.T) {
+		t.Parallel()
+
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name})
+		f := newEnvironmentsFixture(t, ws, cloned)
+		base, ok := f.client.(client.WithWatch)
+		require.True(t, ok)
+
+		failure := apierrors.NewServiceUnavailable("status unavailable")
+
+		var homeName string
+
+		f.reconciler.Client = interceptor.NewClient(base, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if current, ok := obj.(*workspacesv1alpha1.Workspace); ok && sub == statusSubresource && current.Status.HomeVolumeClaimName != "" {
+					homeName = current.Status.HomeVolumeClaimName
+					return failure
+				}
+
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		})
+		_, err := f.reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: f.key})
+		require.ErrorIs(t, err, failure)
+		require.NotEmpty(t, homeName)
+		home := f.claim(homeName)
+		require.True(t, metav1.IsControlledBy(home, ws))
+		require.Empty(t, f.workspace().Status.Environments)
+
+		key := client.ObjectKey{Namespace: ws.Namespace, Name: volumeclaim.WorkspaceEnvironmentName(ws.Name, cloned.Name)}
+		require.True(t, apierrors.IsNotFound(base.Get(t.Context(), key, new(corev1.PersistentVolumeClaim))))
+
+		f.reconciler.Client = base
+		f.reconcile()
+		status := f.workspace().Status
+		require.Equal(t, homeName, status.HomeVolumeClaimName)
+		require.Len(t, status.Environments, 1)
+		pin := status.Environments[0]
+		require.Equal(t, key.Name, pin.VolumeClaimName)
+		require.Equal(t, int64(3), pin.Revision)
+
+		for _, kind := range []string{workspacesv1alpha1.WorkspaceConditionReady, workspacesv1alpha1.WorkspaceConditionStorageReady} {
+			condition := meta.FindStatusCondition(status.Conditions, kind)
+			require.NotNil(t, condition)
+			assert.Equal(t, "Provisioning", condition.Reason)
+			assert.Equal(t, metav1.ConditionFalse, condition.Status)
+		}
+
+		claim := f.claim(key.Name)
+		require.True(t, metav1.IsControlledBy(claim, ws))
+		require.NotNil(t, claim.Spec.DataSource)
+		assert.Equal(t, testPrefixRevision, claim.Spec.DataSource.Name)
+
+		f.reconcile()
+		assert.Equal(t, home, f.claim(homeName))
+		assert.Equal(t, claim, f.claim(key.Name))
+		assert.Equal(t, status.Environments, f.workspace().Status.Environments)
+	})
 }
 
 func TestWorkspaceKeepsPinnedPrefixRevision(t *testing.T) {

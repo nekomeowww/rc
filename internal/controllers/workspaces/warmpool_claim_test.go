@@ -737,8 +737,6 @@ func TestWarmPoolClaimRecovery(t *testing.T) {
 				SubResourceUpdate: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
 					check.False(tc.failHomeUpdate, "status must wait for home adoption")
 
-					const statusSubresource = "status"
-
 					check.Equal(statusSubresource, sub)
 					check.IsType(f.ws, obj)
 

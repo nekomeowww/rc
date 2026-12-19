@@ -72,21 +72,6 @@ func TestRuntimePodRequestsGPUThroughConfiguredResourceNames(t *testing.T) {
 	assert.NotContains(t, resources.Limits, corev1.ResourceName("nvidia.com/gpu"), "use only the configured names")
 }
 
-func TestWorkspaceResourcesWithoutGPUKeepsTheTopologyHash(t *testing.T) {
-	t.Parallel()
-
-	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
-		Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
-	}}}
-	before, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{})
-	require.NoError(t, err)
-
-	after, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
-	require.NoError(t, err)
-
-	assert.Equal(t, before, after, "configuring GPU resource names does not replace Pods without spec.gpu")
-}
-
 // ROOT CAUSE:
 // A runtime Pod that no node can fit, for example one asking for a GPU
 // resource name no node advertises, stayed Pending while the Workspace said

@@ -29,46 +29,19 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
-	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-// The selected name can exist before the PVC does. Only a recorded name
-// on Workspace status proves that a missing Home was previously created.
-type workspaceHome struct {
-	name  string
-	claim *corev1.PersistentVolumeClaim
-}
-
-func (r *WorkspaceReconciler) observeHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (workspaceHome, error) {
-	if resolved.Runtime.OS() == rcplatform.Darwin {
-		return workspaceHome{}, nil
-	}
-
-	name, claim, err := volumeclaim.Resolve(ctx, r.APIReader, workspace, volumeclaim.WorkspaceHome, 0, workspace.Status.HomeVolumeClaimName)
-	if err != nil {
-		return workspaceHome{}, err
-	}
-
-	return workspaceHome{
-		name:  name,
-		claim: claim,
-	}, nil
-}
-
-func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home workspaceHome) error {
-	if resolved.Runtime.OS() == rcplatform.Darwin {
-		return nil
-	}
-
+func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, claim *corev1.PersistentVolumeClaim) error {
 	key := client.ObjectKeyFromObject(workspace)
-	resolved.HomeClaimName = home.name
 
-	if home.claim == nil {
-		if workspaceobj.NeedsHomeProvisioning(workspace) {
-			return r.provisionHome(ctx, workspace, resolved)
+	switch {
+	case claim == nil && workspaceobj.NeedsHomeProvisioning(workspace):
+		err := r.provisionHome(ctx, workspace, resolved)
+		if err != nil {
+			return err
 		}
+	case claim == nil:
 		if workspaceobj.HomeRecoverableFromArchive(workspace) {
 			// Home PVC was intentionally deleted after verified S3 archiving,
 			// or an incomplete restore PVC disappeared while a durable S3
@@ -81,42 +54,78 @@ func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *work
 
 		// A recorded home is durable creation evidence. Recreating it would
 		// silently replace home state and transcripts with an empty or newer clone.
-		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", home.name)
+		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", resolved.HomeClaimName)
 		resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
 		return r.setNotReady(ctx, key, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message, reconcilex.Stop())
+	default:
+		resolved.HomeClaimUID = claim.UID
+		resolved.HomeClaimUnbound = claim.Status.Phase != corev1.ClaimBound
+		resolved.HomeBlockVolume = resolved.RuntimeDef.HomeVolume.Effective == corev1.PersistentVolumeBlock
+		resolved.HomeReadWriteOncePod = slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteOncePod)
+
+		// A home holds the Home environment it was created from, so another
+		// Home environment cannot take it over.
+		if rej, ok := workspaceobj.AsPlanRejection(workspaceobj.PlanHomeEnvironmentMatch(claim, resolved)); ok {
+			return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, nil, rej)
+		}
+
+		resolved.RestoreImageFromHome(workspace, claim)
+
+		if claim.Status.Phase == corev1.ClaimBound {
+			resolved.SetStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", claim.Name))
+
+			capacity, resizeCond, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, resolved.Storage.Size)
+			if resizeErr != nil {
+				return resizeErr
+			}
+
+			resolved.HomeStorageCapacity = capacity
+			resolved.StorageResizing = resizeCond
+			resolved.StorageResizingEvaluated = true
+
+			return nil
+		}
+
+		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
+		if failureErr != nil {
+			return failureErr
+		}
+
+		if failureReason != "" {
+			resolved.SetStorage(metav1.ConditionFalse, failureReason, failureMessage)
+			return r.setNotReady(ctx, key, resolved, failureReason, failureMessage, reconcilex.Stop())
+		}
+
+		waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, claim)
+		if err != nil {
+			return err
+		}
+
+		if waitForConsumer {
+			// WaitForFirstConsumer StorageClasses (such as TopoLVM or local-path)
+			// bind only once a Pod mounts the claim; proceed so the runtime Pod
+			// can be created and trigger binding.
+			resolved.SetStorage(metav1.ConditionFalse, "WaitingForFirstConsumer", fmt.Sprintf("Workspace home PVC %s is waiting for a consumer Pod to bind", claim.Name))
+			return nil
+		}
+
+		resolved.SetStorage(metav1.ConditionFalse, reasonProvisioning, "Workspace home volume is provisioning")
 	}
 
-	claim := home.claim
-	resolved.HomeClaimUID = claim.UID
-	resolved.HomeClaimUnbound = claim.Status.Phase != corev1.ClaimBound
-	resolved.HomeBlockVolume = resolved.RuntimeDef.HomeVolume.Effective == corev1.PersistentVolumeBlock
-	resolved.HomeReadWriteOncePod = slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteOncePod)
-
-	// A home holds the Home environment it was created from, so another
-	// Home environment cannot take it over.
-	if rej, ok := workspaceobj.AsPlanRejection(workspaceobj.PlanHomeEnvironmentMatch(claim, resolved)); ok {
-		return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, nil, rej)
+	// Record the pins before creating their volumes, so they can provision
+	// in parallel with Home and retries follow the same revisions.
+	err := r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, reasonProvisioning, "Workspace home volume is provisioning")
+	if err != nil {
+		return err
 	}
 
-	resolved.RestoreImageFromHome(workspace, claim)
-
-	if claim.Status.Phase != corev1.ClaimBound {
-		return r.reconcileUnboundHomeStorage(ctx, workspace, resolved, claim)
+	err = r.createEnvironmentClaims(ctx, workspace, resolved)
+	if err != nil {
+		return err
 	}
 
-	resolved.SetStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", claim.Name))
-
-	capacity, resizeCond, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, resolved.Storage.Size)
-	if resizeErr != nil {
-		return resizeErr
-	}
-
-	resolved.HomeStorageCapacity = capacity
-	resolved.StorageResizing = resizeCond
-	resolved.StorageResizingEvaluated = true
-
-	return nil
+	return reconcilex.Stop()
 }
 
 func (r *WorkspaceReconciler) provisionHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
@@ -128,9 +137,15 @@ func (r *WorkspaceReconciler) provisionHome(ctx context.Context, workspace *work
 		return reconcilex.RequeueAfter(retryAfter)
 	}
 
-	resolved.SetStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
+	resolved.SetStorage(metav1.ConditionFalse, reasonProvisioning, "Workspace home volume is provisioning")
 
-	home, err := r.createHomeStorageClaim(ctx, workspace, resolved)
+	home := workspaceobj.BuildHomeVolumeClaim(workspace, resolved)
+	err := controllerutil.SetControllerReference(workspace, home, r.Scheme)
+	if err != nil {
+		return fmt.Errorf("create Workspace home PersistentVolumeClaim: set Workspace owner on home PersistentVolumeClaim: %w", err)
+	}
+
+	err = r.Create(ctx, home)
 	if err != nil {
 		if !admissionRejected(err) {
 			return fmt.Errorf("create Workspace home PersistentVolumeClaim: %w", err)
@@ -149,62 +164,5 @@ func (r *WorkspaceReconciler) provisionHome(ctx context.Context, workspace *work
 	r.admissionRetries.clear(retryKey)
 	log.Info("Created Workspace home PersistentVolumeClaim", "name", home.Name)
 
-	err = r.reportHomeProvisioning(ctx, workspace, resolved)
-	if err != nil {
-		return err
-	}
-
-	return reconcilex.Stop()
-}
-
-func (r *WorkspaceReconciler) createHomeStorageClaim(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (*corev1.PersistentVolumeClaim, error) {
-	home := workspaceobj.BuildHomeVolumeClaim(workspace, resolved)
-
-	err := controllerutil.SetControllerReference(workspace, home, r.Scheme)
-	if err != nil {
-		return nil, fmt.Errorf("set Workspace owner on home PersistentVolumeClaim: %w", err)
-	}
-
-	err = r.Create(ctx, home)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // The caller classifies and reports the API rejection verbatim.
-	}
-
-	return home, nil
-}
-
-func (r *WorkspaceReconciler) reconcileUnboundHomeStorage(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home *corev1.PersistentVolumeClaim) error {
-	key := client.ObjectKeyFromObject(workspace)
-
-	failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, home)
-	if failureErr != nil {
-		return failureErr
-	}
-
-	if failureReason != "" {
-		resolved.SetStorage(metav1.ConditionFalse, failureReason, failureMessage)
-		return r.setNotReady(ctx, key, resolved, failureReason, failureMessage, reconcilex.Stop())
-	}
-
-	waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, home)
-	if err != nil {
-		return err
-	}
-
-	if waitForConsumer {
-		// WaitForFirstConsumer StorageClasses (such as TopoLVM or local-path)
-		// bind only once a Pod mounts the claim; proceed so the runtime Pod
-		// can be created and trigger binding.
-		resolved.SetStorage(metav1.ConditionFalse, "WaitingForFirstConsumer", fmt.Sprintf("Workspace home PVC %s is waiting for a consumer Pod to bind", home.Name))
-		return nil
-	}
-
-	resolved.SetStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
-
-	err = r.reportHomeProvisioning(ctx, workspace, resolved)
-	if err != nil {
-		return err
-	}
-
-	return reconcilex.Stop()
+	return nil
 }

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package workspacemodel
 
 import (
 	"context"
@@ -25,32 +25,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
-const (
-	reasonNeedyNotConfigured = "NeedyNotConfigured"
-)
-
-// resolveWorkspaceServices compiles services and checks that each referenced
-// Secret and ConfigMap exists, so a missing one is reported on the Workspace
-// rather than as a runtime container that cannot start.
-func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
-	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
-		needyImg := r.effectiveManagerConfig(ctx, workspace, resolved).Effective.Needy.Image
-		if needyImg == "" {
-			return workspaceobj.PermanentRejection(reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)")
-		}
-
-		resolved.NeedyImage = needyImg
-	}
-
-	services, environment, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
-	if reason != "" {
-		return workspaceobj.PermanentRejection(reason, message)
-	}
-
+// CheckServiceReferences reports missing Secret and ConfigMap inputs before
+// starting a container that would be stuck waiting for its environment.
+// Pass the environment produced by CompileWorkspaceServices.
+func CheckServiceReferences(ctx context.Context, reader client.Reader, namespace string, environment []corev1.EnvVar) error {
 	for _, variable := range environment {
 		var (
 			object                     client.Object
@@ -58,21 +39,25 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 		)
 
 		switch source := variable.ValueFrom; {
+		case source == nil:
+			continue
 		case source.SecretKeyRef != nil:
 			if source.SecretKeyRef.Optional != nil && *source.SecretKeyRef.Optional {
 				continue
 			}
 
 			object, name, notFoundReason, kind = new(corev1.Secret), source.SecretKeyRef.Name, "SecretNotFound", "Secret"
-		default:
+		case source.ConfigMapKeyRef != nil:
 			if source.ConfigMapKeyRef.Optional != nil && *source.ConfigMapKeyRef.Optional {
 				continue
 			}
 
 			object, name, notFoundReason, kind = new(corev1.ConfigMap), source.ConfigMapKeyRef.Name, "ConfigMapNotFound", "ConfigMap"
+		default:
+			continue
 		}
 
-		err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object)
+		err := reader.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, object)
 		if err != nil {
 			if errors.IsNotFound(err) {
 				return workspaceobj.RetryableRejection(notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name))
@@ -81,8 +66,6 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 			return fmt.Errorf("get Workspace service %s: %w", kind, err)
 		}
 	}
-
-	resolved.Services, resolved.ServiceEnvironment = services, environment
 
 	return nil
 }

@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -344,4 +345,64 @@ func TestWarmPoolStore(t *testing.T) {
 
 	err = c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: wsDockerPVC.Name}, new(corev1.PersistentVolumeClaim))
 	assert.NoError(t, err, "workspace-owned docker PVC must not be deleted by pool teardown")
+}
+
+func TestGetCloneSource(t *testing.T) {
+	t.Parallel()
+
+	scheme := newTestScheme(t)
+	env := &workspacesv1alpha1.WorkspaceEnvironment{
+		Name:      "environment",
+		Namespace: testNamespace,
+		UID:       "environment-uid",
+	}
+	claim := &corev1.PersistentVolumeClaim{
+		Name:      "revision",
+		Namespace: testNamespace,
+	}
+	require.NoError(t, controllerutil.SetControllerReference(env, claim, scheme))
+
+	t.Run("returns the owned revision with its actual mode", func(t *testing.T) {
+		t.Parallel()
+
+		block := claim.DeepCopy()
+		block.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
+		reader := newIndexedFakeClient(t, scheme, block)
+
+		got, err := GetCloneSource(t.Context(), reader, env, claim.Name)
+		require.NoError(t, err)
+		assert.Equal(t, block.Spec.VolumeMode, got.Spec.VolumeMode)
+	})
+
+	t.Run("rejects an explicit mode conflicting with the implicit filesystem default", func(t *testing.T) {
+		t.Parallel()
+
+		requested := env.DeepCopy()
+		requested.Spec.Storage.VolumeMode = new(corev1.PersistentVolumeBlock)
+		reader := newIndexedFakeClient(t, scheme, claim)
+
+		_, err := GetCloneSource(t.Context(), reader, requested, claim.Name)
+		rej, ok := workspaceobj.AsPlanRejection(err)
+		require.True(t, ok)
+		assert.False(t, rej.Retryable)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, rej.Reason)
+	})
+
+	t.Run("only a missing named revision is retryable", func(t *testing.T) {
+		t.Parallel()
+
+		reader := newIndexedFakeClient(t, scheme)
+
+		_, err := GetCloneSource(t.Context(), reader, env, "")
+		rej, ok := workspaceobj.AsPlanRejection(err)
+		require.True(t, ok)
+		assert.False(t, rej.Retryable)
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, rej.Reason)
+
+		_, err = GetCloneSource(t.Context(), reader, env, claim.Name)
+		rej, ok = workspaceobj.AsPlanRejection(err)
+		require.True(t, ok)
+		assert.True(t, rej.Retryable)
+		assert.Equal(t, workspaceobj.ReasonEnvironmentNotReady, rej.Reason)
+	})
 }

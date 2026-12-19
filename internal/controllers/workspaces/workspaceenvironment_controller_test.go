@@ -18,7 +18,9 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -516,4 +519,254 @@ func TestEnvironmentStorageShape(t *testing.T) {
 	assert.True(t, workspaceobj.EnvironmentStorageShapeMatches(claim, env.Spec.Storage))
 	env.Spec.Storage.VolumeMode = new(corev1.PersistentVolumeBlock)
 	assert.False(t, workspaceobj.EnvironmentStorageShapeMatches(claim, env.Spec.Storage))
+}
+
+const (
+	testEnvironmentKind = "WorkspaceEnvironment"
+	testStatusSub       = "status"
+)
+
+// ROOT CAUSE:
+//
+// In WorkspaceEnvironmentReconciler.reconcileEnvironmentCommit, the controller
+// created the immutable revision ConfigMap without recording capturedImage,
+// deleted the pending commit ConfigMap, and then called Status().Update. If
+// Status().Update failed or the process crashed between deleting pending and
+// persisting Status, the next reconcile entered resolveCommitContent, found
+// existingRev, and returned capturedImage="" — permanently losing the captured
+// image for that revision.
+//
+// Persist capturedImage in an annotation on the revision ConfigMap when
+// creating the revision, and recover it from existingRev in
+// resolveCommitContent.
+func TestResolveCommitContent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves capturedImage across crash recovery when status update fails after revision creation", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		const captured = "registry.example.com/captured:rev1"
+
+		rev1CM := &corev1.ConfigMap{
+			Name:      workspaceobj.EnvironmentRevisionConfigMapName("capture-env", 1),
+			Namespace: testNamespace,
+			Data: map[string]string{
+				workspacesv1alpha1.EnvironmentEnvSpecKey: "schemaVersion: envspec/v1\nplatform:\n  arch: amd64\nbase:\n  image: ubuntu:24.04\n",
+			},
+		}
+
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "capture-env",
+			Namespace:  testNamespace,
+			UID:        "capture-env-uid",
+			Generation: 2,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:  testRuntimeImage,
+				Commit: 1,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        1,
+				CurrentVolumeClaimName: "capture-env-rev-1",
+				DraftVolumeClaimName:   "capture-env-draft",
+				Revisions: []workspacesv1alpha1.EnvironmentRevision{
+					{
+						Revision:        1,
+						VolumeClaimName: "capture-env-rev-1",
+						Image:           captured,
+						EnvSpecRef: &workspacesv1alpha1.LocalReference{
+							Name: rev1CM.Name,
+						},
+					},
+				},
+			},
+		}
+
+		draftPVC := &corev1.PersistentVolumeClaim{
+			Name:      "capture-env-draft",
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testEnvironmentKind,
+					Name:       env.Name,
+					UID:        env.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{
+					corev1.ReadWriteOnce,
+				},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("10Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		baseClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(env, draftPVC).
+			WithObjects(env, rev1CM, draftPVC).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		statusPatchCalls := 0
+		wrappedClient := interceptor.NewClient(baseClient, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if sub == testStatusSub {
+					statusPatchCalls++
+					if statusPatchCalls == 1 {
+						return stderrors.New("simulated crash before status update")
+					}
+				}
+
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    wrappedClient,
+			APIReader: wrappedClient,
+			Scheme:    scheme,
+		}
+
+		req := reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(env),
+		}
+
+		// First attempt creates rev-2 ConfigMap, then fails status patch.
+		_, err := reconciler.Reconcile(ctx, req)
+		require.Error(t, err)
+
+		// Second attempt recovers from existing rev-2 ConfigMap and succeeds.
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, baseClient.Get(ctx, client.ObjectKeyFromObject(env), updated))
+		rev2 := workspaceobj.FindEnvironmentRevision(updated.Status, 2)
+		require.NotNil(t, rev2)
+		assert.Equal(t, captured, rev2.Image, "capturedImage must survive crash recovery from existing revision ConfigMap")
+	})
+}
+
+// ROOT CAUSE:
+//
+// reconcileEditorLifecycle returned handled=true when waiting for
+// EditorIdleTimeout to expire. Because WorkspaceEnvironmentReconciler.Reconcile
+// returned immediately on handled=true, EnvSpec builds, storage expansion,
+// current PVC reconciliation, and revision GC were starved for the entire idle
+// timeout window.
+//
+// Return handled=false with RequeueAfter when waiting on EditorIdleTimeout, and
+// merge the returned RequeueAfter into Reconcile's final ctrl.Result.
+func TestReconcileEditorLifecycle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not starve current volume reconciliation while waiting on EditorIdleTimeout", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		scheme := newArchiveTestScheme(t)
+
+		const editorName = "idle-starve-env-editor"
+
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "idle-starve-env",
+			Namespace:  testNamespace,
+			UID:        "idle-starve-env-uid",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+				},
+				EditorIdleTimeout: &metav1.Duration{
+					Duration: 10 * time.Minute,
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				ObservedGeneration: 1,
+				EditorPodName:      editorName,
+			},
+		}
+
+		editorPod := &corev1.Pod{
+			Name:      editorName,
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testEnvironmentKind,
+					Name:       env.Name,
+					UID:        env.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{
+						Name:  workspaceobj.RuntimeContainerName,
+						Image: testRuntimeImage,
+					},
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+			},
+		}
+
+		completedAt := metav1.NewTime(time.Now().Add(-1 * time.Minute))
+		execObj := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "idle-exec-1",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: env.Name,
+				},
+				Command: []string{testTrueValue},
+			},
+			Status: workspacesv1alpha1.WorkspaceExecStatus{
+				Phase:       workspacesv1alpha1.WorkspaceExecPhaseSucceeded,
+				CompletedAt: &completedAt,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(env, editorPod, execObj, &corev1.PersistentVolumeClaim{}).
+			WithObjects(env, editorPod, execObj).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+		}
+
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(env),
+		})
+		require.NoError(t, err)
+		assert.Positive(t, res.RequeueAfter, "must preserve EditorIdleTimeout RequeueAfter")
+
+		pvcs := new(corev1.PersistentVolumeClaimList)
+		require.NoError(t, kubeClient.List(ctx, pvcs, client.InNamespace(testNamespace)))
+		assert.NotEmpty(t, pvcs.Items, "current PVC reconciliation must not be starved while waiting on EditorIdleTimeout")
+	})
 }

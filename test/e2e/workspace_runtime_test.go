@@ -26,6 +26,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/test/utils"
 )
@@ -82,6 +83,97 @@ var _ = Describe("Workspace runtime", Ordered, func() {
 		if CurrentSpecReport().Failed() {
 			utils.DumpNamespaceDiagnostics(namespace, workspaceNamespace, quotaNamespace)
 		}
+	})
+
+	It("preserves the Home PVC and its contents across suspension", func() {
+		const name = "persistent-home"
+		waitCurrentReady := func() {
+			GinkgoHelper()
+			generation := workspaceText(workspaceNamespace, name, "{.metadata.generation}")
+			Eventually(func(g Gomega) {
+				g.Expect(workspaceField(g, workspaceNamespace, name, "{.status.observedGeneration}")).To(Equal(generation))
+				g.Expect(workspaceField(g, workspaceNamespace, name, "{.status.conditions[?(@.type=='Ready')].observedGeneration}")).To(Equal(generation))
+				g.Expect(workspaceField(g, workspaceNamespace, name, "{.status.conditions[?(@.type=='Ready')].status}")).To(Equal("True"))
+			}, readyTimeout, pollInterval).Should(Succeed())
+		}
+
+		Expect(utils.KubectlApply(utils.WorkspaceManifest(workspaceNamespace, name, runnerImage,
+			workspaceStorageClass, "  docker:\n    enabled: false\n"))).To(Succeed())
+		waitCurrentReady()
+		firstPod := runtimePodUID(name)
+		claim := workspaceText(workspaceNamespace, name, "{.status.homeVolumeClaimName}")
+		Expect(claim).NotTo(BeEmpty())
+		claimUID := utils.Field(Default, workspaceNamespace, "pvc", claim, "{.metadata.uid}")
+		Expect(claimUID).NotTo(BeEmpty())
+
+		consumers := func(g Gomega) []string {
+			GinkgoHelper()
+			raw, err := utils.Kubectl("get", "pods", "-n", workspaceNamespace, "-o", "json")
+			g.Expect(err).NotTo(HaveOccurred())
+			var pods corev1.PodList
+			g.Expect(json.Unmarshal([]byte(raw), &pods)).To(Succeed())
+			var uids []string
+			for i := range pods.Items {
+				pod := &pods.Items[i]
+				for _, volume := range pod.Spec.Volumes {
+					if pvc := volume.PersistentVolumeClaim; pvc != nil && pvc.ClaimName == claim {
+						uids = append(uids, string(pod.UID))
+						break
+					}
+				}
+			}
+
+			return uids
+		}
+		Expect(consumers(Default)).To(ConsistOf(firstPod))
+
+		run := func(execName, command string) {
+			GinkgoHelper()
+			Expect(utils.KubectlApply(fmt.Sprintf(`apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: WorkspaceExec
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  targetRef:
+    kind: Workspace
+    name: %s
+  command: ["sh", "-ec", %q]
+`, execName, workspaceNamespace, name, command))).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(workspaceExecField(g, execName, "{.status.phase}")).To(Equal("Succeeded"))
+			}, readyTimeout, pollInterval).Should(Succeed())
+		}
+
+		By("writing a marker from the original runtime")
+		run("write-home", "echo persisted > /home/agent/marker")
+		_, err := utils.Kubectl("patch", "workspace", name, "-n", workspaceNamespace,
+			"--type=merge", "-p", `{"spec":{"desiredState":"Suspended"}}`)
+		Expect(err).NotTo(HaveOccurred())
+		waitWorkspaceSuspended(workspaceNamespace, name)
+		Eventually(func(g Gomega) {
+			g.Expect(consumers(g)).To(BeEmpty())
+		}, transitionWindow, pollInterval).Should(Succeed())
+		Expect(utils.Field(Default, workspaceNamespace, "pvc", claim, "{.metadata.uid}")).To(Equal(claimUID))
+
+		By("reading the marker in a new runtime")
+		_, err = utils.Kubectl("patch", "workspace", name, "-n", workspaceNamespace,
+			"--type=merge", "-p", `{"spec":{"desiredState":"Running"}}`)
+		Expect(err).NotTo(HaveOccurred())
+		waitCurrentReady()
+		resumedPod := runtimePodUID(name)
+		Expect(resumedPod).NotTo(Equal(firstPod))
+		Expect(consumers(Default)).To(ConsistOf(resumedPod))
+		run("read-home", "grep -qx persisted /home/agent/marker")
+
+		By("observing another generation without replacing the Pod or Home")
+		_, err = utils.Kubectl("patch", "workspace", name, "-n", workspaceNamespace,
+			"--type=merge", "-p", `{"spec":{"podMetadata":{"labels":{"e2e.example.com/resumed":"yes"}}}}`)
+		Expect(err).NotTo(HaveOccurred())
+		waitCurrentReady()
+		Expect(workspaceText(workspaceNamespace, name, "{.status.homeVolumeClaimName}")).To(Equal(claim))
+		Expect(utils.Field(Default, workspaceNamespace, "pvc", claim, "{.metadata.uid}")).To(Equal(claimUID))
+		Expect(consumers(Default)).To(ConsistOf(resumedPod))
 	})
 
 	Context("idle suspension", Ordered, func() {

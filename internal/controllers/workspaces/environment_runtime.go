@@ -26,12 +26,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -74,7 +76,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	cfg := environmentConfig(r.Config, managerconfig.RuntimeConfig{RCKubeImage: r.RCKubeImage}, environment)
 	if draft == nil {
 		source := environment.Status.CurrentVolumeClaimName
-		mode, sourceErr := cloneSourceMode(ctx, r.kube().LiveReader(), environment, source)
+		claim, sourceErr := workspacemodel.GetCloneSource(ctx, r.kube().LiveReader(), environment, source)
 		if rej, ok := workspaceobj.AsPlanRejection(sourceErr); ok {
 			if rej.Retryable {
 				return nil, reasonTargetNotReady, rej.Message, nil
@@ -86,7 +88,8 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 			return nil, "", "", sourceErr
 		}
 
-		draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
+		mode := ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem)
+		draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode, cfg.StorageClass().ToValue())
 
 		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
 		if err != nil {

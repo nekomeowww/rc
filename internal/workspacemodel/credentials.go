@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package workspacemodel
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -33,53 +34,43 @@ import (
 type credentialProjection struct {
 	workspaceobj.PodCredentials
 
-	runtime rcplatform.Runtime
-	paths   map[string]string
-	envs    map[string]string
+	reader    client.Reader
+	namespace string
+	runtime   rcplatform.Runtime
+	paths     map[string]string
+	envs      map[string]string
 }
 
-// resolveWorkspaceCredentials projects Workspace-scoped AgentCredentialRefs and
+// ResolvePodCredentials projects Workspace-scoped AgentCredentialRefs and
 // CredentialRefs into the Workspace runtime Pod so commands executed through
 // Data Plane channels (envd/E2B, execd, SSH) receive the same credentials
 // declared on the Workspace.
-func (r *WorkspaceReconciler) resolveWorkspaceCredentials(ctx context.Context, workspace *workspacesv1alpha1.Workspace, rt rcplatform.Runtime) (workspaceobj.PodCredentials, error) {
+func ResolvePodCredentials(ctx context.Context, reader client.Reader, workspace *workspacesv1alpha1.Workspace, rt rcplatform.Runtime) (workspaceobj.PodCredentials, error) {
 	projection := credentialProjection{
-		runtime: rt,
-		paths:   make(map[string]string),
-		envs:    make(map[string]string),
+		reader:    reader,
+		namespace: workspace.Namespace,
+		runtime:   rt,
+		paths:     make(map[string]string),
+		envs:      make(map[string]string),
 	}
 
-	err := r.resolveWorkspaceAgentCredentials(ctx, workspace, &projection)
-	if err != nil {
-		return workspaceobj.PodCredentials{}, err
-	}
-
-	err = r.resolveWorkspaceGenericCredentials(ctx, workspace, &projection)
-	if err != nil {
-		return workspaceobj.PodCredentials{}, err
-	}
-
-	return projection.PodCredentials, nil
-}
-
-func (r *WorkspaceReconciler) resolveWorkspaceAgentCredentials(ctx context.Context, workspace *workspacesv1alpha1.Workspace, projection *credentialProjection) error {
 	seenAgents := make(map[configsv1alpha1.AgentType]struct{}, len(workspace.Spec.AgentCredentialRefs))
 
 	for index, reference := range workspace.Spec.AgentCredentialRefs {
 		agentCredential := new(configsv1alpha1.AgentCredential)
 
-		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, agentCredential)
+		err := reader.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, agentCredential)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return workspaceobj.RetryableRejection("AgentCredentialNotFound", fmt.Sprintf("Referenced AgentCredential %s does not exist", reference.Name))
+				return workspaceobj.PodCredentials{}, workspaceobj.RetryableRejection("AgentCredentialNotFound", fmt.Sprintf("Referenced AgentCredential %s does not exist", reference.Name))
 			}
 
-			return fmt.Errorf("get Workspace AgentCredential %s: %w", reference.Name, err)
+			return workspaceobj.PodCredentials{}, fmt.Errorf("get Workspace AgentCredential %s: %w", reference.Name, err)
 		}
 
-		err = r.validateSecretKey(ctx, workspace.Namespace, agentCredential.Spec.SecretKeyRef, "AgentCredential "+reference.Name)
+		err = projection.checkSecretKey(ctx, agentCredential.Spec.SecretKeyRef, "AgentCredential "+reference.Name)
 		if err != nil {
-			return err
+			return workspaceobj.PodCredentials{}, err
 		}
 
 		// agentCredentialRefs are ordered; only the first compatible entry per
@@ -94,7 +85,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceAgentCredentials(ctx context.Conte
 		}
 
 		if owner, exists := projection.paths[mountPath]; exists {
-			return workspaceobj.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, reference.Name, mountPath))
+			return workspaceobj.PodCredentials{}, workspaceobj.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, reference.Name, mountPath))
 		}
 
 		seenAgents[agentCredential.Spec.Agent] = struct{}{}
@@ -104,48 +95,42 @@ func (r *WorkspaceReconciler) resolveWorkspaceAgentCredentials(ctx context.Conte
 		projection.AppendSecretFile(volumeName, agentCredential.Spec.SecretKeyRef, "auth.json", mountPath)
 	}
 
-	return nil
-}
-
-func (r *WorkspaceReconciler) resolveWorkspaceGenericCredentials(ctx context.Context, workspace *workspacesv1alpha1.Workspace, projection *credentialProjection) error {
 	for index, reference := range workspace.Spec.CredentialRefs {
 		credential := new(configsv1alpha1.Credential)
 
-		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, credential)
+		err := reader.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, credential)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return workspaceobj.RetryableRejection("CredentialNotFound", fmt.Sprintf("Referenced Credential %s does not exist", reference.Name))
+				return workspaceobj.PodCredentials{}, workspaceobj.RetryableRejection("CredentialNotFound", fmt.Sprintf("Referenced Credential %s does not exist", reference.Name))
 			}
 
-			return fmt.Errorf("get Workspace Credential %s: %w", reference.Name, err)
+			return workspaceobj.PodCredentials{}, fmt.Errorf("get Workspace Credential %s: %w", reference.Name, err)
 		}
 
 		switch credential.Spec.Type {
 		case configsv1alpha1.CredentialTypeProcess:
-			err = r.projectProcessCredential(ctx, workspace.Namespace, index, reference.Name, credential.Spec.Process, projection)
+			err = projection.projectProcessCredential(ctx, index, reference.Name, credential.Spec.Process)
 			if err != nil {
-				return err
+				return workspaceobj.PodCredentials{}, err
 			}
 		case configsv1alpha1.CredentialTypeSSHPrivateKey:
-			err = r.projectSSHPrivateKeyCredential(ctx, workspace.Namespace, index, reference.Name, credential.Spec.SSHPrivateKey, projection)
+			err = projection.projectSSHPrivateKeyCredential(ctx, index, reference.Name, credential.Spec.SSHPrivateKey)
 			if err != nil {
-				return err
+				return workspaceobj.PodCredentials{}, err
 			}
 		case configsv1alpha1.CredentialTypeHTTPBasicAuth, configsv1alpha1.CredentialTypeHTTPBearerToken, configsv1alpha1.CredentialTypeHTTPHeaders:
 			// HTTP credentials are consumed by repository operations, not mounted into Pod files.
 		}
 	}
 
-	return nil
+	return projection.PodCredentials, nil
 }
 
-func (r *WorkspaceReconciler) projectProcessCredential(
+func (projection *credentialProjection) projectProcessCredential(
 	ctx context.Context,
-	namespace string,
 	credIndex int,
 	credName string,
 	spec *configsv1alpha1.ProcessCredential,
-	projection *credentialProjection,
 ) error {
 	if spec == nil {
 		return workspaceobj.PermanentRejection("InvalidCredential", fmt.Sprintf("Process Credential %s has no process configuration", credName))
@@ -154,7 +139,7 @@ func (r *WorkspaceReconciler) projectProcessCredential(
 	label := "Credential " + credName
 
 	for fileIndex, file := range spec.Files {
-		err := r.validateSecretKey(ctx, namespace, file.DataRef, label)
+		err := projection.checkSecretKey(ctx, file.DataRef, label)
 		if err != nil {
 			return err
 		}
@@ -188,13 +173,11 @@ func (r *WorkspaceReconciler) projectProcessCredential(
 	return nil
 }
 
-func (r *WorkspaceReconciler) projectSSHPrivateKeyCredential(
+func (projection *credentialProjection) projectSSHPrivateKeyCredential(
 	ctx context.Context,
-	namespace string,
 	credIndex int,
 	credName string,
 	spec *configsv1alpha1.SSHPrivateKeyCredential,
-	projection *credentialProjection,
 ) error {
 	if spec == nil {
 		return workspaceobj.PermanentRejection("InvalidCredential", fmt.Sprintf("SSHPrivateKey Credential %s has no sshPrivateKey configuration", credName))
@@ -202,12 +185,12 @@ func (r *WorkspaceReconciler) projectSSHPrivateKeyCredential(
 
 	label := "Credential " + credName
 
-	err := r.validateSecretKey(ctx, namespace, spec.PrivateKeyRef, label)
+	err := projection.checkSecretKey(ctx, spec.PrivateKeyRef, label)
 	if err != nil {
 		return err
 	}
 
-	err = r.validateSecretKey(ctx, namespace, spec.KnownHostsRef, label)
+	err = projection.checkSecretKey(ctx, spec.KnownHostsRef, label)
 	if err != nil {
 		return err
 	}
@@ -231,10 +214,10 @@ func (r *WorkspaceReconciler) projectSSHPrivateKeyCredential(
 	return nil
 }
 
-func (r *WorkspaceReconciler) validateSecretKey(ctx context.Context, namespace string, ref configsv1alpha1.SecretKeyReference, owner string) error {
+func (projection *credentialProjection) checkSecretKey(ctx context.Context, ref configsv1alpha1.SecretKeyReference, owner string) error {
 	secret := new(corev1.Secret)
 
-	err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: namespace}, secret)
+	err := projection.reader.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: projection.namespace}, secret)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return workspaceobj.RetryableRejection("SecretNotFound", fmt.Sprintf("Referenced %s Secret %s does not exist", owner, ref.Name))

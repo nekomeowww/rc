@@ -72,6 +72,186 @@ func reconcileLifecycle(t *testing.T, kubeClient client.Client, now time.Time) (
 	return persisted, result.RequeueAfter
 }
 
+func TestLifecycleDeadlines(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-2 * time.Hour)
+	at := func(t time.Time) *time.Time { return &t }
+	suspended := func(ws *workspacesv1alpha1.Workspace, reason string) {
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		ws.Status.SuspendedAt = &metav1.Time{Time: now.Add(-30 * time.Minute)}
+		ws.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reason}}
+	}
+
+	completion := metav1.NewTime(now.Add(-time.Minute))
+	for _, tc := range []struct {
+		name      string
+		configure func(*workspacesv1alpha1.Workspace)
+		processes workspaceobj.WorkspaceProcesses
+		want      workspaceobj.WorkspaceDeadlines
+	}{
+		{
+			name: "idle timeout",
+			want: workspaceobj.WorkspaceDeadlines{IdleSuspendAt: at(now.Add(-10*time.Minute + time.Hour))},
+		},
+		{
+			name:      "idle disabled",
+			configure: func(ws *workspacesv1alpha1.Workspace) { ws.Spec.IdleTimeout = &metav1.Duration{} },
+		},
+		{
+			name:      "active blocks idle",
+			processes: workspaceobj.WorkspaceProcesses{Active: 1, Any: true},
+		},
+		{
+			name:      "suspended confirmed",
+			configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) },
+			want:      workspaceobj.WorkspaceDeadlines{DeleteAt: at(now.Add(30 * time.Minute))},
+		},
+		{
+			name:      "suspended still stopping",
+			configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, "Stopping") },
+		},
+		{
+			name: "suspended without opt-in",
+			configure: func(ws *workspacesv1alpha1.Workspace) {
+				suspended(ws, workspaceobj.ReasonSuspended)
+				ws.Spec.DeleteAfterSuspended = nil
+			},
+		},
+		{
+			name:      "active blocks suspended deletion",
+			configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) },
+			processes: workspaceobj.WorkspaceProcesses{Active: 2, Any: true},
+		},
+		{
+			name: "temporary never started",
+			configure: func(ws *workspacesv1alpha1.Workspace) {
+				ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
+			},
+			want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(created.Add(workspaceobj.TemporaryWorkspaceStartTimeout))},
+		},
+		{
+			name: "temporary without completion time",
+			configure: func(ws *workspacesv1alpha1.Workspace) {
+				ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
+			},
+			processes: workspaceobj.WorkspaceProcesses{Any: true},
+			want:      workspaceobj.WorkspaceDeadlines{Recheck: workspaceobj.TemporaryWorkspaceCleanupDelay},
+		},
+		{
+			name: "temporary completed",
+			configure: func(ws *workspacesv1alpha1.Workspace) {
+				ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
+			},
+			processes: workspaceobj.WorkspaceProcesses{Any: true, LastCompletion: &completion},
+			want:      workspaceobj.WorkspaceDeadlines{DeleteAt: at(completion.Add(workspaceobj.TemporaryWorkspaceCleanupDelay))},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := lifecycleWorkspace(now)
+			ws.CreationTimestamp = metav1.NewTime(created)
+
+			ws.Status.LastActivityTime = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+
+			if tc.configure != nil {
+				tc.configure(ws)
+			}
+
+			assert.Equal(t, tc.want, lifecycleDeadlines(ws, tc.processes))
+		})
+	}
+}
+
+func TestIdleDeadline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits for a cold start", func(t *testing.T) {
+		t.Parallel()
+
+		created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		workspace := &workspacesv1alpha1.Workspace{
+			CreationTimestamp: metav1.NewTime(created),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				IdleTimeout:  &metav1.Duration{Duration: time.Minute},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				LastActivityTime: &metav1.Time{Time: created},
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						Reason:             "Starting",
+						LastTransitionTime: metav1.NewTime(created),
+					},
+				},
+			},
+		}
+
+		starting := lifecycleDeadlines(workspace, workspaceobj.WorkspaceProcesses{})
+		require.NotNil(t, starting.IdleSuspendAt)
+		assert.Equal(t, created.Add(workspaceobj.WorkspaceStartTimeout), *starting.IdleSuspendAt, "a short idle timeout does not cut the start")
+
+		ready := created.Add(90 * time.Second)
+		workspace.Status.LastActivityTime = &metav1.Time{Time: ready}
+		workspace.Status.Conditions[0].Status = metav1.ConditionTrue
+		workspace.Status.Conditions[0].Reason = "WorkspaceReady"
+		workspace.Status.Conditions[0].LastTransitionTime = metav1.NewTime(ready)
+
+		running := lifecycleDeadlines(workspace, workspaceobj.WorkspaceProcesses{})
+		require.NotNil(t, running.IdleSuspendAt)
+		assert.Equal(t, ready.Add(time.Minute), *running.IdleSuspendAt, "the idle clock runs from Ready")
+	})
+
+	t.Run("preserves a longer idle timeout while starting", func(t *testing.T) {
+		t.Parallel()
+
+		created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		workspace := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				IdleTimeout:  &metav1.Duration{Duration: 2 * time.Hour},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				LastActivityTime: &metav1.Time{Time: created},
+			},
+		}
+
+		deadlines := lifecycleDeadlines(workspace, workspaceobj.WorkspaceProcesses{})
+		require.NotNil(t, deadlines.IdleSuspendAt)
+		assert.Equal(t, created.Add(2*time.Hour), *deadlines.IdleSuspendAt)
+	})
+}
+
+func TestMaxRunDeadline(t *testing.T) {
+	t.Parallel()
+
+	started := metav1.NewTime(time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC))
+	workspace := &workspacesv1alpha1.Workspace{
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DesiredState:   workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			IdleTimeout:    &metav1.Duration{Duration: time.Hour},
+			MaxRunDuration: &metav1.Duration{Duration: 8 * time.Hour},
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			RunningSince:     &started,
+			LastActivityTime: &started,
+		},
+	}
+
+	deadlines := lifecycleDeadlines(workspace, workspaceobj.WorkspaceProcesses{Active: 1, Any: true})
+
+	assert.Nil(t, deadlines.IdleSuspendAt, "an active execution blocks idle suspension")
+	require.NotNil(t, deadlines.MaxRunSuspendAt, "an active execution does not block the maximum run")
+	assert.Equal(t, started.Add(8*time.Hour), *deadlines.MaxRunSuspendAt)
+
+	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+	assert.Nil(t, lifecycleDeadlines(workspace, workspaceobj.WorkspaceProcesses{}).MaxRunSuspendAt, "a suspended Workspace has no run to bound")
+}
+
 func TestLifecycleIdleOrigins(t *testing.T) {
 	t.Parallel()
 

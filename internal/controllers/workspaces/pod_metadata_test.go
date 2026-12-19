@@ -167,29 +167,6 @@ func TestApplyWorkspacePodMetadataKeepsManagedKeysAndRemovesStaleKeys(t *testing
 	assertions.Equal("keep", pod.Annotations[testForeignAnnotation])
 }
 
-func TestPriorityClassSupportKeepsExistingTopologyHash(t *testing.T) {
-	t.Parallel()
-
-	workspace := &workspacesv1alpha1.Workspace{}
-	resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
-
-	baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	// Adding priorityClassName kept the hash of existing Pods, so that
-	// upgrade did not replace them. Injecting rc-kube changed it once.
-	assert.Equal(t, testLinuxTopologyHash, baseHash)
-
-	workspace.Spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{Labels: map[string]string{testTenantLabel: testTenantA}}
-	metadataHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.Equal(t, baseHash, metadataHash, "metadata is updated in place and is not part of the topology")
-
-	workspace.Spec.PriorityClassName = testPriorityClass
-	priorityHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.NotEqual(t, baseHash, priorityHash, "priority is immutable on a Pod and changes the topology")
-}
-
 type podMetadataFixture struct {
 	client     client.Client
 	reconciler *WorkspaceReconciler

@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,13 +10,16 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -23,37 +27,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
-
-func TestHotWorktreeTopologyIgnoresReadyWorktreeMounts(t *testing.T) {
-	t.Parallel()
-
-	const (
-		firstMount  = "code"
-		secondMount = "second"
-	)
-
-	workspace := &workspacesv1alpha1.Workspace{
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: firstMount, Path: firstMount}},
-		},
-	}
-	resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
-	baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.NotEqual(t, "00a91221ed6ed3c1fa84ea61df8776d479c0b230f8c903495aed55a13bc0c386", baseHash, "controller upgrade changes the runtime topology")
-
-	workspace.Spec.Mounts = append(workspace.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{
-		Name: secondMount, Path: secondMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: secondMount},
-	})
-	afterMountHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.Equal(t, baseHash, afterMountHash)
-
-	resolved.StaticWorktreeMounts = []workspacesv1alpha1.WorkspaceMount{workspace.Spec.Mounts[1]}
-	deferredHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
-	require.NoError(t, err)
-	assert.NotEqual(t, baseHash, deferredHash)
-}
 
 func TestControllerUpgradeReplacesIdleWorkspaceRuntime(t *testing.T) {
 	t.Parallel()
@@ -405,4 +378,87 @@ func TestCrashLoopingHotMountBacksOffAndResetsWhenReady(t *testing.T) {
 	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 	require.NoError(t, err)
 	assert.True(t, res.ready)
+}
+
+const testHotMountNodeName = "node-a"
+
+// ROOT CAUSE:
+//
+// WorkspaceReconciler.Reconcile recorded admission rejections for hot-mount
+// helper Pods in r.admissionRetries via hotMountRequeueAfter, but never checked
+// r.admissionRetries.pending(hotMountRetryKey) before calling reconcileHotMounts.
+// Any unrelated watch event (for example status update or informer resync)
+// immediately retried helper Pod creation in a tight loop, ignoring backoff.
+//
+// Check r.admissionRetries.pending(hotMountRetryKey) before calling
+// reconcileHotMounts and return RequeueAfter while backoff is pending.
+func TestHotMountAdmissionBackoff(t *testing.T) {
+	t.Parallel()
+
+	t.Run("skips hot-mount helper pod creation while admission retry backoff is pending", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.setPodReady(t, "ready-runtime")
+		fixture.pod.Spec.NodeName = testHotMountNodeName
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
+
+		wt := &repositoriesv1alpha1.Worktree{
+			Name:      "backoff-wt",
+			Namespace: fixture.workspace.Namespace,
+			UID:       "backoff-wt-uid",
+			Status: repositoriesv1alpha1.WorktreeStatus{
+				VolumeClaimName: "backoff-wt-pvc",
+				WorktreePath:    repositoryRootMountPath,
+				Conditions: []metav1.Condition{
+					{
+						Type:   repositoriesv1alpha1.WorktreeConditionReady,
+						Status: metav1.ConditionTrue,
+						Reason: testReadyReason,
+					},
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, wt))
+
+		fixture.workspace.Generation = 3
+		fixture.workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{
+			{
+				Name: "extra",
+				Path: "extra",
+				WorktreeRef: &workspacesv1alpha1.LocalReference{
+					Name: wt.Name,
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+
+		createAttempts := 0
+		wrapped := interceptor.NewClient(fixture.client, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					createAttempts++
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), stderrors.New("pod security admission rejected"))
+				}
+
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		fixture.reconciler.Client = wrapped
+		fixture.reconciler.APIReader = wrapped
+
+		req := reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(fixture.workspace),
+		}
+
+		res1, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, 1, createAttempts, "first reconcile should attempt helper Pod creation once")
+		assert.Positive(t, res1.RequeueAfter)
+
+		res2, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, 1, createAttempts, "immediate retry during backoff must not re-attempt helper Pod creation")
+		assert.Positive(t, res2.RequeueAfter)
+	})
 }

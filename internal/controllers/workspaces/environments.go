@@ -32,7 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -40,7 +39,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/cfval"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -133,7 +132,7 @@ func (r *WorkspaceReconciler) checkSystemReplay(ctx context.Context, workspace *
 
 // resolvePrefixEnvironments pins every Prefix environment and chooses how
 // the Workspace receives it, the first that the pinned revision offers: a
-// ReadOnlyMany clone of its volume, its captured image as an image volume on
+// clone of its volume mounted read-only, its captured image as an image volume on
 // Linux, or a replay of its EnvSpec into a volume of the Workspace.
 func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, environments []workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
 	for index := range environments {
@@ -179,14 +178,8 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 		}
 
 		if pinned.Materialization == "" {
-			switch {
-			case revision.VolumeClaimName != "":
-				pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationClone
-			case resolved.Runtime.OS() == corev1.Linux && revision.Image != "":
-				pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationImage
-			case revision.EnvSpecRef != nil:
-				pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationReplay
-			default:
+			pinned.Materialization = workspaceobj.SelectPrefixMaterialization(revision, resolved.Runtime.OS())
+			if pinned.Materialization == "" {
 				return workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s has no volume, image, or EnvSpec this Workspace can use", revision.Revision, environment.Name), nil
 			}
 
@@ -219,21 +212,39 @@ func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, wor
 			spec = placed
 		}
 
-		if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationReplay && spec == nil {
-			return reasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s stores no EnvSpec to replay", revision.Revision, environment.Name), nil
-		}
-
 		storage := environment.Spec.Storage
-		if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone {
-			mode, err := r.prefixCloneMode(ctx, workspace, environment, pinned, revision.VolumeClaimName)
-			if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-				return rej.Reason, rej.Message, nil
+		switch pinned.Materialization {
+		case workspacesv1alpha1.EnvironmentMaterializationImage:
+			// The image is mounted directly, without a PVC.
+		case workspacesv1alpha1.EnvironmentMaterializationReplay:
+			if spec == nil {
+				return reasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s stores no EnvSpec to replay", revision.Revision, environment.Name), nil
+			}
+		case workspacesv1alpha1.EnvironmentMaterializationClone:
+			// An existing clone keeps its own mode even when the source
+			// revision has disappeared or the Environment defaults changed.
+			_, claim, err := volumeclaim.ResolveWorkspaceEnvironment(ctx, r.APIReader, workspace, workspace.Name, environment.Name, pinned.VolumeClaimName)
+			if volumeclaim.IsConflict(err) {
+				return workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(), nil
 			}
 			if err != nil {
 				return "", "", err
 			}
+			if claim == nil {
+				if revision.VolumeClaimName == "" {
+					return workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s is missing and its source revision PVC is unavailable; restore it or recreate the Workspace", pinned.VolumeClaimName, pinned.Name), nil
+				}
 
-			storage.VolumeMode = &mode
+				claim, err = workspacemodel.GetCloneSource(ctx, r.APIReader, environment, revision.VolumeClaimName)
+				if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+					return rej.Reason, rej.Message, nil
+				}
+				if err != nil {
+					return "", "", err
+				}
+			}
+
+			storage.VolumeMode = new(ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 		}
 
 		resolved.Prefixes = append(resolved.Prefixes, workspaceobj.PrefixEnvironment{
@@ -486,58 +497,4 @@ func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, worksp
 	}
 
 	return "", "", pending, nil
-}
-
-// A clone must use the actual mode of its owned source, even if defaults
-// changed since the revision was committed. Never provision on a missing read.
-func cloneSourceMode(ctx context.Context, reader client.Reader, env *workspacesv1alpha1.WorkspaceEnvironment, name string) (cfval.Field[corev1.PersistentVolumeMode], error) {
-	var unset cfval.Field[corev1.PersistentVolumeMode]
-	if name == "" {
-		return unset, workspaceobj.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimLost, "Environment revision has no source PVC")
-	}
-
-	claim := new(corev1.PersistentVolumeClaim)
-	err := reader.Get(ctx, client.ObjectKey{Namespace: env.Namespace, Name: name}, claim)
-	if errors.IsNotFound(err) {
-		return unset, workspaceobj.RetryableRejection(workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("Waiting for source PVC %s of WorkspaceEnvironment %s", name, env.Name))
-	}
-	if err != nil {
-		return unset, fmt.Errorf("get source PVC %s: %w", name, err)
-	}
-
-	err = volumeclaim.CheckOwner(claim, env)
-	if err != nil {
-		return unset, workspaceobj.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
-	}
-
-	if claim.Status.Phase == corev1.ClaimLost || !claim.DeletionTimestamp.IsZero() {
-		return unset, workspaceobj.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Source PVC %s is lost or terminating", name))
-	}
-
-	mode := ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem)
-	if expected := env.Spec.Storage.VolumeMode; expected != nil && *expected != mode {
-		return unset, workspaceobj.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimConflict, fmt.Sprintf("Source PVC %s volumeMode=%s conflicts with requested volumeMode=%s", name, mode, *expected))
-	}
-
-	return cfval.Inherited(mode), nil
-}
-
-func (r *WorkspaceReconciler) prefixCloneMode(ctx context.Context, ws *workspacesv1alpha1.Workspace, env *workspacesv1alpha1.WorkspaceEnvironment, pin workspacesv1alpha1.PinnedEnvironment, source string) (corev1.PersistentVolumeMode, error) {
-	_, claim, err := volumeclaim.ResolveWorkspaceEnvironment(ctx, r.APIReader, ws, ws.Name, env.Name, pin.VolumeClaimName)
-	if volumeclaim.IsConflict(err) {
-		return "", workspaceobj.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
-	}
-	if err != nil {
-		return "", err
-	}
-	if claim != nil {
-		return ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem), nil
-	}
-	if source == "" {
-		return "", workspaceobj.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s is missing and its source revision PVC is unavailable; restore it or recreate the Workspace", pin.VolumeClaimName, pin.Name))
-	}
-
-	decision, err := cloneSourceMode(ctx, r.APIReader, env, source)
-
-	return decision.ToValue(), err
 }

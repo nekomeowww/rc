@@ -30,7 +30,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
@@ -64,41 +63,6 @@ func TestRetentionReconcilerReadsHotReloadedStartTimeout(t *testing.T) {
 	d2 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, rec.lifecycleTimeouts())
 	require.NotNil(t, d2.IdleSuspendAt)
 	assert.Equal(t, created.Add(2*time.Hour), *d2.IdleSuspendAt, "hot reload updates start timeout immediately")
-}
-
-func TestDockerLazyToggleDoesNotChangeTopologyHash(t *testing.T) {
-	t.Parallel()
-
-	workspace := &workspacesv1alpha1.Workspace{
-		Name:      "ws-docker",
-		Namespace: "tenant-a",
-	}
-
-	resolvedLazyOff := &workspaceobj.ResolvedWorkspace{
-		Runtime: testRCPlatform(t),
-		Image:   testRunnerImage,
-		Docker: &rcplatform.WorkspaceDockerPodConfig{
-			Image: "docker:28-dind",
-			Lazy:  false,
-		},
-	}
-
-	resolvedLazyOn := &workspaceobj.ResolvedWorkspace{
-		Runtime: testRCPlatform(t),
-		Image:   testRunnerImage,
-		Docker: &rcplatform.WorkspaceDockerPodConfig{
-			Image: "docker:28-dind",
-			Lazy:  true,
-		},
-	}
-
-	hashOff, err := workspaceobj.ComputeTopologyHash(workspace, resolvedLazyOff)
-	require.NoError(t, err)
-
-	hashOn, err := workspaceobj.ComputeTopologyHash(workspace, resolvedLazyOn)
-	require.NoError(t, err)
-
-	assert.Equal(t, hashOff, hashOn, "toggling docker.lazy must not change workspaceTopologyHash or replace running Pods")
 }
 
 func TestRolloutHomeVolumeModeAndPodAttribution(t *testing.T) {

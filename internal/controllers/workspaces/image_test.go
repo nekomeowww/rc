@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -222,4 +225,62 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 	assert.Empty(t, resolved.DesiredImage, "spec.image and the base image do not apply to an Environment clone")
 	assert.False(t, resolved.ImageChangePending())
 	assert.True(t, resolved.Outdated, "the newer Environment image is reported as Outdated")
+}
+
+func TestRuntimeImageCheckpoint(t *testing.T) {
+	t.Parallel()
+	t.Run("retries a failed switch and resumes after a lost status response", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAdmissionFixture(t, true)
+		f.reconcile(t)
+		f.suspend(t)
+		f.update(t, func(ws *workspacesv1alpha1.Workspace) {
+			ws.Spec.Image = testUpgradedImage
+			ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		})
+		key := client.ObjectKeyFromObject(f.workspace)
+		interrupted := errors.New("status request interrupted")
+		attempts := 0
+		creates := 0
+
+		f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				ws, ok := obj.(*workspacesv1alpha1.Workspace)
+				if ok && sub == statusSubresource && ws.Status.RuntimeImage == testUpgradedImage && attempts < 2 {
+					attempts++
+					if attempts == 2 {
+						require.NoError(t, c.Status().Update(ctx, obj, opts...))
+					}
+
+					return interrupted
+				}
+
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					creates++
+				}
+
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		for _, want := range []string{testRuntimeImage, testUpgradedImage} {
+			_, err := f.reconciler.Reconcile(f.ctx, reconcile.Request{NamespacedName: key})
+			require.ErrorIs(t, err, interrupted)
+			require.NoError(t, f.client.Get(f.ctx, key, f.workspace))
+			require.Equal(t, want, f.workspace.Status.RuntimeImage)
+			require.Zero(t, creates)
+			require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, new(corev1.Pod))))
+		}
+
+		for range 2 {
+			f.reconcile(t)
+			require.Equal(t, 1, creates)
+			require.Equal(t, testUpgradedImage, f.runtimeContainerImage(t))
+			require.Equal(t, testUpgradedImage, f.workspace.Status.RuntimeImage)
+			require.Equal(t, "Current", f.outdated(t).Reason)
+		}
+	})
 }

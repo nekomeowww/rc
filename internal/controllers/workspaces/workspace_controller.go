@@ -23,7 +23,6 @@ import (
 	"path"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/samber/lo"
@@ -40,6 +39,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,19 +61,18 @@ import (
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
-	reasonWorktreeDeleting               = "WorktreeDeleting"
+	reasonWorktreeDeleting               = workspacemodel.ReasonWorktreeDeleting
 	workspaceAccessFieldOwner            = "rc-workspaces-controller"
-	workspaceRootMountPath               = "/workspace"
 	workspaceDependencyRequeue           = 2 * time.Second
 	workspaceFinalizer                   = worktrees.WorkspaceCleanupFinalizer
 	legacyWorkspaceWriteClaimsAnnotation = "workspaces.rc.ayaka.io/write-claims"
-	repositoryRootMountPath              = "/repository"
 	reasonTargetNotReady                 = "TargetNotReady"
 	reasonNotReady                       = "NotReady"
 	reasonUnmounting                     = "Unmounting"
@@ -252,6 +251,7 @@ func (r *WorkspaceReconciler) prepareManagerConfig() error {
 
 type workspaceContext = reconcilex.Context[*workspacesv1alpha1.Workspace]
 
+//nolint:gocyclo // Keep the ordering of admission, image checkpoints and storage writes visible at the decision site.
 func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 	workspace := ctx.Object()
 	cfg := r.resolveManagerConfig(ctx, workspace)
@@ -278,21 +278,46 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	resolved.ObservedGeneration = ctx.Generation()
 
-	home, err := r.observeHome(ctx, workspace, resolved)
-	if err != nil {
+	// A candidate name alone does not prove that a Home was ever created.
+	var (
+		home     *corev1.PersistentVolumeClaim
+		homeName string
+	)
+	if resolved.Runtime.OS() != rcplatform.Darwin {
+		homeName, home, err = volumeclaim.Resolve(ctx, r.APIReader, workspace, volumeclaim.WorkspaceHome, 0, workspace.Status.HomeVolumeClaimName)
 		if volumeclaim.IsConflict(err) {
 			resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 			return r.setNotReady(ctx, ctx.Key(), resolved, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(), reconcilex.Stop())
 		}
+		if err != nil {
+			return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+		}
+	}
 
-		return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+	// Only a new clone needs its source. A recorded missing Home must
+	// reach the lost-volume or archived-volume handling below.
+	if home == nil && resolved.SourceClaimName != "" && workspaceobj.NeedsHomeProvisioning(workspace) {
+		sourceClaim, err := workspacemodel.GetCloneSource(ctx, r.APIReader, resolved.SourceEnvironment, resolved.SourceClaimName)
+		if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+			return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), resolved, rej)
+		}
+		if err != nil {
+			return err
+		}
+
+		resolved.HomeVolume.CloneFrom = cfval.Inherited(ptr.Deref(sourceClaim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 	}
 
 	// Plan RuntimeClass capabilities and placement before claiming a WarmPool
 	// Pod or creating the home PVC so incompatible requests fail fast with no
 	// side effects. Existing home PVCs validate against their actual volumeMode
 	// rather than hot-reloaded defaults for newly created homes.
-	err = r.resolveRuntime(ctx, workspace, resolved, home)
+	runtimeDefs, err := listRuntimeDefinitions(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+
+	err = resolved.ResolveRuntime(workspace, home, runtimeDefs)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
 		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), resolved, rej)
 	}
@@ -300,9 +325,23 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		return err
 	}
 
-	err = r.moveToDesiredImage(ctx, workspace, resolved)
-	if err != nil {
-		return err
+	suspend := workspaceobj.PlanDesiredState(workspace.Spec) == workspacesv1alpha1.WorkspaceDesiredStateSuspended
+	// ADR 0011: keep the running Pod's image until it stops. An empty
+	// pin is filled by the first status publication.
+	if !suspend && workspace.Status.RuntimeImage != "" && resolved.ImageChangePending() {
+		_, err := workspacemodel.NewRuntimePodStore(ctx.Kube()).GetOneOf(ctx, workspace)
+		if errors.IsNotFound(err) {
+			// Commit the image before adoption or creation so the next pass
+			// computes the same topology hash even after an interruption.
+			err := r.recordRuntimeImage(ctx, ctx.Key(), resolved.DesiredImage)
+			if err != nil {
+				return err
+			}
+
+			resolved.Image = resolved.DesiredImage
+		} else if err != nil {
+			return fmt.Errorf("get Workspace runtime Pod before an image change: %w", err)
+		}
 	}
 
 	claimed, err := r.tryClaimWarmPoolPod(ctx, workspace, resolved)
@@ -313,12 +352,14 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		return reconcilex.NextLoop()
 	}
 
-	err = r.reconcileHome(ctx, workspace, resolved, home)
-	if err != nil {
-		return err
+	if resolved.Runtime.OS() != rcplatform.Darwin {
+		resolved.HomeClaimName = homeName
+		err = r.reconcileHome(ctx, workspace, resolved, home)
+		if err != nil {
+			return err
+		}
 	}
 
-	suspend := workspaceobj.PlanDesiredState(workspace.Spec) == workspacesv1alpha1.WorkspaceDesiredStateSuspended
 	resolved, err = r.resolveWorkspaceDependencies(ctx, workspace, resolved)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
 		// Closing storage admission must not prevent its current consumer from stopping.
@@ -331,35 +372,15 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	// The cache is enough here: execution admission and pod-loss handling fence
 	// a process created after this snapshot.
-	active, _, _, err := workspaceProcessState(ctx, r.Client, workspace)
+	processes, err := listWorkspaceProcesses(ctx, r.Client, workspace)
 	if err != nil {
 		return err
 	}
 	if suspend {
-		return r.suspendWorkspace(ctx, workspace, resolved, active)
+		return r.suspendWorkspace(ctx, workspace, resolved, processes.Active > 0)
 	}
 
-	return r.reconcileRunning(ctx, resolved, active)
-}
-
-func (r *WorkspaceReconciler) resolveRuntime(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home workspaceHome) error {
-	// Only a new clone needs its source. A recorded missing Home must
-	// reach the lost-volume or archived-volume handling below.
-	if home.claim == nil && resolved.SourceClaimName != "" && workspaceobj.NeedsHomeProvisioning(workspace) {
-		mode, err := cloneSourceMode(ctx, r.APIReader, resolved.SourceEnvironment, resolved.SourceClaimName)
-		if err != nil {
-			return err
-		}
-
-		resolved.HomeVolume.CloneFrom = mode
-	}
-
-	runtimeDefs, err := listRuntimeDefinitions(ctx, r.Client)
-	if err != nil {
-		return err
-	}
-
-	return resolved.ResolveRuntime(workspace, home.claim, runtimeDefs)
+	return r.reconcileRunning(ctx, resolved, processes.Active > 0)
 }
 
 func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *workspaceobj.ResolvedWorkspace, active bool) error {
@@ -841,19 +862,6 @@ func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context
 	})
 }
 
-// reportHomeProvisioning reports that the home volume is provisioning and
-// creates the environment volumes meanwhile: the status records the pins
-// first, so the volumes follow the recorded pins, and they provision in
-// parallel with the home instead of after it.
-func (r *WorkspaceReconciler) reportHomeProvisioning(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
-	err := r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
-	if err != nil {
-		return err
-	}
-
-	return r.createEnvironmentClaims(ctx, workspace, resolved)
-}
-
 func (r *WorkspaceReconciler) kube() *reconcilex.Kube {
 	return reconcilex.NewKube(
 		r.Client,
@@ -1119,8 +1127,17 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 	return resolved, nil
 }
 
-//nolint:gocyclo // Each mount and projection has a distinct failure state reported to the Workspace.
-func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (*workspaceobj.ResolvedWorkspace, error) {
+func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, workspace *workspacesv1alpha1.Workspace, base *workspaceobj.ResolvedWorkspace) (*workspaceobj.ResolvedWorkspace, error) {
+	// Rejections can still publish status or suspend a Workspace. Build the
+	// Pod inputs on a separate value and isolate appends from the base slices.
+	resolved := new(*base)
+	resolved.Volumes = slices.Clip(base.Volumes)
+	resolved.VolumeMounts = slices.Clip(base.VolumeMounts)
+	resolved.Initializers = slices.Clip(base.Initializers)
+	resolved.BeforeStop = slices.Clip(base.BeforeStop)
+	resolved.CredentialMounts = slices.Clip(base.CredentialMounts)
+	resolved.CredentialEnvironment = slices.Clip(base.CredentialEnvironment)
+
 	err := resolved.MountEnvironments(workspace)
 	if err != nil {
 		return nil, err
@@ -1131,141 +1148,30 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 		return resolved, err
 	}
 
-	initializerNames := make(map[string]struct{})
-	worktreeRootMountIndexes := make(map[string]int)
-	hotWorktreeNames := make(map[string]struct{})
-
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage
-
-	for _, mount := range workspace.Spec.Mounts {
-		volume, volumeMount, claim, initializer, err := r.resolveWorkspaceMount(ctx, workspace.Namespace, mount, resolved.Runtime, runnerImage)
-		if err != nil {
-			return resolved, err
-		}
-
-		if mount.WorktreeRef != nil {
-			captured := new(repositoriesv1alpha1.Worktree)
-
-			err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: mount.WorktreeRef.Name}, captured)
-			if err != nil {
-				return nil, fmt.Errorf("get: %w", err)
-			}
-
-			if captured.Status.VolumeClaimName != volume.PersistentVolumeClaim.ClaimName || worktrees.MountsClosed(captured) {
-				return resolved, workspaceobj.PermanentRejection(reasonWorktreeDeleting, "Worktree changed while resolving the mount")
-			}
-
-			resolved.WorktreeMounts = append(resolved.WorktreeMounts, captured)
-		}
-
-		if resolved.Runtime.OS() == corev1.Linux && mount.WorktreeRef != nil {
-			if _, duplicate := hotWorktreeNames[mount.WorktreeRef.Name]; duplicate {
-				return resolved, workspaceobj.PermanentRejection("DuplicateHotMount", "A hot-mount Workspace can mount each Worktree only once")
-			}
-
-			hotWorktreeNames[mount.WorktreeRef.Name] = struct{}{}
-
-			worktree := new(repositoriesv1alpha1.Worktree)
-
-			err := r.Get(ctx, types.NamespacedName{Name: mount.WorktreeRef.Name, Namespace: workspace.Namespace}, worktree)
-			if err != nil {
-				return nil, fmt.Errorf("get Worktree mount mode: %w", err)
-			}
-
-			if worktrees.Deferred(worktree) {
-				resolved.StaticWorktreeMounts = append(resolved.StaticWorktreeMounts, mount)
-			} else {
-				resolved.HotMounts = append(resolved.HotMounts, workspaceobj.HotWorktreeMount{
-					Name:      mount.Name,
-					Worktree:  mount.WorktreeRef.Name,
-					Path:      path.Clean(mount.Path),
-					ClaimName: volume.PersistentVolumeClaim.ClaimName,
-					SubPath:   volumeMount.SubPath,
-					ReadOnly:  mount.ReadOnly,
-				})
-				if claim != nil {
-					resolved.WriteClaims = append(resolved.WriteClaims, *claim)
-				}
-
-				continue
-			}
-		}
-
-		resolved.Volumes = append(resolved.Volumes, volume)
-
-		resolved.VolumeMounts = append(resolved.VolumeMounts, volumeMount)
-
-		if mount.WorktreeRef != nil && volumeMount.SubPath != "" {
-			rootMountPath := resolved.Runtime.MountPath(worktrees.VolumeRootMountPath(mount.WorktreeRef.Name))
-			if index, exists := worktreeRootMountIndexes[rootMountPath]; exists {
-				// Native Git metadata is shared by every visible mount of the same
-				// Worktree, so its hidden root must be writable when any mount is writable.
-				if resolved.VolumeMounts[index].ReadOnly && !volumeMount.ReadOnly {
-					resolved.VolumeMounts[index].Name = volumeMount.Name
-					resolved.VolumeMounts[index].ReadOnly = false
-				}
-			} else {
-				resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{
-					Name:      volumeMount.Name,
-					MountPath: rootMountPath,
-					ReadOnly:  volumeMount.ReadOnly,
-				})
-				worktreeRootMountIndexes[rootMountPath] = len(resolved.VolumeMounts) - 1
-			}
-		}
-
-		if claim != nil {
-			resolved.WriteClaims = append(resolved.WriteClaims, *claim)
-		}
-
-		if initializer != nil {
-			if resolved.Runtime.OS() == corev1.Windows {
-				// Windows initializers execute inside the main runtime image.
-				initializer.Image = resolved.Image
-			}
-
-			if _, exists := initializerNames[initializer.Name]; !exists {
-				resolved.Initializers = append(resolved.Initializers, *initializer)
-				initializerNames[initializer.Name] = struct{}{}
-			}
-		}
+	cfg := r.effectiveManagerConfig(ctx, workspace, resolved)
+	mounts := workspacemodel.MountQuery{
+		Reader:      r.Client,
+		LiveReader:  r.APIReader,
+		Image:       resolved.Image,
+		Namespace:   workspace.Namespace,
+		Runtime:     resolved.Runtime,
+		RunnerImage: cfg.HotMountImage,
 	}
 
-	for index, reference := range workspace.Spec.ConfigMapRefs {
-		configMap := new(corev1.ConfigMap)
-
-		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, configMap)
-		if err != nil {
-			if errors.IsNotFound(err) {
-				return resolved, workspaceobj.RetryableRejection("ConfigMapNotFound", fmt.Sprintf("Referenced ConfigMap %s does not exist", reference.Name))
-			}
-
-			return nil, fmt.Errorf("get Workspace ConfigMap: %w", err)
-		}
-
-		volumeName := fmt.Sprintf("config-%d", index)
-		resolved.Volumes = append(resolved.Volumes, corev1.Volume{Name: volumeName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: reference.Name}})
-		resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.Runtime.ConfigMapMountPath(reference.Name), ReadOnly: true})
+	// Suspension may proceed with the mounts observed before admission closed.
+	projected, err := mounts.ResolvePodMounts(ctx, &workspace.Spec)
+	resolved.Volumes = append(resolved.Volumes, projected.Volumes...)
+	resolved.VolumeMounts = append(resolved.VolumeMounts, projected.VolumeMounts...)
+	resolved.Initializers = append(resolved.Initializers, projected.Initializers...)
+	resolved.WorktreeMounts = projected.WorktreeMounts
+	resolved.StaticWorktreeMounts = projected.StaticWorktreeMounts
+	resolved.HotMounts = projected.HotMounts
+	resolved.WriteClaims = projected.WriteClaims
+	if err != nil {
+		return resolved, err
 	}
 
-	for index, reference := range workspace.Spec.SecretRefs {
-		secret := new(corev1.Secret)
-
-		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, secret)
-		if err != nil {
-			if errors.IsNotFound(err) {
-				return resolved, workspaceobj.RetryableRejection("SecretNotFound", fmt.Sprintf("Referenced Secret %s does not exist", reference.Name))
-			}
-
-			return nil, fmt.Errorf("get Workspace Secret: %w", err)
-		}
-
-		volumeName := fmt.Sprintf("secret-%d", index)
-		resolved.Volumes = append(resolved.Volumes, corev1.Volume{Name: volumeName, Secret: &corev1.SecretVolumeSource{SecretName: reference.Name}})
-		resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.Runtime.SecretMountPath(reference.Name), ReadOnly: true})
-	}
-
-	credentials, err := r.resolveWorkspaceCredentials(ctx, workspace, resolved.Runtime)
+	credentials, err := workspacemodel.ResolvePodCredentials(ctx, r.Client, workspace, resolved.Runtime)
 	if err != nil {
 		return resolved, err
 	}
@@ -1280,118 +1186,31 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 	resolved.Initializers = append(resolved.Initializers, initializers...)
 	resolved.BeforeStop = append(resolved.BeforeStop, beforeStop...)
 
-	err = r.resolveWorkspaceServices(ctx, workspace, resolved)
+	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
+		needyImg := cfg.Effective.Needy.Image
+		if needyImg == "" {
+			return resolved, workspaceobj.PermanentRejection("NeedyNotConfigured", "The manager has no needy image (--needy-image)")
+		}
+
+		resolved.NeedyImage = needyImg
+	}
+
+	services, environment, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
+	if reason != "" {
+		return resolved, workspaceobj.PermanentRejection(reason, message)
+	}
+
+	err = workspacemodel.CheckServiceReferences(ctx, r.Client, workspace.Namespace, environment)
 	if err != nil {
 		return resolved, err
 	}
 
+	resolved.Services = services
+	resolved.ServiceEnvironment = environment
+
 	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(workspace, resolved.Runtime.OS())
 
 	return resolved, nil
-}
-
-func (r *WorkspaceReconciler) resolveWorkspaceMount(
-	ctx context.Context,
-	namespace string,
-	mount workspacesv1alpha1.WorkspaceMount,
-	platform rcplatform.Runtime,
-	runnerImage string,
-) (corev1.Volume, corev1.VolumeMount, *workspaceobj.WorkspaceWriteClaim, *workspaceobj.WorkspaceInitializer, error) {
-	cleanPath, err := workspaceobj.PlanMountPath(mount)
-	if err != nil {
-		return corev1.Volume{}, corev1.VolumeMount{}, nil, nil, err
-	}
-
-	volume := corev1.Volume{Name: mount.Name}
-
-	volumeMount := corev1.VolumeMount{Name: mount.Name, MountPath: platform.MountPath(path.Join(workspaceRootMountPath, cleanPath)), ReadOnly: mount.ReadOnly}
-
-	if mount.WorktreeRef != nil { //nolint:nestif // legacy multi-step branch
-		worktree := new(repositoriesv1alpha1.Worktree)
-
-		key := types.NamespacedName{Name: mount.WorktreeRef.Name, Namespace: namespace}
-
-		err := r.Get(ctx, key, worktree)
-		if err != nil {
-			if errors.IsNotFound(err) {
-				return volume, volumeMount, nil, nil, workspaceobj.RetryableRejection("WorktreeNotFound", fmt.Sprintf("Mounted Worktree %s does not exist", mount.WorktreeRef.Name))
-			}
-
-			return volume, volumeMount, nil, nil, fmt.Errorf("get mounted Worktree: %w", err)
-		}
-
-		if worktrees.MountsClosed(worktree) {
-			return volume, volumeMount, nil, nil, workspaceobj.PermanentRejection(reasonWorktreeDeleting, fmt.Sprintf("Mounted Worktree %s is being deleted or has lost its storage", worktree.Name))
-		}
-
-		ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
-		worktreeReady := ready != nil && ready.Status == metav1.ConditionTrue
-		deferred := worktrees.Deferred(worktree)
-
-		volumeReady := meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
-
-		if (!worktreeReady && (!deferred || !volumeReady)) || worktree.Status.VolumeClaimName == "" {
-			return volume, volumeMount, nil, nil, workspaceobj.RetryableRejection("WorktreeNotReady", fmt.Sprintf("Mounted Worktree %s is not ready", worktree.Name))
-		}
-
-		volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName, ReadOnly: mount.ReadOnly}
-
-		cleanWorktreePath := path.Clean(worktree.Status.WorktreePath)
-		if cleanWorktreePath != repositoryRootMountPath {
-			volumeMount.SubPath = strings.TrimPrefix(cleanWorktreePath, repositoryRootMountPath+"/")
-		}
-
-		var initializer *workspaceobj.WorkspaceInitializer
-
-		if deferred && !worktreeReady {
-			if mount.ReadOnly {
-				return volume, volumeMount, nil, nil, workspaceobj.RetryableRejection("WorktreeNotReady", "Deferred Worktree initialization requires a writable mount")
-			}
-
-			initializer = &workspaceobj.WorkspaceInitializer{
-				Name:   worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID),
-				Image:  runnerImage,
-				Action: worktrees.Action(worktree.Spec.Branch, volumeMount.MountPath),
-			}
-			if platform.OS() == corev1.Windows {
-				initializer.Action = worktrees.WindowsAction(worktree.Spec.Branch, volumeMount.MountPath)
-			}
-		}
-
-		if !mount.ReadOnly {
-			claim := &workspaceobj.WorkspaceWriteClaim{Worktree: worktree.Name}
-			return volume, volumeMount, claim, initializer, nil
-		}
-
-		return volume, volumeMount, nil, initializer, nil
-	}
-
-	if mount.RepositoryRef != nil {
-		repository := new(repositoriesv1alpha1.Repository)
-
-		key := types.NamespacedName{Name: mount.RepositoryRef.Name, Namespace: namespace}
-
-		err := r.Get(ctx, key, repository)
-		if err != nil {
-			if errors.IsNotFound(err) {
-				return volume, volumeMount, nil, nil, workspaceobj.RetryableRejection("RepositoryNotFound", fmt.Sprintf("Mounted Repository %s does not exist", mount.RepositoryRef.Name))
-			}
-
-			return volume, volumeMount, nil, nil, fmt.Errorf("get mounted Repository: %w", err)
-		}
-
-		ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
-		if ready == nil || ready.Status != metav1.ConditionTrue || repository.Status.VolumeClaimName == "" {
-			return volume, volumeMount, nil, nil, workspaceobj.RetryableRejection("RepositoryNotReady", fmt.Sprintf("Mounted Repository %s is not ready", repository.Name))
-		}
-
-		volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName, ReadOnly: true}
-		volumeMount.ReadOnly = true
-
-		return volume, volumeMount, nil, nil, nil
-	}
-
-	return volume, volumeMount, nil, nil, workspaceobj.PermanentRejection("InvalidMount", fmt.Sprintf("Mount %s has no source", mount.Name))
 }
 
 func workspaceProcessState(ctx context.Context, kubeClient client.Reader, workspace *workspacesv1alpha1.Workspace) (bool, bool, *metav1.Time, error) {

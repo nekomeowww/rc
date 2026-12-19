@@ -22,8 +22,11 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
+
+const testReadyReason = "Ready"
 
 // countStatusWrites wraps base and counts status subresource writes.
 func countStatusWrites(base client.WithWatch, writes *int) client.WithWatch {
@@ -37,62 +40,6 @@ func countStatusWrites(base client.WithWatch, writes *int) client.WithWatch {
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},
 	})
-}
-
-func TestLifecycleDeadlines(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	created := now.Add(-2 * time.Hour)
-	at := func(t time.Time) *time.Time { return &t }
-	suspended := func(ws *workspacesv1alpha1.Workspace, reason string) {
-		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-		ws.Status.SuspendedAt = &metav1.Time{Time: now.Add(-30 * time.Minute)}
-		ws.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reason}}
-	}
-
-	completion := metav1.NewTime(now.Add(-time.Minute))
-	for _, tc := range []struct {
-		name      string
-		configure func(*workspacesv1alpha1.Workspace)
-		processes workspaceobj.WorkspaceProcesses
-		want      workspaceobj.WorkspaceDeadlines
-	}{
-		{name: "idle timeout", want: workspaceobj.WorkspaceDeadlines{IdleSuspendAt: at(now.Add(-10*time.Minute + time.Hour))}},
-		{name: "idle disabled", configure: func(ws *workspacesv1alpha1.Workspace) { ws.Spec.IdleTimeout = &metav1.Duration{} }},
-		{name: "active blocks idle", processes: workspaceobj.WorkspaceProcesses{Active: 1, Any: true}},
-		{name: "suspended confirmed", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) }, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(now.Add(30 * time.Minute))}},
-		{name: "suspended still stopping", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, "Stopping") }},
-		{name: "suspended without opt-in", configure: func(ws *workspacesv1alpha1.Workspace) {
-			suspended(ws, workspaceobj.ReasonSuspended)
-			ws.Spec.DeleteAfterSuspended = nil
-		}},
-		{name: "active blocks suspended deletion", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) }, processes: workspaceobj.WorkspaceProcesses{Active: 2, Any: true}},
-		{name: "temporary never started", configure: func(ws *workspacesv1alpha1.Workspace) {
-			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(created.Add(workspaceobj.TemporaryWorkspaceStartTimeout))}},
-		{name: "temporary without completion time", configure: func(ws *workspacesv1alpha1.Workspace) {
-			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, processes: workspaceobj.WorkspaceProcesses{Any: true}, want: workspaceobj.WorkspaceDeadlines{Recheck: workspaceobj.TemporaryWorkspaceCleanupDelay}},
-		{name: "temporary completed", configure: func(ws *workspacesv1alpha1.Workspace) {
-			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, processes: workspaceobj.WorkspaceProcesses{Any: true, LastCompletion: &completion}, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(completion.Add(workspaceobj.TemporaryWorkspaceCleanupDelay))}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			ws := lifecycleWorkspace(now)
-			ws.CreationTimestamp = metav1.NewTime(created)
-
-			ws.Status.LastActivityTime = &metav1.Time{Time: now.Add(-10 * time.Minute)}
-
-			if tc.configure != nil {
-				tc.configure(ws)
-			}
-
-			assert.Equal(t, tc.want, lifecycleDeadlines(ws, tc.processes))
-		})
-	}
 }
 
 func TestRetentionPublishesLifecycleOnlyOnChange(t *testing.T) {
@@ -310,4 +257,94 @@ func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 	assert.Equal(t, int64(6), ready.ObservedGeneration)
 	assert.False(t, conditions.ReadyAtGeneration(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady, 7, persisted.Status.ObservedGeneration),
 		"a client waiting for generation 7 keeps waiting")
+}
+
+// ROOT CAUSE:
+//
+// In WorkspaceReconciler.setWorkspaceStatus, the `reason == reasonStarting`
+// branch unconditionally overwrote `current.Status.RuntimePodName = current.Name`.
+// When a Workspace had adopted a WarmPool Pod (whose name differs from the
+// Workspace name) and was still starting (for example waiting for readiness),
+// setWorkspaceStatus clobbered Status.RuntimePodName, causing the next
+// reconcile to miss the adopted Pod and create a second runtime Pod on the same
+// Home PVC. In addition, pre-pod-creation wake paths (stopping a warm-suspend
+// hold Pod or cancelling archive Jobs) passed reasonStarting and stamped
+// Status.RuntimePodName before any runtime Pod existed.
+//
+// Guard reasonStarting with `if current.Status.RuntimePodName == ""` and use
+// reasonProvisioning when waiting for hold Pods or archive Jobs to clear before
+// creating the runtime Pod.
+func TestSetWorkspaceStatus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves adopted warm pool runtime pod name while starting", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		adoptedPodName := "warm-pool-pod-abc12"
+
+		fixture.workspace.Status.RuntimePodName = adoptedPodName
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
+
+		err := fixture.reconciler.setWorkspaceStatus(
+			fixture.ctx,
+			client.ObjectKeyFromObject(fixture.workspace),
+			&workspaceobj.ResolvedWorkspace{
+				Image:         testRuntimeImage,
+				HomeClaimName: fixture.workspace.Status.HomeVolumeClaimName,
+			},
+			metav1.ConditionFalse,
+			workspaceobj.ReasonStarting,
+			"Workspace runtime Pod is starting",
+		)
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
+		assert.Equal(t, adoptedPodName, updated.Status.RuntimePodName)
+	})
+
+	t.Run("does not stamp runtime pod name while waiting for warm-suspend hold pod to stop", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+
+		fixture.workspace.Status.RuntimePodName = ""
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
+
+		holdPod := &corev1.Pod{
+			Name:       storagearchive.HoldPodName(fixture.workspace),
+			Namespace:  fixture.workspace.Namespace,
+			Finalizers: []string{"example.com/hold-test"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       fixture.workspace.Name,
+					UID:        fixture.workspace.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{
+						Name:  "hold",
+						Image: testRuntimeImage,
+					},
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, holdPod))
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{
+			Namespace: fixture.workspace.Namespace,
+			Name:      fixture.workspace.Name,
+		})
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
+		assert.Empty(t, updated.Status.RuntimePodName, "RuntimePodName must stay empty until a runtime Pod exists")
+	})
 }

@@ -31,30 +31,60 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 	resolved *workspaceobj.RuntimePlan,
 	home *corev1.PersistentVolumeClaim,
 	update workspaceobj.WorkspaceStatusUpdate,
-	processes workspaceobj.WorkspaceProcesses,
+
 ) error {
 	workspace := ctx.Object()
+	podStore := workspacemodel.NewRuntimePodStore(ctx.Kube())
+	// A closing Worktree may refuse new consumers while this consumer still needs to stop.
+	_, err := podStore.ResolvePodSources(ctx, workspace, resolved)
+	if err != nil {
+		rej, ok := workspaceobj.AsPlanRejection(err)
+		if !ok {
+			return err
+		}
+		if rej.Reason != reasonWorktreeDeleting {
+			if rej.Retryable {
+				return r.setNotReady(ctx, update, rej.Reason, rej.Message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+			}
+
+			return r.setNotReady(ctx, update, rej.Reason, rej.Message, reconcilex.Stop())
+		}
+	}
+
+	processes, err := listWorkspaceProcesses(ctx, r.Client, workspace)
+	if err != nil {
+		return err
+	}
 	if processes.Active > 0 {
 		return r.setNotReady(ctx, update, "ActiveProcesses", "Workspace cannot suspend while processes are active", reconcilex.Stop())
 	}
 
 	mgrCfg := resolved.ManagerConfig
-	runnerImage := mgrCfg.HotMountImage
+	retention := workspacemodel.HotMountRetention{CleanupImage: mgrCfg.HotMountImage}
 
-	drained, err := workspacemodel.NewHotMountPodStore(ctx.Kube()).DrainOne(ctx, workspace, runnerImage)
+	hotPods := workspacemodel.NewHotMountPodStore(ctx.Kube())
+	cleanup, err := hotPods.Observe(ctx, workspace, retention)
 	if err != nil {
 		return err
-	} else if !drained {
+	}
+	if cleanup.CreateCleaner != nil {
+		err = hotPods.CreateCleaner(ctx, cleanup.CreateCleaner)
+	} else if cleanup.DeletePod != nil {
+		_, err = ctx.Kube().DeleteOne(ctx, cleanup.DeletePod, cleanup.Preconditions)
+	}
+	if err != nil {
+		return err
+	}
+
+	if cleanup.Reason != "" {
 		return r.setNotReady(ctx, update, reasonUnmounting, "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
-	podStore := workspacemodel.NewRuntimePodStore(r.kube())
 	pod, err := podStore.GetOneOf(ctx, workspace)
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get suspended Workspace runtime Pod: %w", err)
-		}
-	} else {
+	if err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("get suspended Workspace runtime Pod: %w", err)
+	}
+	if pod != nil {
 		if !metav1.IsControlledBy(pod, workspace) {
 			return r.setNotReady(ctx, update, "RuntimePodConflict", "A Pod with the Workspace runtime name exists but is not owned by this Workspace", reconcilex.Stop())
 		}
@@ -71,7 +101,8 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 		return r.setNotReady(ctx, update, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
-	update.Outdated = resolved.RuntimeDriftCondition(false)
+	noPod := update
+	noPod.Outdated = resolved.RuntimeDriftCondition(false)
 	// Recheck consumers before releasing writers or deleting storage. A helper
 	// can appear while the runtime is stopping.
 	_, err = podStore.GetOneOf(ctx, workspace)
@@ -82,12 +113,20 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 		return fmt.Errorf("verify suspended Workspace runtime Pod absence: %w", err)
 	}
 
-	drained, err = workspacemodel.NewHotMountPodStore(ctx.Kube()).DrainOne(ctx, workspace, runnerImage)
+	cleanup, err = hotPods.Observe(ctx, workspace, retention)
 	if err != nil {
 		return err
 	}
-	if !drained {
-		return r.setNotReady(ctx, update, reasonUnmounting, "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+	if cleanup.CreateCleaner != nil {
+		err = hotPods.CreateCleaner(ctx, cleanup.CreateCleaner)
+	} else if cleanup.DeletePod != nil {
+		_, err = ctx.Kube().DeleteOne(ctx, cleanup.DeletePod, cleanup.Preconditions)
+	}
+	if err != nil {
+		return err
+	}
+	if cleanup.Reason != "" {
+		return r.setNotReady(ctx, noPod, reasonUnmounting, "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	err = r.releaseWorktreeMounts(ctx, workspace, nil)
@@ -128,9 +167,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 			}
 		}
 
-		update.RuntimePod = workspaceobj.ClearRuntimePod
-
-		return r.setNotReady(ctx, update, workspaceobj.ReasonSuspended, "Workspace runtime is suspended", reconcilex.Stop())
+		return r.setNotReady(ctx, noPod.WithRuntimePod(workspaceobj.ClearRuntimePod), workspaceobj.ReasonSuspended, "Workspace runtime is suspended", reconcilex.Stop())
 	}
 
 	// Already marked Archived: finish cleaning up any leftover local PVC, Job,
@@ -162,12 +199,11 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 			return err
 		}
 
-		update.StorageArchive = workspace.Status.StorageArchive.DeepCopy()
-		update.StorageReady = workspaceobj.StorageReadyCondition(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+		archiveUpdate := noPod
+		archiveUpdate.StorageArchive = workspace.Status.StorageArchive.DeepCopy()
+		archiveUpdate.StorageReady = workspaceobj.StorageReadyCondition(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
-		update.RuntimePod = workspaceobj.ClearRuntimePod
-
-		return r.setNotReady(ctx, update, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3", reconcilex.Stop())
+		return r.setNotReady(ctx, archiveUpdate.WithRuntimePod(workspaceobj.ClearRuntimePod), workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3", reconcilex.Stop())
 	}
 
 	// Never create read-only archive-hold or archive-push Pods against an
@@ -212,21 +248,18 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 				return err
 			}
 
-			update.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+			archiveUpdate := noPod
+			archiveUpdate.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 				State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
 				SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 				ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
 			}
-			update.StorageReady = workspaceobj.StorageReadyCondition(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+			archiveUpdate.StorageReady = workspaceobj.StorageReadyCondition(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
-			update.RuntimePod = workspaceobj.ClearRuntimePod
-
-			return r.setNotReady(ctx, update, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3", reconcilex.Stop())
+			return r.setNotReady(ctx, archiveUpdate.WithRuntimePod(workspaceobj.ClearRuntimePod), workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3", reconcilex.Stop())
 		}
 
-		update.RuntimePod = workspaceobj.ClearRuntimePod
-
-		return r.setNotReady(ctx, update, workspaceobj.ReasonSuspended, "Workspace runtime is suspended", reconcilex.Stop())
+		return r.setNotReady(ctx, noPod.WithRuntimePod(workspaceobj.ClearRuntimePod), workspaceobj.ReasonSuspended, "Workspace runtime is suspended", reconcilex.Stop())
 	}
 
 	now := r.clock().Now()
@@ -247,11 +280,10 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 			return err
 		}
 
-		update.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "")
+		archiveUpdate := noPod
+		archiveUpdate.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "")
 
-		update.RuntimePod = workspaceobj.ClearRuntimePod
-
-		return r.setNotReady(ctx, update, workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before S3 archive", reconcilex.RequeueAfter(after-elapsed))
+		return r.setNotReady(ctx, archiveUpdate.WithRuntimePod(workspaceobj.ClearRuntimePod), workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before S3 archive", reconcilex.RequeueAfter(after-elapsed))
 	}
 
 	archiveCfg := mgrCfg.StorageArchive
@@ -264,8 +296,10 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 		repoPass, err = archiveCfg.DeriveRepoPassword(workspace)
 	}
 	if err != nil {
-		update.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, err.Error())
-		return r.setNotReady(ctx, update, "ArchiveConfigInvalid", err.Error(), reconcilex.Stop())
+		archiveUpdate := noPod
+		archiveUpdate.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, err.Error())
+
+		return r.setNotReady(ctx, archiveUpdate, "ArchiveConfigInvalid", err.Error(), reconcilex.Stop())
 	}
 
 	removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
@@ -273,8 +307,10 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 		return err
 	}
 	if !removedHold {
-		update.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
-		return r.setNotReady(ctx, update, "Archiving", "Stopping warm-suspend hold Pod before S3 archive", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		archiveUpdate := noPod
+		archiveUpdate.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
+
+		return r.setNotReady(ctx, archiveUpdate, "Archiving", "Stopping warm-suspend hold Pod before S3 archive", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	job := new(batchv1.Job)
@@ -316,15 +352,15 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 		// status-update conflict can never leave the Workspace stuck in
 		// VolumeClaimLost with a missing PVC and State==Archiving.
 		archivedAt := metav1.NewTime(now)
-		update.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+		archiveUpdate := noPod
+		archiveUpdate.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 			State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
 			SnapshotID: snapshotID,
 			ArchivedAt: &archivedAt,
 		}
-		update.StorageReady = workspaceobj.StorageReadyCondition(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+		archiveUpdate.StorageReady = workspaceobj.StorageReadyCondition(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
-		update.RuntimePod = workspaceobj.ClearRuntimePod
-		err := r.setWorkspaceStatus(ctx, update, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3")
+		err := r.setWorkspaceStatus(ctx, archiveUpdate.WithRuntimePod(workspaceobj.ClearRuntimePod), metav1.ConditionFalse, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3")
 		if err != nil {
 			return err
 		}
@@ -378,12 +414,14 @@ func (r *WorkspaceReconciler) suspendWorkspace(
 			return fmt.Errorf("restore archive hold Pod after failed archive Job: %w", err)
 		}
 
-		update.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, failureDetail)
+		archiveUpdate := noPod
+		archiveUpdate.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, failureDetail)
 
-		return r.setNotReady(ctx, update, "ArchiveFailed", failureDetail, reconcilex.RequeueAfter(30*time.Second))
+		return r.setNotReady(ctx, archiveUpdate, "ArchiveFailed", failureDetail, reconcilex.RequeueAfter(30*time.Second))
 	}
 
-	update.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
+	archiveUpdate := noPod
+	archiveUpdate.StorageArchive = archiveStatus(workspace, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
-	return r.setNotReady(ctx, update, "Archiving", "Archiving Workspace home volume to S3", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+	return r.setNotReady(ctx, archiveUpdate, "Archiving", "Archiving Workspace home volume to S3", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 }

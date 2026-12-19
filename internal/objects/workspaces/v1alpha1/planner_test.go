@@ -20,10 +20,12 @@ import (
 	stderrors "errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -292,5 +294,51 @@ func TestHomeImageRecovery(t *testing.T) {
 		fresh := base.RecoverHomeImage(ws, new(corev1.PersistentVolumeClaim))
 		assert.Equal(t, "requested", fresh.Image)
 		assert.Zero(t, fresh.Revision)
+	})
+}
+
+func TestWorkspaceStatusProjection(t *testing.T) {
+	t.Parallel()
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name: "example",
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			RuntimePodName:        "previous",
+			DockerVolumeClaimName: "previous-docker-claim",
+			DataPlane:             &workspacesv1alpha1.WorkspaceDataPlaneStatus{AccessTokenSecretName: "old"},
+			Conditions: []metav1.Condition{
+				{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue},
+				{Type: workspacesv1alpha1.WorkspaceConditionOutdated, Status: metav1.ConditionTrue, ObservedGeneration: 1},
+			},
+		},
+	}
+	before := ws.DeepCopy()
+	ready := metav1.Condition{
+		Type:               workspacesv1alpha1.WorkspaceConditionReady,
+		Status:             metav1.ConditionFalse,
+		Reason:             "ConfigMapNotFound",
+		ObservedGeneration: 2,
+	}
+	now := time.Unix(100, 0)
+	t.Run("withdraws only the rejected reference and leaves incomplete drift unchanged", func(t *testing.T) {
+		t.Parallel()
+
+		change := WorkspaceStatusUpdate{DataPlane: WithdrawDataPlane()}
+		status := change.ProjectStatus(ws, ready, now)
+		assert.Nil(t, status.DataPlane)
+		assert.Equal(t, "previous-docker-claim", status.DockerVolumeClaimName)
+		assert.Equal(t, "previous", status.RuntimePodName)
+		assert.Equal(t, int64(2), status.ObservedGeneration)
+		assert.Equal(t, before.Status.Conditions[1], status.Conditions[1])
+		assert.Equal(t, before, ws)
+	})
+	t.Run("clearing a binding does not affect an independent publication", func(t *testing.T) {
+		t.Parallel()
+
+		change := WorkspaceStatusUpdate{}
+		cleared := change.WithRuntimePod(ClearRuntimePod).ProjectStatus(ws, ready, now)
+		assert.Empty(t, cleared.RuntimePodName)
+		assert.Equal(t, "previous", change.ProjectStatus(ws, ready, now).RuntimePodName)
+		assert.Equal(t, before, ws)
 	})
 }

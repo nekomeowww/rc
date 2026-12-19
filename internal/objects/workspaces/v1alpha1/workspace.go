@@ -712,6 +712,91 @@ func UpdateWorkspaceLifecycleTimestamps(
 	}
 }
 
+// WithRuntimePod returns a publication with the binding decision for this exit.
+func (update WorkspaceStatusUpdate) WithRuntimePod(binding RuntimePodBinding) WorkspaceStatusUpdate {
+	update.RuntimePod = binding
+	return update
+}
+
+// ProjectStatus combines observed fields with a fresh Workspace status without
+// modifying the live object. Unobserved conditions keep their own generation.
+func (update WorkspaceStatusUpdate) ProjectStatus(ws *workspacesv1alpha1.Workspace, ready metav1.Condition, now time.Time) workspacesv1alpha1.WorkspaceStatus {
+	current := *ws
+	current.Status = *ws.Status.DeepCopy()
+	generation := ready.ObservedGeneration
+	// Ready=False transition times are shared by Stopping and Suspended. Track
+	// confirmed suspension separately; reset on resume or a new spec generation.
+	previousReady := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	UpdateWorkspaceLifecycleTimestamps(&current, previousReady, ready.Status, ready.Reason, now)
+
+	current.Status.ObservedGeneration = generation
+	if update.DataPlane != nil {
+		current.Status.DataPlane = update.DataPlane.Reference
+	}
+	if update.DockerClaimName != nil {
+		ApplyDockerStatus(&current, *update.DockerClaimName)
+	}
+	if update.StorageArchive != nil {
+		current.Status.StorageArchive = update.StorageArchive.DeepCopy()
+	}
+
+	if current.Spec.OS == rcplatform.Darwin {
+		current.Status.HomeVolumeClaimName = ""
+		current.Status.HomeStorageCapacity = nil
+	} else if update.HomeClaimName != "" {
+		current.Status.HomeVolumeClaimName = update.HomeClaimName
+		if update.HomeStorageCapacity != nil {
+			current.Status.HomeStorageCapacity = update.HomeStorageCapacity
+		}
+	}
+
+	if current.Status.RuntimeImage == "" {
+		current.Status.RuntimeImage = update.Image
+	}
+	if update.Environments != nil {
+		current.Status.Environments = *update.Environments
+	}
+
+	switch update.RuntimePod {
+	case ClearRuntimePod:
+		current.Status.RuntimePodName = ""
+		current.Status.AllocatedResources = nil
+		meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
+	case BindRuntimePodIfAbsent:
+		if current.Status.RuntimePodName == "" {
+			current.Status.RuntimePodName = current.Name
+		}
+	case KeepRuntimePod:
+	}
+
+	update.ApplyResize(&current, generation)
+	if update.Outdated != nil {
+		outdated := update.Outdated.DeepCopy()
+		outdated.ObservedGeneration = generation
+		meta.SetStatusCondition(&current.Status.Conditions, *outdated)
+	}
+
+	if ready.Status == metav1.ConditionTrue || ready.Reason == ReasonSuspended {
+		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
+			Type:               workspacesv1alpha1.WorkspaceConditionDegraded,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: generation,
+			Reason:             ready.Reason,
+			Message:            ready.Message,
+		})
+	}
+
+	if update.StorageReady != nil {
+		storage := *update.StorageReady
+		storage.ObservedGeneration = generation
+		meta.SetStatusCondition(&current.Status.Conditions, storage)
+	}
+
+	meta.SetStatusCondition(&current.Status.Conditions, ready)
+
+	return current.Status
+}
+
 // ApplyResize publishes only completed resize observations.
 func (update WorkspaceStatusUpdate) ApplyResize(current *workspacesv1alpha1.Workspace, generation int64) {
 	if observation := update.RuntimeResize; observation != nil {
@@ -790,4 +875,20 @@ func (resolved *RuntimePlan) RuntimeDriftCondition(managerChanged bool) *metav1.
 	}
 
 	return condition
+}
+
+// BoundHomeStatus records the verified Home pins and capacity. Runtime access
+// stays withdrawn until the running branch verifies its credentials.
+func (plan *RuntimePlan) BoundHomeStatus(ws *workspacesv1alpha1.Workspace, capacity *resource.Quantity, resize *metav1.Condition) WorkspaceStatusUpdate {
+	return WorkspaceStatusUpdate{
+		Image:               plan.Image,
+		Environments:        new(plan.PinEnvironments(ws)),
+		DataPlane:           WithdrawDataPlane(),
+		DockerClaimName:     new(""),
+		Outdated:            plan.ImageDriftCondition(),
+		HomeClaimName:       plan.HomeClaimName,
+		HomeStorageCapacity: capacity,
+		StorageResize:       &ResizeObservation{Condition: resize},
+		StorageReady:        StorageReadyCondition(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", plan.HomeClaimName)),
+	}
 }

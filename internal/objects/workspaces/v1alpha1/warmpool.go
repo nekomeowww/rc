@@ -38,6 +38,17 @@ const (
 	WarmTemplateDigestLength = 16
 )
 
+// The Pod update commits the identities verified before transferring PVCs.
+// Their names alone cannot distinguish a recreated claim after a crash.
+const (
+	WarmPoolStateClaimed                     = "claimed"
+	WarmPoolAdoptedTopologyPendingAnnotation = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
+	WarmPoolTopologyPendingValue             = "pending"
+	WarmPodUIDAnnotation                     = "workspaces.rc.ayaka.io/warm-pod-uid"
+	WarmHomeUIDAnnotation                    = "workspaces.rc.ayaka.io/warm-home-uid"
+	WarmDockerUIDAnnotation                  = "workspaces.rc.ayaka.io/warm-docker-uid"
+)
+
 func BuildWarmHomePVC(
 	pool *workspacesv1alpha1.WorkspaceWarmPool,
 	homeClaimName string,

@@ -35,40 +35,6 @@ const (
 	reasonDockerVolumeProvisioning = "DockerVolumeProvisioning"
 )
 
-func (r *WorkspaceReconciler) adoptedWarmDockerClaimName(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, bool) {
-	claims := new(corev1.PersistentVolumeClaimList)
-
-	err := r.APIReader.List(ctx, claims, client.InNamespace(workspace.Namespace), client.MatchingLabels{
-		workspaceobj.WorkspaceManagedByLabel:  workspace.Name,
-		workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
-	})
-	if err == nil {
-		ephemeralName := workspaceobj.WorkspaceDockerEphemeralClaimName(workspace.Name)
-		for i := range claims.Items {
-			claim := &claims.Items[i]
-			if claim.Name == ephemeralName || !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, workspace) {
-				continue
-			}
-
-			return claim.Name, workspaceobj.ClaimIsBlockVolume(claim)
-		}
-	}
-
-	if workspace.Status.RuntimePodName == "" || workspace.Status.RuntimePodName == workspace.Name {
-		return "", false
-	}
-
-	claimName := workspace.Status.RuntimePodName + "-docker"
-	claim := new(corev1.PersistentVolumeClaim)
-
-	err = r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
-	if err != nil || !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, workspace) {
-		return "", false
-	}
-
-	return claimName, workspaceobj.ClaimIsBlockVolume(claim)
-}
-
 func (r *WorkspaceReconciler) deleteEphemeralDockerPVC(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
 	deleted := map[string]struct{}{}
 	claims := new(corev1.PersistentVolumeClaimList)

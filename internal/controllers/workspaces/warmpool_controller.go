@@ -51,10 +51,7 @@ import (
 )
 
 const (
-	warmPoolStateClaimed                     = "claimed"
-	warmPoolTemplateHashAnnotation           = "workspaces.rc.ayaka.io/warm-pool-template-hash"
-	warmPoolAdoptedTopologyPendingAnnotation = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
-	warmPoolTopologyPendingValue             = "pending"
+	warmPoolTemplateHashAnnotation = "workspaces.rc.ayaka.io/warm-pool-template-hash"
 )
 
 // WorkspaceWarmPoolReconciler maintains pre-booted Linux Workspace runtime Pods

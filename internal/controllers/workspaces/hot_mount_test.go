@@ -268,6 +268,45 @@ func newHotMountFixture(t *testing.T) *runtimeRecoveryFixture {
 func TestHotMountRecovery(t *testing.T) {
 	t.Parallel()
 
+	t.Run("suspension waits for node cleanup before deleting the helper, cleaner and runtime in order", func(t *testing.T) {
+		t.Parallel()
+		f := newHotMountFixture(t)
+		f.reconcile(t)
+		runtimeKey := client.ObjectKeyFromObject(f.pod)
+		helperKey := client.ObjectKey{Name: workspaceobj.HotMountHelperName(f.workspace, workspaceobj.HotWorktreeMount{Name: testHotMountName}), Namespace: f.workspace.Namespace}
+		cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
+
+		helper := new(corev1.Pod)
+		require.NoError(t, f.client.Get(f.ctx, helperKey, helper))
+		helper.Status.Phase = corev1.PodFailed
+		require.NoError(t, f.client.Status().Update(f.ctx, helper))
+
+		f.workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		require.NoError(t, f.client.Update(f.ctx, f.workspace))
+
+		cleaner := new(corev1.Pod)
+		for range 2 {
+			require.Positive(t, f.reconcile(t).RequeueAfter)
+			ready := meta.FindStatusCondition(f.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			require.Equal(t, reasonUnmounting, ready.Reason)
+			require.NoError(t, f.client.Get(f.ctx, cleanerKey, cleaner))
+			require.NoError(t, f.client.Get(f.ctx, helperKey, helper))
+			require.NoError(t, f.client.Get(f.ctx, runtimeKey, new(corev1.Pod)))
+		}
+
+		cleaner.Status.Phase = corev1.PodSucceeded
+		require.NoError(t, f.client.Status().Update(f.ctx, cleaner))
+		f.reconcile(t)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, helperKey, helper)))
+		require.NoError(t, f.client.Get(f.ctx, cleanerKey, cleaner))
+		f.reconcile(t)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, cleanerKey, cleaner)))
+		require.NoError(t, f.client.Get(f.ctx, runtimeKey, new(corev1.Pod)))
+		f.reconcile(t)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, runtimeKey, new(corev1.Pod))))
+	})
+
 	for _, tc := range []struct {
 		name   string
 		phase  corev1.PodPhase

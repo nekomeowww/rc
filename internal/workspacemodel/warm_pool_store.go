@@ -20,6 +20,10 @@ import (
 	"context"
 	"fmt"
 
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,8 +32,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// WarmPoolStore encapsulates live APIReader queries
-// for WorkspaceWarmPool Pods and their companion PVCs.
+// WarmPoolStore reads warm Pods and volumes and transfers ownership one object at a time.
 type WarmPoolStore struct {
 	kube *reconcilex.Kube
 }
@@ -86,4 +89,69 @@ func (s *WarmPoolStore) GetClaimedOneOf(ctx context.Context, ws *workspacesv1alp
 	}
 
 	return nil, nil
+}
+
+// ClaimPod transfers the Pod and records the identities needed to resume PVC
+// adoption after an interrupted write. The resource version fences competing claims.
+func (s *WarmPoolStore) ClaimPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, idle *corev1.Pod, homeUID, dockerUID types.UID) error {
+	idle.OwnerReferences = nil
+
+	err := controllerutil.SetControllerReference(workspace, idle, s.kube.Scheme())
+	if err != nil {
+		return fmt.Errorf("set Workspace owner on warm Pod %s: %w", idle.Name, err)
+	}
+
+	if idle.Labels == nil {
+		idle.Labels = map[string]string{}
+	}
+
+	idle.Labels[workspaceobj.WorkspaceManagedByLabel] = workspace.Name
+	idle.Labels[workspaceobj.WarmPoolStateLabel] = workspaceobj.WarmPoolStateClaimed
+
+	if idle.Annotations == nil {
+		idle.Annotations = map[string]string{}
+	}
+
+	idle.Annotations[workspaceobj.WarmPoolAdoptedTopologyPendingAnnotation] = workspaceobj.WarmPoolTopologyPendingValue
+
+	idle.Annotations[workspaceobj.WarmPodUIDAnnotation] = string(idle.UID)
+	idle.Annotations[workspaceobj.WarmHomeUIDAnnotation] = string(homeUID)
+	if dockerUID != "" {
+		idle.Annotations[workspaceobj.WarmDockerUIDAnnotation] = string(dockerUID)
+	}
+
+	err = s.kube.Client().Update(ctx, idle)
+	if err != nil {
+		return fmt.Errorf("update warm Pod ownership: %w", err)
+	}
+
+	return nil
+}
+
+// TransferVolume changes ownership of one previously verified PVC, preserving
+// the resource version from selection or the live recovery read.
+func (s *WarmPoolStore) TransferVolume(ctx context.Context, workspace *workspacesv1alpha1.Workspace, pvc *corev1.PersistentVolumeClaim, dockerPVCName string) error {
+	pvc.OwnerReferences = nil
+
+	err := controllerutil.SetControllerReference(workspace, pvc, s.kube.Scheme())
+	if err != nil {
+		return fmt.Errorf("set Workspace owner on warm PVC %s: %w", pvc.Name, err)
+	}
+
+	if pvc.Labels == nil {
+		pvc.Labels = map[string]string{}
+	}
+
+	pvc.Labels[workspaceobj.WorkspaceManagedByLabel] = workspace.Name
+	pvc.Labels[workspaceobj.WarmPoolStateLabel] = workspaceobj.WarmPoolStateClaimed
+	if pvc.Name == dockerPVCName {
+		pvc.Labels[workspaceobj.WorkspaceVolumeRoleLabel] = workspaceobj.WorkspaceVolumeRoleEphemeralDocker
+	}
+
+	err = s.kube.Client().Update(ctx, pvc)
+	if err != nil {
+		return fmt.Errorf("update warm PVC ownership: %w", err)
+	}
+
+	return nil
 }

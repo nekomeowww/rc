@@ -823,6 +823,34 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 	t.Parallel()
 
 	missing := []workspacesv1alpha1.LocalReference{{Name: testMissingName}}
+	t.Run("suspension waits for a missing ConfigMap before deleting the runtime", func(t *testing.T) {
+		t.Parallel()
+		f := newRuntimeRecoveryFixture(t)
+		ws := f.workspace
+		require.NotEmpty(t, ws.Status.HomeVolumeClaimName)
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		ws.Spec.ConfigMapRefs = missing
+		require.NoError(t, f.client.Update(f.ctx, ws))
+
+		for range 2 {
+			result := f.reconcile(t)
+			require.Positive(t, result.RequeueAfter)
+
+			ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			require.NotNil(t, ready)
+			require.Equal(t, "ConfigMapNotFound", ready.Reason)
+
+			current := new(corev1.Pod)
+			require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.pod), current))
+			require.Equal(t, f.pod.UID, current.UID)
+		}
+
+		ws.Spec.ConfigMapRefs = nil
+		require.NoError(t, f.client.Update(f.ctx, ws))
+		f.reconcile(t)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, client.ObjectKeyFromObject(f.pod), new(corev1.Pod))))
+	})
+
 	for _, tc := range []struct {
 		name        string
 		configMaps  []workspacesv1alpha1.LocalReference

@@ -826,7 +826,7 @@ func TestWorkspaceWarmPoolScaleAndClaim(t *testing.T) {
 	adoptedPod := new(corev1.Pod)
 	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(readyPod), adoptedPod))
 	assert.True(t, metav1.IsControlledBy(adoptedPod, ws))
-	assert.Equal(t, warmPoolStateClaimed, adoptedPod.Labels[workspaceobj.WarmPoolStateLabel])
+	assert.Equal(t, workspaceobj.WarmPoolStateClaimed, adoptedPod.Labels[workspaceobj.WarmPoolStateLabel])
 	assert.Equal(t, ws.Name, adoptedPod.Labels[workspaceobj.WorkspaceManagedByLabel])
 
 	// 3. Reconcile pool again -> replenishes back to 2 available warm Pods.
@@ -1495,7 +1495,7 @@ func TestWarmPoolCapacity(t *testing.T) {
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				pod.OwnerReferences = nil
 				check.NoError(controllerutil.SetControllerReference(f.ws, pod, c.Scheme()))
-				pod.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
+				pod.Labels[workspaceobj.WarmPoolStateLabel] = workspaceobj.WarmPoolStateClaimed
 				check.NoError(c.Update(ctx, pod))
 
 				return c.Delete(ctx, obj, opts...)

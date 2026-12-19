@@ -120,6 +120,34 @@ func (q EnvironmentQuery) ResolveRuntimeInputs(ctx context.Context, workspace *w
 	return resolved, nil
 }
 
+// ResolveHomeClaims reads the live Home and, only for a new clone, its source.
+// A recorded missing Home must reach lost-volume or archive recovery.
+func (q EnvironmentQuery) ResolveHomeClaims(ctx context.Context, ws *workspacesv1alpha1.Workspace, selection *workspaceobj.RuntimePlan) (workspaceobj.HomeClaims, error) {
+	var claims workspaceobj.HomeClaims
+	if selection.Runtime.OS() == rcplatform.Darwin {
+		return claims, nil
+	}
+
+	name, home, err := volumeclaim.Resolve(ctx, q.LiveReader, ws, volumeclaim.WorkspaceHome, 0, ws.Status.HomeVolumeClaimName)
+	if err != nil {
+		if volumeclaim.IsConflict(err) {
+			return claims, err
+		}
+
+		return claims, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+	}
+
+	claims.Name, claims.Existing = name, home
+	if home == nil && selection.SourceClaimName != "" && workspaceobj.NeedsHomeProvisioning(ws) {
+		claims.CloneSource, err = GetCloneSource(ctx, q.LiveReader, selection.SourceEnvironment, selection.SourceClaimName)
+		if err != nil {
+			return workspaceobj.HomeClaims{}, err
+		}
+	}
+
+	return claims, nil
+}
+
 // fetchEnvironments returns the WorkspaceEnvironment of every entry of
 // spec.environments, in order.
 func (q EnvironmentQuery) fetchEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceEnvironment, error) {

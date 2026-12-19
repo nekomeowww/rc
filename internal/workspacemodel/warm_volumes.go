@@ -161,3 +161,39 @@ func (s *WarmPoolStore) GetAdoptedVolume(ctx context.Context, workspace *workspa
 
 	return pvc, nil
 }
+
+// FindAdoptedDockerClaim looks for a live, owned warm PVC by label or legacy Pod name.
+// Discovery is best effort. A miss falls back to the ordinary ephemeral PVC.
+func (s *WarmPoolStore) FindAdoptedDockerClaim(ctx context.Context, workspace *workspacesv1alpha1.Workspace) *corev1.PersistentVolumeClaim {
+	claims := new(corev1.PersistentVolumeClaimList)
+
+	err := s.kube.LiveReader().List(ctx, claims, client.InNamespace(workspace.Namespace), client.MatchingLabels{
+		workspaceobj.WorkspaceManagedByLabel:  workspace.Name,
+		workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
+	})
+	if err == nil {
+		ephemeralName := workspaceobj.WorkspaceDockerEphemeralClaimName(workspace.Name)
+		for i := range claims.Items {
+			claim := &claims.Items[i]
+			if claim.Name == ephemeralName || !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, workspace) {
+				continue
+			}
+
+			return claim
+		}
+	}
+
+	if workspace.Status.RuntimePodName == "" || workspace.Status.RuntimePodName == workspace.Name {
+		return nil
+	}
+
+	claimName := workspace.Status.RuntimePodName + "-docker"
+	claim := new(corev1.PersistentVolumeClaim)
+
+	err = s.kube.LiveReader().Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
+	if err != nil || !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, workspace) {
+		return nil
+	}
+
+	return claim
+}

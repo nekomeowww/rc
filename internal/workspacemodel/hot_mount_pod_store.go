@@ -35,8 +35,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// HotMountPodStore reads and prunes hot-mount helper and cleanup Pods belonging to a
-// Workspace directly from the live APIReader.
+// HotMountPodStore reads hot-mount Pods from the live API and creates node cleanup Pods.
 type HotMountPodStore struct {
 	kube *reconcilex.Kube
 }
@@ -106,30 +105,6 @@ type HotMountPods struct {
 	Exited        *workspaceobj.HotWorktreeMount
 	Reason        string
 	Message       string
-}
-
-// DrainOne starts a node cleanup Pod or deletes one helper or cleaner.
-// It returns true only after live reads have confirmed no Pods remain.
-func (s *HotMountPodStore) DrainOne(ctx context.Context, workspace *workspacesv1alpha1.Workspace, cleanupImage string) (bool, error) {
-	pods, err := s.Observe(ctx, workspace, HotMountRetention{CleanupImage: cleanupImage})
-	if err != nil {
-		return false, err
-	}
-
-	if pods.CreateCleaner != nil {
-		err = s.kube.Client().Create(ctx, pods.CreateCleaner)
-		if err != nil {
-			return false, fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
-		}
-
-		return false, nil
-	}
-	if pods.DeletePod != nil {
-		_, err = s.kube.DeleteOne(ctx, pods.DeletePod, pods.Preconditions)
-		return false, err
-	}
-
-	return pods.Reason == "", nil
 }
 
 // Observe reads live Pods and identifies at most one cleanup operation.
@@ -258,4 +233,14 @@ func (s *HotMountPodStore) Observe(ctx context.Context, workspace *workspacesv1a
 	}
 
 	return &HotMountPods{Helpers: current}, nil
+}
+
+// CreateCleaner starts cleanup on the node where the failed mount ran.
+func (s *HotMountPodStore) CreateCleaner(ctx context.Context, cleaner *corev1.Pod) error {
+	err := s.kube.Client().Create(ctx, cleaner)
+	if err != nil {
+		return fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
+	}
+
+	return nil
 }

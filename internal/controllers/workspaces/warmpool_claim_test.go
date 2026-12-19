@@ -594,7 +594,7 @@ func reconcileWarmClaim(ctx context.Context, r *WorkspaceReconciler, ws *workspa
 		return false, err
 	}
 
-	return metav1.IsControlledBy(pod, ws) && pod.Labels[workspaceobj.WarmPoolStateLabel] == warmPoolStateClaimed, nil
+	return metav1.IsControlledBy(pod, ws) && pod.Labels[workspaceobj.WarmPoolStateLabel] == workspaceobj.WarmPoolStateClaimed, nil
 }
 
 func (f warmClaimFixture) reconciler(writer client.Client) *WorkspaceReconciler {
@@ -776,7 +776,7 @@ func TestWarmPoolClaimRecovery(t *testing.T) {
 			check.Empty(f.ws.Status.HomeVolumeClaimName)
 
 			pods := new(corev1.PodList)
-			selector := client.MatchingLabels{workspaceobj.WarmPoolStateLabel: warmPoolStateClaimed}
+			selector := client.MatchingLabels{workspaceobj.WarmPoolStateLabel: workspaceobj.WarmPoolStateClaimed}
 			check.NoError(f.kube.List(ctx, pods, selector))
 			check.Len(pods.Items, 1)
 			first := pods.Items[0]
@@ -805,7 +805,7 @@ func TestWarmPoolClaimRecovery(t *testing.T) {
 			verify.Equal(testRunnerImage, f.ws.Status.RuntimeImage)
 			check.NoError(f.kube.Get(ctx, homeKey, home))
 			verify.True(metav1.IsControlledBy(home, f.ws))
-			verify.Equal(warmPoolStateClaimed, home.Labels[workspaceobj.WarmPoolStateLabel])
+			verify.Equal(workspaceobj.WarmPoolStateClaimed, home.Labels[workspaceobj.WarmPoolStateLabel])
 
 			// Check the original spare by name so deletion cannot pass a claimed-count check.
 			for i := range f.pods {
@@ -1281,7 +1281,7 @@ func TestWarmAdoption(t *testing.T) {
 			check.ErrorIs(err, lost)
 
 			pods := new(corev1.PodList)
-			selector := client.MatchingLabels{workspaceobj.WarmPoolStateLabel: warmPoolStateClaimed}
+			selector := client.MatchingLabels{workspaceobj.WarmPoolStateLabel: workspaceobj.WarmPoolStateClaimed}
 			check.NoError(f.kube.List(ctx, pods, selector))
 			check.Len(pods.Items, 1)
 			first := pods.Items[0].DeepCopy()
@@ -1292,8 +1292,8 @@ func TestWarmAdoption(t *testing.T) {
 				check.NoError(f.kube.Update(ctx, f.ws))
 			}
 			if tc.legacy {
-				delete(first.Annotations, warmPodUIDAnnotation)
-				delete(first.Annotations, warmHomeUIDAnnotation)
+				delete(first.Annotations, workspaceobj.WarmPodUIDAnnotation)
+				delete(first.Annotations, workspaceobj.WarmHomeUIDAnnotation)
 				check.NoError(f.kube.Update(ctx, first))
 			}
 
@@ -1342,7 +1342,7 @@ func TestWarmAdoption(t *testing.T) {
 		check.ErrorIs(err, lost)
 
 		pods := new(corev1.PodList)
-		check.NoError(f.kube.List(ctx, pods, client.MatchingLabels{workspaceobj.WarmPoolStateLabel: warmPoolStateClaimed}))
+		check.NoError(f.kube.List(ctx, pods, client.MatchingLabels{workspaceobj.WarmPoolStateLabel: workspaceobj.WarmPoolStateClaimed}))
 		check.Len(pods.Items, 1)
 		key := client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(&pods.Items[0])}
 		home := new(corev1.PersistentVolumeClaim)

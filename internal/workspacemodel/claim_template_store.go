@@ -14,13 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package workspacemodel
 
 import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -29,61 +28,40 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
-func (r *WorkspaceReconciler) runtimePodAbsent(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-
-		return false, fmt.Errorf("check runtime Pod absence before ResourceClaimTemplate GC: %w", err)
-	}
-
-	return false, nil
+// ClaimTemplateStore reads immutable GPU templates and handles competing creates.
+type ClaimTemplateStore struct {
+	Client     client.Client
+	LiveReader client.Reader
 }
 
-func (r *WorkspaceReconciler) ensureResourceClaimTemplate(
-	ctx context.Context,
-	workspace *workspacesv1alpha1.Workspace,
-	desired *resourcev1.ResourceClaimTemplate,
-) (*workspaceobj.PlanRejection, error) {
-	existing := new(resourcev1.ResourceClaimTemplate)
-
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
-		}
-	} else {
-		return workspaceobj.CheckGPUTemplateOwnership(existing, workspace), nil
-	}
-
-	err = r.Create(ctx, desired)
+// CreateOrGet returns the existing template only when a competing create
+// won. Read the winner live so the caller can verify Workspace ownership.
+func (s ClaimTemplateStore) CreateOrGet(ctx context.Context, desired *resourcev1.ResourceClaimTemplate) (*resourcev1.ResourceClaimTemplate, error) {
+	err := s.Client.Create(ctx, desired)
 	if err == nil {
-		return nil, nil
+		return desired, nil
 	}
-
 	if !apierrors.IsAlreadyExists(err) {
 		return nil, fmt.Errorf("create ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
-	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	existing := new(resourcev1.ResourceClaimTemplate)
+	err = s.LiveReader.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if err != nil {
 		return nil, fmt.Errorf("re-fetch ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
-	return workspaceobj.CheckGPUTemplateOwnership(existing, workspace), nil
+	return existing, nil
 }
 
-// workspaceClaimTemplates lists GC candidates, including foreign objects
+// ListManyOf lists GC candidates, including foreign objects
 // that share the label. The caller checks ownership before deletion.
-func (r *WorkspaceReconciler) workspaceClaimTemplates(ctx context.Context, workspace *workspacesv1alpha1.Workspace) ([]resourcev1.ResourceClaimTemplate, error) {
+func (s ClaimTemplateStore) ListManyOf(ctx context.Context, workspace *workspacesv1alpha1.Workspace) ([]resourcev1.ResourceClaimTemplate, error) {
 	var list resourcev1.ResourceClaimTemplateList
 
-	err := r.List(ctx, &list, client.InNamespace(workspace.Namespace), client.MatchingLabels{
+	err := s.Client.List(ctx, &list, client.InNamespace(workspace.Namespace), client.MatchingLabels{
 		workspaceobj.WorkspaceManagedByLabel: workspace.Name,
 	})
 	if err != nil {

@@ -69,9 +69,8 @@ func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *test
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, workspace, lease).Build()
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 
-	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
-	assert.True(t, changed)
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1, "the mount and the Lease are one Workspace holder")
 	assert.Equal(t, worktrees.Write, state.Holders[0].Mode)
@@ -111,7 +110,7 @@ func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
 
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
-	_, worktree, _ := ownershipStorage(t)
+	_, worktree, claim := ownershipStorage(t)
 	worktree.Generation, worktree.Status.ObservedGeneration = 1, 1
 	worktree.Status.Conditions[0].ObservedGeneration = 1
 	exec := &repositoriesv1alpha1.WorktreeExec{
@@ -124,9 +123,9 @@ func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
 	job := &batchv1.Job{Name: exec.Name, Namespace: exec.Namespace}
 	require.NoError(t, controllerutil.SetControllerReference(exec, job, scheme))
 	lease := legacyWriteLease(t, worktree, exec)
-	kube := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(worktree, exec, job, lease).Build()
+	kube := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(worktree, claim, exec, job, lease).Build()
 
-	_, err := (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
+	_, err := (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1)
@@ -145,21 +144,21 @@ func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
 
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
-	_, worktree, _ := ownershipStorage(t)
+	_, worktree, claim := ownershipStorage(t)
 	worktree.Generation, worktree.Status.ObservedGeneration = 1, 1
 	worktree.Status.Conditions[0].ObservedGeneration = 1
 	// An old rcctl reserved the Worktree for a Workspace, then patched its spec.
 	workspace := writingWorkspace(worktree)
 	lease := legacyWriteLease(t, worktree, workspace)
 	second := &repositoriesv1alpha1.WorktreeExec{Name: "second-writer", Namespace: ownershipNamespace, UID: "second-writer-uid", Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-second"}}}
-	kube := indexedFake(scheme).WithObjects(worktree, workspace, lease, second).Build()
+	kube := indexedFake(scheme).WithObjects(worktree, claim, workspace, lease, second).Build()
 	execs := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 
 	admitted, err := execs.acquireClaim(ctx, second, worktree)
 	require.NoError(t, err)
 	assert.False(t, admitted, "a Lease written by an old rcctl blocks a second writer")
 
-	_, err = (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
+	_, err = (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	admitted, err = execs.acquireClaim(ctx, second, worktree)
@@ -177,15 +176,14 @@ func TestLegacyLeaseOfUnwantedOwnerKeepsBlockingUntilGone(t *testing.T) {
 
 	ctx := t.Context()
 	scheme := ownershipScheme(t)
-	_, worktree, _ := ownershipStorage(t)
+	_, worktree, claim := ownershipStorage(t)
 	workspace := writingWorkspace(worktree)
 	workspace.Spec.Mounts = nil
 	lease := legacyWriteLease(t, worktree, workspace)
-	kube := indexedFake(scheme).WithObjects(worktree, workspace, lease).Build()
+	kube := indexedFake(scheme).WithObjects(worktree, claim, workspace, lease).Build()
 
-	changed, err := (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
+	_, err := (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
-	assert.False(t, changed, "an owner that no longer mounts the Worktree is not imported")
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(lease), lease), "the Lease keeps blocking until its owner or GC removes it")
 	assert.Empty(t, holdersOf(t, kube, worktree).Holders)
 }
@@ -206,20 +204,19 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: "orphaned-data", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
-	kube := indexedFake(scheme).WithStatusSubresource(pod).WithObjects(worktree, live, pod).Build()
+	kube := indexedFake(scheme).WithStatusSubresource(pod).WithObjects(worktree, claim, live, pod).Build()
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 
-	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
-	assert.False(t, changed)
 	assert.Len(t, holdersOf(t, kube, worktree).Holders, 2, "an owner-less holder stays while a Pod still uses the volume")
 
+	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 	pod.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, kube.Status().Update(ctx, pod))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	changed, err = r.reconcileWorktreeHolders(ctx, worktree)
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
-	assert.True(t, changed)
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1, "a live owner is never swept")
 	assert.Equal(t, reader.Key(), state.Holders[0].Key())

@@ -147,10 +147,13 @@ var _ = Describe("WorktreeExec Job", func() {
 			Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: testNamespace, Labels: map[string]string{worktrees.LegacyHolderLabel: exec.Name},
 			Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder},
 		}
-		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, lease).Build()
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, lease, exec).Build()
 		reconciler := &WorktreeExecReconciler{Client: client, APIReader: client, Scheme: scheme}
 
-		Expect(reconciler.releaseClaim(context.Background(), exec)).To(Succeed())
+		exec.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionTrue}}
+		Expect(client.Update(context.Background(), exec)).To(Succeed())
+		_, releaseErr := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: exec.Name, Namespace: exec.Namespace}})
+		Expect(releaseErr).NotTo(HaveOccurred())
 
 		persisted := new(coordinationv1.Lease)
 		err := client.Get(context.Background(), types.NamespacedName{Name: lease.Name, Namespace: lease.Namespace}, persisted)

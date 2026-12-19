@@ -30,7 +30,6 @@ import (
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -496,7 +495,7 @@ var _ = Describe("Worktree Controller", func() {
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
 		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
@@ -517,10 +516,10 @@ var _ = Describe("Worktree Controller", func() {
 			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
 		writer := holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
 		Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
-		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, &workspacesv1alpha1.Workspace{Name: writer.Name, Namespace: worktree.Namespace, UID: writer.UID}).Build()
 		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
@@ -543,7 +542,7 @@ var _ = Describe("Worktree Controller", func() {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))
@@ -577,7 +576,7 @@ var _ = Describe("Worktree Controller", func() {
 		raceClient := &workspaceMountRaceClient{Client: baseClient, workspace: workspace}
 		reconciler := &WorktreeReconciler{Client: raceClient, APIReader: raceClient, Scheme: scheme, RunnerImage: testRunnerImage}
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))

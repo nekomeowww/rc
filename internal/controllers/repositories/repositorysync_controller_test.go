@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -37,7 +38,7 @@ const (
 	testSyncPodName         = "sync-pod"
 )
 
-func syncFixture(t *testing.T) (client.Client, *repositoriesv1alpha1.Repository, *repositoriesv1alpha1.RepositorySync) {
+func syncFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.Repository, *repositoriesv1alpha1.RepositorySync) {
 	t.Helper()
 
 	scheme := runtime.NewScheme()
@@ -488,4 +489,52 @@ func TestSyncUnstructuredFailure(t *testing.T) {
 			require.Equal(t, succeeded.Message, ready.Message)
 		})
 	}
+}
+
+func TestRepositorySyncRecovery(t *testing.T) {
+	t.Parallel()
+	t.Run("the writer stays reserved until the request records its result", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		kube, parent, request := syncFixture(t)
+		reconcileSync(t, kube, request)
+		key := client.ObjectKeyFromObject(request)
+		job := new(batchv1.Job)
+		require.NoError(t, kube.Get(ctx, key, job))
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+		require.NoError(t, kube.Status().Update(ctx, job))
+		interrupted := interceptor.NewClient(kube, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*repositoriesv1alpha1.RepositorySync); ok {
+					return context.DeadlineExceeded
+				}
+
+				return c.SubResource(resource).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r := RepositorySyncReconciler{Client: interrupted, APIReader: kube, Scheme: kube.Scheme(), RunnerImage: syncTestRunnerImage}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(parent), parent))
+		ready := meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		require.NotNil(t, ready)
+		require.Equal(t, "SyncFailed", ready.Reason)
+		require.NoError(t, kube.Get(ctx, key, request))
+		require.Nil(t, request.Status.CompletedAt)
+		require.Equal(t, job.Name, request.Status.JobName)
+
+		gate := repositoryaccess.Gate{Client: kube, Reader: kube}
+		busy, err := gate.Busy(ctx, parent, "another-writer")
+		require.NoError(t, err)
+		require.True(t, busy)
+		reconcileSync(t, kube, request)
+		require.NoError(t, kube.Get(ctx, key, request))
+		require.NotNil(t, request.Status.CompletedAt)
+		require.True(t, meta.IsStatusConditionFalse(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded))
+		reconcileSync(t, kube, request)
+
+		busy, err = gate.Busy(ctx, parent, "another-writer")
+		require.NoError(t, err)
+		require.False(t, busy)
+	})
 }

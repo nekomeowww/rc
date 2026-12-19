@@ -1,140 +1,142 @@
-# Workspace Reconcile 重构规范
+# Workspace reconciliation refactor
 
-**状态**　提案，供分步实现和评审。首个适用范围是 Workspace 的主调谐流程及其测试。
+**Status** — Historical proposal for incremental implementation and review. The initial scope covers the main Workspace reconciliation path and its tests. [ADR 0015](../../../adr/0015-controller-responsibilities.md) records the subsequent decisions on controller boundaries and status publication.
 
-**验收目标**　维护者只读当前分支及其调用接口，就能指出数据从哪里来、哪个条件决定下一步、哪些对象可能被创建、复用、修改或删除，以及本轮在哪里结束。只有想了解查询算法、计算规则或写入协议时，才需要进入实现。
+**Acceptance goal** — A maintainer reading a branch and its interfaces can identify the source of each input, the condition that determines the next step, every object the branch may create, reuse, update or delete, and where the pass ends. Opening an implementation should only be necessary to understand a query algorithm, a calculation or a write protocol.
 
-本文修订[此前的控制器重构规范](2026-12-18-workspaces-controller-refactor-spec.md)中关于 Workspace 编排的约定。保留已有 Store、配置快照、纯规划与 `reconcilex` 控制流。取消预设的四个值对象、统一特性回调管道和每轮至多一次 Status 写入的要求。其他控制器与独立缺陷沿用各自的决策。领域用语遵循[共享术语表](../../../TERMS_AND_CONCEPTS.md)。
+This proposal revises the Workspace orchestration rules in the [earlier controller specification](2026-12-18-workspaces-controller-refactor-spec.md). It retains the existing stores, configuration snapshots, pure planning and `reconcilex` control flow. It drops the requirements for four predetermined value objects, a common feature callback pipeline and at most one status write per pass. Other controllers and independent defects retain their own decisions. Use the [shared glossary](../../../TERMS_AND_CONCEPTS.md) for domain terms.
 
-## 问题陈述
+## Problem
 
-维护者想知道「这个 Workspace 会不会创建新 Home」，却需要跟进一串私有函数，记住此前哪些步骤已经修改了 `ResolvedWorkspace`。读取克隆源的卷模式会触发查询、身份核对和失败分类。报告 Home 正在创建的调用还可能创建 Prefix Environment 的 PVC。函数边界掩盖了读者最关心的资源操作。
+To answer “Will this Workspace create a new Home?”, a maintainer has to follow a chain of private functions and remember which steps have already modified `ResolvedWorkspace`. Reading the clone source's volume mode involves a query, an identity check and failure classification. Reporting that Home is being provisioned can also create PVCs for Prefix Environments. The function boundaries hide the resource operations that matter to the reader.
 
-同一个字段的零值可能表示尚未观察，也可能表示已经确认不存在。依赖缺失时，流程可以提前发布 Status，后面的字段计算根本没有执行。若把整个中间对象投影到 Status，读者很难判断已有信息会不会被覆盖。
+A zero value can mean either “not observed yet” or “confirmed absent.” If a dependency is missing, the controller can publish status before computing later fields. Copying the entire intermediate object into status makes it hard to tell which existing observations will survive.
 
-测试也有相同的查找成本。修改 Pod 替换条件时，维护者需要跨多个特性文件寻找拓扑哈希断言。回归测试按发现它的审计批次存放，读者难以从业务名称找到约束。
+Tests have the same navigation problem. Changing the Pod replacement rules requires searching several feature files for topology hash assertions. Grouping regressions by the audit that found them makes the relevant behavior hard to locate.
 
-## 解决方案
+## Mental model
 
-把一轮 Reconcile 当作一次由外部变化触发的请求处理。像读普通 CRUD 接口一样，先找到对象，取得必要的派生值，在本地判断，再发出具体操作。读者应当能跳过计算细节，仍然看清这个请求会做什么。
+Treat a reconciliation pass as a request triggered by an external change. Read it like a CRUD handler. Find the object, derive the necessary values, decide locally and issue specific operations. Readers should be able to skip the calculation details and still predict what the request will do.
 
-| 心智模型 | Workspace 中的对应关系 | 读者应该能回答 |
+| Concept | Workspace example | Question the reader can answer |
 | --- | --- | --- |
-| 数据源与查询 | Workspace、配置快照、Store 返回的 Pod 和 PVC | 读的是谁，何时必须实时确认，找不到意味着什么？ |
-| 派生值，类似 computed | 从已读输入算出的镜像、卷模式、能力约束、拓扑 | 哪些输入决定结果，计算会影响外部世界吗？ |
-| 响应变化，类似 effect | 当前 Reconcile 分支的局部判断和显式写入 | 什么条件触发哪次写入，写失败还能继续吗？ |
-| 视图 | Status、Conditions 与代次 | 哪些事实已经观察到，哪些仍未知？ |
-| 再次触发 | Watch、重试、等待事件或延时重排队 | 哪个变化能让流程继续，重复执行安全吗？ |
+| Data sources and queries | Workspace, configuration snapshot, Pods and PVCs returned by stores | Which object did we read? When do we need a live check? What does absence mean? |
+| Derived values, like computed properties | Image, volume mode, capabilities and topology derived from observations | Which inputs determine the result? Can this computation affect external state? |
+| Response to change, like an effect | Local decisions and explicit writes in the current branch | What triggers each write? Can we continue if it fails? |
+| View | Status, conditions and generations | What have we observed? What remains unknown? |
+| Next trigger | Watch, retry, awaited event or delayed requeue | Which change permits progress? Is it safe to run again? |
 
-类比只用于划分职责。Kubernetes 的缓存可能滞后，写入可能只完成一部分。一次写入成功后，不能假定随后的缓存查询已经看到了结果。保留必要的实时读取、持久化检查点和下一轮重新观察。无需引入响应式运行时、跨轮记忆化或嵌套调谐器。
+The analogy describes responsibilities. Kubernetes caches can lag and a sequence of writes can succeed only in part. A successful write does not guarantee the next cached read will see it. Keep the live reads, durable checkpoints and fresh observations required for recovery. Avoid adding a reactive runtime, cross-pass memoization or nested reconcilers.
 
-## 用户故事
+## User stories
 
-1. 作为维护者，我希望从当前分支看清资源读写，以便判断改一个条件会影响哪些对象。
-2. 作为维护者，我希望直接看到局部值的来源和使用位置，以便在调整步骤时发现顺序依赖。
-3. 作为查询调用者，我希望知道查询如何表达缺失、身份冲突和读取失败，以便选择等待、拒绝或重试。
-4. 作为配置维护者，我希望默认值、覆盖优先级和校验由配置自身负责，以便热更新与启动使用同一份规则。
-5. 作为存储维护者，我希望区分新建、复用、可恢复归档与已丢失的 Home，以免重建空卷覆盖用户数据。
-6. 作为 Workspace 使用者，我希望调整默认卷模式后仍能使用已有 Home，以便已有数据保持可用。
-7. 作为 Workspace 使用者，我希望控制器重启后能继续未完成的认领，以免另一个 Pod 竞争同一 Home。
-8. 作为运行时维护者，我希望看清镜像选择和记录顺序，以免在状态提交失败后启动错误的镜像。
-9. 作为 Worktree 使用者，我希望挂起时能释放访问占用，以便依赖正在删除时也能完成清理。
-10. 作为状态消费者，我希望知道一个条件对应哪一代输入，以便识别过期观察。
-11. 作为状态维护者，我希望分辨未观察、已观察和明确清除，以便审核提前退出时的写入。
-12. 作为测试作者，我希望同一决策的正反例在一起，以便增加场景时复用已有测试入口。
-13. 作为评审者，我希望能从失败后再次调谐的结果验证恢复能力，以便安全地改变内部结构。
-14. 作为发布维护者，我希望在隔离 Kind 集群验证完整生命周期，以便确认真实 Watch、存储和运行时协同工作。
+1. As a maintainer, I can see each resource read and write in the branch so I can predict which objects a condition change affects.
+2. As a maintainer, I can trace a local value from its source to its use and spot ordering dependencies before moving a step.
+3. As a query caller, I can distinguish absence, identity conflicts and read failures so I can choose whether to wait, reject or retry.
+4. As a configuration maintainer, I can define defaults, override precedence and validation once for both startup and reload.
+5. As a storage maintainer, I can distinguish a new Home, an existing Home, a recoverable archive and a lost Home so an empty replacement cannot mask data loss.
+6. As a Workspace user, I can keep using my existing Home after the default volume mode changes.
+7. As a Workspace user, I can rely on the controller to resume an interrupted claim after restart without a second Pod competing for the same Home.
+8. As a runtime maintainer, I can see when the controller selects and records an image so a failed status write cannot start the wrong image.
+9. As a Worktree user, I can release access during suspension even while the dependency is being deleted.
+10. As a status consumer, I can identify the input generation behind each condition and detect stale observations.
+11. As a status maintainer, I can distinguish an unknown value, an observation and an explicit clear when reviewing an early return.
+12. As a test author, I can add positive and negative cases for the same decision at one test entry point.
+13. As a reviewer, I can verify recovery by observing the next reconciliation after a failure, even when the implementation changes.
+14. As a release maintainer, I can verify the full lifecycle in an isolated Kind cluster with real watches, storage and runtime behavior.
 
-## 实现决策
+## Design decisions
 
-### 职责与设计准则
+### Responsibilities
 
-| 归属 | 应承担的工作 | 留给调用方的决定 |
+| Owner | Responsibility | Decision visible to the caller |
 | --- | --- | --- |
-| Query / Store | 封装索引、选择器、名称回退、身份核对、缓存与实时读取策略，返回有明确含义的对象或错误 | 找不到之后等待、创建还是拒绝 |
-| Model | 用已取得的数据表达业务事实和可复用的计算。复杂约束可使用现有纯规划器 | 如何使用结果，何时持久化 |
-| Config | 在加载、重载或需要具体输入的解析处显式校验，统一默认值与覆盖规则 | 本轮使用哪份已解析配置 |
-| Controller | 取得局部值，直接判断，发起资源操作，发布结果，决定退出方式 | 该分支的业务顺序必须在此可见 |
-| 资源写入接口 | 封装一次有明确对象和结果的持久化操作及其并发保护 | 何时调用，失败后能否执行下一项操作 |
+| Query or store | Encapsulate indexes, selectors, name fallbacks, identity checks and cached versus live reads. Return objects or errors with defined meanings. | Whether absence means wait, create or reject |
+| Model | Derive domain facts and reusable values from supplied observations. Use existing pure planners for complex constraints. | How to use the result and when to persist it |
+| Configuration | Validate explicitly at load, reload or input-specific resolution. Own defaults and overrides. | Which resolved snapshot applies to this pass |
+| Controller | Obtain local values, evaluate conditions, issue operations, publish results and choose the exit. | The branch itself shows the business order |
+| Resource writer | Persist one change to one identified object with concurrency protection and a defined result. | When to write and whether the next operation can proceed after failure |
 
-这是责任分配。优先沿用现有 Workspace Model、Runtime Pod Store、WarmPool Store、配置模块和共享 PVC 能力。无需为每一行建立一个包、接口或固定的动词体系。
+Reuse the Workspace model, runtime Pod and WarmPool stores, configuration modules and shared PVC utilities. These responsibilities do not require a separate package, interface or naming convention for every operation.
 
-- **默认就地表达。** 字段提取、简单回退、布尔判断、赋值和一次直接调用留在使用处。允许主流程较长。不要为满足行数或圈复杂度指标切碎一段连续业务。
-- **默认不增加 Controller 私有函数。** 框架要求的回调可以保留。其他抽取需要说明独立契约或实际重复，以及读者从调用点仍能得知的影响。复杂查询和业务规则应由数据所属模块接收。把同一串过程移进另一个包仍然需要同样的评审。
-- **从消费者倒推类型。** 单处使用的结果优先用局部变量。多个字段确实共同满足 Pod 构造、共享调度规划等契约时，才组成一个值。迁移每个字段时先找生产者、消费者和提前退出路径，再移除旧字段。
-- **以一次调谐为计算范围。** 同一轮复用配置快照和已算出的值。只有需要更新的观察或并发保护时才重新读取，并在该处说明原因。
+- **Keep simple work local.** Extract fields, apply simple fallbacks, evaluate booleans, assign values and make direct calls where they are used. A continuous business decision may take a long branch. Avoid splitting it solely to meet a line count or complexity target.
+- **Avoid new private controller functions by default.** Keep required framework callbacks. For any other extraction, identify the independent contract or real duplication and explain which effects remain visible at the call site. Put complex queries and rules with the module that owns the data. Moving a procedural chain to another package requires the same scrutiny.
+- **Design types around consumers.** Prefer a local variable for a single use. Group fields when a real consumer, such as a Pod builder or shared scheduling planner, needs them together. Identify each field's producer, consumers and early exits before removing it from the old type.
+- **Compute once per pass.** Reuse the configuration snapshot and derived values. Read again when an observation must be refreshed or a write requires concurrency protection. Explain the reason at that point.
 
-### 设计示例
+### Examples
 
-**克隆源。** 先判断是否真的要新建克隆。已有 Home 使用实际卷模式。新克隆通过查询取得属于指定 Workspace Environment 的源 PVC，保留缺少引用、暂时查不到、所有权冲突、丢失和正在删除时各自的错误语义。卷模式直接从已验证的对象取得，默认值用已有的共享规则。显式配置与实际模式的兼容性由配置或存储模型判断。读者可以分别指出查询发生在哪里、哪个字段参与计算、哪里决定拒绝。
+**Clone source.** Decide first whether a new clone is needed. Use the actual volume mode of an existing Home. For a new clone, query the source PVC belonging to the specified Workspace Environment. Preserve distinct outcomes for a missing reference, temporary absence, conflicting ownership, a lost claim and deletion in progress. Read the mode directly from the verified object and apply the shared default. Configuration or the storage model checks compatibility with an explicit mode. The reader can locate the query, the input field and the rejection decision separately.
 
-**Home 创建。** 根据已记录的身份查询 Home。找到时复用，缺失时区分首次创建、归档可恢复和已记录卷丢失。需要创建时，让调用点显示创建 Home、记录已绑定的环境版本、按需创建环境卷以及结束本轮的顺序。若记录失败，不得继续创建依赖该记录的卷。等待首个消费者的存储类必须允许流程继续创建消费者。
+**Home creation.** Look up Home by its recorded identity. Reuse it when present. If absent, distinguish first creation, a recoverable archive and a lost recorded volume. Show the order of Home creation, Environment revision recording, optional Environment volume creation and return. If recording fails, stop before creating volumes that depend on that record. A StorageClass using `WaitForFirstConsumer` must allow consumer creation to proceed.
 
-**依赖和 Pod。** Worktree、凭据与服务各自返回消费者需要的值。Controller 在使用处组装 Pod 输入。若挂起允许忽略特定的 Worktree 删除拒绝，直接在这个分支写清例外及仍需使用的数据。不能要求调用者猜测失败返回的共享对象哪些字段已经填好。
+**Dependencies and Pod construction.** Worktree, credential and service queries each return the values their consumers need. Assemble Pod inputs at the point of use. If suspension can tolerate a particular Worktree deletion refusal, state the exception and the data still needed in that branch. Callers must never have to guess which fields of a partially populated result are valid after failure.
 
-### 不可越过的约束
+### Required invariants
 
-1. **禁止隐藏写入。** 查询不得创建、接管、修改或删除资源。纯计算不得访问集群。状态发布不得顺带创建业务资源。跨对象操作必须让调用者看见涉及的对象、部分成功和恢复方式。
-2. **禁止共享可变的流程进度。** 不得借由上下文、回调、可变参数或若干新结构体传递未声明的阶段结果。不得通过嵌套调用另一轮 Reconcile 推进业务。保留 `reconcilex` 的错误、停止、下一轮和延时重排队语义。
-3. **保留规划与清理的先后关系。** 已失效占用的释放和终态恢复不能被缺失依赖阻塞。运行时能力、放置及资源约束必须在认领 WarmPool 或创建 Home 前完成。拒绝新建时不得产生这些新资源。已有资源的必要清理仍按原契约执行。
-4. **保留资源身份与并发保护。** 不得以同名代替 UID 和所有权。不得用缓存中的缺失代替要求实时确认的缺失。保留删除前置条件、冲突处理、访问围栏和认领恢复。遵守 [PVC 身份](../../../adr/0005-isolate-persistent-volume-claim-identities.md)与 [Worktree 所有权](../../../adr/0006-workspace-worktree-ownership.md)决策。
-5. **保留持久化检查点。** 接管 Pod、转移 PVC、记录 Workspace 状态可能分别成功。中断后必须能继续已有操作。遵守[镜像升级决策](../../../adr/0011-workspace-image-upgrades.md)，不得把必要的前置写入统一推迟到函数退出。
-6. **明确 Status 字段归属。** 在最新对象上仅提交本轮负责的变更，保留乐观锁、其他写入者的字段、Condition 转换语义和实际处理的代次。禁止用旧快照整份覆盖。每个提前退出点都要能说明哪些字段保留、更新或清除。
-7. **结构调整与行为修复分开验收。** 不得借迁移修改 CRD、默认值、Reason、重试策略、Watch、资源拓扑或生命周期。发现行为不符合预期时，独立确认契约、先写失败的回归测试，再修复。
+1. **Expose writes.** Queries cannot create, adopt, mutate or delete resources. Pure calculations cannot access the cluster. Publishing status cannot create business resources. Show each affected object, partial success and recovery at the caller.
+2. **Keep progress local.** Never carry undeclared intermediate results through context, callbacks, mutable parameters or a collection of new structs. Never invoke another reconciliation recursively to make progress. Preserve the error, stop, next-pass and delayed requeue semantics of `reconcilex`.
+3. **Preserve planning and cleanup order.** Missing dependencies must allow stale reservations to be released and terminal runtimes to recover. Complete capability, placement and resource checks before claiming a WarmPool Pod or creating Home. Rejection must prevent those new resources while allowing required cleanup of existing resources.
+4. **Protect identity and concurrency.** A matching name alone cannot establish UID and ownership. Cached absence cannot satisfy a required live check. Keep deletion preconditions, conflict handling, access fences and claim recovery. Follow the [PVC identity](../../../adr/0005-isolate-persistent-volume-claim-identities.md) and [Worktree ownership](../../../adr/0006-workspace-worktree-ownership.md) decisions.
+5. **Preserve durable checkpoints.** Pod adoption, PVC transfer and Workspace status publication can each succeed independently. Resume the same operation after an interruption. Follow the [image upgrade decision](../../../adr/0011-workspace-image-upgrades.md) and keep prerequisite writes before the operations they protect.
+6. **Make status ownership explicit.** Apply only the changes owned by this pass to the latest object. Preserve optimistic locking, other writers' fields, condition transitions and the generation actually processed. Never overwrite the entire object from an old snapshot. Each early return must account for fields retained, updated or cleared.
+7. **Verify structural and behavioral changes separately.** Keep CRDs, defaults, reasons, retry policy, watches, resource topology and lifecycle behavior stable during migration. For a discrepancy, confirm the contract separately, reproduce the failure in a regression test and then fix it.
 
-### Status 的待决行为
+### Status question at the time of the proposal
 
-目标是让未观察的字段保留此前的值，明确观察到变化时更新，确认应撤销时显式清除。不得把零值本身当作撤销指令。
+Keep previous values for fields that have not been observed. Update a field when a change is observed and clear it explicitly when withdrawal is required. A zero value alone cannot express withdrawal.
 
-需要单独裁决的例子是已启用 DataPlane 的 Workspace 新增缺失的 ConfigMap 引用。依赖拒绝可以早于 DataPlane 和 Manager 配置比较。先用两轮调谐记录已有 Secret 引用和 Outdated 条件在拒绝前后的值，再分别确定哪些状态代表历史事实、哪些必须失效。结构重构不能擅自改变这两项语义。确认后的行为由独立回归测试约束。
+Consider a Workspace with DataPlane enabled that adds a reference to a missing ConfigMap. Dependency rejection can precede both DataPlane evaluation and the manager configuration comparison. Record the Secret reference and Outdated condition in two consecutive passes, before and after rejection. Decide separately which historical facts remain valid and which information must be withdrawn. Keep the structural refactor independent of these decisions and cover each decision with a regression test.
 
-## 测试决策
+[ADR 0015](../../../adr/0015-controller-responsibilities.md#status-on-a-missing-configmap) subsequently resolved both questions.
 
-### 验证边界
+## Testing decisions
 
-主入口使用现有的 Reconcile 请求、Fake Client 和静态配置。观察持久化对象、UID、所有权、Conditions、返回结果及重排队。沿用 WarmPool 认领恢复、终态恢复失败重试、ObservedGeneration 和运行时生命周期测试的做法。仅在必须验证写入顺序或模拟失败时拦截 Kubernetes 请求。禁止断言私有函数的调用次数、临时变量或内部类型布局。
+### Test boundaries
 
-纯配置、派生值和调度规则直接通过所属模块的公开行为测试。真实子资源写入、资源版本冲突、准入和 Watch 交给 envtest。涉及实际 Pod、卷挂载与恢复的行为交给隔离 Kind 集群。
+Drive the existing Reconcile entry point with a request, fake client and static configuration. Observe persisted objects, UIDs, ownership, conditions, return values and requeues. Follow the existing WarmPool claim recovery, terminal recovery retry, observed generation and runtime lifecycle tests. Intercept Kubernetes requests only to verify write order or simulate failure. Avoid assertions on private call counts, temporary variables or internal type layouts.
 
-### 最低验收场景
+Test pure configuration, derived values and scheduling through the owning module's public behavior. Use envtest for real subresource writes, resource version conflicts, admission and watches. Use isolated Kind for actual Pods, mounted volumes and recovery.
 
-| 场景 | 可观察的通过条件 |
+### Minimum acceptance scenarios
+
+| Scenario | Observable pass criteria |
 | --- | --- |
-| 能力不兼容，存在可用的 WarmPool 候选 | 发布既有拒绝原因，候选所有权不变，不新建 Home |
-| 既有 Home 与新默认配置不同 | 继续使用同一 PVC 和实际卷模式，无需重新读取已消失的克隆源 |
-| 新克隆的源暂缺、归属错误或已丢失 | 分别保持原有等待、拒绝及错误分类，不创建错误的克隆 |
-| 已记录的 Home 缺失 | 可恢复归档进入恢复路径，其他丢失情况不创建空白替代卷 |
-| 环境版本记录失败后重试 | 失败时不越过检查点，重试后复用已创建对象，无重复卷 |
-| WarmPool 接管后状态写入失败 | 再次调谐完成同一 Pod 和 PVC 的认领，不启动第二个运行时 |
-| 终态 Pod、挂载清理未完成、依赖缺失 | 清理仍能推进，在确认旧消费者消失前保留写入保护 |
-| 挂起遇到正在删除的 Worktree | 允许现有消费者停止，其他拒绝仍维持原语义 |
-| 缺失 ConfigMap 导致提前发布 | 对照前后两轮的 Ready、DataPlane、Outdated 与代次，按同一行为基线比较 |
-| 并发更新与重复调谐 | 不覆盖其他写入者，不把旧结果标成新代次，不重复创建或误删替代对象 |
+| Incompatible capabilities with an available WarmPool candidate | Report the existing rejection reason, leave candidate ownership unchanged and create no Home. |
+| Existing Home differs from new defaults | Reuse the same PVC and its actual mode without rereading a vanished clone source. |
+| New clone source temporarily missing, owned by another object or lost | Preserve the respective wait, rejection and error classifications. Never create an incorrect clone. |
+| Recorded Home missing | Recover from a usable archive. Otherwise leave the lost volume visible without creating an empty replacement. |
+| Retry after failing to record an Environment revision | Stop at the failed checkpoint. Reuse existing objects on retry without duplicate volumes. |
+| Status write fails after WarmPool adoption | Complete the claim on the same Pod and PVC on retry without starting a second runtime. |
+| Terminal Pod, unfinished mount cleanup and missing dependency | Continue cleanup and retain writer protection until the old consumers are confirmed gone. |
+| Suspension during Worktree deletion | Allow existing consumers to stop and preserve all other refusal semantics. |
+| Early publication after a missing ConfigMap | Compare Ready, DataPlane, Outdated and generations across both passes against the agreed baseline. |
+| Concurrent updates and repeated reconciliation | Preserve other writers' changes, never label old results with a new generation, and avoid duplicate creation or deletion of replacement objects. |
 
-### 测试组织
+### Test organization
 
-同一决策的正反例放入同一个行为组，用 `t.Run` 或表驱动用例命名差异。按被断言的行为归类。验证拓扑哈希变化的调度、资源、服务、挂载场景可以集中阅读。只借用哈希构造 Pod 注解的扩容测试留在扩容组。保留回归测试的根因说明，按业务归位。独立的纯计算、Fake Client、envtest 与端到端验证可以分开。
+Group positive and negative cases by the decision they assert. Name each variation with `t.Run` or a table entry. Put scheduling, resource, service and mount cases that assert topology hash changes together. Keep resize tests that only use a hash to construct a Pod annotation with the resize tests. Preserve regression root causes when moving cases. Pure calculations, fake client tests, envtest and end-to-end tests may live separately.
 
-### 隔离 Kind 集群端到端验收（必需）
+### Required end-to-end acceptance on isolated Kind
 
-1. 使用本次验收专用的新 Kind 集群、独立 kubeconfig 和仓库现有的 CSI 与端到端测试流程。执行前确认目标，禁止连接共享开发或生产集群。
-2. 启动使用持久化 Home 的 Workspace，等待当前代次 Ready。记录运行时 Pod 和 Home PVC 的 UID，通过 Workspace Exec 向 Home 写入可核对的内容。
-3. 请求普通挂起并等待确认。验证旧运行时退出，Home PVC 保留。恢复后等待新运行时 Ready，核对 PVC UID 和此前写入的内容，并确认没有两个运行时同时占用该 Home。
-4. 再次触发调谐，确认稳定状态下不新增 Pod 或 Home。让真实 Watch 驱动状态变化，不得直接调用控制器方法替代端到端验收。
-5. 在变更说明中记录测试入口、断言结果及未覆盖项。验收结束后清理专用集群。环境缺失或测试跳过时标记未完成，Fake Client 和 envtest 不能替代这一项。
+1. Create a dedicated Kind cluster with a separate kubeconfig and the repository's CSI and end-to-end workflow. Verify the target before running anything. Never use a shared development or production cluster.
+2. Start a Workspace with persistent Home. Wait for Ready at the current generation. Record the runtime Pod and Home PVC UIDs, then use Workspace Exec to write a recognizable marker into Home.
+3. Request ordinary suspension and wait for confirmation. Verify that the old runtime exits and the Home PVC remains. Resume and wait for a new Ready runtime. Check the PVC UID and marker contents, and ensure that two runtimes never compete for that Home.
+4. Trigger reconciliation again. Verify that the stable state creates no additional Pod or Home. Let real watches drive changes throughout the test. Direct controller calls cannot satisfy this requirement.
+5. Report the test entry point, assertions and coverage gaps in the change description. Delete the dedicated cluster afterward. Mark this check incomplete if the environment is unavailable or the test is skipped. Fake clients and envtest cannot substitute for this check.
 
-### 评审通过条件
+### Review checklist
 
-- [ ] 仅看改动分支和接口，能逐项指出输入来源、判断条件、外部读写对象、退出结果及下次触发条件。
-- [ ] 每个保留的 Controller 私有封装都能解释独立契约或复用价值。没有仅为拆短流程而引入的包装。
-- [ ] 每个跨步骤值都有明确的生产者和消费者。每次提前返回都能解释已提交的状态和剩余工作。
-- [ ] 对照重构前后的外部行为，覆盖受影响的正常、拒绝、中断恢复和重复执行路径。行为差异单独评审。
-- [ ] 完成相应的模型测试、Reconcile 测试、必要的 envtest 和隔离 Kind 端到端验收。
+- [ ] The branch and interfaces reveal input sources, conditions, external reads and writes, exits and next triggers.
+- [ ] Each retained private controller abstraction has an independent contract or concrete reuse. No wrapper exists solely to shorten a function.
+- [ ] Each value passed between steps has an identifiable producer and consumer. Every early return accounts for committed state and pending work.
+- [ ] Compare observable behavior before and after the refactor for normal operation, rejection, interrupted recovery and repeated execution. Review behavior changes separately.
+- [ ] Complete the relevant model tests, Reconcile tests, required envtest cases and isolated Kind acceptance.
 
-## 范围之外
+## Out of scope
 
-不引入新调谐框架、响应式库、通用 CRUD 层、统一动作枚举、自动重构工具或新 lint 门禁。不按函数长度、文件数量或私有函数数量验收。不借此改写其他控制器、扩展平台能力或修复未确认的状态行为。
+This proposal introduces no new reconciliation framework, reactive library, generic CRUD layer, common action enum, automated refactoring tool or lint gate. Function length, file count and private function count are not acceptance criteria. Rewriting other controllers, expanding platform capabilities and changing unconfirmed status behavior are outside this proposal.
 
-## 补充说明
+## Suggested migration
 
-建议从克隆源与 Home 查询开始，先固定已有行为，再把查询和计算移交给数据所属模块，最后将只剩转发的步骤还原到调用点。下一步按消费者迁移挂载、凭据与服务，逐项收缩 `ResolvedWorkspace`。每个切片独立提交和验证。测试归组可以先做独立的纯测试变更。无需等整个控制器改完才评审首个切片。
+Start with clone source and Home lookups. Capture existing behavior, move queries and calculations to the modules that own the data, then inline pure forwarding steps. Migrate mounts, credentials and services by consumer, shrinking `ResolvedWorkspace` field by field. Commit and verify each slice independently. Test grouping can land separately. Review the first slice as soon as it is ready.

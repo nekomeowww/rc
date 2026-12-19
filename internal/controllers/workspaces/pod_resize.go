@@ -22,64 +22,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
-	ctx context.Context,
-	key types.NamespacedName,
-	workspace *workspacesv1alpha1.Workspace,
-	resolved *workspaceobj.ResolvedWorkspace,
-	pod *corev1.Pod,
-	expectedTopology string,
-	desiredResources corev1.ResourceRequirements,
-	active bool,
-) error {
-	topologyChanged := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology
-	replaceForResources := !topologyChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(pod, desiredResources, resolved)
-
-	if !topologyChanged && !replaceForResources {
-		return nil
-	}
-
-	if active {
-		blockedMessage := "Workspace topology changed while processes are active"
-		if replaceForResources {
-			blockedMessage = "Workspace resources changed while processes are active"
-		}
-
-		return r.setNotReady(ctx, key, resolved, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
-	}
-
-	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage)
-	if err != nil {
-		return err
-	} else if !removed {
-		return r.setNotReady(ctx, key, resolved, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
-	}
-
-	if pod.DeletionTimestamp == nil {
-		err = workspacemodel.NewRuntimePodStore(r.kube()).DeleteOneWithUID(ctx, pod)
-		if err != nil {
-			return fmt.Errorf("replace Workspace runtime Pod: %w", err)
-		}
-	}
-
-	replacingMessage := "Workspace runtime Pod topology changed"
-	if replaceForResources {
-		replacingMessage = "Workspace runtime Pod resources changed"
-	}
-
-	return r.setNotReady(ctx, key, resolved, "Replacing", replacingMessage, reconcilex.Stop())
-}
 
 // reconcileRuntimePodResources applies in-place cpu and memory updates to the
 // runtime container (and the docker native sidecar when present) through the

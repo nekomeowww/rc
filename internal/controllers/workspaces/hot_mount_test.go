@@ -177,14 +177,9 @@ func TestHotWorktreeMountKeepsRuntimeAndActiveProcess(t *testing.T) {
 func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	workspace := &workspacesv1alpha1.Workspace{
-		Name: "mount-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid"),
-	}
+	fixture := newRuntimeRecoveryFixture(t)
+	workspace := fixture.workspace
+	ctx, kubeClient := fixture.ctx, fixture.client
 	helper := &corev1.Pod{
 		Name: "workspace-hot-test", Namespace: testNamespace,
 		Spec: corev1.PodSpec{
@@ -195,13 +190,14 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 			}}},
 		},
 	}
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
-	cleaned, message, err := reconciler.cleanFailedHotMount(ctx, workspace, helper, reconciler.RunnerImage)
-	require.NoError(t, err)
-	assert.False(t, cleaned)
-	assert.Equal(t, "Cleaning up failed hot Worktree mount", message)
-
+	helper.Labels = map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}
+	helper.OwnerReferences = []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}
+	helper.Status.Phase = corev1.PodFailed
+	require.NoError(t, kubeClient.Create(ctx, helper))
+	fixture.pod.Status.Phase = corev1.PodFailed
+	require.NoError(t, kubeClient.Status().Update(ctx, fixture.pod))
+	result := fixture.reconcile(t)
+	require.Positive(t, result.RequeueAfter)
 	cleaner := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: helper.Name + "-clean", Namespace: testNamespace}, cleaner))
 	assert.Equal(t, "node-a", cleaner.Spec.NodeName)
@@ -213,10 +209,8 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 
 	cleaner.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-	cleaned, message, err = reconciler.cleanFailedHotMount(ctx, workspace, helper, reconciler.RunnerImage)
-	require.NoError(t, err)
-	assert.True(t, cleaned)
-	assert.Empty(t, message)
+	fixture.reconcile(t)
+	assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod))))
 }
 
 // A node reboot restarts the runtime container in place (same Pod UID) but

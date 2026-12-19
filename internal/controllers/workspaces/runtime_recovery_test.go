@@ -40,6 +40,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -623,4 +624,130 @@ func TestWorkspaceExecDoesNotStartWhenClaimedRuntimeTerminates(t *testing.T) {
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(process), process))
 	require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, process.Status.Phase)
 	require.Empty(t, processRuntime.startedRequest.ID, "detect terminal UID after claiming and before starting")
+}
+
+// ROOT CAUSE:
+//
+// Finalization trusted the cached execution list and could start deleting
+// the runtime before an active execution had received its stop request.
+// Check the live target index before taking down helpers or the runtime.
+func TestWorkspaceFinalization(t *testing.T) {
+	t.Parallel()
+	t.Run("an uncached execution must stop before the runtime", func(t *testing.T) {
+		t.Parallel()
+		f := newRuntimeRecoveryFixture(t)
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "running",
+			Namespace: f.workspace.Namespace,
+			Spec:      workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: f.workspace.Name}},
+			Status:    workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
+		}
+		require.NoError(t, f.client.Create(f.ctx, exec))
+		require.NoError(t, f.client.Delete(f.ctx, f.workspace))
+		f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, objects client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := objects.(*workspacesv1alpha1.WorkspaceExecList); ok {
+					return nil
+				}
+				return c.List(ctx, objects, opts...)
+			},
+		})
+		result := f.reconcile(t)
+		require.Positive(t, result.RequeueAfter)
+		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(exec), exec))
+		require.Equal(t, workspacesv1alpha1.WorkspaceExecDesiredStateStopped, exec.Spec.DesiredState)
+		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.pod), f.pod))
+		require.True(t, f.pod.DeletionTimestamp.IsZero())
+	})
+}
+
+// ROOT CAUSE:
+//
+// Teardown verified ownership during the live list but deleted running helpers
+// and orphan cleaners by name. A replacement could be removed between the two
+// requests. Fence deletion to the observed Pod and retry on conflict.
+func TestHotMountTeardown(t *testing.T) {
+	t.Parallel()
+	for _, label := range []string{workspaceobj.HotMountHelperLabel, workspacemodel.HotMountCleanupLabel} {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			f := newRuntimeRecoveryFixture(t)
+			worktree := f.admitWriter(t, "previous-writer")
+			f.pod.Status.Phase = corev1.PodFailed
+			require.NoError(t, f.client.Status().Update(f.ctx, f.pod))
+			f.workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
+			require.NoError(t, f.client.Update(f.ctx, f.workspace))
+			helper := &corev1.Pod{
+				Name:            "old-mount",
+				Namespace:       f.workspace.Namespace,
+				UID:             "old-helper",
+				Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: f.workspace.Name, label: workspaceobj.HotMountLabelValue},
+				OwnerReferences: []metav1.OwnerReference{{UID: f.workspace.UID, Controller: new(true)}},
+			}
+			require.NoError(t, f.client.Create(f.ctx, helper))
+			f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					require.Equal(t, helper.Name, obj.GetName())
+					require.NoError(t, c.Delete(ctx, obj))
+					replacement := helper.DeepCopy()
+					replacement.UID = "replacement"
+					replacement.ResourceVersion = ""
+					replacement.OwnerReferences = nil
+					require.NoError(t, c.Create(ctx, replacement))
+					require.NoError(t, c.Update(ctx, replacement))
+					// The fake client checks resourceVersion but not UID preconditions.
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			_, err := f.reconciler.Reconcile(f.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)})
+			require.True(t, apierrors.IsConflict(err), "replacement must interrupt deletion: %v", err)
+			f.restart()
+			result := f.reconcile(t)
+			require.Positive(t, result.RequeueAfter)
+			require.True(t, f.holdsWriter(t, worktree))
+			require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(helper), helper))
+			require.Equal(t, types.UID("replacement"), helper.UID)
+			require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.pod), f.pod))
+		})
+	}
+}
+
+func TestWorkspaceFinalizerRetry(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"worktree", "repository"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			f := newRuntimeRecoveryFixture(t)
+			tree := f.admitWriter(t, "former-mount")
+			require.NoError(t, f.client.Delete(f.ctx, f.pod))
+			require.NoError(t, f.client.Delete(f.ctx, f.workspace))
+			f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*repositoriesv1alpha1.Worktree); ok && stage == "worktree" {
+						return context.DeadlineExceeded
+					}
+					return c.Patch(ctx, obj, p, opts...)
+				},
+			})
+			f.reconciler.APIReader = interceptor.NewClient(f.client, interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, obj client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := obj.(*repositoriesv1alpha1.RepositoryList); ok && stage == "repository" {
+						return context.DeadlineExceeded
+					}
+					return c.List(ctx, obj, opts...)
+				},
+			})
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)}
+			_, err := f.reconciler.Reconcile(f.ctx, req)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NoError(t, f.client.Get(f.ctx, req.NamespacedName, f.workspace))
+			require.Contains(t, f.workspace.Finalizers, workspaceFinalizer)
+			require.Equal(t, stage == "worktree", f.holdsWriter(t, tree))
+			f.restart()
+			_, err = f.reconciler.Reconcile(f.ctx, req)
+			require.NoError(t, err)
+			require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, req.NamespacedName, f.workspace)))
+			require.False(t, f.holdsWriter(t, tree))
+		})
+	}
 }

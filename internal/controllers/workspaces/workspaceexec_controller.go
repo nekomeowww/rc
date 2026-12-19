@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -39,6 +40,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/nekomeowww/rc/internal/workspacemodel"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -165,12 +169,32 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			return err
 		}
 
-		err = r.ensureExecutionCompletedAt(ctx, process)
+		// Start a full result window on first observation of a legacy
+		// terminal record. Creation time does not establish completion.
+		if process.Status.CompletedAt == nil {
+			stamp := metav1.NewTime(ctx.Now())
+			process.Status.CompletedAt = &stamp
+			if err := ctx.Checkpoint(); err != nil {
+				return err
+			}
+			process = ctx.Object()
+		}
+
+		// The finalizer preserves the target idle clock. The supervisor
+		// retains its own process record and transcript independently.
+		err = reconcilex.AwaitUntil(process.Status.CompletedAt.Add(executionResultWindow), ctx.Now())
 		if err != nil {
 			return err
 		}
 
-		return r.expireExecution(ctx, ctx.Scope)
+		_, err = ctx.Kube().DeleteIfExists(ctx, process, client.Preconditions{UID: &process.UID})
+		if err != nil {
+			return fmt.Errorf("delete expired WorkspaceExec: %w", err)
+		}
+
+		logf.FromContext(ctx).Info("Deleted finished WorkspaceExec", "name", process.Name)
+
+		return nil
 	}
 	// A claimed execution belongs to one runtime incarnation even when its
 	// phase fell back to Pending. Resolve loss before target readiness or RPCs.
@@ -200,13 +224,27 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 		desiredState = workspacesv1alpha1.WorkspaceExecDesiredStateRunning
 	}
 
-	if desiredState == workspacesv1alpha1.WorkspaceExecDesiredStateStopped {
-		if process.Status.RuntimePodUID == "" && (process.Status.Phase == "" || process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhasePending) {
-			workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseStopped, nil, "StoppedBeforeStart", "Process was stopped before it started", 0)
-			return nil
-		}
+	stopping := desiredState == workspacesv1alpha1.WorkspaceExecDesiredStateStopped
+	running := process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhaseRunning
 
-		target, lost, err := workspaceobj.RuntimeProcessTarget(process, runtimePod)
+	if stopping && process.Status.RuntimePodUID == "" && (process.Status.Phase == "" || process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhasePending) {
+		workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseStopped, nil, "StoppedBeforeStart", "Process was stopped before it started", 0)
+		return nil
+	}
+
+	if running && !stopping {
+		if err := r.releaseProcessEnvironment(ctx, ctx.Kube(), process); err != nil {
+			return err
+		}
+	}
+
+	var target *workspaceobj.ResolvedProcessTarget
+	var state processruntime.State
+	var err error
+
+	if stopping || running {
+		var lost bool
+		target, lost, err = workspaceobj.RuntimeProcessTarget(process, runtimePod)
 		if err != nil {
 			return err
 		}
@@ -216,194 +254,399 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			return nil
 		}
 
-		state, err := r.Runtime.Stop(ctx, target.Runtime, process.Name)
+		if stopping {
+			state, err = r.Runtime.Stop(ctx, target.Runtime, process.Name)
+		} else {
+			state, err = r.Runtime.Inspect(ctx, target.Runtime, process.Name)
+		}
 		if err != nil {
 			if errors.Is(err, processruntime.ErrNotFound) {
 				workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "ProcessMissing", "rc-kube no longer owns the original process", 0)
 				return nil
 			}
 
+			if !stopping {
+				return fmt.Errorf("inspect process through rc-kube: %w", err)
+			}
 			return fmt.Errorf("stop process through rc-kube: %w", err)
 		}
 
-		return applyRuntimeState(ctx, ctx.Scope, target, state)
-	}
+	} else {
+		key := client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}
+		switch process.Spec.TargetRef.Kind {
+		case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
+			workspace := new(workspacesv1alpha1.Workspace)
 
-	if process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhaseRunning {
-		err := r.releaseProcessEnvironment(ctx, ctx.Kube(), process)
+			err := r.Get(ctx, key, workspace)
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, "TargetNotFound", "Target Workspace does not exist")
+					return reconcilex.RequeueAfter(processTargetRequeueDelay)
+				}
+
+				return fmt.Errorf("get target Workspace: %w", err)
+			}
+
+			if !meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) || workspace.Status.RuntimePodName == "" {
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target Workspace is not ready")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			pod := new(corev1.Pod)
+
+			podKey := types.NamespacedName{Name: workspace.Status.RuntimePodName, Namespace: workspace.Namespace}
+
+			err = r.Get(ctx, podKey, pod)
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target Workspace runtime Pod does not exist")
+					return reconcilex.RequeueAfter(processTargetRequeueDelay)
+				}
+
+				return fmt.Errorf("get target Workspace runtime Pod: %w", err)
+			}
+
+			if conditions.IsPodTerminal(pod) || !pod.DeletionTimestamp.IsZero() {
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target Workspace runtime Pod has stopped")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			workingDirectory := process.Spec.WorkingDirectory
+			if workingDirectory == "" {
+				workingDirectory = workspace.Spec.DefaultWorkingDirectory
+			}
+
+			environment, err := r.resolveWorkspaceEnvironmentVariables(ctx, workspace, process)
+			if err != nil {
+				return err
+			}
+
+			agentProfile, credentialFiles, err := r.resolveProcessCredentials(ctx, workspace, process)
+			if err != nil {
+				return err
+			}
+
+			platform, err := rcplatform.FromPod(pod)
+			if err != nil {
+				return fmt.Errorf("resolve Workspace runtime platform: %w", err)
+			}
+
+			target = &workspaceobj.ResolvedProcessTarget{
+				Workspace:        workspace,
+				Platform:         platform,
+				Runtime:          platform.ProcessTarget(process.Namespace, pod.Name, workspaceobj.RuntimeContainerName),
+				PodUID:           string(pod.UID),
+				WorkingDir:       workingDirectory,
+				DefaultDirectory: rcplatform.WorkspaceDirectory,
+				Environment:      environment,
+				AgentProfile:     agentProfile,
+				Credentials:      credentialFiles,
+			}
+		case workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment:
+			environment := new(workspacesv1alpha1.WorkspaceEnvironment)
+
+			err := r.Get(ctx, key, environment)
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, "TargetNotFound", "Target WorkspaceEnvironment does not exist")
+					return reconcilex.RequeueAfter(processTargetRequeueDelay)
+				}
+
+				return fmt.Errorf("get target WorkspaceEnvironment: %w", err)
+			}
+
+			if !conditions.ReadyAtGeneration(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady, environment.Generation, environment.Status.ObservedGeneration) || environment.Status.CurrentVolumeClaimName == "" {
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment current revision is not ready")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			_, platformErr := rcplatform.Resolve(rcplatform.Target{
+				OS: environment.Spec.OS,
+				Placement: rcplatform.Placement{
+					NodeSelector: environment.Spec.NodeSelector,
+					Tolerations:  environment.Spec.Tolerations,
+				},
+			})
+			if platformErr != nil {
+				reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reason, message)
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			draftName, draft, err := volumeclaim.Resolve(ctx, r.Client, environment, volumeclaim.EnvironmentDraft, environment.Status.CurrentRevision+1, environment.Status.DraftVolumeClaimName)
+			if volumeclaim.IsConflict(err) {
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, "VolumeClaimConflict", err.Error())
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			if err != nil {
+				return fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+			}
+
+			cfg := environmentConfig(r.Config, managerconfig.RuntimeConfig{RCKubeImage: r.RCKubeImage}, environment)
+			if draft == nil {
+				source := environment.Status.CurrentVolumeClaimName
+				claim, sourceErr := workspacemodel.GetCloneSource(ctx, ctx.Kube().LiveReader(), environment, source)
+				if rej, ok := workspaceobj.AsPlanRejection(sourceErr); ok {
+					if rej.Retryable {
+						workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, rej.Message)
+						return reconcilex.RequeueAfter(processTargetRequeueDelay)
+					}
+
+					workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, rej.Reason, rej.Message)
+					return reconcilex.RequeueAfter(processTargetRequeueDelay)
+				}
+				if sourceErr != nil {
+					return sourceErr
+				}
+
+				mode := ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem)
+				draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode, cfg.StorageClass().ToValue())
+
+				err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
+				if err != nil {
+					return fmt.Errorf("set WorkspaceEnvironment owner on draft PersistentVolumeClaim: %w", err)
+				}
+
+				err = r.Create(ctx, draft)
+				if err != nil {
+					return fmt.Errorf("create WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+				}
+
+				err = r.setEnvironmentDraftStatus(ctx, key, draft.Name, "", metav1.ConditionFalse, "Provisioning", "Environment draft volume is provisioning")
+				if err != nil {
+					return err
+				}
+
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			if !workspaceobj.EnvironmentClaimMatches(draft, environment.Spec.Storage, environment.Status.CurrentVolumeClaimName) {
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, "DraftVolumeMismatch", "Environment draft volume does not clone current")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			if draft.Status.Phase != corev1.ClaimBound {
+				failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, draft)
+				if failureErr != nil {
+					return failureErr
+				} else if failureReason != "" {
+					workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, failureReason, failureMessage)
+					return reconcilex.RequeueAfter(processTargetRequeueDelay)
+				}
+
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			access := workspacemodel.WorkspaceAccessStore{Client: r.Client}
+			if err := access.ApplyServiceAccount(ctx, environment.Namespace); err != nil {
+				return err
+			}
+			if err := access.ApplyRole(ctx, environment.Namespace); err != nil {
+				return err
+			}
+			err = access.ApplyRoleBinding(ctx, environment.Namespace)
+			if apierrors.IsInvalid(err) {
+				// RoleBinding.roleRef is immutable. Recreate a binding that points elsewhere.
+				if err := access.DeleteRoleBinding(ctx, environment.Namespace); err != nil {
+					return err
+				}
+				err = access.CreateRoleBinding(ctx, environment.Namespace)
+			}
+			if err != nil {
+				return err
+			}
+			editorName := environment.Name + "-editor"
+			editor := new(corev1.Pod)
+			editorKey := types.NamespacedName{Name: editorName, Namespace: environment.Namespace}
+
+			err = r.Get(ctx, editorKey, editor)
+			if apierrors.IsNotFound(err) {
+				editor, err = workspaceobj.NewEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
+				if err != nil {
+					return fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
+				}
+
+				err := controllerutil.SetControllerReference(environment, editor, r.Scheme)
+				if err != nil {
+					return fmt.Errorf("set WorkspaceEnvironment owner on editor Pod: %w", err)
+				}
+
+				err = r.Create(ctx, editor)
+				if err != nil {
+					return fmt.Errorf("create WorkspaceEnvironment editor Pod: %w", err)
+				}
+
+				err = r.setEnvironmentDraftStatus(ctx, key, draft.Name, editor.Name, metav1.ConditionFalse, "Starting", "Environment editor Pod is starting")
+				if err != nil {
+					return err
+				}
+
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment editor is starting")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			if err != nil {
+				return fmt.Errorf("get WorkspaceEnvironment editor Pod: %w", err)
+			}
+
+			if !conditions.IsPodReady(editor) {
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment editor is starting")
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			err = r.setEnvironmentDraftStatus(ctx, key, draft.Name, editor.Name, metav1.ConditionTrue, "DraftReady", "Environment draft editor is ready")
+			if err != nil {
+				return err
+			}
+
+			// An editor Pod created before rc-kube was injected runs the rc-kube of
+			// its image, so the process target comes from the Pod itself.
+			platform, platformErr := rcplatform.FromPod(editor)
+			if platformErr != nil {
+				reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
+				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reason, message)
+				return reconcilex.RequeueAfter(processTargetRequeueDelay)
+			}
+
+			environmentVariables, err := r.resolveProcessOnlyEnvironment(ctx, process)
+			if err != nil {
+				return err
+			}
+
+			agentProfile, credentialFiles, err := r.resolveEnvironmentProcessCredentials(ctx, environment, process)
+			if err != nil {
+				return err
+			}
+
+			target = &workspaceobj.ResolvedProcessTarget{
+				Platform:         platform,
+				Runtime:          platform.ProcessTarget(environment.Namespace, editor.Name, workspaceobj.RuntimeContainerName),
+				PodUID:           string(editor.UID),
+				WorkingDir:       process.Spec.WorkingDirectory,
+				DefaultDirectory: rcplatform.HomeDirectory,
+				Environment:      environmentVariables,
+				AgentProfile:     agentProfile,
+				Credentials:      credentialFiles,
+			}
+		default:
+			workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, "InvalidTarget", "process target kind is not supported")
+			return reconcilex.RequeueAfter(processTargetRequeueDelay)
+		}
+
+		projection, err := r.resolveCredentialProjections(ctx, process.Namespace, process.Spec.CredentialRefs)
 		if err != nil {
 			return err
 		}
+		target.Mounts = projection.Mounts
+		target.CredentialEnvironment = projection.Environment
+		target.SSHConfigFragments = projection.SSHConfigFragments
 
-		target, lost, err := workspaceobj.RuntimeProcessTarget(process, runtimePod)
-		if err != nil {
-			return err
-		}
-
-		if lost {
+		if process.Status.RuntimePodUID != "" && process.Status.RuntimePodUID != target.PodUID {
 			workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "RuntimeReplaced", "The original runtime Pod no longer exists", 0)
 			return nil
 		}
 
-		state, err := r.Runtime.Inspect(ctx, target.Runtime, process.Name)
-		if err != nil {
-			if errors.Is(err, processruntime.ErrNotFound) {
-				workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "ProcessMissing", "rc-kube no longer owns the original process", 0)
-				return nil
-			}
+		// Persist the runtime incarnation before admission or Start. A lost
+		// response can only be retried with this execution UID on this Pod.
+		workspaceobj.ClaimProcessRuntime(process, target)
 
-			return fmt.Errorf("inspect process through rc-kube: %w", err)
+		err = ctx.Checkpoint()
+		if err != nil {
+			return fmt.Errorf("persist WorkspaceExec runtime claim: %w", err)
 		}
 
-		err = applyRuntimeState(ctx, ctx.Scope, target, state)
+		request, err := processStartRequest(ctx, process, target)
+		if err != nil {
+			return err
+		}
+		// Status writes are not synchronously reflected in the informer cache.
+		err = ctx.Scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec {
+			return new(workspacesv1alpha1.WorkspaceExec)
+		})
+		if err != nil {
+			return client.IgnoreNotFound(err)
+		}
+
+		current := ctx.Object()
+		if !current.DeletionTimestamp.IsZero() || current.Status.Phase.Terminal() {
+			return reconcilex.NextLoop()
+		}
+
+		if target.Workspace != nil { //nolint:nestif // legacy multi-step branch
+			gate := workspaceadmission.Gate{
+				Client: r.Client,
+				Reader: ctx.Kube().LiveReader(),
+			}
+
+			err := gate.Admit(ctx, target.Workspace, current)
+			if err != nil {
+				if errors.Is(err, workspaceadmission.ErrClosed) || errors.Is(err, workspaceadmission.ErrOwnerChanged) || apierrors.IsNotFound(err) {
+					workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseFailed, nil, "WorkspaceAdmissionRejected", err.Error(), 0)
+					return nil
+				}
+
+				return err
+			}
+			// Ownership is a cleanup edge, not permission to start. Direct API clients
+			// receive the same controller-owned lifetime only after admission succeeds.
+			if !metav1.IsControlledBy(current, target.Workspace) {
+				err := controllerutil.SetControllerReference(target.Workspace, current, r.Scheme)
+				if err != nil {
+					return fmt.Errorf("set controller reference: %w", err)
+				}
+
+				err = ctx.Checkpoint()
+				if err != nil {
+					return fmt.Errorf("update: %w", err)
+				}
+
+				current = ctx.Object()
+			}
+		}
+
+		_, reason, message, err := r.originalRuntimePod(ctx, ctx.Kube(), current)
 		if err != nil {
 			return err
 		}
 
-		return reconcilex.RequeueAfter(processTargetRequeueDelay)
-	}
-
-	return r.startWorkspaceExec(ctx, ctx.Scope)
-}
-
-// startWorkspaceExec claims the runtime identity before sending a start request.
-// A fresh API observation fences loss before the RPC, and terminal status is
-// never reused as a new execution on replacement compute.
-//
-// Call stack:
-// Reconcile -> startWorkspaceExec -> resolveProcessTarget
-//
-//	-> claimProcessRuntime -> originalRuntimePod -> Runtime.Start
-func (r *WorkspaceExecReconciler) startWorkspaceExec(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec],
-) error {
-	process := scope.Object()
-
-	target, reason, message, err := r.resolveProcessTarget(ctx, process)
-	if err != nil {
-		return err
-	}
-
-	if reason != "" {
-		workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reason, message)
-		return reconcilex.RequeueAfter(processTargetRequeueDelay)
-	}
-
-	if process.Status.RuntimePodUID != "" && process.Status.RuntimePodUID != target.PodUID {
-		workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "RuntimeReplaced", "The original runtime Pod no longer exists", 0)
-		return nil
-	}
-
-	return r.startProcess(ctx, scope, target)
-}
-
-// startProcess binds runtime identity and crosses the durable Workspace fence
-// before calling the supervisor. Submissions from rcctl and direct API clients
-// share this path; a failed admission cannot cause runtime side effects.
-func (r *WorkspaceExecReconciler) startProcess(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec],
-	target *workspaceobj.ResolvedProcessTarget,
-) error {
-	process := scope.Object()
-	if process.Status.Phase.Terminal() || (process.Status.RuntimePodUID != "" && process.Status.RuntimePodUID != target.PodUID) {
-		return errors.New("WorkspaceExec runtime claim changed before start")
-	}
-
-	workspaceobj.ClaimProcessRuntime(process, target)
-
-	err := scope.Checkpoint(ctx)
-	if err != nil {
-		return fmt.Errorf("persist WorkspaceExec runtime claim: %w", err)
-	}
-
-	request, err := processStartRequest(ctx, process, target)
-	if err != nil {
-		return err
-	}
-	// Status writes are not synchronously reflected in the informer cache.
-	err = scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec {
-		return new(workspacesv1alpha1.WorkspaceExec)
-	})
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-
-	current := scope.Object()
-	if !current.DeletionTimestamp.IsZero() || current.Status.Phase.Terminal() {
-		return reconcilex.NextLoop()
-	}
-
-	if target.Workspace != nil { //nolint:nestif // legacy multi-step branch
-		gate := workspaceadmission.Gate{
-			Client: r.Client,
-			Reader: scope.Kube().LiveReader(),
-		}
-
-		err := gate.Admit(ctx, target.Workspace, current)
-		if err != nil {
-			if errors.Is(err, workspaceadmission.ErrClosed) || errors.Is(err, workspaceadmission.ErrOwnerChanged) || apierrors.IsNotFound(err) {
-				workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseFailed, nil, "WorkspaceAdmissionRejected", err.Error(), 0)
-				return nil
-			}
-
-			return err
-		}
-		// Ownership is a cleanup edge, not permission to start. Direct API clients
-		// receive the same controller-owned lifetime only after admission succeeds.
-		if !metav1.IsControlledBy(current, target.Workspace) {
-			err := controllerutil.SetControllerReference(target.Workspace, current, r.Scheme)
-			if err != nil {
-				return fmt.Errorf("set controller reference: %w", err)
-			}
-
-			err = scope.Checkpoint(ctx)
-			if err != nil {
-				return fmt.Errorf("update: %w", err)
-			}
-
-			current = scope.Object()
-		}
-	}
-
-	_, reason, message, err := r.originalRuntimePod(ctx, scope.Kube(), current)
-	if err != nil {
-		return err
-	}
-
-	if reason != "" {
-		workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, reason, message, 0)
-		return nil
-	}
-
-	state, err := r.Runtime.Start(ctx, target.Runtime, request)
-	if err != nil {
-		if errors.Is(err, processruntime.ErrNotFound) {
-			workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "ProcessOwnershipLost", "rc-kube retained the process identity but no longer owns the original process", 0)
+		if reason != "" {
+			workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, reason, message, 0)
 			return nil
 		}
 
-		return fmt.Errorf("start process through rc-kube: %w", err)
+		state, err = r.Runtime.Start(ctx, target.Runtime, request)
+		if err != nil {
+			if errors.Is(err, processruntime.ErrNotFound) {
+				workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "ProcessOwnershipLost", "rc-kube retained the process identity but no longer owns the original process", 0)
+				return nil
+			}
+
+			return fmt.Errorf("start process through rc-kube: %w", err)
+		}
+
+		logf.FromContext(ctx).Info("Started process", "name", current.Name, "runtimePod", target.Runtime.Pod)
+
 	}
-
-	logf.FromContext(ctx).Info("Started process", "name", current.Name, "runtimePod", target.Runtime.Pod)
-
-	err = applyRuntimeState(ctx, scope, target, state)
+	// A late RPC response cannot reopen a terminal execution.
+	err = ctx.Scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec { return new(workspacesv1alpha1.WorkspaceExec) })
 	if err != nil {
-		return err
+		return fmt.Errorf("re-fetch WorkspaceExec before status update: %w", err)
 	}
-
-	err = scope.Checkpoint(ctx)
-	if err != nil {
-		return err
+	workspaceobj.ApplyRuntimeState(ctx.Object(), target, state)
+	if stopping {
+		return nil
 	}
-
-	err = r.releaseProcessEnvironment(ctx, scope.Kube(), scope.Object())
-	if err != nil {
-		return err
+	if !running {
+		if err := ctx.Checkpoint(); err != nil {
+			return err
+		}
+		if err := r.releaseProcessEnvironment(ctx, ctx.Kube(), ctx.Object()); err != nil {
+			return err
+		}
 	}
-
 	return reconcilex.RequeueAfter(processTargetRequeueDelay)
 }
 
@@ -492,7 +735,43 @@ func (r *WorkspaceExecReconciler) finalize(
 		process.Status.CompletedAt = &now
 	}
 
-	return r.preserveTargetIdleClock(ctx, process)
+	// Commit the monotonic target timestamp before dropping the finalizer.
+	if process.Status.CompletedAt == nil {
+		return nil
+	}
+
+	target, err := readExecutionTarget(ctx, scope.Kube().LiveReader(), process)
+	if err != nil || target == nil {
+		return err
+	}
+
+	if !target.GetDeletionTimestamp().IsZero() {
+		return nil
+	}
+
+	var last **metav1.Time
+
+	switch target := target.(type) {
+	case *workspacesv1alpha1.Workspace:
+		last = &target.Status.LastExecutionCompletedAt
+	case *workspacesv1alpha1.WorkspaceEnvironment:
+		last = &target.Status.LastExecutionCompletedAt
+	default:
+		return nil
+	}
+
+	if *last != nil && !process.Status.CompletedAt.After((*last).Time) {
+		return nil
+	}
+
+	*last = process.Status.CompletedAt.DeepCopy()
+
+	wrapErr := r.Status().Update(ctx, target)
+	if wrapErr != nil {
+		return fmt.Errorf("update: %w", wrapErr)
+	}
+
+	return nil
 }
 
 func processStartRequest(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec, target *workspaceobj.ResolvedProcessTarget) (processruntime.StartRequest, error) {
@@ -517,48 +796,6 @@ func processStartRequest(ctx context.Context, process *workspacesv1alpha1.Worksp
 	}
 
 	return target.Platform.Process(intent), nil
-}
-
-func applyRuntimeState(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec],
-	target *workspaceobj.ResolvedProcessTarget,
-	state processruntime.State,
-) error {
-	err := scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec {
-		return new(workspacesv1alpha1.WorkspaceExec)
-	})
-	if err != nil {
-		return fmt.Errorf("re-fetch WorkspaceExec before status update: %w", err)
-	}
-
-	workspaceobj.ApplyRuntimeState(scope.Object(), target, state)
-
-	return nil
-}
-
-// expireExecution deletes a terminal record once its result window ends. The
-// finalizer then preserves the target's idle clock. The supervisor keeps the
-// process record and transcript under its own retention.
-func (r *WorkspaceExecReconciler) expireExecution(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec],
-) error {
-	process := scope.Object()
-
-	err := reconcilex.AwaitUntil(process.Status.CompletedAt.Add(executionResultWindow), scope.Now())
-	if err != nil {
-		return err
-	}
-
-	_, err = scope.Kube().DeleteIfExists(ctx, process, client.Preconditions{UID: &process.UID})
-	if err != nil {
-		return fmt.Errorf("delete expired WorkspaceExec: %w", err)
-	}
-
-	logf.FromContext(ctx).Info("Deleted finished WorkspaceExec", "name", process.Name)
-
-	return nil
 }
 
 // originalRuntimePod reads the claimed runtime Pod directly. It uses
@@ -608,82 +845,6 @@ func (r *WorkspaceExecReconciler) originalProcessTarget(ctx context.Context, kub
 	}
 
 	return workspaceobj.RuntimeProcessTarget(process, pod)
-}
-
-func (r *WorkspaceExecReconciler) resolveProcessTarget(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (*workspaceobj.ResolvedProcessTarget, string, string, error) {
-	switch process.Spec.TargetRef.Kind {
-	case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
-		workspace := new(workspacesv1alpha1.Workspace)
-
-		key := types.NamespacedName{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}
-
-		err := r.Get(ctx, key, workspace)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil, "TargetNotFound", "Target Workspace does not exist", nil
-			}
-
-			return nil, "", "", fmt.Errorf("get target Workspace: %w", err)
-		}
-
-		if !meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) || workspace.Status.RuntimePodName == "" {
-			return nil, reasonTargetNotReady, "Target Workspace is not ready", nil
-		}
-
-		pod := new(corev1.Pod)
-
-		podKey := types.NamespacedName{Name: workspace.Status.RuntimePodName, Namespace: workspace.Namespace}
-
-		err = r.Get(ctx, podKey, pod)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil, reasonTargetNotReady, "Target Workspace runtime Pod does not exist", nil
-			}
-
-			return nil, "", "", fmt.Errorf("get target Workspace runtime Pod: %w", err)
-		}
-
-		if conditions.IsPodTerminal(pod) || !pod.DeletionTimestamp.IsZero() {
-			return nil, reasonTargetNotReady, "Target Workspace runtime Pod has stopped", nil
-		}
-
-		workingDirectory := process.Spec.WorkingDirectory
-		if workingDirectory == "" {
-			workingDirectory = workspace.Spec.DefaultWorkingDirectory
-		}
-
-		environment, err := r.resolveWorkspaceEnvironmentVariables(ctx, workspace, process)
-		if err != nil {
-			return nil, "", "", err
-		}
-
-		agentProfile, credentialFiles, err := r.resolveProcessCredentials(ctx, workspace, process)
-		if err != nil {
-			return nil, "", "", err
-		}
-
-		credentialProjection, err := r.resolveCredentialProjections(ctx, process.Namespace, process.Spec.CredentialRefs)
-		if err != nil {
-			return nil, "", "", err
-		}
-
-		platform, err := rcplatform.FromPod(pod)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("resolve Workspace runtime platform: %w", err)
-		}
-
-		return &workspaceobj.ResolvedProcessTarget{
-			Workspace: workspace,
-			Platform:  platform, Runtime: platform.ProcessTarget(process.Namespace, pod.Name, workspaceobj.RuntimeContainerName),
-			PodUID: string(pod.UID), WorkingDir: workingDirectory, DefaultDirectory: rcplatform.WorkspaceDirectory, Environment: environment,
-			AgentProfile: agentProfile, Credentials: credentialFiles, Mounts: credentialProjection.Mounts, CredentialEnvironment: credentialProjection.Environment,
-			SSHConfigFragments: credentialProjection.SSHConfigFragments,
-		}, "", "", nil
-	case workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment:
-		return r.resolveEnvironmentProcessTarget(ctx, process)
-	default:
-		return nil, "InvalidTarget", "process target kind is not supported", nil
-	}
 }
 
 func (r *WorkspaceExecReconciler) resolveWorkspaceEnvironmentVariables(ctx context.Context, workspace *workspacesv1alpha1.Workspace, process *workspacesv1alpha1.WorkspaceExec) (map[string]string, error) {

@@ -145,15 +145,26 @@ var _ = Describe("PVC isolation", func() {
 		Expect(pods.Items).To(HaveLen(1))
 		Expect(pods.Items[0].Spec.Volumes).To(ContainElement(HaveField(workspaceobj.PersistentVolumeClaimKind, HaveField("ClaimName", Equal(legacy.Name)))))
 
-		process := &workspacesv1alpha1.WorkspaceExec{Namespace: namespace.Name, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}}}
-
-		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme()}
-		for range 2 {
-			_, reason, _, err := execController.resolveEnvironmentProcessTarget(ctx, process)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(reason).To(Equal(reasonTargetNotReady))
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:       "draft-exec",
+			Namespace:  environment.Namespace,
+			Finalizers: []string{executionFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, Name: environment.Name},
+				Command:   []string{"true"},
+			},
 		}
-
+		Expect(k8sClient.Create(ctx, process)).To(Succeed())
+		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Runtime: new(recordingProcessRuntime)}
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
+		for range 2 {
+			_, err := execController.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, req.NamespacedName, process)).To(Succeed())
+			ready := meta.FindStatusCondition(process.Status.Conditions, workspacesv1alpha1.WorkspaceExecConditionReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Reason).To(Equal(reasonTargetNotReady))
+		}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(environment), environment)).To(Succeed())
 		Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
 

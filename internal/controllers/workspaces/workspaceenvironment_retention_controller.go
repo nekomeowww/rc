@@ -1,6 +1,10 @@
 package workspaces
 
 import (
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1/executionretention"
+
 	"context"
 	"sync"
 
@@ -24,10 +28,9 @@ type WorkspaceEnvironmentRetentionReconciler struct {
 	// History prunes the editor supervisor's finished process records.
 	History HistoryPruner
 
-	retention     *historyRetention
-	retentionOnce sync.Once
-	runnerOnce    sync.Once
-	runner        *reconcilex.Runner[*workspacesv1alpha1.WorkspaceEnvironment]
+	retention  historyRetention
+	runnerOnce sync.Once
+	runner     *reconcilex.Runner[*workspacesv1alpha1.WorkspaceEnvironment]
 }
 
 // Reconcile applies history retention on the editor's running supervisor.
@@ -72,15 +75,29 @@ func (r *WorkspaceEnvironmentRetentionReconciler) getRunner() *reconcilex.Runner
 func (r *WorkspaceEnvironmentRetentionReconciler) reconcileHistory(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceEnvironment]) error {
 	target := ctx.Object()
 
-	r.retentionOnce.Do(func() {
-		r.retention = newHistoryRetention(ctx.Kube().LiveReader(), r.History, nil)
-	})
-
-	after := r.retention.reconcile(ctx, target, target.Status.EditorPodName, target.Spec.ExecutionRetention)
-
-	if after <= 0 {
+	podName := target.Status.EditorPodName
+	if r.History == nil || podName == "" || !target.DeletionTimestamp.IsZero() {
 		return nil
 	}
 
+	uid, runtimeTarget, err := historyTarget(ctx, ctx.Kube().LiveReader(), client.ObjectKey{Namespace: target.Namespace, Name: podName})
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Could not resolve runtime Pod for history retention", "pod", podName)
+		return nil
+	}
+	if uid == "" {
+		return nil
+	}
+	now := ctx.Now()
+	after := r.retention.next(uid, now)
+	if after == 0 {
+		// History is diagnostic. Retry failures on the next interval.
+		err := r.History.PruneHistory(ctx, runtimeTarget, executionretention.Policy(target.Spec.ExecutionRetention))
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "Could not prune process history", "pod", podName)
+		}
+		r.retention.record(uid, now)
+		after = historyPruneInterval
+	}
 	return reconcilex.RequeueAfter(after)
 }

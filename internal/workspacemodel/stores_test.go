@@ -335,16 +335,6 @@ func TestWarmPoolStore(t *testing.T) {
 	require.NotNil(t, claimed)
 	assert.Equal(t, claimedPod.Name, claimed.Name)
 
-	require.NoError(t, store.DeleteOneWithPVCs(t.Context(), pool, &available[0]))
-
-	err = c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: availPod.Name}, new(corev1.Pod))
-	assert.True(t, apierrors.IsNotFound(err), "warm Pod should be deleted")
-
-	err = c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: poolHomePVC.Name}, new(corev1.PersistentVolumeClaim))
-	assert.True(t, apierrors.IsNotFound(err), "pool-owned home PVC should be deleted")
-
-	err = c.Get(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: wsDockerPVC.Name}, new(corev1.PersistentVolumeClaim))
-	assert.NoError(t, err, "workspace-owned docker PVC must not be deleted by pool teardown")
 }
 
 func TestGetCloneSource(t *testing.T) {

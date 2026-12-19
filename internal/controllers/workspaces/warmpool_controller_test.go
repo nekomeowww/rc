@@ -19,8 +19,13 @@ package workspaces
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1292,6 +1297,10 @@ func TestWorkspaceWarmPoolReconcilerRuntimeDefinitionRejection(t *testing.T) {
 			},
 		}
 		idlePVC := &corev1.PersistentVolumeClaim{
+			Labels: map[string]string{
+				workspaceobj.WarmPoolNameLabel:  pool.Name,
+				workspaceobj.WarmPoolStateLabel: workspaceobj.WarmPoolStateAvailable,
+			},
 			Name:      "pool-rejected-scaledown-home-1",
 			Namespace: testNamespace,
 			OwnerReferences: []metav1.OwnerReference{
@@ -1305,8 +1314,9 @@ func TestWorkspaceWarmPoolReconcilerRuntimeDefinitionRejection(t *testing.T) {
 			},
 		}
 		idlePod := &corev1.Pod{
-			Name:      "pool-rejected-scaledown-pod-1",
-			Namespace: testNamespace,
+			OwnerReferences: idlePVC.OwnerReferences,
+			Name:            "pool-rejected-scaledown-pod-1",
+			Namespace:       testNamespace,
 			Labels: map[string]string{
 				workspaceobj.WarmPoolNameLabel:  pool.Name,
 				workspaceobj.WarmPoolStateLabel: workspaceobj.WarmPoolStateAvailable,
@@ -1415,5 +1425,112 @@ func TestWorkspaceWarmPoolReconcilerRuntimeDefinitionRejection(t *testing.T) {
 		require.Len(t, pods.Items, 1)
 		require.NotNil(t, pods.Items[0].Spec.RuntimeClassName)
 		assert.Equal(t, customRC, *pods.Items[0].Spec.RuntimeClassName)
+	})
+}
+
+// ROOT CAUSE:
+//
+// On a lost Pod create response, unconditional rollback deleted the Home
+// already mounted by the Pod. Recover using live ownership and references.
+func TestWarmPoolCapacity(t *testing.T) {
+	t.Parallel()
+	t.Run("keeps storage after a successful Pod create loses its response", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		pool := &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:      "linux-pool",
+			Namespace: testNamespace,
+			UID:       "pool-owner",
+			Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+				Replicas: 1,
+				Image:    testRunnerImage,
+				Storage:  workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+			},
+		}
+		live := k8stest.NewFakeClientBuilder(t, pool).WithStatusSubresource(pool).Build()
+		lost := errors.New("lost Pod create response")
+		writer := interceptor.NewClient(live, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				err := c.Create(ctx, obj, opts...)
+				if _, ok := obj.(*corev1.Pod); ok && err == nil {
+					return lost
+				}
+				return err
+			},
+		})
+		r := &WorkspaceWarmPoolReconciler{Client: writer, APIReader: live, Scheme: live.Scheme(), RCKubeImage: testRCKubeImage}
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)}
+		_, err := r.Reconcile(ctx, req)
+		check.ErrorIs(err, lost)
+		result, err := r.Reconcile(ctx, req)
+		check.NoError(err)
+		check.Zero(result)
+		pods := new(corev1.PodList)
+		check.NoError(live.List(ctx, pods))
+		check.Len(pods.Items, 1)
+		home := new(corev1.PersistentVolumeClaim)
+		check.NoError(live.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(&pods.Items[0])}, home))
+		check.True(metav1.IsControlledBy(home, pool))
+	})
+
+	t.Run("stops scale down when adoption wins before deletion", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		f := newWarmClaimFixture(t, 1)
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.pool)}
+		check.NoError(f.kube.Get(ctx, req.NamespacedName, f.pool))
+		f.pool.Spec.Replicas = 0
+		check.NoError(f.kube.Update(ctx, f.pool))
+		pod := &f.pods[0]
+		writer := interceptor.NewClient(f.kube, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				pod.OwnerReferences = nil
+				check.NoError(controllerutil.SetControllerReference(f.ws, pod, c.Scheme()))
+				pod.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
+				check.NoError(c.Update(ctx, pod))
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		r := &WorkspaceWarmPoolReconciler{Client: writer, APIReader: f.kube, Scheme: f.kube.Scheme(), RCKubeImage: testRCKubeImage}
+		_, err := r.Reconcile(ctx, req)
+		check.True(apierrors.IsConflict(err), "stale deletion should conflict, got %v", err)
+		result, err := r.Reconcile(ctx, req)
+		check.NoError(err)
+		check.Zero(result)
+		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+		check.True(metav1.IsControlledBy(pod, f.ws))
+		home := new(corev1.PersistentVolumeClaim)
+		check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(pod)}, home))
+		check.True(metav1.IsControlledBy(home, f.pool), "the Workspace still needs to transfer this PVC")
+	})
+
+	t.Run("rejects incompatible storage before adopting a ready candidate", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		f := newWarmClaimFixture(t, 1)
+		key := client.ObjectKeyFromObject(f.ws)
+		check.NoError(f.kube.Get(ctx, key, f.ws))
+		f.ws.Spec.RuntimeClassName = ptr.To(testSysboxRuntimeClass)
+		f.ws.Spec.Storage.VolumeMode = ptr.To(corev1.PersistentVolumeBlock)
+		check.NoError(f.kube.Update(ctx, f.ws))
+		result, err := f.reconciler(f.kube).Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		check.NoError(err)
+		check.Zero(result)
+		check.NoError(f.kube.Get(ctx, key, f.ws))
+		ready := meta.FindStatusCondition(f.ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		check.NotNil(ready)
+		check.Equal(workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
+		check.Empty(f.ws.Status.HomeVolumeClaimName)
+		check.Empty(f.ws.Status.RuntimePodName)
+		pod := &f.pods[0]
+		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+		check.True(metav1.IsControlledBy(pod, f.pool))
+		pvcs := new(corev1.PersistentVolumeClaimList)
+		check.NoError(f.kube.List(ctx, pvcs))
+		check.Len(pvcs.Items, 1)
+		check.True(metav1.IsControlledBy(&pvcs.Items[0], f.pool))
 	})
 }

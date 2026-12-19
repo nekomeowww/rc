@@ -20,10 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"strings"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -228,12 +229,6 @@ rollouts:
 		},
 	}
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{
-		OS:        corev1.Linux,
-		Placement: rcplatform.Placement{RuntimeClassName: ptr.To(kataRC)},
-	})
-	require.NoError(t, err)
-
 	newPool := func() *workspacesv1alpha1.WorkspaceWarmPool {
 		return &workspacesv1alpha1.WorkspaceWarmPool{
 			Name:       "pool-kata-block",
@@ -309,9 +304,10 @@ rollouts:
 
 		pool := newPool()
 		wsFS := &workspacesv1alpha1.Workspace{
-			Name:      "ws-kata-fs",
-			Namespace: testNamespace,
-			UID:       "ws-kata-fs-uid",
+			Finalizers: []string{workspaceFinalizer},
+			Name:       "ws-kata-fs",
+			Namespace:  testNamespace,
+			UID:        "ws-kata-fs-uid",
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:            rolloutTestRunner,
 				RuntimeClassName: ptr.To(kataRC),
@@ -326,6 +322,7 @@ rollouts:
 
 		cli := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 			WithStatusSubresource(pool, wsFS).
 			WithObjects(pool, wsFS).
 			Build()
@@ -359,10 +356,7 @@ rollouts:
 			Config:    store,
 		}
 
-		fsCfg := wsReconciler.resolveManagerConfig(ctx, wsFS)
-		fsResolved := plannedWarmWorkspace(t, wsFS, platform, rolloutTestRunner, fsCfg)
-
-		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsFS, fsResolved)
+		claimed, claimErr := reconcileWarmClaim(ctx, wsReconciler, wsFS)
 		require.NoError(t, claimErr)
 		assert.False(t, claimed, "Filesystem Workspace must not claim a Block warm Pod")
 	})
@@ -372,9 +366,10 @@ rollouts:
 
 		pool := newPool()
 		wsBlock := &workspacesv1alpha1.Workspace{
-			Name:      "ws-kata-block",
-			Namespace: testNamespace,
-			UID:       "ws-kata-block-uid",
+			Finalizers: []string{workspaceFinalizer},
+			Name:       "ws-kata-block",
+			Namespace:  testNamespace,
+			UID:        "ws-kata-block-uid",
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:            rolloutTestRunner,
 				RuntimeClassName: ptr.To(kataRC),
@@ -388,6 +383,7 @@ rollouts:
 
 		cli := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 			WithStatusSubresource(pool, wsBlock).
 			WithObjects(pool, wsBlock).
 			Build()
@@ -424,10 +420,7 @@ rollouts:
 			Config:    store,
 		}
 
-		blockCfg := wsReconciler.resolveManagerConfig(ctx, wsBlock)
-		blockResolved := plannedWarmWorkspace(t, wsBlock, platform, rolloutTestRunner, blockCfg)
-
-		claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsBlock, blockResolved)
+		claimed, claimErr := reconcileWarmClaim(ctx, wsReconciler, wsBlock)
 		require.NoError(t, claimErr)
 		require.True(t, claimed, "matching Block Workspace must claim the Block warm Pod")
 
@@ -749,9 +742,10 @@ func TestWorkspaceWarmPoolScaleAndClaim(t *testing.T) {
 	}
 
 	ws := &workspacesv1alpha1.Workspace{
-		Name:      "ws-fast",
-		Namespace: testNamespace,
-		UID:       "ws-uid-1",
+		Finalizers: []string{workspaceFinalizer},
+		Name:       "ws-fast",
+		Namespace:  testNamespace,
+		UID:        "ws-uid-1",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:       testRunnerImage,
 			WarmPoolRef: &workspacesv1alpha1.LocalReference{Name: pool.Name},
@@ -772,6 +766,7 @@ func TestWorkspaceWarmPoolScaleAndClaim(t *testing.T) {
 
 	cli := fake.NewClientBuilder().
 		WithScheme(scheme).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		WithStatusSubresource(pool, ws).
 		WithObjects(pool, ws).
 		Build()
@@ -818,10 +813,8 @@ func TestWorkspaceWarmPoolScaleAndClaim(t *testing.T) {
 		PodLevelResources: true,
 		Docker:            poolReconciler.Docker,
 	}
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
-	require.NoError(t, err)
 
-	claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, ws, plannedWarmWorkspace(t, ws, platform, testRunnerImage, wsReconciler.staticManagerConfig(ws)))
+	claimed, err := reconcileWarmClaim(ctx, wsReconciler, ws)
 	require.NoError(t, err)
 	require.True(t, claimed)
 
@@ -879,7 +872,8 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 	}
 
 	wsMismatch := &workspacesv1alpha1.Workspace{
-		Name: "ws-kata-4c", Namespace: testNamespace, UID: "ws-4c-uid",
+		Finalizers: []string{workspaceFinalizer},
+		Name:       "ws-kata-4c", Namespace: testNamespace, UID: "ws-4c-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Docker:      &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
 			Image:       testRunnerImage,
@@ -893,7 +887,8 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 	}
 
 	wsMatch := &workspacesv1alpha1.Workspace{
-		Name: "ws-kata-2c", Namespace: testNamespace, UID: "ws-2c-uid",
+		Finalizers: []string{workspaceFinalizer},
+		Name:       "ws-kata-2c", Namespace: testNamespace, UID: "ws-2c-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Image:       testRunnerImage,
 			WarmPoolRef: &workspacesv1alpha1.LocalReference{Name: pool.Name},
@@ -908,6 +903,7 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 
 	cli := fake.NewClientBuilder().
 		WithScheme(scheme).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		WithStatusSubresource(pool, wsMismatch, wsMatch).
 		WithObjects(pool, wsMismatch, wsMatch).
 		Build()
@@ -958,16 +954,14 @@ func TestWorkspaceWarmPoolKataBlockAndTemplateRollover(t *testing.T) {
 		RCKubeImage:       poolReconciler.RCKubeImage,
 		PodLevelResources: poolReconciler.PodLevelResources,
 	}
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
-	require.NoError(t, err)
 
 	// Mismatched 4C Workspace must NOT claim the 2C Kata warm Pod.
-	claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, wsMismatch, plannedWarmWorkspace(t, wsMismatch, platform, testRunnerImage, wsReconciler.staticManagerConfig(wsMismatch)))
+	claimed, err := reconcileWarmClaim(ctx, wsReconciler, wsMismatch)
 	require.NoError(t, err)
 	assert.False(t, claimed, "Kata warm Pod with mismatched resources must not be claimed")
 
 	// Matching 2C Workspace claims the Kata warm Pod AND adopts its Docker Block PVC.
-	claimed, err = wsReconciler.tryClaimWarmPoolPod(ctx, wsMatch, plannedWarmWorkspace(t, wsMatch, platform, testRunnerImage, wsReconciler.staticManagerConfig(wsMatch)))
+	claimed, err = reconcileWarmClaim(ctx, wsReconciler, wsMatch)
 	require.NoError(t, err)
 	require.True(t, claimed)
 
@@ -1100,6 +1094,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 			Docker: workspaceobj.DockerConfig{RuntimeClass: testKataRuntimeClass},
 		}
 		ws := &workspacesv1alpha1.Workspace{
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:  testRunnerImage,
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
@@ -1116,6 +1111,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		cfg := workspaceobj.ReconciledManagerConfig{}
 		ws := &workspacesv1alpha1.Workspace{
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRunnerImage,
 			},
@@ -1131,6 +1127,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		cfg := workspaceobj.ReconciledManagerConfig{}
 		ws := &workspacesv1alpha1.Workspace{
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRunnerImage,
 			},
@@ -1149,6 +1146,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		cfg := workspaceobj.ReconciledManagerConfig{}
 		ws := &workspacesv1alpha1.Workspace{
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:            testRunnerImage,
 				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
@@ -1166,6 +1164,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		cfg := workspaceobj.ReconciledManagerConfig{}
 		ws := &workspacesv1alpha1.Workspace{
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:            testRunnerImage,
 				RuntimeClassName: ptr.To(testSysboxRuntimeClass),
@@ -1184,6 +1183,7 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 
 		cfg := workspaceobj.ReconciledManagerConfig{}
 		ws := &workspacesv1alpha1.Workspace{
+			Finalizers: []string{workspaceFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:            testRunnerImage,
 				RuntimeClassName: ptr.To(testSysboxRuntimeClass),

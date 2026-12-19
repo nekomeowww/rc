@@ -17,13 +17,13 @@ limitations under the License.
 package workspaces
 
 import (
-	"fmt"
+	"slices"
+
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
-
-	"github.com/samber/lo"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -114,7 +114,6 @@ func (config DockerConfig) WithDefaults() DockerConfig {
 
 const (
 	ReasonDockerUnavailable            = "DockerUnavailable"
-	ReasonInvalidDockerRuntimeClass    = "InvalidDockerRuntimeClass"
 	WorkspaceVolumeRoleLabel           = "workspaces.rc.ayaka.io/volume-role"
 	WorkspaceVolumeRoleEphemeralDocker = "ephemeral-docker"
 )
@@ -127,40 +126,70 @@ func WorkspaceDockerEphemeralClaimName(workspaceName string) string {
 	return workspaceName + "-docker-ephemeral"
 }
 
-func ResolveDockerRuntimeDefinition(
+// PlanDocker builds independent Pod settings and a desired data PVC using
+// the runtime already admitted for this Workspace. No PVC means guest storage.
+func (cfg ReconciledManagerConfig) PlanDocker(
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *ResolvedWorkspace,
-	mgrCfg ReconciledManagerConfig,
-) (*PlannedRuntimeDefinition, string, string, error) {
-	if resolved.RuntimeDef != nil {
-		return resolved.RuntimeDef, "", "", nil
+	os corev1.OSName,
+	runtime *PlannedRuntimeDefinition,
+) (*rcplatform.WorkspaceDockerPodConfig, *corev1.PersistentVolumeClaim, *PlanRejection) {
+	// Cluster defaults only enable Docker on Linux. An explicit non-Linux
+	// request still receives an actionable rejection.
+	if !cfg.DockerEnabled().ToValue() || (workspace.Spec.Docker == nil && os != corev1.Linux) {
+		return nil, nil, nil
+	}
+	docker := cfg.Docker
+	if reason := docker.UnavailableReason(); reason != "" && !runtime.AllowsDockerWithoutFlag() {
+		return nil, nil, PermanentRejection(ReasonDockerUnavailable, "Docker is disabled on this controller: "+reason)
+	}
+	if os != corev1.Linux {
+		return nil, nil, PermanentRejection(ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}
 
-	dockerCfg := mgrCfg.Docker
-
-	planned, rej := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, nil)
-	if rej != nil {
-		if reason := dockerCfg.UnavailableReason(); reason != "" {
-			return nil, ReasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
+	pod := &rcplatform.WorkspaceDockerPodConfig{
+		Image:          docker.DinDImage,
+		RegistryMirror: docker.RegistryMirror,
+		Lazy:           docker.Lazy,
+		Unprivileged:   runtime.DockerUnprivileged,
+	}
+	claim := &corev1.PersistentVolumeClaim{
+		Namespace: workspace.Namespace,
+		Labels:    map[string]string{WorkspaceManagedByLabel: workspace.Name},
+	}
+	class := docker.StorageClass
+	size := docker.DefaultStorage.DeepCopy()
+	switch {
+	case workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil:
+		volume := workspace.Spec.Docker.Volume
+		claim.Name = workspace.Status.DockerVolumeClaimName
+		if claim.Name == "" {
+			claim.Name = WorkspaceDockerClaimName(workspace.Name)
 		}
-
-		if requestedRC := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRC != "" && requestedRC != dockerCfg.RuntimeClass {
-			return nil, ReasonInvalidDockerRuntimeClass, fmt.Sprintf(
-				"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
-				requestedRC,
-				dockerCfg.RuntimeClass,
-			), nil
+		if volume.StorageClassName != "" {
+			class = volume.StorageClassName
 		}
-
-		return nil, rej.Reason, rej.Message, nil
+		if !volume.Size.IsZero() {
+			size = volume.Size.DeepCopy()
+		}
+		claim.Spec.AccessModes = slices.Clone(volume.AccessModes)
+	case class != "":
+		claim.Name = WorkspaceDockerEphemeralClaimName(workspace.Name)
+		claim.Labels[WorkspaceVolumeRoleLabel] = WorkspaceVolumeRoleEphemeralDocker
+		if runtime.UseBlockDocker {
+			claim.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
+		}
+	default:
+		pod.EphemeralStorage = &size
+		return pod, nil, nil
 	}
-
-	err := resolved.ApplyRuntimeDefinition(planned)
-	if err != nil {
-		return nil, "", "", err
+	if class != "" {
+		claim.Spec.StorageClassName = &class
 	}
-
-	return planned, "", "", nil
+	if len(claim.Spec.AccessModes) == 0 {
+		claim.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	}
+	claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: size}
+	return pod, claim, nil
 }
 
 func ClaimIsBlockVolume(claim *corev1.PersistentVolumeClaim) bool {

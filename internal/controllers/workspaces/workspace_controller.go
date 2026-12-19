@@ -390,12 +390,199 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		}
 	}
 
-	claimed, err := r.tryClaimWarmPoolPod(ctx, workspace, resolved)
-	if err != nil {
-		return err
-	}
-	if claimed {
-		return reconcilex.NextLoop()
+	poolName := workspaceobj.WorkspaceWarmPoolName(workspace, cfg.DefaultWarmPool())
+	if workspaceobj.WorkspaceEligibleForWarmPool(workspace, resolved, poolName) {
+
+		warmPoolStore := workspacemodel.NewWarmPoolStore(r.kube())
+
+		// Idempotency: if a previous attempt already adopted a warm Pod for this
+		// Workspace before Status().Update succeeded, finish binding that Pod
+		// rather than claiming a second one.
+		candidate, err := warmPoolStore.GetClaimedOneOf(ctx, workspace)
+		if err != nil {
+			return err
+		}
+
+		var home *corev1.PersistentVolumeClaim
+		if candidate == nil && resolved.RuntimeDef != nil {
+
+			runtimeHash, err := cfg.WarmRuntimeHash(resolved.RuntimeDef)
+			if err != nil {
+				return err
+			}
+
+			desiredResources := workspaceobj.ResolveResources(workspace.Spec, resolved.GPUResources)
+
+			candidates, err := warmPoolStore.ListManyAvailableByName(ctx, workspace.Namespace, poolName)
+			if err != nil {
+				return fmt.Errorf("list warm pool Pods for claim: %w", err)
+			}
+
+			for i := range candidates {
+				idle := candidates[i]
+				if !idle.DeletionTimestamp.IsZero() || !k8sconditions.IsPodReady(&idle) {
+					continue
+				}
+
+				// The versioned prefix must match even when the pool has not yet
+				// recycled stale Pods after a policy change.
+				template, ok := strings.CutPrefix(idle.Annotations[warmPoolTemplateHashAnnotation], runtimeHash+":")
+				if !ok || len(template) != workspaceobj.WarmTemplateDigestLength {
+					continue
+				}
+
+				if !workspaceobj.WarmPodMatchesWorkspace(&idle, resolved, desiredResources) {
+					continue
+				}
+
+				if workspaceobj.PodHomeClaimName(&idle) == "" {
+					continue
+				}
+
+				var dockerUID types.UID
+				home, dockerUID, err = workspacemodel.FindWarmVolumes(ctx, r.APIReader, &idle, poolName, resolved.RuntimeDef.HomeVolume.Effective, resolved.Storage.StorageClassName)
+				if err != nil {
+					return err
+				}
+				if home == nil {
+					continue
+				}
+
+				idle.OwnerReferences = nil
+
+				err = controllerutil.SetControllerReference(workspace, &idle, r.Scheme)
+				if err != nil {
+					return fmt.Errorf("set Workspace owner on warm Pod %s: %w", idle.Name, err)
+				}
+
+				if idle.Labels == nil {
+					idle.Labels = map[string]string{}
+				}
+
+				idle.Labels[workspaceobj.WorkspaceManagedByLabel] = workspace.Name
+				idle.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
+
+				if idle.Annotations == nil {
+					idle.Annotations = map[string]string{}
+				}
+
+				idle.Annotations[warmPoolAdoptedTopologyPendingAnnotation] = warmPoolTopologyPendingValue
+
+				idle.Annotations[warmPodUIDAnnotation] = string(idle.UID)
+				idle.Annotations[warmHomeUIDAnnotation] = string(home.UID)
+				if dockerUID != "" {
+					idle.Annotations[warmDockerUIDAnnotation] = string(dockerUID)
+				}
+
+				err = r.Update(ctx, &idle)
+				if err != nil {
+					if errors.IsConflict(err) || errors.IsNotFound(err) {
+						continue
+					}
+
+					return fmt.Errorf("adopt warm Pod %s: %w", idle.Name, err)
+				}
+
+				candidate = &idle
+				break
+			}
+		}
+		if candidate != nil {
+			if uid, recorded := candidate.Annotations[warmPodUIDAnnotation]; recorded && uid != string(candidate.UID) {
+				return fmt.Errorf("adopted Pod %s changed identity", candidate.Name)
+			}
+			homePVCName := workspaceobj.PodHomeClaimName(candidate)
+			if homePVCName == "" {
+				return fmt.Errorf("adopted warm Pod %s has no home PVC", candidate.Name)
+			}
+
+			dockerPVCName := workspaceobj.PodDockerClaimName(candidate)
+
+			for _, pvcName := range []string{homePVCName, dockerPVCName} {
+				if pvcName == "" {
+					continue
+				}
+
+				// Keep the checked Home's resource version so a concurrent write
+				// conflicts. Recovery always reads the adopted Pod's PVCs afresh.
+				pvc := home
+				if pvc == nil || pvc.Name != pvcName {
+					pvc = new(corev1.PersistentVolumeClaim)
+
+					err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: pvcName}, pvc)
+					if err != nil {
+						return fmt.Errorf("get warm PVC %s during claim: %w", pvcName, err)
+					}
+				}
+
+				uidKey := warmHomeUIDAnnotation
+				if pvcName == dockerPVCName {
+					uidKey = warmDockerUIDAnnotation
+				}
+				expected, recorded := candidate.Annotations[uidKey]
+				if (recorded && expected != string(pvc.UID)) || !pvc.DeletionTimestamp.IsZero() || pvc.Status.Phase == corev1.ClaimLost {
+					return fmt.Errorf("adopted PVC %s changed identity or became unavailable", pvcName)
+				}
+				if metav1.IsControlledBy(pvc, workspace) {
+					continue
+				}
+				if err := workspacemodel.CheckWarmVolumeOwner(ctx, r.APIReader, pvc, candidate.Labels[workspaceobj.WarmPoolNameLabel], recorded); err != nil {
+					return err
+				}
+				pvc.OwnerReferences = nil
+
+				err = controllerutil.SetControllerReference(workspace, pvc, r.Scheme)
+				if err != nil {
+					return fmt.Errorf("set Workspace owner on warm PVC %s: %w", pvcName, err)
+				}
+
+				if pvc.Labels == nil {
+					pvc.Labels = map[string]string{}
+				}
+
+				pvc.Labels[workspaceobj.WorkspaceManagedByLabel] = workspace.Name
+				pvc.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
+				if pvcName == dockerPVCName {
+					pvc.Labels[workspaceobj.WorkspaceVolumeRoleLabel] = workspaceobj.WorkspaceVolumeRoleEphemeralDocker
+				}
+
+				err = r.Update(ctx, pvc)
+				if err != nil {
+					return fmt.Errorf("transfer ownership of warm PVC %s: %w", pvcName, err)
+				}
+			}
+
+			current := new(workspacesv1alpha1.Workspace)
+
+			err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(workspace), current)
+			if err != nil {
+				return fmt.Errorf("re-fetch Workspace after warm Pod claim: %w", err)
+			}
+
+			if current.UID != workspace.UID {
+				return fmt.Errorf("Workspace %s changed identity during adoption", workspace.Name)
+			}
+
+			current.Status.RuntimePodName = candidate.Name
+			current.Status.HomeVolumeClaimName = homePVCName
+
+			if current.Status.RuntimeImage == "" && len(candidate.Spec.Containers) > 0 {
+				current.Status.RuntimeImage = candidate.Spec.Containers[0].Image
+			}
+
+			err = r.Status().Update(ctx, current)
+			if err != nil {
+				return fmt.Errorf("record claimed warm Pod on Workspace status: %w", err)
+			}
+
+			logf.FromContext(ctx).Info("Claimed warm pool Pod for Workspace",
+				"workspace", workspace.Name,
+				"pool", candidate.Labels[workspaceobj.WarmPoolNameLabel],
+				"pod", candidate.Name,
+				"homePVC", homePVCName)
+
+			return reconcilex.NextLoop()
+		}
 	}
 
 	if resolved.Runtime.OS() != rcplatform.Darwin {
@@ -669,39 +856,158 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *
 		}
 	}
 
-	plane, err := r.reconcileDataPlane(ctx, workspace, resolved.ManagerConfig)
-	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, resolved, rej)
-	}
-	if err != nil {
-		return err
-	}
-
-	resolved.DataPlane = plane.pod
-	resolved.DataPlaneStatus = plane.status
-
-	dockerReason, dockerMessage, err := r.reconcileWorkspaceDocker(ctx, workspace, resolved)
-	if err != nil {
-		return err
-	}
-
-	if dockerReason != "" {
-		if dockerReason == reasonDockerVolumeProvisioning {
-			return r.setNotReady(ctx, key, resolved, dockerReason, dockerMessage, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+	if spec := workspace.Spec.DataPlane; spec != nil && spec.Enabled {
+		podConfig, err := validateDataPlaneConfig(resolved.ManagerConfig.Effective.DataPlane, spec)
+		if err != nil {
+			return err
 		}
-
-		return r.setNotReady(ctx, key, resolved, dockerReason, dockerMessage, reconcilex.Stop())
+		tokenName := workspaceobj.DataPlaneTokenSecretName(workspace.Name)
+		if ref := spec.AccessTokenSecretRef; ref != nil {
+			tokenName = ref.Name
+		}
+		token := new(corev1.Secret)
+		err = r.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: tokenName}, token)
+		if err != nil && !errors.IsNotFound(err) {
+			return fmt.Errorf("get: %w", err)
+		}
+		if ref := spec.AccessTokenSecretRef; ref != nil {
+			rej := checkDataPlaneToken(token, ref, errors.IsNotFound(err))
+			if rej != nil {
+				return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, resolved, rej)
+			}
+		} else if errors.IsNotFound(err) {
+			token.Name = tokenName
+			token.Namespace = workspace.Namespace
+			token.Type = corev1.SecretTypeOpaque
+			err = r.issueDataPlaneToken(ctx, workspace, token)
+			if err != nil {
+				return err
+			}
+		} else if !validDataPlaneToken(token) {
+			err = r.issueDataPlaneToken(ctx, workspace, token)
+			if err != nil {
+				return err
+			}
+		}
+		resolved.DataPlane = podConfig
+		resolved.DataPlaneStatus = &workspacesv1alpha1.WorkspaceDataPlaneStatus{AccessTokenSecretName: tokenName}
+	}
+	dockerPod, dockerClaim, dockerRej := resolved.ManagerConfig.PlanDocker(workspace, resolved.Runtime.OS(), resolved.RuntimeDef)
+	if dockerRej != nil {
+		return r.setNotReady(ctx, key, resolved, dockerRej.Reason, dockerRej.Message, reconcilex.Stop())
 	}
 
-	draRej, err := r.reconcileWorkspaceDRA(ctx, workspace, resolved.GPUPlan)
+	if dockerClaim != nil {
+		persistent := workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil
+		if !persistent {
+			dockerPod.DataClaimName, dockerPod.BlockVolume = r.adoptedWarmDockerClaimName(ctx, workspace)
+		}
+		if dockerPod.DataClaimName == "" {
+			// WORKAROUND: pre-create ephemeral Docker storage before scheduling.
+			// Root cause: the generic ephemeral volume controller creates a PVC
+			// after Pod creation, causing avoidable scheduler retries on wake.
+			// Reference: Workspace Docker PVC lifecycle in docker_test.go.
+			// Remove when: generic ephemeral claims can bind without scheduling backoff.
+			// Keep the PVC through warm suspension until archival completes.
+			claim := new(corev1.PersistentVolumeClaim)
+			err := ctx.Kube().GetLive(ctx, client.ObjectKeyFromObject(dockerClaim), claim)
+			created := errors.IsNotFound(err)
+			if created {
+				if err := controllerutil.SetControllerReference(workspace, dockerClaim, r.Scheme); err != nil {
+					return fmt.Errorf("set Workspace owner on Docker PVC: %w", err)
+				}
+				if err := r.Create(ctx, dockerClaim); err != nil {
+					return fmt.Errorf("create Workspace Docker PVC %s: %w", dockerClaim.Name, err)
+				}
+				logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", dockerClaim.Name)
+				claim = dockerClaim
+				if persistent {
+					return r.setNotReady(ctx, key, resolved, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claim.Name), reconcilex.RequeueAfter(workspaceDependencyRequeue))
+				}
+			} else if err != nil {
+				return fmt.Errorf("get Workspace Docker PVC %s: %w", dockerClaim.Name, err)
+			}
+			if !metav1.IsControlledBy(claim, workspace) {
+				return r.setNotReady(ctx, key, resolved, reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name), reconcilex.Stop())
+			}
+			if !persistent && !claim.DeletionTimestamp.IsZero() {
+				return r.setNotReady(ctx, key, resolved, reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claim.Name), reconcilex.RequeueAfter(workspaceDependencyRequeue))
+			}
+			if claim.Status.Phase != corev1.ClaimBound {
+				if !created {
+					reason, message, err := persistentVolumeClaimFailure(ctx, r.Client, claim)
+					if err != nil {
+						return err
+					}
+					if reason != "" {
+						return r.setNotReady(ctx, key, resolved, reason, message, reconcilex.Stop())
+					}
+				}
+				// WaitForFirstConsumer needs the runtime Pod to trigger binding.
+				waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, claim)
+				if err != nil {
+					return err
+				}
+				if !waitForConsumer {
+					message := fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claim.Name)
+					if persistent {
+						message = fmt.Sprintf("Workspace Docker PVC %s is provisioning", claim.Name)
+					} else if created {
+						message = fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claim.Name)
+					}
+					return r.setNotReady(ctx, key, resolved, reasonDockerVolumeProvisioning, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+				}
+			} else if persistent {
+				_, _, err := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, dockerClaim.Spec.Resources.Requests[corev1.ResourceStorage])
+				if err != nil {
+					return err
+				}
+			}
+			dockerPod.DataClaimName = claim.Name
+			if persistent {
+				resolved.DockerClaimName = claim.Name
+			} else {
+				// A reused PVC retains its immutable mode even after defaults change.
+				dockerPod.BlockVolume = workspaceobj.ClaimIsBlockVolume(claim)
+			}
+		}
+	}
+	resolved.Docker = dockerPod
+
+	activeTemplateName := ""
+	if desired := resolved.GPUPlan.DesiredTemplate; desired != nil {
+		draRej, err := r.ensureResourceClaimTemplate(ctx, workspace, desired)
+		if err != nil {
+			return err
+		}
+		if draRej != nil {
+			return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, resolved, draRej)
+		}
+		activeTemplateName = desired.Name
+	}
+
+	// Immutable GPU templates outlive a change of mode or device count.
+	// An empty status field cannot prove the old Pod has stopped using them.
+	absent, err := r.runtimePodAbsent(ctx, workspace)
 	if err != nil {
 		return err
 	}
-
-	if draRej != nil {
-		return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, resolved, draRej)
+	if absent {
+		templates, err := r.workspaceClaimTemplates(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		for i := range templates {
+			item := &templates[i]
+			if item.Name == activeTemplateName || !metav1.IsControlledBy(item, workspace) {
+				continue
+			}
+			err = r.Delete(ctx, item, client.Preconditions{UID: &item.UID})
+			if err != nil && !errors.IsNotFound(err) {
+				return fmt.Errorf("delete stale ResourceClaimTemplate %s: %w", item.Name, err)
+			}
+		}
 	}
-
 	pod, err := ctx.GetOne[*corev1.Pod](workspacemodel.RuntimePodKeyOf(workspace))
 	if err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("get Workspace runtime Pod: %w", err)

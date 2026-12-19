@@ -8,13 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -113,7 +114,6 @@ func TestUnschedulableRuntimePodIsReported(t *testing.T) {
 
 const (
 	testDRADeviceClass = "gpu.example.com"
-	testDRANamespace   = "dra-ns"
 )
 
 func TestReconcileWorkspaceDRA(t *testing.T) {
@@ -122,43 +122,34 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 	extendedCfg := managerconfig.DefaultConfig().GPU
 	extendedCfg.Mode = managerconfig.GPUModeExtended
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, resourcev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	t.Run("creates template, fans claims to runtime and docker containers, and GCs owned stale templates only", func(t *testing.T) {
+	t.Run("creates the active template and collects only stale owned templates", func(t *testing.T) {
 		t.Parallel()
 
 		mem := resource.MustParse("2048Mi")
-		ws := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
-			Name:      "ws-sysbox",
-			UID:       types.UID("uid-sysbox"),
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				RuntimeClassName: ptr.To("sysbox-runc"),
-				Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
-				GPU: &workspacesv1alpha1.WorkspaceGPU{
-					Count:  1,
-					Memory: &mem,
-				},
-			},
+		f := newAdmissionFixture(t, true)
+		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
+		ws := f.workspace
+		ws.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{
+			Count:  1,
+			Memory: &mem,
 		}
+		require.NoError(t, f.client.Update(f.ctx, ws))
 
 		ownedStale := &resourcev1.ResourceClaimTemplate{
-			Namespace:       testDRANamespace,
+			Namespace:       testNamespace,
 			Name:            "ws-sysbox-gpu-00000000",
 			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
 		}
 		foreignLabeled := &resourcev1.ResourceClaimTemplate{
-			Namespace: testDRANamespace,
+			Namespace: testNamespace,
 			Name:      "foreign-template",
 			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
 		}
 
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale, foreignLabeled).Build()
-		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
+		fakeClient := f.client
+		require.NoError(t, fakeClient.Create(f.ctx, ownedStale))
+		require.NoError(t, fakeClient.Create(f.ctx, foreignLabeled))
 
 		cfg := managerconfig.GPUConfig{
 			Mode: managerconfig.GPUModeDRA,
@@ -170,9 +161,10 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		gpuPlan, rej := workspaceobj.PlanGPU(ws, cfg)
 		require.Nil(t, rej)
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: cfg}, nil, "1")
 		require.NoError(t, err)
-		require.Nil(t, rej)
+		f.reconciler.Config = store
+		f.reconcile(t)
 
 		var list resourcev1.ResourceClaimTemplateList
 		require.NoError(t, fakeClient.List(context.Background(), &list))
@@ -186,7 +178,12 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		assert.NotContains(t, names, ownedStale.Name, "owned stale template must be GC'd")
 		assert.Contains(t, names, foreignLabeled.Name, "foreign template with matching label must never be deleted")
 
-		// Verify single-pass Pod rendering attaches claims to both runtime and docker containers.
+		podOnCluster := new(corev1.Pod)
+		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(ws), podOnCluster))
+		require.Len(t, podOnCluster.Spec.ResourceClaims, 1)
+		assert.Equal(t, gpuPlan.ContainerClaims, podOnCluster.Spec.Containers[0].Resources.Claims)
+
+		// Also verify the same plan attaches claims to the Docker sidecar.
 		platform, err := rcplatform.Resolve(rcplatform.Target{
 			OS:        corev1.Linux,
 			Placement: rcplatform.Placement{RuntimeClassName: ptr.To("sysbox-runc")},
@@ -229,32 +226,30 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 	t.Run("collects owned template when switching from DRA back to Extended", func(t *testing.T) {
 		t.Parallel()
 
-		ws := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
-			Name:      "ws-mode-flip",
-			UID:       types.UID("uid-mode-flip"),
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				GPU: &workspacesv1alpha1.WorkspaceGPU{Count: 1},
-			},
-		}
+		f := newAdmissionFixture(t, true)
+		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
+		ws := f.workspace
+		ws.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{Count: 1}
+		require.NoError(t, f.client.Update(f.ctx, ws))
 
 		ownedStale := &resourcev1.ResourceClaimTemplate{
-			Namespace:       testDRANamespace,
+			Namespace:       testNamespace,
 			Name:            "ws-mode-flip-gpu-12345678",
 			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
 		}
 
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale).Build()
-		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
+		fakeClient := f.client
+		require.NoError(t, fakeClient.Create(f.ctx, ownedStale))
 
 		gpuPlan, rej := workspaceobj.PlanGPU(ws, extendedCfg)
 		require.Nil(t, rej)
 		assert.Nil(t, gpuPlan.DesiredTemplate)
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: extendedCfg}, nil, "1")
 		require.NoError(t, err)
-		require.Nil(t, rej)
+		f.reconciler.Config = store
+		f.reconcile(t)
 
 		var list resourcev1.ResourceClaimTemplateList
 		require.NoError(t, fakeClient.List(context.Background(), &list))
@@ -264,14 +259,11 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 	t.Run("rejects foreign-owned template with matching name", func(t *testing.T) {
 		t.Parallel()
 
-		ws := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
-			Name:      "ws-conflict",
-			UID:       types.UID("uid-conflict"),
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				GPU: &workspacesv1alpha1.WorkspaceGPU{Count: 1},
-			},
-		}
+		f := newAdmissionFixture(t, true)
+		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
+		ws := f.workspace
+		ws.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{Count: 1}
+		require.NoError(t, f.client.Update(f.ctx, ws))
 
 		cfg := managerconfig.GPUConfig{
 			Mode: managerconfig.GPUModeDRA,
@@ -284,50 +276,49 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		require.Nil(t, rej)
 
 		foreign := &resourcev1.ResourceClaimTemplate{
-			Namespace: testDRANamespace,
+			Namespace: testNamespace,
 			Name:      gpuPlan.DesiredTemplate.Name,
 		}
 
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign).Build()
-		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
+		fakeClient := f.client
+		require.NoError(t, fakeClient.Create(f.ctx, foreign))
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: cfg}, nil, "1")
 		require.NoError(t, err)
-		require.NotNil(t, rej)
-		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
+		f.reconciler.Config = store
+		result := f.reconcile(t)
+		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, f.ready(t).Reason)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, client.ObjectKeyFromObject(ws), new(corev1.Pod))))
+		require.Zero(t, result.RequeueAfter)
 	})
 
 	t.Run("defers GC while live runtime Pod still exists even if status RuntimePodName is empty", func(t *testing.T) {
 		t.Parallel()
 
-		ws := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
-			Name:      "ws-pod-alive",
-			UID:       types.UID("uid-pod-alive"),
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				GPU: &workspacesv1alpha1.WorkspaceGPU{Count: 1},
-			},
-		}
+		f := newAdmissionFixture(t, true)
+		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
+		ws := f.workspace
+		ws.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{Count: 1}
+		require.NoError(t, f.client.Update(f.ctx, ws))
 		livePod := &corev1.Pod{
-			Namespace: testDRANamespace,
+			Namespace: testNamespace,
 			Name:      ws.Name,
 		}
 		ownedStale := &resourcev1.ResourceClaimTemplate{
-			Namespace:       testDRANamespace,
+			Namespace:       testNamespace,
 			Name:            "ws-pod-alive-gpu-oldhash1",
 			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
 		}
 
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, livePod, ownedStale).Build()
-		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+		fakeClient := f.client
+		require.NoError(t, fakeClient.Create(f.ctx, livePod))
+		require.NoError(t, fakeClient.Create(f.ctx, ownedStale))
 
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, extendedCfg)
-		require.Nil(t, rej)
-
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: extendedCfg}, nil, "1")
 		require.NoError(t, err)
-		require.Nil(t, rej)
+		f.reconciler.Config = store
+		f.reconcile(t)
 
 		var stillThere resourcev1.ResourceClaimTemplate
 		require.NoError(t, fakeClient.Get(context.Background(), types.NamespacedName{
@@ -339,17 +330,14 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 	t.Run("returns retryable rejection when owned template is terminating", func(t *testing.T) {
 		t.Parallel()
 
-		ws := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
-			Name:      "ws-term",
-			UID:       types.UID("uid-term"),
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				GPU: &workspacesv1alpha1.WorkspaceGPU{
-					Count:           1,
-					DeviceClassName: "custom.gpu.example.io",
-				},
-			},
+		f := newAdmissionFixture(t, true)
+		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
+		ws := f.workspace
+		ws.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{
+			Count:           1,
+			DeviceClassName: "custom.gpu.example.io",
 		}
+		require.NoError(t, f.client.Update(f.ctx, ws))
 
 		cfg := managerconfig.GPUConfig{
 			Mode: managerconfig.GPUModeDRA,
@@ -360,26 +348,29 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		require.Nil(t, rej)
 		assert.Equal(t, "custom.gpu.example.io", gpuPlan.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName)
 
-		now := metav1.Now()
 		terminating := gpuPlan.DesiredTemplate.DeepCopy()
-		terminating.DeletionTimestamp = &now
+
 		terminating.Finalizers = []string{"test.rc.ayaka.io/hold"}
 
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, terminating).Build()
-		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+		fakeClient := f.client
+		terminating.DeletionTimestamp = nil
+		require.NoError(t, fakeClient.Create(f.ctx, terminating))
+		require.NoError(t, fakeClient.Delete(f.ctx, terminating))
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: cfg}, nil, "1")
 		require.NoError(t, err)
-		require.NotNil(t, rej)
-		assert.True(t, rej.Retryable)
-		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
+		f.reconciler.Config = store
+		result := f.reconcile(t)
+		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, f.ready(t).Reason)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, client.ObjectKeyFromObject(ws), new(corev1.Pod))))
+		require.Positive(t, result.RequeueAfter)
 	})
 
 	t.Run("rejects DRA GPU plan when deviceClassName is unset or user claim collides with rc-gpu", func(t *testing.T) {
 		t.Parallel()
 
 		wsMissingClass := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
+			Namespace: testNamespace,
 			Name:      "ws-no-class",
 			UID:       types.UID("uid-no-class"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -394,7 +385,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		assert.Equal(t, workspaceobj.ReasonDRAPlanInvalid, rej.Reason)
 
 		wsCollide := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
+			Namespace: testNamespace,
 			Name:      "ws-collide",
 			UID:       types.UID("uid-collide"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -413,12 +404,12 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		assert.Contains(t, rej.Message, "conflicts with synthesized claim")
 	})
 
-	t.Run("rounds sub-MiB GPU memory up in Extended mode and handles nil reader in runtimePodAbsent", func(t *testing.T) {
+	t.Run("rounds sub-MiB GPU memory up in Extended mode", func(t *testing.T) {
 		t.Parallel()
 
 		subMiB := resource.MustParse("1500Ki")
 		ws := &workspacesv1alpha1.Workspace{
-			Namespace: testDRANamespace,
+			Namespace: testNamespace,
 			Name:      "ws-extended-roundup",
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				GPU: &workspacesv1alpha1.WorkspaceGPU{
@@ -443,14 +434,52 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		assert.Equal(t, int64(2), memQty.Value())
 		assert.Equal(t, int64(25), coresQty.Value())
 
-		nilReaderReconciler := &WorkspaceReconciler{}
-		absent, err := nilReaderReconciler.runtimePodAbsent(context.Background(), ws)
-		require.NoError(t, err)
-		assert.True(t, absent)
+	})
+}
 
-		ws.Status.RuntimePodName = "running-pod"
-		absent, err = nilReaderReconciler.runtimePodAbsent(context.Background(), ws)
-		require.NoError(t, err)
-		assert.False(t, absent)
+// ROOT CAUSE:
+//
+// Template GC checked ownership in a list and then deleted by name.
+// A replacement could lose its template between those requests. Use
+// the observed UID as a delete precondition and retry after conflict.
+func TestClaimTemplateDeletion(t *testing.T) {
+	t.Parallel()
+	t.Run("a replacement survives a stale list", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
+		stale := &resourcev1.ResourceClaimTemplate{
+			Name:            "previous",
+			Namespace:       f.workspace.Namespace,
+			UID:             "previous-uid",
+			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: f.workspace.Name},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(f.workspace, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
+		}
+		require.NoError(t, f.client.Create(f.ctx, stale))
+		key := client.ObjectKeyFromObject(stale)
+		f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				require.Equal(t, key, client.ObjectKeyFromObject(obj))
+				require.NoError(t, c.Delete(ctx, obj))
+				replacement := stale.DeepCopy()
+				replacement.UID = "replacement"
+				replacement.ResourceVersion = ""
+				replacement.OwnerReferences = nil
+				require.NoError(t, c.Create(ctx, replacement))
+				// The fake client does not enforce UID preconditions.
+				options := (&client.DeleteOptions{}).ApplyOptions(opts)
+				if options.Preconditions != nil && options.Preconditions.UID != nil && *options.Preconditions.UID != replacement.UID {
+					return apierrors.NewConflict(resourcev1.Resource("resourceclaimtemplates"), stale.Name, context.Canceled)
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)}
+		_, err := f.reconciler.Reconcile(f.ctx, req)
+		require.True(t, apierrors.IsConflict(err), "replacement must interrupt deletion: %v", err)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, req.NamespacedName, new(corev1.Pod))))
+		f.reconcile(t)
+		require.NoError(t, f.client.Get(f.ctx, key, stale))
+		require.Equal(t, types.UID("replacement"), stale.UID)
 	})
 }

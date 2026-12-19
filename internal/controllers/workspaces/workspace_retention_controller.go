@@ -344,20 +344,25 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 		}
 		// An execution may have appeared while recording activity. The cached
 		// activity count cannot authorize deletion, even after admission closes.
-		active, _, _, err := workspaceProcessState(ctx, ctx.Kube().LiveReader(), candidate)
+		live, err := listWorkspaceProcesses(ctx, ctx.Kube().LiveReader(), candidate)
 		if err != nil {
 			return err
 		}
-		if !active {
-			// Reopening or a concurrent edit invalidates this version. The UID
-			// protects a replacement with the same name.
-			err = r.Delete(ctx, candidate, client.Preconditions{UID: &candidate.UID, ResourceVersion: &candidate.ResourceVersion})
-			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete expired Workspace: %w", err)
-			}
-			logf.FromContext(ctx).Info("Requested expired Workspace deletion", "name", candidate.Name)
-			return reconcilex.Stop()
+		// A recently finished command still owns its result window even
+		// when the cached list made the Workspace look abandoned.
+		confirmed := workspaceobj.LifecycleDeadlinesWithTimeouts(candidate, live, timeouts)
+		if confirmed.DeleteAt == nil || now.Before(*confirmed.DeleteAt) {
+			ctx.RequeueAfter(confirmed.RequeueAfter(now))
+			break
 		}
+		// Reopening or a concurrent edit invalidates this version. The UID
+		// protects a replacement with the same name.
+		err = r.Delete(ctx, candidate, client.Preconditions{UID: &candidate.UID, ResourceVersion: &candidate.ResourceVersion})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete expired Workspace: %w", err)
+		}
+		logf.FromContext(ctx).Info("Requested expired Workspace deletion", "name", candidate.Name)
+		return reconcilex.Stop()
 	default:
 		ctx.RequeueAfter(deadlines.RequeueAfter(now))
 	}

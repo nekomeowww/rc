@@ -33,7 +33,7 @@ type PodCredentials struct {
 }
 
 // ApplyCredentials appends validated credentials alongside existing Workspace mounts.
-func (resolved *ResolvedWorkspace) ApplyCredentials(credentials PodCredentials) {
+func (resolved *RuntimePodInputs) ApplyCredentials(credentials PodCredentials) {
 	resolved.Volumes = append(resolved.Volumes, credentials.Volumes...)
 	resolved.VolumeMounts = append(resolved.VolumeMounts, credentials.Mounts...)
 	resolved.CredentialMounts = append(resolved.CredentialMounts, credentials.Mounts...)

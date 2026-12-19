@@ -56,6 +56,7 @@ func validateDataPlaneConfig(cfg managerconfig.DataPlaneConfig, spec *workspaces
 		PodCertificateSigner: strings.TrimSpace(cfg.PodCertificateSigner),
 		EnableSSH:            spec.SSH != nil && spec.SSH.Enabled,
 	}
+
 	return podConfig, nil
 }
 
@@ -63,6 +64,7 @@ func checkDataPlaneToken(secret *corev1.Secret, ref *corev1.SecretKeySelector, m
 	if missing {
 		return workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name))
 	}
+
 	key := ref.Key
 	if key == "" {
 		key = gateway.DefaultAccessTokenSecretKey
@@ -99,11 +101,14 @@ func (r *WorkspaceReconciler) issueDataPlaneToken(ctx context.Context, workspace
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("create: %w", err)
 		}
+
 		return nil
 	}
+
 	err = r.Update(ctx, secret)
 	if err != nil {
 		return fmt.Errorf("update: %w", err)
 	}
+
 	return nil
 }

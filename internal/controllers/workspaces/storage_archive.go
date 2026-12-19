@@ -44,24 +44,21 @@ func archiveStatus(workspace *workspacesv1alpha1.Workspace, state workspacesv1al
 		status.SnapshotID = previous.SnapshotID
 		status.ArchivedAt = previous.ArchivedAt.DeepCopy()
 	}
+
 	return status
 }
 
 // Delete only the PVC observed before archiving or cancelling a restore.
 // A new claim may already occupy the same name when cleanup reaches the API.
-func (r *WorkspaceReconciler) deleteArchivedHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
-	if resolved.HomeClaimMissing || resolved.HomeClaimName == "" {
+func (r *WorkspaceReconciler) deleteArchivedHome(ctx context.Context, claim *corev1.PersistentVolumeClaim) error {
+	if claim == nil {
 		return nil
 	}
-	if resolved.HomeClaimUID == "" {
-		return fmt.Errorf("delete archived home PVC %s: missing observed UID", resolved.HomeClaimName)
+	if claim.UID == "" {
+		return fmt.Errorf("delete archived home PVC %s: missing observed UID", claim.Name)
 	}
 
-	claim := &corev1.PersistentVolumeClaim{
-		Namespace: workspace.Namespace,
-		Name:      resolved.HomeClaimName,
-	}
-	deleted, err := r.kube().DeleteOne(ctx, claim, client.Preconditions{UID: &resolved.HomeClaimUID})
+	deleted, err := r.kube().DeleteOne(ctx, claim, client.Preconditions{UID: &claim.UID})
 	if err != nil {
 		return fmt.Errorf("delete archived home PVC: %w", err)
 	}
@@ -72,7 +69,7 @@ func (r *WorkspaceReconciler) deleteArchivedHome(ctx context.Context, workspace 
 	return nil
 }
 
-func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, mgrCfg workspaceobj.ReconciledManagerConfig) error {
+func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs, mgrCfg workspaceobj.ReconciledManagerConfig) error {
 	if resolved == nil || resolved.HomeClaimName == "" {
 		return nil
 	}
@@ -260,6 +257,11 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 		return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
 	}
 
+	err = checkArchiveOwner(workspace, existing)
+	if err != nil {
+		return time.Time{}, err
+	}
+
 	existing.Data = secret.Data
 	existing.StringData = nil
 
@@ -288,7 +290,7 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *workspaceobj.ResolvedWorkspace,
+	resolved *workspaceobj.RuntimePodInputs,
 	pod *corev1.Pod,
 ) (time.Duration, error) {
 	if !storagearchive.Enabled(workspace) || !storagearchive.IsRestoring(workspace) || resolved.Runtime.OS() != corev1.Linux {
@@ -299,7 +301,7 @@ func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
 		return 0, nil
 	}
 
-	return r.refreshArchiveRestoreCredsSecret(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).StorageArchive)
+	return r.refreshArchiveRestoreCredsSecret(ctx, workspace, resolved.ManagerConfig.StorageArchive)
 }
 
 func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
@@ -318,6 +320,11 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 	now := r.clock().Now().UTC()
 
 	if err == nil {
+		err := checkArchiveOwner(workspace, secret)
+		if err != nil {
+			return 0, err
+		}
+
 		expiresAt, hasExpiry := storagearchive.CredsExpiresAt(secret)
 		if !hasExpiry && !storagearchive.SecretHasSessionToken(secret) {
 			return 0, nil
@@ -367,16 +374,10 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 }
 
 func (r *WorkspaceReconciler) deleteArchiveCredsSecret(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
-	secret := new(corev1.Secret)
-	secret.Name = storagearchive.CredsSecretName(workspace)
-	secret.Namespace = workspace.Namespace
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.CredsSecretName(workspace)}
+	_, err := r.deleteArchiveObject(ctx, workspace, key, new(corev1.Secret), "archive credentials Secret")
 
-	err := r.Delete(ctx, secret)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete archive creds Secret: %w", err)
-	}
-
-	return nil
+	return err
 }
 
 func (r *WorkspaceReconciler) findArchiveJobTerminatedStatus(

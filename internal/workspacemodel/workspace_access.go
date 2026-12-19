@@ -19,6 +19,7 @@ package workspacemodel
 import (
 	"context"
 	"fmt"
+
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -118,6 +119,7 @@ func runtimeBinding(namespace string) (rbacv1.RoleRef, []rbacv1.Subject) {
 			Namespace: namespace,
 		},
 	}
+
 	return desiredRoleRef, desiredSubjects
 }
 

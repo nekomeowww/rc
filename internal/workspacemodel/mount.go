@@ -34,6 +34,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 // RepositoryRootMountPath is the repository checkout root inside its source volume.
@@ -314,4 +315,18 @@ func (q MountQuery) resolve(ctx context.Context, mount workspacesv1alpha1.Worksp
 	}
 
 	return mountProjection{}, workspaceobj.PermanentRejection("InvalidMount", fmt.Sprintf("Mount %s has no source", mount.Name))
+}
+
+// WorktreeModes returns the holder mode each mounted Worktree needs.
+func (mounts PodMounts) WorktreeModes() map[string]holdset.Mode {
+	modes := make(map[string]holdset.Mode, len(mounts.WorktreeMounts))
+	for _, worktree := range mounts.WorktreeMounts {
+		modes[worktree.Name] = worktrees.Read
+	}
+
+	for _, claim := range mounts.WriteClaims {
+		modes[claim.Worktree] = worktrees.Write
+	}
+
+	return modes
 }

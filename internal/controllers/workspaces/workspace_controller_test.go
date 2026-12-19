@@ -828,6 +828,7 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 		DataPlane: managerconfig.DataPlaneConfig{GatewaySPIFFEID: "spiffe://example.org/gateway"},
 	}, nil, "1")
 	require.NoError(t, err)
+
 	f.reconciler.Config = store
 	require.NoError(t, f.client.Update(f.ctx, ws))
 	require.NoError(t, f.client.Delete(f.ctx, f.pod))
@@ -843,11 +844,13 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 	require.Equal(t, "ManagerConfigChanged", previous.Reason)
 	previous = previous.DeepCopy()
 	ws.Generation++
-	ws.Spec.ConfigMapRefs = []workspacesv1alpha1.LocalReference{{Name: "missing"}}
+	ws.Spec.ConfigMapRefs = []workspacesv1alpha1.LocalReference{{Name: testMissingName}}
 	require.NoError(t, f.client.Update(f.ctx, ws))
+
 	for range 2 {
 		result := f.reconcile(t)
 		require.Positive(t, result.RequeueAfter)
+
 		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		require.Equal(t, "ConfigMapNotFound", ready.Reason)
@@ -865,6 +868,7 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 	ws.Generation++
 	require.NoError(t, f.client.Update(f.ctx, ws))
 	f.reconcile(t)
+
 	recovered := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
 	require.NotNil(t, recovered)
 	require.Equal(t, ws.Generation, recovered.ObservedGeneration)

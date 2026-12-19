@@ -43,6 +43,7 @@ func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, wo
 	if current.UID != workspace.UID {
 		return reconcilex.Stop()
 	}
+
 	previous := current.DeepCopy()
 	before := captureWorkspaceStatusSnapshot(current)
 

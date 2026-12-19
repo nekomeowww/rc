@@ -3,6 +3,7 @@
 package workspaces
 
 import (
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -189,7 +190,7 @@ var _ = Describe("Injected rc-kube", func() {
 			},
 		}
 		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, RunnerImage: testRunnerImage, RCKubeImage: testRCKubeImage}
-		resolved, err := reconciler.resolveWorkspaceBase(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
+		resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
 		Expect(err).NotTo(HaveOccurred())
 		resolved.Initializers, resolved.BeforeStop, err = workspaceobj.PlanLifecycle(workspace.Spec.Lifecycle, resolved.Image)
 		Expect(err).NotTo(HaveOccurred())

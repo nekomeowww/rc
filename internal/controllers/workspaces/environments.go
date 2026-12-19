@@ -25,13 +25,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -39,7 +35,6 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -64,225 +59,13 @@ const (
 	// environmentClaimPendingTimeout.
 	reasonEnvironmentVolumePending   = "EnvironmentVolumePending"
 	reasonEnvironmentRevisionMissing = "EnvironmentRevisionMissing"
-	reasonInvalidEnvironmentSpec     = "InvalidEnvironmentSpec"
 	reasonSystemReplayUnavailable    = "SystemReplayUnavailable"
 )
-
-// fetchEnvironments returns the WorkspaceEnvironment of every entry of
-// spec.environments, in order.
-func (r *WorkspaceReconciler) fetchEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceEnvironment, error) {
-	environments := make([]workspacesv1alpha1.WorkspaceEnvironment, 0, len(workspace.Spec.Environments))
-	for _, entry := range workspace.Spec.Environments {
-		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
-
-		err := r.Get(ctx, types.NamespacedName{Name: entry.Name, Namespace: workspace.Namespace}, environment)
-		if err != nil {
-			return nil, fmt.Errorf("get: %w", err)
-		}
-
-		environments = append(environments, *environment)
-	}
-
-	return environments, nil
-}
-
-// checkSystemReplay reports SystemReplayUnavailable when the Home
-// environment's revision changes the system but has no captured image that
-// carries those changes. The system part of an EnvSpec comes from the
-// revision's EnvSpec, or, for a revision without one, from the
-// Environment's SystemChangesNeedImage condition while the revision is current.
-//
-// REVIEW: the environments design replays system on every start instead.
-// An init container cannot do it, because its root filesystem is not the
-// runtime container's. The runtime container could, before rc-kube serves,
-// but it runs as the non-root Workspace user without privilege escalation
-// or capabilities (runtimepolicy.ContainerSecurityContext), and rc-kube
-// never starts as root. Replaying would mean starting the runtime as root
-// and dropping to the Workspace user, which every process of the Workspace
-// would then run under, so it is not granted here. Until an owner accepts
-// that trade-off, such an Environment needs distribution.image.
-func (r *WorkspaceReconciler) checkSystemReplay(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
-	revision, found := workspaceobj.EnvironmentRevision(environment, resolved.Revision)
-	if !found || resolved.Runtime.OS() != corev1.Linux || revision.Image != "" {
-		return "", "", nil
-	}
-
-	changesSystem := false
-
-	switch {
-	case revision.EnvSpecRef != nil:
-		spec, reason, message, err := r.fetchEnvSpec(ctx, workspace.Namespace, environment.Name, revision)
-		if err != nil || reason != "" {
-			return reason, message, err
-		}
-
-		changesSystem = spec.System != nil &&
-			(len(spec.System.Packages) > 0 || len(spec.System.Layers) > 0) &&
-			spec.System.PackageManager.OS() == envspec.OSLinux
-	case revision.Revision == environment.Status.CurrentRevision:
-		changesSystem = meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage)
-	}
-
-	if !changesSystem {
-		return "", "", nil
-	}
-
-	return reasonSystemReplayUnavailable, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s changes the system, but has no captured image, and the Workspace runtime cannot replay system changes as a non-root user; set spec.distribution.image on the Environment so a captured image carries them", revision.Revision, environment.Name), nil
-}
-
-// resolvePrefixEnvironments pins every Prefix environment and chooses how
-// the Workspace receives it, the first that the pinned revision offers: a
-// clone of its volume mounted read-only, its captured image as an image volume on
-// Linux, or a replay of its EnvSpec into a volume of the Workspace.
-func (r *WorkspaceReconciler) resolvePrefixEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, environments []workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
-	for index := range environments {
-		environment := &environments[index]
-		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
-			continue
-		}
-
-		claimName := volumeclaim.WorkspaceEnvironmentName(workspace.Name, environment.Name)
-
-		pinned, isPinned := lo.Find(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
-			return pinned.Name == environment.Name
-		})
-		if !isPinned {
-			pinned = workspacesv1alpha1.PinnedEnvironment{
-				Name:     environment.Name,
-				Revision: environment.Status.CurrentRevision,
-			}
-			// A volume created before the pin was recorded keeps the revision
-			// it came from.
-			claim := new(corev1.PersistentVolumeClaim)
-
-			err := r.APIReader.Get(ctx, types.NamespacedName{Name: claimName, Namespace: workspace.Namespace}, claim)
-			if err != nil && !errors.IsNotFound(err) {
-				return "", "", fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
-			}
-
-			if err == nil && metav1.IsControlledBy(claim, workspace) {
-				revision, parseErr := strconv.ParseInt(claim.Annotations[workspaceobj.WorkspaceRevisionAnnotation], 10, 64)
-				if parseErr == nil {
-					pinned.Revision = revision
-				}
-			}
-
-			if pinned.Revision == 0 {
-				return workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s has no revision yet", environment.Name), nil
-			}
-		}
-
-		revision, found := workspaceobj.EnvironmentRevision(environment, pinned.Revision)
-		if !found {
-			return reasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s is not in its status.revisions", pinned.Revision, environment.Name), nil
-		}
-
-		if pinned.Materialization == "" {
-			pinned.Materialization = workspaceobj.SelectPrefixMaterialization(revision, resolved.Runtime.OS())
-			if pinned.Materialization == "" {
-				return workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s has no volume, image, or EnvSpec this Workspace can use", revision.Revision, environment.Name), nil
-			}
-
-			if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationImage {
-				pinned.Image = revision.Image
-			} else {
-				pinned.VolumeClaimName = claimName
-			}
-		}
-
-		var spec *envspec.EnvSpec
-
-		if revision.EnvSpecRef != nil {
-			var (
-				reason, message string
-				err             error
-			)
-
-			spec, reason, message, err = r.fetchEnvSpec(ctx, workspace.Namespace, environment.Name, revision)
-			if err != nil || reason != "" {
-				return reason, message, err
-			}
-			// The build placed overlays without mountPath in the directory
-			// the Workspace mounts, and a replay must place them there too.
-			placed, err := workspaceobj.PlacePrefixEnvSpec(environment.Name, spec)
-			if err != nil {
-				return reasonEnvironmentMountPathConflict, fmt.Sprintf("WorkspaceEnvironment %s cannot be mounted: %v", environment.Name, err), nil
-			}
-
-			spec = placed
-		}
-
-		storage := environment.Spec.Storage
-		switch pinned.Materialization {
-		case workspacesv1alpha1.EnvironmentMaterializationImage:
-			// The image is mounted directly, without a PVC.
-		case workspacesv1alpha1.EnvironmentMaterializationReplay:
-			if spec == nil {
-				return reasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s stores no EnvSpec to replay", revision.Revision, environment.Name), nil
-			}
-		case workspacesv1alpha1.EnvironmentMaterializationClone:
-			// An existing clone keeps its own mode even when the source
-			// revision has disappeared or the Environment defaults changed.
-			_, claim, err := volumeclaim.ResolveWorkspaceEnvironment(ctx, r.APIReader, workspace, workspace.Name, environment.Name, pinned.VolumeClaimName)
-			if volumeclaim.IsConflict(err) {
-				return workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(), nil
-			}
-			if err != nil {
-				return "", "", err
-			}
-			if claim == nil {
-				if revision.VolumeClaimName == "" {
-					return workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s is missing and its source revision PVC is unavailable; restore it or recreate the Workspace", pinned.VolumeClaimName, pinned.Name), nil
-				}
-
-				claim, err = workspacemodel.GetCloneSource(ctx, r.APIReader, environment, revision.VolumeClaimName)
-				if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-					return rej.Reason, rej.Message, nil
-				}
-				if err != nil {
-					return "", "", err
-				}
-			}
-
-			storage.VolumeMode = new(ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
-		}
-
-		resolved.Prefixes = append(resolved.Prefixes, workspaceobj.PrefixEnvironment{
-			Pinned:          pinned,
-			SourceClaimName: revision.VolumeClaimName,
-			Storage:         storage,
-			EnvSpec:         spec,
-		})
-	}
-
-	return "", "", nil
-}
-
-// fetchEnvSpec reads the EnvSpec that a revision of environment stores.
-func (r *WorkspaceReconciler) fetchEnvSpec(ctx context.Context, namespace, environment string, revision workspacesv1alpha1.EnvironmentRevision) (*envspec.EnvSpec, string, string, error) {
-	configMap := new(corev1.ConfigMap)
-
-	err := r.Get(ctx, types.NamespacedName{Name: revision.EnvSpecRef.Name, Namespace: namespace}, configMap)
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil, reasonEnvironmentRevisionMissing, fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is missing", revision.Revision, environment), nil
-		}
-
-		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment EnvSpec ConfigMap: %w", err)
-	}
-
-	spec, err := envspec.ParseYAML([]byte(configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]))
-	if err != nil {
-		return nil, reasonInvalidEnvironmentSpec, fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is invalid: %v", revision.Revision, environment, err), nil
-	}
-
-	return spec, "", "", nil
-}
 
 // reconcileEnvironmentConfigMap renders the environments ConfigMap (the runtime
 // activation and the builder config of every replay) and keeps it converged if
 // deleted or drifted while the runtime Pod exists.
-func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (string, string, error) {
+func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) (string, string, error) {
 	if len(workspace.Spec.Environments) == 0 {
 		return "", "", nil
 	}
@@ -351,7 +134,7 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 // Prefix environments of resolved unless they exist. The Workspace controller
 // creates them with the home volume, once the pins they follow are recorded,
 // so the volumes provision in parallel.
-func (r *WorkspaceReconciler) createEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
+func (r *WorkspaceReconciler) createEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) error {
 	for _, prefix := range resolved.Prefixes {
 		switch prefix.Pinned.Materialization {
 		case workspacesv1alpha1.EnvironmentMaterializationClone, workspacesv1alpha1.EnvironmentMaterializationReplay:
@@ -425,7 +208,7 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 // Warning event, such as ProvisioningFailed, or one Pending for longer than
 // environmentClaimPendingTimeout. pending reports whether any volume is not
 // bound yet, so the caller polls for its events.
-func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (string, string, bool, error) {
+func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) (string, string, bool, error) {
 	pending := false
 
 	for _, prefix := range resolved.Prefixes {

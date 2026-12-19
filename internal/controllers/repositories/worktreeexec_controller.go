@@ -162,6 +162,7 @@ func (r *WorktreeExecReconciler) reconcile(ctx context.Context, req ctrl.Request
 			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("read Worktree for lost Job: %w", err)
 			}
+
 			pods := new(corev1.PodList)
 			err = r.APIReader.List(ctx, pods, client.InNamespace(exec.Namespace))
 			if err != nil {

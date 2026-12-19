@@ -160,6 +160,7 @@ func (r *WorkspaceExecReconciler) getRunner() *reconcilex.Runner[*workspacesv1al
 	return r.runner
 }
 
+//nolint:gocyclo,nestif // Keep execution identity, start and termination effects in a single entry.
 func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec]) error {
 	process := ctx.Object()
 
@@ -174,9 +175,11 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 		if process.Status.CompletedAt == nil {
 			stamp := metav1.NewTime(ctx.Now())
 			process.Status.CompletedAt = &stamp
-			if err := ctx.Checkpoint(); err != nil {
+			err := ctx.Checkpoint()
+			if err != nil {
 				return err
 			}
+
 			process = ctx.Object()
 		}
 
@@ -233,17 +236,21 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 	}
 
 	if running && !stopping {
-		if err := r.releaseProcessEnvironment(ctx, ctx.Kube(), process); err != nil {
+		err := r.releaseProcessEnvironment(ctx, ctx.Kube(), process)
+		if err != nil {
 			return err
 		}
 	}
 
-	var target *workspaceobj.ResolvedProcessTarget
-	var state processruntime.State
-	var err error
+	var (
+		target *workspaceobj.ResolvedProcessTarget
+		state  processruntime.State
+		err    error
+	)
 
 	if stopping || running {
 		var lost bool
+
 		target, lost, err = workspaceobj.RuntimeProcessTarget(process, runtimePod)
 		if err != nil {
 			return err
@@ -268,9 +275,9 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			if !stopping {
 				return fmt.Errorf("inspect process through rc-kube: %w", err)
 			}
+
 			return fmt.Errorf("stop process through rc-kube: %w", err)
 		}
-
 	} else {
 		key := client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}
 		switch process.Spec.TargetRef.Kind {
@@ -370,6 +377,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			if platformErr != nil {
 				reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
 				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reason, message)
+
 				return reconcilex.RequeueAfter(processTargetRequeueDelay)
 			}
 
@@ -394,6 +402,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 					}
 
 					workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, rej.Reason, rej.Message)
+
 					return reconcilex.RequeueAfter(processTargetRequeueDelay)
 				}
 				if sourceErr != nil {
@@ -419,6 +428,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 				}
 
 				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning")
+
 				return reconcilex.RequeueAfter(processTargetRequeueDelay)
 			}
 
@@ -437,6 +447,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 				}
 
 				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning")
+
 				return reconcilex.RequeueAfter(processTargetRequeueDelay)
 			}
 
@@ -447,17 +458,21 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			if err := access.ApplyRole(ctx, environment.Namespace); err != nil {
 				return err
 			}
+
 			err = access.ApplyRoleBinding(ctx, environment.Namespace)
 			if apierrors.IsInvalid(err) {
 				// RoleBinding.roleRef is immutable. Recreate a binding that points elsewhere.
-				if err := access.DeleteRoleBinding(ctx, environment.Namespace); err != nil {
+				err := access.DeleteRoleBinding(ctx, environment.Namespace)
+				if err != nil {
 					return err
 				}
+
 				err = access.CreateRoleBinding(ctx, environment.Namespace)
 			}
 			if err != nil {
 				return err
 			}
+
 			editorName := environment.Name + "-editor"
 			editor := new(corev1.Pod)
 			editorKey := types.NamespacedName{Name: editorName, Namespace: environment.Namespace}
@@ -485,6 +500,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 				}
 
 				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reasonTargetNotReady, "Target WorkspaceEnvironment editor is starting")
+
 				return reconcilex.RequeueAfter(processTargetRequeueDelay)
 			}
 
@@ -508,6 +524,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			if platformErr != nil {
 				reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
 				workspaceobj.SetProcessCondition(process, workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, reason, message)
+
 				return reconcilex.RequeueAfter(processTargetRequeueDelay)
 			}
 
@@ -540,6 +557,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 		if err != nil {
 			return err
 		}
+
 		target.Mounts = projection.Mounts
 		target.CredentialEnvironment = projection.Environment
 		target.SSHConfigFragments = projection.SSHConfigFragments
@@ -563,7 +581,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			return err
 		}
 		// Status writes are not synchronously reflected in the informer cache.
-		err = ctx.Scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec {
+		err = ctx.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec {
 			return new(workspacesv1alpha1.WorkspaceExec)
 		})
 		if err != nil {
@@ -575,7 +593,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			return reconcilex.NextLoop()
 		}
 
-		if target.Workspace != nil { //nolint:nestif // legacy multi-step branch
+		if target.Workspace != nil {
 			gate := workspaceadmission.Gate{
 				Client: r.Client,
 				Reader: ctx.Kube().LiveReader(),
@@ -628,25 +646,28 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 		}
 
 		logf.FromContext(ctx).Info("Started process", "name", current.Name, "runtimePod", target.Runtime.Pod)
-
 	}
 	// A late RPC response cannot reopen a terminal execution.
-	err = ctx.Scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec { return new(workspacesv1alpha1.WorkspaceExec) })
+	err = ctx.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceExec { return new(workspacesv1alpha1.WorkspaceExec) })
 	if err != nil {
 		return fmt.Errorf("re-fetch WorkspaceExec before status update: %w", err)
 	}
+
 	workspaceobj.ApplyRuntimeState(ctx.Object(), target, state)
 	if stopping {
 		return nil
 	}
 	if !running {
-		if err := ctx.Checkpoint(); err != nil {
+		err := ctx.Checkpoint()
+		if err != nil {
 			return err
 		}
-		if err := r.releaseProcessEnvironment(ctx, ctx.Kube(), ctx.Object()); err != nil {
+		err = r.releaseProcessEnvironment(ctx, ctx.Kube(), ctx.Object())
+		if err != nil {
 			return err
 		}
 	}
+
 	return reconcilex.RequeueAfter(processTargetRequeueDelay)
 }
 

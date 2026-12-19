@@ -56,6 +56,7 @@ func (retention *historyRetention) next(uid types.UID, now time.Time) time.Durat
 	if last, seen := retention.pruned[uid]; seen && now.Sub(last) < historyPruneInterval {
 		return historyPruneInterval - now.Sub(last)
 	}
+
 	return 0
 }
 
@@ -78,15 +79,18 @@ func (retention *historyRetention) record(podUID types.UID, now time.Time) {
 // historyTarget reads the live Pod, since names can survive replacement.
 func historyTarget(ctx context.Context, reader client.Reader, key client.ObjectKey) (types.UID, processruntime.Target, error) {
 	pod := new(corev1.Pod)
-	if err := reader.Get(ctx, key, pod); err != nil {
+	err := reader.Get(ctx, key, pod)
+	if err != nil {
 		return "", processruntime.Target{}, client.IgnoreNotFound(err)
 	}
 	if pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
 		return "", processruntime.Target{}, nil
 	}
+
 	platform, err := rcplatform.FromPod(pod)
 	if err != nil {
 		return "", processruntime.Target{}, err
 	}
+
 	return pod.UID, platform.ProcessTarget(pod.Namespace, pod.Name, workspaceobj.RuntimeContainerName), nil
 }

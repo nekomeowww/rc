@@ -114,7 +114,7 @@ func TestWorkspaceTerminalRuntimeRecovery(t *testing.T) {
 					fixture.reconcile(t)
 					require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, key, new(corev1.Pod))))
 					fixture.reconcile(t)
-					replacement := fixture.setPodReady(t, "replacement")
+					replacement := fixture.setPodReady(t, testReplacementUID)
 					fixture.reconcile(t)
 
 					_, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
@@ -649,6 +649,7 @@ func TestWorkspaceFinalization(t *testing.T) {
 				if _, ok := objects.(*workspacesv1alpha1.WorkspaceExecList); ok {
 					return nil
 				}
+
 				return c.List(ctx, objects, opts...)
 			},
 		})
@@ -668,6 +669,7 @@ func TestWorkspaceFinalization(t *testing.T) {
 // requests. Fence deletion to the observed Pod and retry on conflict.
 func TestHotMountTeardown(t *testing.T) {
 	t.Parallel()
+
 	for _, label := range []string{workspaceobj.HotMountHelperLabel, workspacemodel.HotMountCleanupLabel} {
 		t.Run(label, func(t *testing.T) {
 			t.Parallel()
@@ -675,7 +677,7 @@ func TestHotMountTeardown(t *testing.T) {
 			worktree := f.admitWriter(t, "previous-writer")
 			f.pod.Status.Phase = corev1.PodFailed
 			require.NoError(t, f.client.Status().Update(f.ctx, f.pod))
-			f.workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
+			f.workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testMissingName}}
 			require.NoError(t, f.client.Update(f.ctx, f.workspace))
 			helper := &corev1.Pod{
 				Name:            "old-mount",
@@ -689,8 +691,9 @@ func TestHotMountTeardown(t *testing.T) {
 				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 					require.Equal(t, helper.Name, obj.GetName())
 					require.NoError(t, c.Delete(ctx, obj))
+
 					replacement := helper.DeepCopy()
-					replacement.UID = "replacement"
+					replacement.UID = testReplacementUID
 					replacement.ResourceVersion = ""
 					replacement.OwnerReferences = nil
 					require.NoError(t, c.Create(ctx, replacement))
@@ -706,7 +709,7 @@ func TestHotMountTeardown(t *testing.T) {
 			require.Positive(t, result.RequeueAfter)
 			require.True(t, f.holdsWriter(t, worktree))
 			require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(helper), helper))
-			require.Equal(t, types.UID("replacement"), helper.UID)
+			require.Equal(t, types.UID(testReplacementUID), helper.UID)
 			require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.pod), f.pod))
 		})
 	}
@@ -714,7 +717,10 @@ func TestHotMountTeardown(t *testing.T) {
 
 func TestWorkspaceFinalizerRetry(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []string{"worktree", "repository"} {
+
+	const worktreeStage = "worktree"
+
+	for _, stage := range []string{worktreeStage, "repository"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
 			f := newRuntimeRecoveryFixture(t)
@@ -723,9 +729,10 @@ func TestWorkspaceFinalizerRetry(t *testing.T) {
 			require.NoError(t, f.client.Delete(f.ctx, f.workspace))
 			f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
-					if _, ok := obj.(*repositoriesv1alpha1.Worktree); ok && stage == "worktree" {
+					if _, ok := obj.(*repositoriesv1alpha1.Worktree); ok && stage == worktreeStage {
 						return context.DeadlineExceeded
 					}
+
 					return c.Patch(ctx, obj, p, opts...)
 				},
 			})
@@ -734,6 +741,7 @@ func TestWorkspaceFinalizerRetry(t *testing.T) {
 					if _, ok := obj.(*repositoriesv1alpha1.RepositoryList); ok && stage == "repository" {
 						return context.DeadlineExceeded
 					}
+
 					return c.List(ctx, obj, opts...)
 				},
 			})
@@ -742,7 +750,7 @@ func TestWorkspaceFinalizerRetry(t *testing.T) {
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			require.NoError(t, f.client.Get(f.ctx, req.NamespacedName, f.workspace))
 			require.Contains(t, f.workspace.Finalizers, workspaceFinalizer)
-			require.Equal(t, stage == "worktree", f.holdsWriter(t, tree))
+			require.Equal(t, stage == worktreeStage, f.holdsWriter(t, tree))
 			f.restart()
 			_, err = f.reconciler.Reconcile(f.ctx, req)
 			require.NoError(t, err)

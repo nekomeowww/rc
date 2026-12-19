@@ -1015,13 +1015,13 @@ func TestWarmPodMatchesWorkspaceRuntimeParity(t *testing.T) {
 		},
 	}
 
-	newResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.ResolvedWorkspace {
+	newResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.RuntimePodInputs {
 		t.Helper()
 
 		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		res := &workspaceobj.ResolvedWorkspace{
+		res := &workspaceobj.RuntimePodInputs{
 			Runtime: rt,
 			Image:   testRunnerImage,
 		}
@@ -1456,6 +1456,7 @@ func TestWarmPoolCapacity(t *testing.T) {
 				if _, ok := obj.(*corev1.Pod); ok && err == nil {
 					return lost
 				}
+
 				return err
 			},
 		})
@@ -1466,9 +1467,11 @@ func TestWarmPoolCapacity(t *testing.T) {
 		result, err := r.Reconcile(ctx, req)
 		check.NoError(err)
 		check.Zero(result)
+
 		pods := new(corev1.PodList)
 		check.NoError(live.List(ctx, pods))
 		check.Len(pods.Items, 1)
+
 		home := new(corev1.PersistentVolumeClaim)
 		check.NoError(live.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(&pods.Items[0])}, home))
 		check.True(metav1.IsControlledBy(home, pool))
@@ -1490,6 +1493,7 @@ func TestWarmPoolCapacity(t *testing.T) {
 				check.NoError(controllerutil.SetControllerReference(f.ws, pod, c.Scheme()))
 				pod.Labels[workspaceobj.WarmPoolStateLabel] = warmPoolStateClaimed
 				check.NoError(c.Update(ctx, pod))
+
 				return c.Delete(ctx, obj, opts...)
 			},
 		})
@@ -1501,6 +1505,7 @@ func TestWarmPoolCapacity(t *testing.T) {
 		check.Zero(result)
 		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 		check.True(metav1.IsControlledBy(pod, f.ws))
+
 		home := new(corev1.PersistentVolumeClaim)
 		check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(pod)}, home))
 		check.True(metav1.IsControlledBy(home, f.pool), "the Workspace still needs to transfer this PVC")
@@ -1528,6 +1533,7 @@ func TestWarmPoolCapacity(t *testing.T) {
 		pod := &f.pods[0]
 		check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 		check.True(metav1.IsControlledBy(pod, f.pool))
+
 		pvcs := new(corev1.PersistentVolumeClaimList)
 		check.NoError(f.kube.List(ctx, pvcs))
 		check.Len(pvcs.Items, 1)

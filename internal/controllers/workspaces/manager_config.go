@@ -24,18 +24,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
-func (r *WorkspaceReconciler) effectiveManagerConfig(
-	ctx context.Context,
-	workspace *workspacesv1alpha1.Workspace,
-	resolved *workspaceobj.ResolvedWorkspace,
-) workspaceobj.ReconciledManagerConfig {
-	if resolved != nil && resolved.ManagerConfig.ResolvedHomeConfig != nil {
-		return resolved.ManagerConfig
-	}
-
-	return r.resolveManagerConfig(ctx, workspace)
-}
-
 func (r *WorkspaceReconciler) resolveManagerConfig(ctx context.Context, workspace *workspacesv1alpha1.Workspace) workspaceobj.ReconciledManagerConfig {
 	snap := r.Config.Current()
 	if snap == nil {

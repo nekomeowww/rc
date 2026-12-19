@@ -163,6 +163,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: cfg}, nil, "1")
 		require.NoError(t, err)
+
 		f.reconciler.Config = store
 		f.reconcile(t)
 
@@ -248,6 +249,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: extendedCfg}, nil, "1")
 		require.NoError(t, err)
+
 		f.reconciler.Config = store
 		f.reconcile(t)
 
@@ -285,6 +287,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: cfg}, nil, "1")
 		require.NoError(t, err)
+
 		f.reconciler.Config = store
 		result := f.reconcile(t)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, f.ready(t).Reason)
@@ -317,6 +320,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: extendedCfg}, nil, "1")
 		require.NoError(t, err)
+
 		f.reconciler.Config = store
 		f.reconcile(t)
 
@@ -359,6 +363,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{RunnerImage: testRunnerImage}, GPU: cfg}, nil, "1")
 		require.NoError(t, err)
+
 		f.reconciler.Config = store
 		result := f.reconcile(t)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, f.ready(t).Reason)
@@ -433,7 +438,6 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		assert.Equal(t, int64(2), memQty.Value())
 		assert.Equal(t, int64(25), coresQty.Value())
-
 	})
 }
 
@@ -449,7 +453,7 @@ func TestClaimTemplateDeletion(t *testing.T) {
 		f := newAdmissionFixture(t, true)
 		require.NoError(t, resourcev1.AddToScheme(f.reconciler.Scheme))
 		stale := &resourcev1.ResourceClaimTemplate{
-			Name:            "previous",
+			Name:            testPreviousName,
 			Namespace:       f.workspace.Namespace,
 			UID:             "previous-uid",
 			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: f.workspace.Name},
@@ -461,8 +465,9 @@ func TestClaimTemplateDeletion(t *testing.T) {
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				require.Equal(t, key, client.ObjectKeyFromObject(obj))
 				require.NoError(t, c.Delete(ctx, obj))
+
 				replacement := stale.DeepCopy()
-				replacement.UID = "replacement"
+				replacement.UID = testReplacementUID
 				replacement.ResourceVersion = ""
 				replacement.OwnerReferences = nil
 				require.NoError(t, c.Create(ctx, replacement))
@@ -471,6 +476,7 @@ func TestClaimTemplateDeletion(t *testing.T) {
 				if options.Preconditions != nil && options.Preconditions.UID != nil && *options.Preconditions.UID != replacement.UID {
 					return apierrors.NewConflict(resourcev1.Resource("resourceclaimtemplates"), stale.Name, context.Canceled)
 				}
+
 				return c.Delete(ctx, obj, opts...)
 			},
 		})
@@ -480,6 +486,6 @@ func TestClaimTemplateDeletion(t *testing.T) {
 		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, req.NamespacedName, new(corev1.Pod))))
 		f.reconcile(t)
 		require.NoError(t, f.client.Get(f.ctx, key, stale))
-		require.Equal(t, types.UID("replacement"), stale.UID)
+		require.Equal(t, types.UID(testReplacementUID), stale.UID)
 	})
 }

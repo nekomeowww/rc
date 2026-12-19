@@ -194,10 +194,12 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 	helper.OwnerReferences = []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}
 	helper.Status.Phase = corev1.PodFailed
 	require.NoError(t, kubeClient.Create(ctx, helper))
+
 	fixture.pod.Status.Phase = corev1.PodFailed
 	require.NoError(t, kubeClient.Status().Update(ctx, fixture.pod))
 	result := fixture.reconcile(t)
 	require.Positive(t, result.RequeueAfter)
+
 	cleaner := new(corev1.Pod)
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: helper.Name + "-clean", Namespace: testNamespace}, cleaner))
 	assert.Equal(t, "node-a", cleaner.Spec.NodeName)

@@ -53,7 +53,7 @@ func lifecycleClient(t *testing.T, objects ...client.Object) client.Client {
 func lifecycleExec(workspace *workspacesv1alpha1.Workspace, phase workspacesv1alpha1.WorkspaceExecPhase) *workspacesv1alpha1.WorkspaceExec {
 	return &workspacesv1alpha1.WorkspaceExec{
 		Name: lifecycleExecutionName, Namespace: workspace.Namespace,
-		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}},
+		Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}},
 		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: phase},
 	}
 }

@@ -35,7 +35,7 @@ func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {
 		Name: "result-window-exec", Namespace: testNamespace, UID: "result-window-exec-uid", Finalizers: []string{executionFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
-			Command:   []string{"true"},
+			Command:   []string{testTrueValue},
 		},
 		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &metav1.Time{Time: completed}},
 	}
@@ -104,6 +104,7 @@ func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 	require.Equal(t, 1, pruner.calls)
 	require.Equal(t, executionretention.Policy(nil), pruner.policies[0], "retention is on by default")
 	fakeClock.Step(20 * time.Minute)
+
 	result, err = retention.Reconcile(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, 40*time.Minute, result.RequeueAfter)
@@ -117,12 +118,13 @@ func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 	require.Equal(t, 2, pruner.calls)
 	require.Equal(t, 10, pruner.policies[1].MaxEntries, "send the current spec")
 	require.NoError(t, kube.Delete(ctx, running))
-	running.UID = "replacement"
+	running.UID = testReplacementUID
 	running.ResourceVersion = ""
 	require.NoError(t, kube.Create(ctx, running))
 	_, err = retention.Reconcile(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, 3, pruner.calls, "prune a replacement runtime at once")
+
 	for _, name := range []string{"", pending.Name} {
 		require.NoError(t, kube.Get(ctx, req.NamespacedName, workspace))
 		workspace.Status.RuntimePodName = name
@@ -132,7 +134,6 @@ func TestHistoryRetentionPrunesRunningSupervisorHourly(t *testing.T) {
 		require.Zero(t, result.RequeueAfter, "a stopped runtime has nothing to prune")
 		require.Equal(t, 3, pruner.calls)
 	}
-
 }
 
 // Execution history is not the idle clock: removing the last CR must not
@@ -185,7 +186,7 @@ func TestExecutionResultWindow(t *testing.T) {
 		require.NoError(err)
 		require.NoError(kube.Get(t.Context(), req.NamespacedName, process))
 		require.NotNil(process.Status.CompletedAt)
-		require.Equal(now, process.Status.CompletedAt.Time.UTC())
+		require.Equal(now, process.Status.CompletedAt.UTC())
 		require.Equal(executionResultWindow, result.RequeueAfter)
 	})
 }
@@ -209,7 +210,7 @@ func TestTemporaryExecutionCleanup(t *testing.T) {
 			Finalizers: []string{executionFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
 				TargetRef:    workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
-				Command:      []string{"true"},
+				Command:      []string{testTrueValue},
 				EnvSecretRef: &workspacesv1alpha1.LocalReference{Name: testProcessEnvSecret},
 			},
 		}
@@ -228,6 +229,7 @@ func TestTemporaryExecutionCleanup(t *testing.T) {
 					interrupted = false
 					return context.DeadlineExceeded
 				}
+
 				return c.Delete(ctx, obj, opts...)
 			},
 		})
@@ -245,11 +247,13 @@ func TestTemporaryExecutionCleanup(t *testing.T) {
 		require.Equal(workspacesv1alpha1.WorkspaceExecPhaseSucceeded, process.Status.Phase)
 		require.NotNil(process.Status.CompletedAt)
 		clk.SetTime(process.Status.CompletedAt.Add(5*time.Minute - time.Second))
+
 		result, err := retention.Reconcile(ctx, ownerReq)
 		require.NoError(err)
 		require.Equal(time.Second, result.RequeueAfter)
 		require.NoError(kube.Get(ctx, ownerReq.NamespacedName, workspace))
 		require.Nil(workspace.DeletionTimestamp)
+
 		result, err = exec.Reconcile(ctx, req)
 		require.NoError(err)
 		require.Equal(5*time.Minute+time.Second, result.RequeueAfter)
@@ -258,6 +262,7 @@ func TestTemporaryExecutionCleanup(t *testing.T) {
 		require.NoError(kube.Get(ctx, req.NamespacedName, process))
 		require.Equal(new(int32), process.Status.ExitCode)
 		clk.Step(time.Second)
+
 		_, err = retention.Reconcile(ctx, ownerReq)
 		require.NoError(err)
 		require.NoError(kube.Get(ctx, ownerReq.NamespacedName, workspace))

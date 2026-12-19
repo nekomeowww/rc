@@ -498,7 +498,9 @@ func TestIdleSuspension(t *testing.T) {
 // start deadline. Recompute deletion eligibility from the live summary.
 func TestTemporaryWorkspaceRetention(t *testing.T) {
 	t.Parallel()
+
 	now := time.Now().UTC().Truncate(time.Second)
+
 	completed := metav1.NewTime(now)
 	for _, tc := range []struct {
 		name       string
@@ -554,6 +556,7 @@ func TestTemporaryWorkspaceRetention(t *testing.T) {
 			check.Equal(workspaceobj.TemporaryWorkspaceCleanupDelay, result.RequeueAfter)
 			if tc.completion != nil {
 				clk.SetTime(now.Add(workspaceobj.TemporaryWorkspaceCleanupDelay))
+
 				_, err = r.Reconcile(ctx, req)
 				check.NoError(err)
 				check.NoError(live.Get(ctx, req.NamespacedName, workspace))

@@ -42,6 +42,7 @@ import (
 
 func TestWorkspaceDocker(t *testing.T) {
 	t.Parallel()
+
 	for _, tc := range []struct {
 		name         string
 		runtimeClass *string
@@ -52,10 +53,11 @@ func TestWorkspaceDocker(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+
 			ws := &workspacesv1alpha1.Workspace{
 				Name:      "unsupported",
 				Namespace: testNamespace,
-				UID:       "workspace",
+				UID:       testWorkspaceUID,
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					RuntimeClassName: tc.runtimeClass,
 					Image:            testRuntimeImage,
@@ -67,6 +69,7 @@ func TestWorkspaceDocker(t *testing.T) {
 			f.reconciler.Docker = tc.docker
 			f.reconcile()
 			assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, f.ready().Reason, f.ready().Message)
+
 			claims := new(corev1.PersistentVolumeClaimList)
 			require.NoError(t, f.client.List(t.Context(), claims))
 			assert.Empty(t, claims.Items)
@@ -75,10 +78,11 @@ func TestWorkspaceDocker(t *testing.T) {
 
 	t.Run("waits for the persistent Docker volume before creating a Pod with runtime placement", func(t *testing.T) {
 		t.Parallel()
+
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "persistent",
 			Namespace: testNamespace,
-			UID:       "workspace",
+			UID:       testWorkspaceUID,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRuntimeImage,
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
@@ -95,7 +99,9 @@ func TestWorkspaceDocker(t *testing.T) {
 		}
 		ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
 		f := newEnvironmentsFixture(t, ws, home)
+
 		const testKVMKey = "example.com/kvm"
+
 		f.reconciler.Docker = workspaceobj.DockerConfig{
 			RuntimeClass: testKataRuntimeClass,
 			NodeSelector: labels.Set{testKVMKey: testTrueValue},
@@ -104,16 +110,20 @@ func TestWorkspaceDocker(t *testing.T) {
 		f.reconciler.LXCFSDir = "/var/lib/lxcfs"
 		store, ok := f.client.(client.WithWatch)
 		require.True(t, ok)
+
 		creates := 0
 		f.reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
 					creates++
-					if err := c.Create(ctx, obj, opts...); err != nil {
+					err := c.Create(ctx, obj, opts...)
+					if err != nil {
 						return err
 					}
+
 					return context.DeadlineExceeded
 				}
+
 				return c.Create(ctx, obj, opts...)
 			},
 		})
@@ -121,6 +131,7 @@ func TestWorkspaceDocker(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.True(t, apierrors.IsNotFound(f.client.Get(t.Context(), f.key, new(corev1.Pod))))
 		result := f.reconcileResult()
+
 		assert.Equal(t, 1, creates, "recover the accepted PVC after losing its create response")
 		require.Equal(t, reasonDockerVolumeProvisioning, f.ready().Reason, f.ready().Message)
 		assert.Positive(t, result.RequeueAfter)
@@ -130,11 +141,13 @@ func TestWorkspaceDocker(t *testing.T) {
 		pvc.Status.Phase = corev1.ClaimBound
 		require.NoError(t, f.client.Status().Update(t.Context(), pvc))
 		f.reconcile()
+
 		pod := new(corev1.Pod)
 		require.NoError(t, f.client.Get(t.Context(), f.key, pod), f.ready().Message)
 		assert.Equal(t, pvc.Name, f.workspace().Status.DockerVolumeClaimName)
 		assert.Equal(t, testTrueValue, pod.Spec.NodeSelector[testKVMKey])
 		assert.Contains(t, pod.Spec.Tolerations, f.reconciler.Docker.Tolerations[0])
+
 		for _, volume := range pod.Spec.Volumes {
 			assert.False(t, strings.HasPrefix(volume.Name, rcplatform.LXCFSVolumePrefix))
 		}
@@ -309,9 +322,9 @@ func TestEphemeralDockerPVCTracking(t *testing.T) {
 		require.True(t, ok)
 		require.NotNil(t, volume.PersistentVolumeClaim)
 		assert.Equal(t, warmDockerPVC.Name, volume.PersistentVolumeClaim.ClaimName)
-		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
-		assert.Equal(t, false, formatted)
 
+		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
+		assert.False(t, formatted)
 	})
 
 	t.Run("labels warm pool docker PVC with ephemeral-docker role on creation", func(t *testing.T) {
@@ -400,9 +413,9 @@ func TestWorkspaceDockerVolumeMode(t *testing.T) {
 		require.True(t, ok)
 		require.NotNil(t, volume.PersistentVolumeClaim)
 		assert.Equal(t, ephemeralPVC.Name, volume.PersistentVolumeClaim.ClaimName)
-		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
-		assert.Equal(t, false, formatted)
 
+		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
+		assert.False(t, formatted)
 	})
 
 	t.Run("uses actual VolumeMode of adopted warm docker PVC instead of desired config", func(t *testing.T) {
@@ -455,9 +468,9 @@ func TestWorkspaceDockerVolumeMode(t *testing.T) {
 		require.True(t, ok)
 		require.NotNil(t, volume.PersistentVolumeClaim)
 		assert.Equal(t, warmPVC.Name, volume.PersistentVolumeClaim.ClaimName)
-		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
-		assert.Equal(t, true, formatted)
 
+		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
+		assert.True(t, formatted)
 	})
 }
 

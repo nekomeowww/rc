@@ -263,6 +263,12 @@ func (fixture *environmentFixture) reconcile(environment *workspacesv1alpha1.Wor
 // which envtest does not run. The history record must still identify the
 // terminating claim until the finalizer is removed.
 func (fixture *environmentFixture) finishRevisionDeletion(environment *workspacesv1alpha1.WorkspaceEnvironment, revision int64) *workspacesv1alpha1.WorkspaceEnvironment {
+	retention := &WorkspaceEnvironmentRetentionReconciler{Client: fixture.reconciler.Client, APIReader: k8sClient}
+	req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)}
+	result, err := retention.Reconcile(ctx, req)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+
 	entry := workspaceobj.FindEnvironmentRevision(fixture.get(environment).Status, revision)
 	Expect(entry).NotTo(BeNil())
 
@@ -272,7 +278,10 @@ func (fixture *environmentFixture) finishRevisionDeletion(environment *workspace
 	Expect(controllerutil.RemoveFinalizer(claim, "kubernetes.io/pvc-protection")).To(BeTrue())
 	Expect(client.IgnoreNotFound(k8sClient.Update(ctx, claim))).To(Succeed())
 
-	return fixture.reconcile(environment)
+	_, err = retention.Reconcile(ctx, req)
+	Expect(err).NotTo(HaveOccurred())
+
+	return fixture.get(environment)
 }
 
 // boundClaim creates a PVC the environment owns and marks it bound.
@@ -1439,12 +1448,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("releasing the pin")
 		Expect(k8sClient.Delete(ctx, workspace)).To(Succeed())
-		fixture.reconcile(environment)
-		fixture.finishRevisionDeletion(environment, 1)
-		Eventually(func(g Gomega) {
-			fixture.reconcile(environment)
-			g.Expect(revisionNumbers(fixture.get(environment).Status.Revisions)).To(Equal([]int64{5, 4, 3}))
-		}).Should(Succeed())
+
+		collected := fixture.finishRevisionDeletion(environment, 1)
+		Expect(revisionNumbers(collected.Status.Revisions)).To(Equal([]int64{5, 4, 3}))
 	})
 
 	It("warns that Workspaces cannot use system changes that no image captured", func() {

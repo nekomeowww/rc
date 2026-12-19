@@ -239,6 +239,13 @@ func TestWorkspaceEnvironmentReconcileCommitsIdleDraft(t *testing.T) {
 	assertions.Equal(int64(1), persisted.Status.CommittedRequest, "acknowledge commit request")
 	assertions.Empty(persisted.Status.DraftVolumeClaimName, "clear promoted draft")
 	assertions.Empty(persisted.Status.EditorPodName, "clear stopped editor")
+	requirements.Len(persisted.Status.Revisions, 2, "publication leaves revision cleanup to retention")
+	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(current), current))
+
+	retention := &WorkspaceEnvironmentRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
+	_, err = retention.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	requirements.NoError(err)
+	requirements.NoError(kubeClient.Get(ctx, key, persisted))
 	requirements.Len(persisted.Status.Revisions, 1, "the blank revision it was drafted from holds nothing, and nothing pins it")
 	assertions.Equal(int64(2), persisted.Status.Revisions[0].Revision)
 	assertions.Equal(draft.Name, persisted.Status.Revisions[0].VolumeClaimName)
@@ -807,6 +814,46 @@ func TestReconcileEditorLifecycle(t *testing.T) {
 // with a live list before deleting revision content or dropping its record.
 func TestEnvironmentRevisionRetention(t *testing.T) {
 	t.Parallel()
+	t.Run("a terminating revision does not postpone editor history cleanup", func(t *testing.T) {
+		t.Parallel()
+		require := require.New(t)
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		editor := &corev1.Pod{
+			Name:      "editor",
+			Namespace: testNamespace,
+			UID:       "editor-history-uid",
+			Status:    corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:      "with-editor",
+			Namespace: testNamespace,
+			UID:       "with-editor-uid",
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				EditorPodName:   editor.Name,
+				CurrentRevision: 2,
+				Revisions: []workspacesv1alpha1.EnvironmentRevision{
+					{Revision: 2},
+					{Revision: 1, VolumeClaimName: "former"},
+				},
+			},
+		}
+		claim := environmentVolumeClaim(env, "former", "")
+		claim.Finalizers = []string{"example.com/retain"}
+		require.NoError(controllerutil.SetControllerReference(env, claim, scheme))
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(env).WithObjects(env, editor, claim).Build()
+		pruner := &recordingHistoryPruner{}
+		r := &WorkspaceEnvironmentRetentionReconciler{Client: kube, APIReader: kube, History: pruner}
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
+		for range 2 {
+			res, err := r.Reconcile(ctx, req)
+			require.NoError(err)
+			require.Equal(workspaceDependencyRequeue, res.RequeueAfter)
+			require.Equal(1, pruner.calls)
+		}
+	})
+
 	t.Run("checks live pins and retries partial cleanup before removing history", func(t *testing.T) {
 		t.Parallel()
 		require := require.New(t)
@@ -873,7 +920,7 @@ func TestEnvironmentRevisionRetention(t *testing.T) {
 				return c.Delete(ctx, obj, opts...)
 			},
 		})
-		r := &WorkspaceEnvironmentReconciler{Client: cached, APIReader: live, Scheme: scheme}
+		r := &WorkspaceEnvironmentRetentionReconciler{Client: cached, APIReader: live}
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
 		res, err := r.Reconcile(ctx, req)
 		require.NoError(err)

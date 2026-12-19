@@ -19,7 +19,6 @@ package workspaces
 import (
 	"cmp"
 	"context"
-	"slices"
 	"strconv"
 	"time"
 
@@ -119,12 +118,7 @@ func (logs clientsetPodLogs) OpenContainerLog(ctx context.Context, namespace, po
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)
-	if err != nil {
-		return fmt.Errorf("index field: %w", err)
-	}
-
-	err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceEnvironment{}, environmentEnvSpecSourceIndex, environmentEnvSpecSourceNames)
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceEnvironment{}, environmentEnvSpecSourceIndex, environmentEnvSpecSourceNames)
 	if err != nil {
 		return fmt.Errorf("index field: %w", err)
 	}
@@ -135,8 +129,6 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ConfigMap{}).
 		Watches(&workspacesv1alpha1.WorkspaceExec{}, handler.EnqueueRequestsFromMapFunc(environmentForProcess)).
-		// A Workspace that releases a pinned revision lets it be collected.
-		Watches(&workspacesv1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(environmentsForWorkspace)).
 		// A change to the EnvSpec ConfigMap of spec.envSpec starts a build.
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.environmentsForEnvSpecSource)).
 		Named("workspaces-workspaceenvironment").
@@ -163,6 +155,7 @@ func (r *WorkspaceEnvironmentReconciler) getRunner() *reconcilex.Runner[*workspa
 				},
 			}),
 			reconcilex.WithLiveFetch[*workspacesv1alpha1.WorkspaceEnvironment](),
+			reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.WorkspaceEnvironment](),
 			reconcilex.WithReconciler(r.reconcile),
 		)
 	})
@@ -435,7 +428,6 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					}
 
 					return r.setEnvironmentDraftCondition(ctx, key, reasonCapturingSystem, "Capturing the system part into an image in Pod "+pod.Name+" before the revision becomes current")
-
 				}
 			}
 			// The source of spec.envSpec gets the committed EnvSpec first, so a
@@ -617,10 +609,8 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 
 		// The previous current PVC stays as the volume of its revision until
 		// garbage collection removes the revision.
-
-		environment = ctx.Object()
+		return nil
 	default:
-		revisionBeforeBuild := environment.Status.CurrentRevision
 		if environment.Status.EditorPodName != "" {
 			key := types.NamespacedName{
 				Name:      environment.Status.EditorPodName,
@@ -1183,7 +1173,6 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					}
 
 					break replay
-
 				}
 				if replace {
 					err := client.IgnoreNotFound(r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
@@ -1433,13 +1422,8 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 			}
 
 			workspaceobj.ApplyEnvironmentStatus(environment, revision, committedImage, claim.Name, metav1.ConditionFalse, reason, message, workspaceobj.StorageReadyCondition(metav1.ConditionFalse, reason, message))
-			// Publication releases the previous revision even while the
-			// newly built volume waits for its first bind.
-			if revisionBeforeBuild == environment.Status.CurrentRevision {
-				return reconcilex.Stop()
-			}
 
-			break
+			return reconcilex.Stop()
 		}
 
 		environment.Status.CurrentRevision = revision
@@ -1523,98 +1507,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 		}
 
 		meta.SetStatusCondition(&environment.Status.Conditions, condition)
-
 	}
-	// Only a live Workspace list can confirm that no consumer pins a
-	// candidate. Keep records until all their owned content is cleaned up.
-	revisions := slices.SortedFunc(slices.Values(environment.Status.Revisions), func(left, right workspacesv1alpha1.EnvironmentRevision) int {
-		return cmp.Compare(right.Revision, left.Revision)
-	})
-	// The blank revision holds nothing a later revision lacks, so it is
-	// collected as soon as it is not current, unless a Workspace pins it.
-	candidates := lo.Filter(revisions, func(entry workspacesv1alpha1.EnvironmentRevision, index int) bool {
-		return (index >= environmentRevisionsKept || workspaceobj.IsBlankEnvironmentRevision(entry)) && entry.Revision != environment.Status.CurrentRevision
-	})
-	if len(candidates) == 0 {
-		return nil
-	}
-
-	workspaces := new(workspacesv1alpha1.WorkspaceList)
-
-	err = r.apiReader().List(ctx, workspaces, client.InNamespace(environment.Namespace))
-	if err != nil {
-		return fmt.Errorf("list Workspaces of WorkspaceEnvironment: %w", err)
-	}
-
-	pinned := make(map[int64]bool)
-
-	for _, workspace := range workspaces.Items {
-		for _, pin := range workspace.Status.Environments {
-			if pin.Name == environment.Name {
-				pinned[pin.Revision] = true
-			}
-		}
-	}
-
-	collected := lo.Filter(candidates, func(entry workspacesv1alpha1.EnvironmentRevision, _ int) bool { return !pinned[entry.Revision] })
-	if len(collected) == 0 {
-		return nil
-	}
-
-	kept := lo.Reject(revisions, func(entry workspacesv1alpha1.EnvironmentRevision, _ int) bool {
-		return lo.ContainsBy(collected, func(collected workspacesv1alpha1.EnvironmentRevision) bool {
-			return collected.Revision == entry.Revision
-		})
-	})
-	keptClaims := lo.Map(kept, func(entry workspacesv1alpha1.EnvironmentRevision, _ int) string { return entry.VolumeClaimName })
-	keptClaims = append(keptClaims, environment.Status.CurrentVolumeClaimName, environment.Status.DraftVolumeClaimName)
-
-	for _, entry := range collected {
-		var objects []client.Object
-		if entry.EnvSpecRef != nil {
-			objects = append(objects, &corev1.ConfigMap{Name: entry.EnvSpecRef.Name, Namespace: environment.Namespace})
-		}
-		if entry.VolumeClaimName != "" && !lo.Contains(keptClaims, entry.VolumeClaimName) {
-			objects = append(objects, &corev1.PersistentVolumeClaim{Name: entry.VolumeClaimName, Namespace: environment.Namespace})
-		}
-
-		for _, obj := range objects {
-			key := client.ObjectKeyFromObject(obj)
-			err := r.apiReader().Get(ctx, key, obj)
-			if errors.IsNotFound(err) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("get revision %d %T: %w", entry.Revision, obj, err)
-			}
-			if !metav1.IsControlledBy(obj, environment) {
-				continue
-			}
-			if obj.GetDeletionTimestamp().IsZero() {
-				uid := obj.GetUID()
-				err = r.Delete(ctx, obj, client.Preconditions{UID: &uid})
-				if client.IgnoreNotFound(err) != nil {
-					return fmt.Errorf("delete revision %d %T: %w", entry.Revision, obj, err)
-				}
-			}
-			// DELETE can leave the object terminating behind another finalizer.
-			// Only a live read can retire this revision's cleanup record.
-			err = r.apiReader().Get(ctx, key, obj)
-			if errors.IsNotFound(err) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("verify revision %d %T deletion: %w", entry.Revision, obj, err)
-			}
-			if metav1.IsControlledBy(obj, environment) {
-				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
-			}
-		}
-	}
-
-	environment.Status.Revisions = kept
-
-	logf.FromContext(ctx).Info("Collected WorkspaceEnvironment revisions", "revisions", lo.Map(collected, func(entry workspacesv1alpha1.EnvironmentRevision, _ int) int64 { return entry.Revision }))
 
 	return nil
 }
@@ -1709,12 +1602,6 @@ func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx contex
 	}
 
 	return nil
-}
-
-func environmentsForWorkspace(_ context.Context, object client.Object) []reconcile.Request {
-	return lo.Map(environmentReferenceNames(object), func(name string, _ int) reconcile.Request {
-		return reconcile.Request{Name: name, Namespace: object.GetNamespace()}
-	})
 }
 
 func (r *WorkspaceEnvironmentReconciler) environmentsForEnvSpecSource(ctx context.Context, object client.Object) []reconcile.Request {

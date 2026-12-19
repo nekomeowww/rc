@@ -40,6 +40,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
@@ -806,4 +807,47 @@ func revisionPVC(t *testing.T, scheme *runtime.Scheme, env *workspacesv1alpha1.W
 	require.NoError(t, controllerutil.SetControllerReference(env, claim, scheme))
 
 	return claim
+}
+
+func TestWorkspaceDependencyStatus(t *testing.T) {
+	t.Parallel()
+	f := newRuntimeRecoveryFixture(t)
+	ws := f.workspace
+	ws.Generation = 1
+	ws.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true}
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+		Runtime:   managerconfig.RuntimeConfig{RunnerImage: testRunnerImage},
+		DataPlane: managerconfig.DataPlaneConfig{GatewaySPIFFEID: "spiffe://example.org/gateway"},
+	}, nil, "1")
+	require.NoError(t, err)
+	f.reconciler.Config = store
+	require.NoError(t, f.client.Update(f.ctx, ws))
+	require.NoError(t, f.client.Delete(f.ctx, f.pod))
+	f.reconcile(t)
+	pod := f.setPodReady(t, "running-uid")
+	pod.Annotations["workspaces.rc.ayaka.io/runtime-config-hash"] = "previous"
+	require.NoError(t, f.client.Update(f.ctx, pod))
+	f.reconcile(t)
+	require.NotNil(t, ws.Status.DataPlane)
+	secret := client.ObjectKey{Namespace: ws.Namespace, Name: ws.Status.DataPlane.AccessTokenSecretName}
+	previous := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
+	require.NotNil(t, previous)
+	require.Equal(t, reasonManagerConfigChanged, previous.Reason)
+	ws.Generation++
+	ws.Spec.ConfigMapRefs = []workspacesv1alpha1.LocalReference{{Name: "missing"}}
+	require.NoError(t, f.client.Update(f.ctx, ws))
+	for range 2 {
+		result := f.reconcile(t)
+		require.Positive(t, result.RequeueAfter)
+		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		require.Equal(t, "ConfigMapNotFound", ready.Reason)
+		require.Equal(t, ws.Generation, ready.ObservedGeneration)
+		require.Nil(t, ws.Status.DataPlane)
+		require.NoError(t, f.client.Get(f.ctx, secret, new(corev1.Secret)))
+		current := new(corev1.Pod)
+		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(pod), current))
+		require.Equal(t, pod.UID, current.UID)
+		require.Equal(t, "Current", meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated).Reason)
+	}
 }

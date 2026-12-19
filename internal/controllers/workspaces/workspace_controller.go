@@ -364,7 +364,18 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
 		// Closing storage admission must not prevent its current consumer from stopping.
 		if !suspend || rej.Reason != reasonWorktreeDeleting {
-			return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), resolved, rej)
+			// Withdraw the published reference on dependency rejection. The
+			// existing Secret and runtime remain owned by this Workspace.
+			resolved.DataPlaneStatus = nil
+			err = r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), resolved, metav1.ConditionFalse, rej.Reason, rej.Message)
+			if err != nil {
+				return err
+			}
+			if rej.Retryable {
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+			}
+
+			return reconcilex.Stop()
 		}
 	} else if err != nil {
 		return err
@@ -1399,7 +1410,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 ) error {
 	current := new(workspacesv1alpha1.Workspace)
 
-	err := r.Get(ctx, key, current)
+	err := r.APIReader.Get(ctx, key, current)
 	if err != nil {
 		return fmt.Errorf("re-fetch Workspace before status update: %w", err)
 	}

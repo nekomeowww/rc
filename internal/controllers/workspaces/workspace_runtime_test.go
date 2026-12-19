@@ -21,6 +21,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
 const (
@@ -129,17 +130,10 @@ func TestLXCFSReservesMountNamePrefix(t *testing.T) {
 			},
 		},
 	}
-	reconciler := &WorkspaceReconciler{}
-	resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t)}
-
-	_, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
+	os := testRCPlatform(t).OS()
+	require.NoError(t, workspaceobj.PlanMountConstraints(workspace.Spec.Mounts, os, ""))
+	err := workspaceobj.PlanMountConstraints(workspace.Spec.Mounts, os, testLXCFSDir)
 	rej, ok := workspaceobj.AsPlanRejection(err)
-	require.True(t, ok)
-	assert.NotEqual(t, "ReservedMountName", rej.Reason, "allow the name while LXCFS is disabled")
-
-	resolved.LXCFSDir = testLXCFSDir
-	_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
-	rej, ok = workspaceobj.AsPlanRejection(err)
 	require.True(t, ok)
 	assert.Equal(t, "ReservedMountName", rej.Reason, "reject a mount name that collides with an LXCFS volume")
 }
@@ -222,12 +216,18 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "child", WorktreePath: "/repository/worktree/feature", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
 
 	workspace := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
-	resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+	query := workspacemodel.MountQuery{
+		Reader:     kube,
+		LiveReader: kube,
+		Namespace:  workspace.Namespace,
+		Runtime:    platform,
+		Image:      "",
+	}
+	resolved, err := query.ResolvePodMounts(t.Context(), &workspace.Spec)
 	require.NoError(t, err)
 	// Git for Windows resolves the existing /mnt/... gitdir on drive C.
 	// Preserve that hidden volume root instead of rewriting shared Git metadata.
@@ -238,7 +238,7 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 	require.Len(t, resolved.WriteClaims, 1, "Windows retains the same exclusive Worktree lease")
 
 	workspace.Spec.Mounts[0].ReadOnly = true
-	resolved, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+	resolved, err = query.ResolvePodMounts(t.Context(), &workspace.Spec)
 	require.NoError(t, err)
 	assert.Empty(t, resolved.WriteClaims)
 
@@ -248,7 +248,7 @@ func TestWindowsLinkedWorktreeMountPaths(t *testing.T) {
 
 	for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 		workspace.Spec.Mounts[0].Path = invalidPath
-		_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+		_, err = query.ResolvePodMounts(t.Context(), &workspace.Spec)
 		rej, ok := workspaceobj.AsPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "InvalidMountPath", rej.Reason)
@@ -267,23 +267,35 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "generated", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage}
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 	require.NoError(t, err)
 
 	workspace := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
-	resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: "custom/windows"})
+	query := workspacemodel.MountQuery{
+		Reader:     kube,
+		LiveReader: kube,
+		Namespace:  workspace.Namespace,
+		Runtime:    platform,
+		Image:      "custom/windows",
+	}
+	resolved, err := query.ResolvePodMounts(t.Context(), &workspace.Spec)
 	require.NoError(t, err)
 	require.Len(t, resolved.Initializers, 1)
 	assert.Equal(t, "custom/windows", resolved.Initializers[0].Image)
 	assert.Empty(t, resolved.Initializers[0].Action.Command)
 	assert.Contains(t, resolved.Initializers[0].Action.Script, "$LASTEXITCODE")
 	assert.Equal(t, `C:\workspace\code`, resolved.Initializers[0].Action.WorkingDirectory)
-	_, err = workspaceobj.BuildRuntimePod(workspace, resolved)
+	_, err = workspaceobj.BuildRuntimePod(workspace, &workspaceobj.ResolvedWorkspace{
+		Runtime:      platform,
+		Image:        query.Image,
+		Initializers: resolved.Initializers,
+		Volumes:      resolved.Volumes,
+		VolumeMounts: resolved.VolumeMounts,
+	})
 	require.NoError(t, err, "a custom Windows image must not require a Linux initializer image")
 
 	workspace.Spec.Mounts[0].ReadOnly = true
-	_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+	_, err = query.ResolvePodMounts(t.Context(), &workspace.Spec)
 	rej, ok := workspaceobj.AsPlanRejection(err)
 	require.True(t, ok)
 	assert.Equal(t, "WorktreeNotReady", rej.Reason)

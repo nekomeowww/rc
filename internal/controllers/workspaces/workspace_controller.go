@@ -477,26 +477,102 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		}
 	}
 
-	resolved, err = r.resolveWorkspaceDependencies(ctx, workspace, resolved)
+	err = resolved.MountEnvironments(workspace)
+	if err != nil {
+		return err
+	}
+	err = workspaceobj.PlanMountConstraints(workspace.Spec.Mounts, resolved.Runtime.OS(), resolved.LXCFSDir)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
-		// Closing storage admission must not prevent its current consumer from stopping.
-		if !suspend || rej.Reason != reasonWorktreeDeleting {
-			// Withdraw the published reference on dependency rejection. The
-			// existing Secret and runtime remain owned by this Workspace.
-			resolved.DataPlaneStatus = nil
-			err = r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), resolved, resolved.ImageDriftCondition(), metav1.ConditionFalse, rej.Reason, rej.Message)
+		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), resolved, rej)
+	}
+	if err != nil {
+		return err
+	}
+	mounts := workspacemodel.MountQuery{
+		Reader:      r.Client,
+		LiveReader:  r.APIReader,
+		Image:       resolved.Image,
+		Namespace:   workspace.Namespace,
+		Runtime:     resolved.Runtime,
+		RunnerImage: cfg.HotMountImage,
+	}
+
+	// Suspension may proceed with the mounts observed before admission closed.
+	projected, err := mounts.ResolvePodMounts(ctx, &workspace.Spec)
+
+	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+		// A closing Worktree refuses new mounts. Stopping its consumer uses only
+		// live Pod identity and existing reservations, never a partial Pod spec.
+		if suspend && rej.Reason == reasonWorktreeDeleting {
+			processes, err := listWorkspaceProcesses(ctx, r.Client, workspace)
 			if err != nil {
 				return err
 			}
-			if rej.Retryable {
-				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
-			}
-
-			return reconcilex.Stop()
+			return r.suspendWorkspace(ctx, workspace, resolved, processes.Active > 0)
 		}
-	} else if err != nil {
+		// Withdraw the published reference on dependency rejection. The
+		// existing Secret and runtime remain owned by this Workspace.
+		resolved.DataPlaneStatus = nil
+		err = r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), resolved, resolved.ImageDriftCondition(), metav1.ConditionFalse, rej.Reason, rej.Message)
+		if err != nil {
+			return err
+		}
+		if rej.Retryable {
+			return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+		}
+
+		return reconcilex.Stop()
+	}
+	if err != nil {
 		return err
 	}
+
+	credentials, err := workspacemodel.ResolvePodCredentials(ctx, r.Client, workspace, resolved.Runtime)
+	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), resolved, rej)
+	}
+	if err != nil {
+		return err
+	}
+	initializers, beforeStop, err := workspaceobj.PlanLifecycle(workspace.Spec.Lifecycle, resolved.Image)
+	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), nil, rej)
+	}
+	if err != nil {
+		return err
+	}
+	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
+		if cfg.Effective.Needy.Image == "" {
+			return r.setNotReady(ctx, ctx.Key(), resolved, "NeedyNotConfigured", "The manager has no needy image (--needy-image)", reconcilex.Stop())
+		}
+		resolved.NeedyImage = cfg.Effective.Needy.Image
+	}
+	services, environment, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
+	if reason != "" {
+		return r.setNotReady(ctx, ctx.Key(), resolved, reason, message, reconcilex.Stop())
+	}
+	err = workspacemodel.CheckServiceReferences(ctx, r.Client, workspace.Namespace, environment)
+	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), resolved, rej)
+	}
+	if err != nil {
+		return err
+	}
+
+	resolved.Volumes = append(resolved.Volumes, projected.Volumes...)
+	resolved.VolumeMounts = append(resolved.VolumeMounts, projected.VolumeMounts...)
+	resolved.Initializers = append(resolved.Initializers, projected.Initializers...)
+	resolved.WorktreeMounts = projected.WorktreeMounts
+	resolved.StaticWorktreeMounts = projected.StaticWorktreeMounts
+	resolved.HotMounts = projected.HotMounts
+	resolved.WriteClaims = projected.WriteClaims
+
+	resolved.ApplyCredentials(credentials)
+	resolved.Initializers = append(resolved.Initializers, initializers...)
+	resolved.BeforeStop = append(resolved.BeforeStop, beforeStop...)
+	resolved.Services = services
+	resolved.ServiceEnvironment = environment
+	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(workspace, resolved.Runtime.OS())
 
 	// The cache is enough here: execution admission and pod-loss handling fence
 	// a process created after this snapshot.
@@ -1251,92 +1327,6 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 
 		return resolved, workspaceobj.PermanentRejection(reason, message)
 	}
-
-	return resolved, nil
-}
-
-func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, workspace *workspacesv1alpha1.Workspace, base *workspaceobj.ResolvedWorkspace) (*workspaceobj.ResolvedWorkspace, error) {
-	// Rejections can still publish status or suspend a Workspace. Build the
-	// Pod inputs on a separate value and isolate appends from the base slices.
-	resolved := new(*base)
-	resolved.Volumes = slices.Clip(base.Volumes)
-	resolved.VolumeMounts = slices.Clip(base.VolumeMounts)
-	resolved.Initializers = slices.Clip(base.Initializers)
-	resolved.BeforeStop = slices.Clip(base.BeforeStop)
-	resolved.CredentialMounts = slices.Clip(base.CredentialMounts)
-	resolved.CredentialEnvironment = slices.Clip(base.CredentialEnvironment)
-
-	err := resolved.MountEnvironments(workspace)
-	if err != nil {
-		return nil, err
-	}
-
-	err = workspaceobj.PlanMountConstraints(workspace.Spec.Mounts, resolved.Runtime.OS(), resolved.LXCFSDir)
-	if err != nil {
-		return resolved, err
-	}
-
-	cfg := r.effectiveManagerConfig(ctx, workspace, resolved)
-	mounts := workspacemodel.MountQuery{
-		Reader:      r.Client,
-		LiveReader:  r.APIReader,
-		Image:       resolved.Image,
-		Namespace:   workspace.Namespace,
-		Runtime:     resolved.Runtime,
-		RunnerImage: cfg.HotMountImage,
-	}
-
-	// Suspension may proceed with the mounts observed before admission closed.
-	projected, err := mounts.ResolvePodMounts(ctx, &workspace.Spec)
-	resolved.Volumes = append(resolved.Volumes, projected.Volumes...)
-	resolved.VolumeMounts = append(resolved.VolumeMounts, projected.VolumeMounts...)
-	resolved.Initializers = append(resolved.Initializers, projected.Initializers...)
-	resolved.WorktreeMounts = projected.WorktreeMounts
-	resolved.StaticWorktreeMounts = projected.StaticWorktreeMounts
-	resolved.HotMounts = projected.HotMounts
-	resolved.WriteClaims = projected.WriteClaims
-	if err != nil {
-		return resolved, err
-	}
-
-	credentials, err := workspacemodel.ResolvePodCredentials(ctx, r.Client, workspace, resolved.Runtime)
-	if err != nil {
-		return resolved, err
-	}
-
-	resolved.ApplyCredentials(credentials)
-
-	initializers, beforeStop, err := workspaceobj.PlanLifecycle(workspace.Spec.Lifecycle, resolved.Image)
-	if err != nil {
-		return nil, err
-	}
-
-	resolved.Initializers = append(resolved.Initializers, initializers...)
-	resolved.BeforeStop = append(resolved.BeforeStop, beforeStop...)
-
-	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
-		needyImg := cfg.Effective.Needy.Image
-		if needyImg == "" {
-			return resolved, workspaceobj.PermanentRejection("NeedyNotConfigured", "The manager has no needy image (--needy-image)")
-		}
-
-		resolved.NeedyImage = needyImg
-	}
-
-	services, environment, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
-	if reason != "" {
-		return resolved, workspaceobj.PermanentRejection(reason, message)
-	}
-
-	err = workspacemodel.CheckServiceReferences(ctx, r.Client, workspace.Namespace, environment)
-	if err != nil {
-		return resolved, err
-	}
-
-	resolved.Services = services
-	resolved.ServiceEnvironment = environment
-
-	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(workspace, resolved.Runtime.OS())
 
 	return resolved, nil
 }

@@ -31,6 +31,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
 const (
@@ -170,10 +171,9 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 
 	configMap := &corev1.ConfigMap{Name: "gateway", Namespace: testNamespace}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
-	resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t)}
-
-	_, err := reconciler.resolveWorkspaceDependencies(ctx, serviceWorkspace(), resolved)
+	services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(serviceWorkspace())
+	require.Empty(t, reason)
+	err := workspacemodel.CheckServiceReferences(ctx, kubeClient, testNamespace, environment)
 	rej, ok := workspaceobj.AsPlanRejection(err)
 	require.True(t, ok)
 	assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
@@ -182,8 +182,8 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 
 	secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}
 	require.NoError(t, kubeClient.Create(ctx, secret))
-	resolved, err = reconciler.resolveWorkspaceDependencies(ctx, serviceWorkspace(), resolved)
+	err = workspacemodel.CheckServiceReferences(ctx, kubeClient, testNamespace, environment)
 	require.NoError(t, err)
-	assert.Len(t, resolved.Services, 1)
-	assert.Len(t, resolved.ServiceEnvironment, 2)
+	assert.Len(t, services, 1)
+	assert.Len(t, environment, 2)
 }

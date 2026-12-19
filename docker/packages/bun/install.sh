@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # renovate: datasource=npm depName=bun
-DEFAULT_BUN_VERSION="1.4.5"
+DEFAULT_BUN_VERSION="1.5.0"
 BUN_VERSION="${BUN_VERSION:-${DEFAULT_BUN_VERSION}}"
 PREFIX="${PREFIX:-/usr/local}"
 

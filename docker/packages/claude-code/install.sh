@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-DEFAULT_CLAUDE_CODE_VERSION="2.1.352"
+DEFAULT_CLAUDE_CODE_VERSION="2.1.353"
 CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION:-${DEFAULT_CLAUDE_CODE_VERSION}}"
 : "${TARGETARCH:?TARGETARCH must be set (amd64 or arm64)}"
 PREFIX="${PREFIX:-/usr/local}"

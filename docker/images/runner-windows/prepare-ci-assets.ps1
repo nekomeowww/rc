@@ -6,7 +6,7 @@ param(
     # renovate: datasource=python-version depName=python
     [string]$PythonVersion = '3.14.11',
     # renovate: datasource=github-releases depName=Kitware/CMake extractVersion=^v(?<version>.*)$
-    [string]$CMakeVersion = '4.5.1'
+    [string]$CMakeVersion = '4.5.2'
 )
 
 $ErrorActionPreference = 'Stop'

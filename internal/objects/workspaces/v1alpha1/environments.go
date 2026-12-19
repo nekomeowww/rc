@@ -191,12 +191,20 @@ func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *R
 	return "", ""
 }
 
-// MountEnvironments adds the volumes, mounts, and replay initializers of
-// the Prefix environments, and the environments ConfigMap with the
-// activation file, to the runtime of a Workspace that lists environments.
-func (deps *PodDependencies) MountEnvironments(resolved *RuntimePlan, workspace *workspacesv1alpha1.Workspace) error {
+// EnvironmentMounts describes the volumes and initialization required to
+// activate a Workspace's pinned Environments.
+type EnvironmentMounts struct {
+	Volumes        []corev1.Volume
+	VolumeMounts   []corev1.VolumeMount
+	Initializers   []WorkspaceInitializer
+	ActivationFile string
+}
+
+// EnvironmentMounts projects pinned Prefix revisions and the activation file.
+func (resolved *RuntimePlan) EnvironmentMounts(workspace *workspacesv1alpha1.Workspace) (EnvironmentMounts, error) {
+	var deps EnvironmentMounts
 	if len(workspace.Spec.Environments) == 0 {
-		return nil
+		return deps, nil
 	}
 
 	runtime := resolved.Runtime
@@ -246,7 +254,7 @@ func (deps *PodDependencies) MountEnvironments(resolved *RuntimePlan, workspace 
 				}},
 			})
 		default:
-			return fmt.Errorf("WorkspaceEnvironment %s has unknown materialization %q", name, prefix.Pinned.Materialization)
+			return EnvironmentMounts{}, fmt.Errorf("WorkspaceEnvironment %s has unknown materialization %q", name, prefix.Pinned.Materialization)
 		}
 
 		deps.Volumes = append(deps.Volumes, volume)
@@ -285,9 +293,9 @@ func (deps *PodDependencies) MountEnvironments(resolved *RuntimePlan, workspace 
 		MountPath: runtime.EnvironmentConfigPath(),
 		ReadOnly:  true,
 	})
-	deps.activationFile = runtime.EnvironmentConfigFile(EnvironmentActivationKey)
+	deps.ActivationFile = runtime.EnvironmentConfigFile(EnvironmentActivationKey)
 
-	return nil
+	return deps, nil
 }
 
 // ActivatedWorkspace returns workspace with the pins the runtime Pod is

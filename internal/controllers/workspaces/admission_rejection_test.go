@@ -18,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -264,32 +263,6 @@ func TestHomeVolumeClaimAdmissionRejectionIsPublished(t *testing.T) {
 	require.NotEmpty(t, fixture.workspace.Status.HomeVolumeClaimName)
 	home := client.ObjectKey{Name: fixture.workspace.Status.HomeVolumeClaimName, Namespace: fixture.workspace.Namespace}
 	require.NoError(t, fixture.client.Get(fixture.ctx, home, new(corev1.PersistentVolumeClaim)))
-}
-
-func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	runtimePod := &corev1.Pod{
-		Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-		Spec: corev1.PodSpec{NodeName: "admission-node"},
-		Status: corev1.PodStatus{
-			Phase:      corev1.PodRunning,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-		},
-	}
-	fixture.reject = rejectKind[*corev1.Pod](testPods, errors.New(`violates PodSecurity "baseline:latest": privileged`))
-
-	const mountName = "rejected"
-
-	mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
-
-	result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-
-	require.NoError(t, err)
-	assert.False(t, result.ready)
-	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, result.reason)
-	assert.Contains(t, result.message, "Hot Worktree mount rejected Pod was rejected by the API server")
-	assert.Contains(t, result.message, "privileged")
 }
 
 func TestAdmissionRejectedClassifiesCreateErrors(t *testing.T) {

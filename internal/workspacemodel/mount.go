@@ -66,8 +66,7 @@ type PodMounts struct {
 }
 
 // ResolvePodMounts confirms each Worktree's storage identity with the live reader.
-// A closing Worktree may reject a mount while suspension still needs the
-// preceding admissions for cleanup. Return that prefix alongside the error.
+// Any rejection discards all projections, including those that preceded it.
 func (q MountQuery) ResolvePodMounts(ctx context.Context, spec *workspacesv1alpha1.WorkspaceSpec) (PodMounts, error) {
 	var result PodMounts
 
@@ -78,7 +77,7 @@ func (q MountQuery) ResolvePodMounts(ctx context.Context, spec *workspacesv1alph
 	for _, mount := range spec.Mounts {
 		projected, err := q.resolve(ctx, mount)
 		if err != nil {
-			return result, err
+			return PodMounts{}, err
 		}
 
 		volume, volumeMount := projected.Volume, projected.VolumeMount
@@ -89,11 +88,11 @@ func (q MountQuery) ResolvePodMounts(ctx context.Context, spec *workspacesv1alph
 
 			err := q.LiveReader.Get(ctx, client.ObjectKey{Namespace: q.Namespace, Name: mount.WorktreeRef.Name}, captured)
 			if err != nil {
-				return result, fmt.Errorf("get: %w", err)
+				return PodMounts{}, fmt.Errorf("get: %w", err)
 			}
 
 			if captured.Status.VolumeClaimName != volume.PersistentVolumeClaim.ClaimName || worktrees.MountsClosed(captured) {
-				return result, workspaceobj.PermanentRejection(ReasonWorktreeDeleting, "Worktree changed while resolving the mount")
+				return PodMounts{}, workspaceobj.PermanentRejection(ReasonWorktreeDeleting, "Worktree changed while resolving the mount")
 			}
 
 			result.WorktreeMounts = append(result.WorktreeMounts, captured)
@@ -101,7 +100,7 @@ func (q MountQuery) ResolvePodMounts(ctx context.Context, spec *workspacesv1alph
 
 		if q.Runtime.OS() == corev1.Linux && mount.WorktreeRef != nil {
 			if _, duplicate := hotWorktreeNames[mount.WorktreeRef.Name]; duplicate {
-				return result, workspaceobj.PermanentRejection("DuplicateHotMount", "A hot-mount Workspace can mount each Worktree only once")
+				return PodMounts{}, workspaceobj.PermanentRejection("DuplicateHotMount", "A hot-mount Workspace can mount each Worktree only once")
 			}
 
 			hotWorktreeNames[mount.WorktreeRef.Name] = struct{}{}
@@ -171,10 +170,10 @@ func (q MountQuery) ResolvePodMounts(ctx context.Context, spec *workspacesv1alph
 		err := q.Reader.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: q.Namespace}, configMap)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return result, workspaceobj.RetryableRejection("ConfigMapNotFound", fmt.Sprintf("Referenced ConfigMap %s does not exist", reference.Name))
+				return PodMounts{}, workspaceobj.RetryableRejection("ConfigMapNotFound", fmt.Sprintf("Referenced ConfigMap %s does not exist", reference.Name))
 			}
 
-			return result, fmt.Errorf("get Workspace ConfigMap: %w", err)
+			return PodMounts{}, fmt.Errorf("get Workspace ConfigMap: %w", err)
 		}
 
 		volumeName := fmt.Sprintf("config-%d", index)
@@ -188,10 +187,10 @@ func (q MountQuery) ResolvePodMounts(ctx context.Context, spec *workspacesv1alph
 		err := q.Reader.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: q.Namespace}, secret)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return result, workspaceobj.RetryableRejection("SecretNotFound", fmt.Sprintf("Referenced Secret %s does not exist", reference.Name))
+				return PodMounts{}, workspaceobj.RetryableRejection("SecretNotFound", fmt.Sprintf("Referenced Secret %s does not exist", reference.Name))
 			}
 
-			return result, fmt.Errorf("get Workspace Secret: %w", err)
+			return PodMounts{}, fmt.Errorf("get Workspace Secret: %w", err)
 		}
 
 		volumeName := fmt.Sprintf("secret-%d", index)

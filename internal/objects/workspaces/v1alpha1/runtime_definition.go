@@ -314,46 +314,61 @@ func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDe
 	return in
 }
 
-// ResolveRuntime applies placement, storage defaults and GPU requirements
+// HomeClaims distinguishes the proposed PVC name from observed storage.
+// CloneSource is needed only when provisioning a new clone.
+type HomeClaims struct {
+	Name        string
+	Existing    *corev1.PersistentVolumeClaim
+	CloneSource *corev1.PersistentVolumeClaim
+}
+
+// ResolveRuntime derives a new plan from storage, placement and GPU requirements
 // before a Workspace can claim a warm Pod or create storage.
-func (resolved *RuntimePlan) ResolveRuntime(
+func (base *RuntimePlan) ResolveRuntime(
 	workspace *workspacesv1alpha1.Workspace,
-	home *corev1.PersistentVolumeClaim,
+	claims HomeClaims,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
-) error {
+) (*RuntimePlan, error) {
+	resolved := *base
+
 	mgrCfg := resolved.ManagerConfig
 	resolved.HomeVolume.Requested = mgrCfg.HomeVolumeMode()
 	if resolved.Environment != "" && !resolved.HomeVolume.Requested.IsExplicit() {
 		resolved.HomeVolume.Requested = cfval.FromPtr(resolved.Storage.VolumeMode, cfval.SourceExplicit).Or(resolved.HomeVolume.Requested)
 	}
 
-	if home != nil {
+	resolved.HomeClaimName = claims.Name
+	if source := claims.CloneSource; source != nil {
+		resolved.HomeVolume.CloneFrom = cfval.Inherited(ptr.Deref(source.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
+	}
+	if home := claims.Existing; home != nil {
 		resolved.HomeVolume.Existing = cfval.Observed(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 	}
 
-	rtPlan, rej := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, runtimeDefs)
+	rtPlan, rej := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, &resolved, runtimeDefs)
 	if rej != nil {
-		return rej
+		return nil, rej
 	}
 
 	resolved.Storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
+	resolved.HomeBlockVolume = claims.Existing != nil && rtPlan.HomeVolume.Effective == corev1.PersistentVolumeBlock
 	if resolved.Storage.StorageClassName == "" {
 		resolved.Storage.StorageClassName = mgrCfg.HomeStorageClass().ToValue()
 	}
 
 	err := resolved.ApplyRuntimeDefinition(rtPlan)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	gpuPlan, gpuRej := PlanGPU(workspace, mgrCfg.Effective.GPU)
 	if gpuRej != nil {
-		return gpuRej
+		return nil, gpuRej
 	}
 
 	resolved.GPUPlan = gpuPlan
 
-	return nil
+	return &resolved, nil
 }
 
 func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(

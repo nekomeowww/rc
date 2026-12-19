@@ -32,14 +32,6 @@ type PodCredentials struct {
 	Environment []corev1.EnvVar
 }
 
-// ApplyCredentials appends validated credentials alongside existing Workspace mounts.
-func (resolved *PodDependencies) ApplyCredentials(credentials PodCredentials) {
-	resolved.Volumes = append(resolved.Volumes, credentials.Volumes...)
-	resolved.VolumeMounts = append(resolved.VolumeMounts, credentials.Mounts...)
-	resolved.CredentialMounts = append(resolved.CredentialMounts, credentials.Mounts...)
-	resolved.CredentialEnvironment = append(resolved.CredentialEnvironment, credentials.Environment...)
-}
-
 // AppendSecretFile projects one Secret key as a read-only file.
 func (credentials *PodCredentials) AppendSecretFile(volumeName string, ref configsv1alpha1.SecretKeyReference, itemPath string, mountPath string) {
 	credentials.Volumes = append(credentials.Volumes, corev1.Volume{

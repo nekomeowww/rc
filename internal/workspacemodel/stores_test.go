@@ -30,7 +30,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -64,6 +66,46 @@ func newIndexedFakeClient(t *testing.T, scheme *runtime.Scheme, objs ...client.O
 
 func TestRuntimePodStore(t *testing.T) {
 	t.Parallel()
+
+	t.Run("a missing Secret leaves no partial Pod inputs and a retry observes its creation", func(t *testing.T) {
+		t.Parallel()
+
+		config := &corev1.ConfigMap{Name: "settings", Namespace: testNamespace}
+		secret := &corev1.Secret{Name: "access", Namespace: testNamespace}
+		reader := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(config).Build()
+		store := NewRuntimePodStore(reconcilex.NewKube(reader))
+		ws := &workspacesv1alpha1.Workspace{
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				ConfigMapRefs: []workspacesv1alpha1.LocalReference{{Name: config.Name}},
+				SecretRefs:    []workspacesv1alpha1.LocalReference{{Name: secret.Name}},
+			},
+		}
+		platform, err := rcplatform.Resolve(rcplatform.Target{})
+		require.NoError(t, err)
+
+		plan := &workspaceobj.RuntimePlan{
+			Runtime:       platform,
+			ManagerConfig: workspaceobj.ReconciledManagerConfig{ResolvedHomeConfig: new(managerconfig.ResolvedHomeConfig)},
+		}
+		sources, err := store.ResolvePodSources(t.Context(), ws, plan)
+		rejection, ok := workspaceobj.AsPlanRejection(err)
+		require.True(t, ok)
+		require.Equal(t, "SecretNotFound", rejection.Reason)
+		require.True(t, rejection.Retryable)
+		require.Nil(t, sources)
+		require.NoError(t, reader.Create(t.Context(), secret))
+		sources, err = store.ResolvePodSources(t.Context(), ws, plan)
+		require.NoError(t, err)
+
+		deps := sources.Dependencies
+		require.Len(t, deps.Volumes, 2)
+		assert.Equal(t, config.Name, deps.Volumes[0].ConfigMap.Name)
+		assert.Equal(t, secret.Name, deps.Volumes[1].Secret.SecretName)
+		again, err := store.ResolvePodSources(t.Context(), ws, plan)
+		require.NoError(t, err)
+		assert.Equal(t, deps, again.Dependencies)
+	})
 
 	scheme := newTestScheme(t)
 	ws := &workspacesv1alpha1.Workspace{

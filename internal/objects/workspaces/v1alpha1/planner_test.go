@@ -272,3 +272,25 @@ func TestHotWorktreePathsCannotOverlap(t *testing.T) {
 	reason, _ := validateHotMountPaths(mounts)
 	assert.Equal(t, "OverlappingMountPaths", reason)
 }
+
+func TestHomeImageRecovery(t *testing.T) {
+	t.Parallel()
+
+	base := RuntimePlan{Image: "requested"}
+	ws := new(workspacesv1alpha1.Workspace)
+	home := &corev1.PersistentVolumeClaim{Annotations: map[string]string{
+		WorkspaceImageAnnotation:    "original",
+		WorkspaceRevisionAnnotation: "4",
+	}}
+	t.Run("the same request can be evaluated against a different Home", func(t *testing.T) {
+		t.Parallel()
+
+		original := base.RecoverHomeImage(ws, home)
+		assert.Equal(t, "original", original.Image)
+		assert.EqualValues(t, 4, original.Revision)
+
+		fresh := base.RecoverHomeImage(ws, new(corev1.PersistentVolumeClaim))
+		assert.Equal(t, "requested", fresh.Image)
+		assert.Zero(t, fresh.Revision)
+	})
+}

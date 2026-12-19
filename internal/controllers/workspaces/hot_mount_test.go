@@ -4,6 +4,9 @@ import (
 	"context"
 	stderrors "errors"
 	"testing"
+	"time"
+
+	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -211,230 +214,177 @@ func TestFailedHotMountCreatesCleanupPodWithoutPVC(t *testing.T) {
 
 	cleaner.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
+	fixture.restart()
 	fixture.reconcile(t)
 	assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod))))
 }
 
-// A node reboot restarts the runtime container in place (same Pod UID) but
-// terminates every hot mount helper, whose restart policy is Never. Once the
-// cleanup Pod has unmounted the old target, the helper must be replaced instead
-// of reporting HotMountFailed forever.
-func TestExitedHotMountIsRemountedAfterCleanup(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	runtimePod := &corev1.Pod{
-		Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-		Spec: corev1.PodSpec{NodeName: "remount-node"},
-		Status: corev1.PodStatus{
-			Phase:      corev1.PodRunning,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-		},
-	}
-
-	const mountName = "code"
-
-	mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
-	reconcileMounts := func() (bool, string, string) {
-		t.Helper()
-		// Active processes must not block restoring a mount that is already gone.
-		result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, fixture.reconciler.RunnerImage)
-		require.NoError(t, err)
-
-		return result.ready, result.reason, result.message
-	}
-	helperKey := client.ObjectKey{Name: workspaceobj.HotMountHelperName(fixture.workspace, mount), Namespace: fixture.workspace.Namespace}
-	cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
-	setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
-		t.Helper()
-
-		pod := new(corev1.Pod)
-		require.NoError(t, fixture.client.Get(fixture.ctx, key, pod))
-		pod.Status.Phase = phase
-		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
-		require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
-	}
-
-	_, reason, _ := reconcileMounts()
-	require.Equal(t, "Mounting", reason)
-	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
-
-	ready, _, _ := reconcileMounts()
-	require.True(t, ready)
-
-	setPhase(helperKey, corev1.PodSucceeded, corev1.ConditionFalse)
-
-	_, reason, _ = reconcileMounts()
-	require.Equal(t, "HotMountCleanup", reason)
-	setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
-
-	_, reason, message := reconcileMounts()
-	assert.Equal(t, "HotMountFailed", reason)
-	assert.Equal(t, "Hot Worktree mount code exited; remounting", message)
-	require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "exited helper is deleted")
-
-	_, reason, _ = reconcileMounts()
-	assert.Equal(t, "Unmounting", reason)
-	require.Error(t, fixture.client.Get(fixture.ctx, cleanerKey, new(corev1.Pod)), "cleanup Pod of the exited helper is deleted")
-
-	_, reason, _ = reconcileMounts()
-	assert.Equal(t, "Mounting", reason)
-
-	helper := new(corev1.Pod)
-	require.NoError(t, fixture.client.Get(fixture.ctx, helperKey, helper))
-	assert.Empty(t, helper.Status.Phase, "a new helper replaces the exited one")
-	assert.Equal(t, string(runtimePod.UID), helper.Annotations[workspaceobj.HotMountRuntimeUIDAnnotation])
-	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
-
-	ready, _, _ = reconcileMounts()
-	assert.True(t, ready)
-}
-
-func TestCrashLoopingHotMountBacksOffAndResetsWhenReady(t *testing.T) {
-	t.Parallel()
-	fixture := newAdmissionFixture(t, true)
-	fixture.reconciler.hotMountRetries.clk = fixture.clock
-
-	runtimePod := &corev1.Pod{
-		Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-		Spec: corev1.PodSpec{NodeName: "backoff-node"},
-		Status: corev1.PodStatus{
-			Phase:      corev1.PodRunning,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-		},
-	}
-
-	const brokenMountName = "broken"
-
-	mount := workspaceobj.HotWorktreeMount{Name: brokenMountName, Worktree: brokenMountName, Path: brokenMountName, ClaimName: brokenMountName}
-	helperKey := client.ObjectKey{Name: workspaceobj.HotMountHelperName(fixture.workspace, mount), Namespace: fixture.workspace.Namespace}
-	cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
-
-	setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
-		t.Helper()
-
-		pod := new(corev1.Pod)
-		require.NoError(t, fixture.client.Get(fixture.ctx, key, pod))
-		pod.Status.Phase = phase
-		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
-		require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
-	}
-
-	failHelperOnce := func() {
-		t.Helper()
-		setPhase(helperKey, corev1.PodFailed, corev1.ConditionFalse)
-
-		res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-		require.NoError(t, err)
-		require.Equal(t, "HotMountCleanup", res.reason)
-
-		setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
-
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-		require.NoError(t, err)
-		require.Equal(t, "HotMountFailed", res.reason)
-
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-		require.NoError(t, err)
-		require.Equal(t, "Unmounting", res.reason)
-	}
-
-	// Start helper and fail once -> immediate remount (transient exit).
-	res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-	require.NoError(t, err)
-	require.Equal(t, "Mounting", res.reason)
-
-	failHelperOnce()
-
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-	require.NoError(t, err)
-	require.Equal(t, "Mounting", res.reason)
-	require.Zero(t, res.retryAfter)
-
-	// Fail a second consecutive time without becoming Ready -> enters backoff.
-	failHelperOnce()
-
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-	require.NoError(t, err)
-	assert.False(t, res.ready)
-	assert.Equal(t, "HotMountFailed", res.reason)
-	assert.Contains(t, res.message, "backing off")
-	assert.Positive(t, res.retryAfter)
-	require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "no replacement helper is created during backoff")
-
-	// Advance clock past backoff -> replacement helper is created, becomes Ready, and clears backoff.
-	fixture.clock.Step(res.retryAfter)
-
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-	require.NoError(t, err)
-	require.Equal(t, "Mounting", res.reason)
-	require.Zero(t, res.retryAfter)
-
-	setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
-
-	res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
-	require.NoError(t, err)
-	assert.True(t, res.ready)
-}
-
 const testHotMountNodeName = "node-a"
+const testHotMountName = "extra"
+
+func newHotMountFixture(t *testing.T) *runtimeRecoveryFixture {
+	t.Helper()
+
+	fixture := newRuntimeRecoveryFixture(t)
+	fixture.setPodReady(t, "ready-runtime")
+	fixture.pod.Spec.NodeName = testHotMountNodeName
+	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
+
+	wt := &repositoriesv1alpha1.Worktree{
+		Name:      "backoff-wt",
+		Namespace: fixture.workspace.Namespace,
+		UID:       "backoff-wt-uid",
+		Status: repositoriesv1alpha1.WorktreeStatus{
+			VolumeClaimName: "backoff-wt-pvc",
+			WorktreePath:    repositoryRootMountPath,
+			Conditions: []metav1.Condition{
+				{
+					Type:   repositoriesv1alpha1.WorktreeConditionReady,
+					Status: metav1.ConditionTrue,
+					Reason: testReadyReason,
+				},
+			},
+		},
+	}
+	require.NoError(t, fixture.client.Create(fixture.ctx, wt))
+
+	fixture.workspace.Generation = 3
+	fixture.workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{
+		{
+			Name: testHotMountName,
+			Path: testHotMountName,
+			WorktreeRef: &workspacesv1alpha1.LocalReference{
+				Name: wt.Name,
+			},
+		},
+	}
+	require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+
+	return fixture
+}
+
+// A node reboot can restart the runtime in place while terminating helpers.
+// Remount once cleanup succeeds, even if a process is still running.
+func TestHotMountRecovery(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		phase  corev1.PodPhase
+		active bool
+	}{
+		{name: "restores an exited mount during an active process", phase: corev1.PodSucceeded, active: true},
+		{name: "backs off repeated failures until the helper becomes ready", phase: corev1.PodFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newHotMountFixture(t)
+			clock := clocktesting.NewFakeClock(time.Unix(1, 0))
+			f.reconciler.hotMountRetries.clk = clock
+
+			if tc.active {
+				process := &workspacesv1alpha1.WorkspaceExec{
+					Name:      "remount-process",
+					Namespace: f.workspace.Namespace,
+					Spec: workspacesv1alpha1.WorkspaceExecSpec{
+						TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: f.workspace.Name},
+						Command:   []string{"tail", "-f", "/dev/null"},
+					},
+					Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
+				}
+				require.NoError(t, f.client.Create(f.ctx, process))
+				require.NoError(t, f.client.Status().Update(f.ctx, process))
+			}
+
+			helperKey := client.ObjectKey{Name: workspaceobj.HotMountHelperName(f.workspace, workspaceobj.HotWorktreeMount{Name: testHotMountName}), Namespace: f.workspace.Namespace}
+			cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
+			setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
+				t.Helper()
+
+				pod := new(corev1.Pod)
+				require.NoError(t, f.client.Get(f.ctx, key, pod))
+				pod.Status.Phase = phase
+				pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
+				require.NoError(t, f.client.Status().Update(f.ctx, pod))
+			}
+			observe := func(reason string) (string, time.Duration) {
+				t.Helper()
+				result := f.reconcile(t)
+				ready := meta.FindStatusCondition(f.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+				require.NotNil(t, ready)
+				require.Equal(t, reason, ready.Reason)
+				assert.Equal(t, reason == "WorkspaceReady", ready.Status == metav1.ConditionTrue)
+
+				return ready.Message, result.RequeueAfter
+			}
+			exit := func() {
+				t.Helper()
+				setPhase(helperKey, tc.phase, corev1.ConditionFalse)
+				observe("HotMountCleanup")
+				setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
+
+				message, _ := observe("HotMountFailed")
+				require.Equal(t, "Hot Worktree mount extra exited; remounting", message)
+				require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, helperKey, new(corev1.Pod))))
+				observe("Unmounting")
+				require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, cleanerKey, new(corev1.Pod))))
+			}
+
+			observe("Mounting")
+			if tc.active {
+				setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
+				observe("WorkspaceReady")
+			}
+
+			exit()
+			observe("Mounting")
+			if !tc.active {
+				exit()
+
+				message, delay := observe("HotMountFailed")
+				require.Contains(t, message, "backing off")
+				require.Positive(t, delay)
+				require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, helperKey, new(corev1.Pod))))
+				clock.Step(delay)
+				observe("Mounting")
+			}
+
+			helper := new(corev1.Pod)
+			require.NoError(t, f.client.Get(f.ctx, helperKey, helper))
+			require.Empty(t, helper.Status.Phase)
+			require.Equal(t, string(f.pod.UID), helper.Annotations[workspaceobj.HotMountRuntimeUIDAnnotation])
+			setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
+			observe("WorkspaceReady")
+			// A successful mount resets the exit counter.
+			exit()
+			observe("Mounting")
+		})
+	}
+}
 
 // ROOT CAUSE:
 //
 // WorkspaceReconciler.Reconcile recorded admission rejections for hot-mount
-// helper Pods in r.admissionRetries via hotMountRequeueAfter, but never checked
-// r.admissionRetries.pending(hotMountRetryKey) before calling reconcileHotMounts.
+// helper Pods in r.admissionRetries, but never checked
+// r.admissionRetries.pending(hotMountRetryKey) before recreating a helper.
 // Any unrelated watch event (for example status update or informer resync)
 // immediately retried helper Pod creation in a tight loop, ignoring backoff.
 //
-// Check r.admissionRetries.pending(hotMountRetryKey) before calling
-// reconcileHotMounts and return RequeueAfter while backoff is pending.
+// Check r.admissionRetries.pending(hotMountRetryKey) before creating
+// helpers and return RequeueAfter while backoff is pending.
 func TestHotMountAdmissionBackoff(t *testing.T) {
 	t.Parallel()
 
 	t.Run("skips hot-mount helper pod creation while admission retry backoff is pending", func(t *testing.T) {
 		t.Parallel()
 
-		fixture := newRuntimeRecoveryFixture(t)
-		fixture.setPodReady(t, "ready-runtime")
-		fixture.pod.Spec.NodeName = testHotMountNodeName
-		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
-
-		wt := &repositoriesv1alpha1.Worktree{
-			Name:      "backoff-wt",
-			Namespace: fixture.workspace.Namespace,
-			UID:       "backoff-wt-uid",
-			Status: repositoriesv1alpha1.WorktreeStatus{
-				VolumeClaimName: "backoff-wt-pvc",
-				WorktreePath:    repositoryRootMountPath,
-				Conditions: []metav1.Condition{
-					{
-						Type:   repositoriesv1alpha1.WorktreeConditionReady,
-						Status: metav1.ConditionTrue,
-						Reason: testReadyReason,
-					},
-				},
-			},
-		}
-		require.NoError(t, fixture.client.Create(fixture.ctx, wt))
-
-		fixture.workspace.Generation = 3
-		fixture.workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{
-			{
-				Name: "extra",
-				Path: "extra",
-				WorktreeRef: &workspacesv1alpha1.LocalReference{
-					Name: wt.Name,
-				},
-			},
-		}
-		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
-
+		fixture := newHotMountFixture(t)
 		createAttempts := 0
 		wrapped := interceptor.NewClient(fixture.client, interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*corev1.Pod); ok {
 					createAttempts++
-					return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), stderrors.New("pod security admission rejected"))
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), stderrors.New("violates PodSecurity: privileged"))
 				}
 
 				return c.Create(ctx, obj, opts...)
@@ -451,6 +401,12 @@ func TestHotMountAdmissionBackoff(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, createAttempts, "first reconcile should attempt helper Pod creation once")
 		assert.Positive(t, res1.RequeueAfter)
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, fixture.workspace))
+		ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, ready.Reason)
+		assert.Contains(t, ready.Message, "Hot Worktree mount extra Pod was rejected by the API server")
+		assert.Contains(t, ready.Message, "privileged")
 
 		res2, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 		require.NoError(t, err)

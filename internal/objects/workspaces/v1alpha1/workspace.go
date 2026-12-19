@@ -130,9 +130,9 @@ type RuntimePlan struct {
 
 // PodDependencies contains the mounts, identity and commands for one runtime Pod.
 type PodDependencies struct {
-	// activationFile is the runtime activation file that rc-kube reads,
+	// ActivationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile        string
+	ActivationFile        string
 	VolumeMounts          []corev1.VolumeMount
 	Volumes               []corev1.Volume
 	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
@@ -159,16 +159,16 @@ type RuntimePodInputs struct {
 	Docker    *rcplatform.WorkspaceDockerPodConfig
 }
 
-// WorkspaceStatusUpdate contains only values for the status subresource.
-// Neither Pod construction nor admission reads from a pending update.
-// A nil resize observation preserves the previous condition. A completed
-// observation with no condition clears it.
+// WorkspaceStatusUpdate describes an individual status write. The zero value
+// preserves existing bindings and Outdated. A nil observation means the pass
+// stopped before it could make a decision about that field.
 type WorkspaceStatusUpdate struct {
 	Image               string
 	HomeClaimName       string
-	Environments        []workspacesv1alpha1.PinnedEnvironment
-	DataPlane           *workspacesv1alpha1.WorkspaceDataPlaneStatus
-	DockerClaimName     string
+	Environments        *[]workspacesv1alpha1.PinnedEnvironment
+	DataPlane           *DataPlanePublication
+	DockerClaimName     *string
+	RuntimePod          RuntimePodBinding
 	StorageArchive      *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	StorageReady        *metav1.Condition
 	HomeStorageCapacity *resource.Quantity
@@ -176,6 +176,36 @@ type WorkspaceStatusUpdate struct {
 	RuntimeResize       *ResizeObservation
 	Outdated            *metav1.Condition
 }
+
+// DataPlanePublication records a decision about the published Secret reference.
+// Withdrawing a reference leaves the Secret and any running Pod intact.
+type DataPlanePublication struct {
+	Reference *workspacesv1alpha1.WorkspaceDataPlaneStatus
+}
+
+// WithdrawDataPlane requests removal of the published Secret reference.
+func WithdrawDataPlane() *DataPlanePublication {
+	return new(DataPlanePublication)
+}
+
+// PublishDataPlane selects the Secret reference for the next status write.
+func PublishDataPlane(name string) *DataPlanePublication {
+	return &DataPlanePublication{
+		Reference: &workspacesv1alpha1.WorkspaceDataPlaneStatus{AccessTokenSecretName: name},
+	}
+}
+
+// RuntimePodBinding describes how a write affects the recorded runtime Pod.
+type RuntimePodBinding uint8
+
+const (
+	// KeepRuntimePod leaves the binding and resource observations unchanged.
+	KeepRuntimePod RuntimePodBinding = iota
+	// BindRuntimePodIfAbsent records the default name without overwriting an adopted Pod.
+	BindRuntimePodIfAbsent
+	// ClearRuntimePod clears the binding and its resource observations.
+	ClearRuntimePod
+)
 
 // ResizeObservation carries a completed comparison with the live resource.
 type ResizeObservation struct {
@@ -221,18 +251,20 @@ func NeedsHomeProvisioning(workspace *workspacesv1alpha1.Workspace) bool {
 	return workspace.Status.HomeVolumeClaimName == ""
 }
 
-// RestoreImageFromHome restores the original image and revision
+// RecoverHomeImage returns a new plan with the original image and revision
 // from the home PVC annotations when status has not recorded them yet,
 // including a home cloned before status.environments existed.
-func (resolved *RuntimePlan) RestoreImageFromHome(
+func (base *RuntimePlan) RecoverHomeImage(
 	workspace *workspacesv1alpha1.Workspace,
 	home *corev1.PersistentVolumeClaim,
-) {
+) *RuntimePlan {
+	resolved := *base
+
 	unpinned := resolved.Environment != "" && !lo.ContainsBy(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment) bool {
 		return pinned.Name == resolved.Environment
 	})
 	if (workspace.Status.RuntimeImage != "" && !unpinned) || home.Annotations[WorkspaceImageAnnotation] == "" {
-		return
+		return &resolved
 	}
 
 	resolved.Image = home.Annotations[WorkspaceImageAnnotation]
@@ -243,7 +275,7 @@ func (resolved *RuntimePlan) RestoreImageFromHome(
 	}
 
 	if resolved.Environment == "" {
-		return
+		return &resolved
 	}
 
 	resolved.materialization = workspacesv1alpha1.EnvironmentMaterializationClone
@@ -256,6 +288,8 @@ func (resolved *RuntimePlan) RestoreImageFromHome(
 	})
 	current, _ := EnvironmentRevision(&environment, environment.Status.CurrentRevision)
 	resolved.Outdated = resolved.Revision != current.Revision || resolved.Image != homeImage(&environment, current, resolved.Runtime.OS())
+
+	return &resolved
 }
 
 func WorkspaceInitializationFailure(pod *corev1.Pod) (string, string) {
@@ -423,7 +457,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *RuntimeP
 		// image starts empty, not as a clone.
 		SeedHome:        resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
 		HomeBlockVolume: resolved.HomeBlockVolume,
-		ActivationFile:  resolved.activationFile,
+		ActivationFile:  resolved.ActivationFile,
 	})
 	if err != nil {
 		return nil, err

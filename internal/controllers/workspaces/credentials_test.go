@@ -27,9 +27,11 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestResolveWorkspaceCredentials(t *testing.T) {
@@ -166,9 +168,12 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 
 		resolved := newResolved(t)
 
-		credentials, err := workspacemodel.ResolvePodCredentials(t.Context(), fakeClient, ws, resolved.Runtime)
+		resolved.ManagerConfig.ResolvedHomeConfig = new(managerconfig.ResolvedHomeConfig)
+		store := workspacemodel.NewRuntimePodStore(reconcilex.NewKube(fakeClient))
+		sources, err := store.ResolvePodSources(t.Context(), ws, &resolved.RuntimePlan)
 		require.NoError(t, err)
-		resolved.ApplyCredentials(credentials)
+
+		resolved.PodDependencies = sources.Dependencies
 
 		pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 		require.NoError(t, err)

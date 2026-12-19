@@ -279,23 +279,6 @@ func (r *WorkspaceReconciler) fetchEnvSpec(ctx context.Context, namespace, envir
 	return spec, "", "", nil
 }
 
-// materializeEnvironments creates the volumes of the cloned and replayed
-// Prefix environments and renders the environments ConfigMap: the runtime
-// activation and the builder config of every replay. It runs before a
-// runtime Pod is created, so the Pod's activation matches its mounts.
-func (r *WorkspaceReconciler) materializeEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (string, string, error) {
-	if len(workspace.Spec.Environments) == 0 {
-		return "", "", nil
-	}
-
-	err := r.createEnvironmentClaims(ctx, workspace, resolved)
-	if err != nil {
-		return "", "", err
-	}
-
-	return r.reconcileEnvironmentConfigMap(ctx, workspace, resolved)
-}
-
 // reconcileEnvironmentConfigMap renders the environments ConfigMap (the runtime
 // activation and the builder config of every replay) and keeps it converged if
 // deleted or drifted while the runtime Pod exists.

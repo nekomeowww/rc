@@ -160,37 +160,238 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	}
 	// Migration and stale-holder repair run before deletion too: a holder
 	// whose owner was force-deleted must not deadlock the finalizer.
-	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
+	// Record an older controller's writer before deleting its Lease so
+	// that it remains visible to admission throughout migration.
+	legacy, holder, err := r.legacyWriterForImport(ctx, worktree)
 	if err != nil {
 		return err
-	} else if changed {
+	}
+
+	imported := false
+	if legacy != nil {
+		var held bool
+
+		imported, held, err = r.importLegacyWriter(ctx, worktree, holder)
+		if err != nil {
+			return err
+		}
+		if held {
+			err = r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID, ResourceVersion: &legacy.Lease.ResourceVersion})
+			if err != nil && !errors.IsNotFound(err) && !errors.IsConflict(err) {
+				return fmt.Errorf("delete imported legacy Worktree write Lease: %w", err)
+			}
+
+			if imported {
+				logf.FromContext(ctx).Info("Imported legacy Worktree write Lease", "worktree", worktree.Name, "lease", legacy.Lease.Name, "holder", holder.Kind+"/"+holder.Name)
+			}
+		}
+	}
+	// A running Pod keeps a stale holder until a Pod event enqueues us.
+	swept, err := r.sweepWorktreeHolders(ctx, worktree)
+	if err != nil {
+		return err
+	} else if imported || swept {
 		err := r.APIReader.Get(ctx, req.NamespacedName, worktree)
 		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 	}
 
-	if !worktree.DeletionTimestamp.IsZero() {
-		return r.reconcileDelete(ctx, worktree)
+	deleting := !worktree.DeletionTimestamp.IsZero()
+	if deleting && !controllerutil.ContainsFinalizer(worktree, worktreeDeletionFinalizer) {
+		return nil
 	}
 
-	_, err = reconcilex.EnsureFinalizer(ctx, r.Client, worktree, worktreeDeletionFinalizer)
-	if err != nil {
-		return fmt.Errorf("add Worktree deletion finalizer: %w", err)
+	var (
+		claimName string
+		claim     *corev1.PersistentVolumeClaim
+	)
+	if !deleting {
+		_, err = reconcilex.EnsureFinalizer(ctx, r.Client, worktree, worktreeDeletionFinalizer)
+		if err != nil {
+			return fmt.Errorf("add Worktree deletion finalizer: %w", err)
+		}
+		// Resolve reads directly before creation: a cached absence must not replan a
+		// child already created from an earlier source observation. An ownership
+		// conflict still returns the claim so a terminating owned PVC reaches cleanup.
+		claimName, claim, err = volumeclaim.Resolve(ctx, r.APIReader, worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
+		if err != nil && !volumeclaim.IsConflict(err) {
+			return fmt.Errorf("get Worktree PersistentVolumeClaim: %w", err)
+		}
 	}
 
 	worktreePath := repoobj.WorktreePath(worktree)
-	// Resolve reads directly before creation: a cached absence must not replan a
-	// child already created from an earlier source observation. An ownership
-	// conflict still returns the claim so a terminating owned PVC reaches cleanup.
-	claimName, claim, err := volumeclaim.Resolve(ctx, r.APIReader, worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
-	if err != nil && !volumeclaim.IsConflict(err) {
-		return fmt.Errorf("get Worktree PersistentVolumeClaim: %w", err)
-	}
 	// Handle storage deletion before Repository readiness or checkout work. The
 	// parent may already be absent; that must not strand a PVC finalizer.
-	if worktrees.MountsClosed(worktree) || (claim == nil && worktree.Status.VolumeClaimName != "") || (claim != nil && metav1.IsControlledBy(claim, worktree) && !claim.DeletionTimestamp.IsZero()) {
-		return r.reconcileStorageDeletion(ctx, worktree)
+	if deleting || worktrees.MountsClosed(worktree) || (claim == nil && worktree.Status.VolumeClaimName != "") || (claim != nil && metav1.IsControlledBy(claim, worktree) && !claim.DeletionTimestamp.IsZero()) { //nolint:nestif // Both deletion paths must drain the same fence before releasing storage.
+		// Close the same CAS fence each new writer checks. A delayed reference
+		// list cannot allow new admissions after this point.
+		remaining, err := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Close(ctx, worktree)
+		if err != nil {
+			return err
+		}
+
+		wait := holderWait(remaining)
+		if wait == nil {
+			wait, err = r.cleanupReferenceWait(ctx, worktree)
+			if err != nil {
+				return err
+			}
+		}
+		if wait == nil {
+			legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
+			if err != nil {
+				return fmt.Errorf("check legacy Worktree write Lease: %w", err)
+			}
+			if legacy != nil {
+				if !legacy.Deletion {
+					log.Info("Worktree deletion is waiting for legacy writer", "worktree", worktree.Name, "holder", legacy.Name)
+					wait = &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, message: fmt.Sprintf("Waiting for writer %q to release legacy write Lease %s", legacy.Name, legacy.Lease.Name)}
+				} else {
+					// The old deletion protocol's own Lease grants nothing once fenced.
+					err = r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID})
+					if err != nil && !errors.IsNotFound(err) {
+						return fmt.Errorf("delete legacy Worktree deletion Lease: %w", err)
+					}
+				}
+			}
+		}
+		if wait == nil {
+			// Resolve again after fencing. A child could have committed before status.
+			var resolveErr error
+
+			claimName, _, resolveErr = volumeclaim.Resolve(ctx, r.APIReader, worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
+			if resolveErr != nil && claimName == "" {
+				return resolveErr
+			}
+
+			consumers, err := volumeclaim.ActivePodsUsingClaim(ctx, r.APIReader, worktree.Namespace, claimName)
+			if err != nil {
+				return err
+			}
+			if len(consumers) > 0 {
+				slices.Sort(consumers)
+				wait = &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForPods, message: "Waiting for Pods using the Worktree volume to stop: " + strings.Join(consumers, ", ")}
+			}
+		}
+		if wait != nil {
+			if deleting {
+				err = r.setDeletionBlocked(ctx, worktree, wait)
+			} else {
+				err = r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for mounts, writers and Pods to stop")
+			}
+			if err != nil {
+				return err
+			}
+
+			return reconcilex.RequeueAfter(worktreeRequeueDelay)
+		}
+
+		claim = new(corev1.PersistentVolumeClaim)
+		err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}, claim)
+		if err != nil && !errors.IsNotFound(err) {
+			return fmt.Errorf("get: %w", err)
+		}
+		if !deleting {
+			// Explicit PVC deletion permanently closes storage admission. Keep
+			// the Worktree and never silently recreate its checkout.
+			if err == nil {
+				if !metav1.IsControlledBy(claim, worktree) || claim.DeletionTimestamp.IsZero() {
+					return r.setStorageDeletionStatus(ctx, worktree, "VolumeDeletionFenced", "Storage admission is permanently closed; inspect the Worktree before replacing it")
+				}
+
+				err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup")
+				if err != nil {
+					return err
+				}
+
+				err = worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
+				if err != nil {
+					return err
+				}
+
+				return reconcilex.RequeueAfter(worktreeRequeueDelay)
+			}
+
+			err = r.releaseClone(ctx, worktree)
+			if err != nil {
+				return err
+			}
+
+			return r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleted", "Storage was explicitly deleted; this Worktree will not recreate a checkout")
+		}
+		// Finish an admitted clone before releasing its source reservation.
+		// Deleting a pending PVC can leave a CSI CreateVolume operation in flight.
+		if err == nil && metav1.IsControlledBy(claim, worktree) {
+			if claim.DeletionTimestamp.IsZero() && claim.Status.Phase != corev1.ClaimBound {
+				err = r.setDeletionBlocked(ctx, worktree, &cleanupWait{
+					reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
+					message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to finish provisioning", claim.Name),
+				})
+				if err != nil {
+					return err
+				}
+
+				return reconcilex.RequeueAfter(worktreeRequeueDelay)
+			}
+			// Foreground GC has already cancelled a terminating claim. It cannot bind
+			// now: release our guard, then wait for PVC/provisioner cleanup instead of
+			// waiting forever for ClaimBound. Keep the source reservation until absent.
+			err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
+			if err != nil {
+				return err
+			}
+
+			if !claim.DeletionTimestamp.IsZero() {
+				err = r.setDeletionBlocked(ctx, worktree, &cleanupWait{
+					reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
+					message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to be deleted", claim.Name),
+				})
+				if err != nil {
+					return err
+				}
+
+				return reconcilex.RequeueAfter(worktreeRequeueDelay)
+			}
+		}
+
+		// Remaining finalizers belong to others; do not leave a stale blocker.
+		if meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked) != nil {
+			err := r.setDeletionBlocked(ctx, worktree, nil)
+			if err != nil {
+				return err
+			}
+		}
+
+		err = r.releaseClone(ctx, worktree)
+		if err != nil {
+			return err
+		}
+
+		key := client.ObjectKeyFromObject(worktree)
+
+		err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			current := new(repositoriesv1alpha1.Worktree)
+
+			err := r.APIReader.Get(ctx, key, current)
+			if err != nil {
+				return client.IgnoreNotFound(err)
+			}
+
+			if current.UID != worktree.UID {
+				return nil
+			}
+
+			before := current.DeepCopy()
+			controllerutil.RemoveFinalizer(current, worktreeDeletionFinalizer)
+			// Foreground GC can complete deletion after the GET; absence is success.
+			return client.IgnoreNotFound(r.Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+		})
+		if err != nil {
+			return fmt.Errorf("remove Worktree deletion finalizer: %w", err)
+		}
+
+		return nil
 	}
 
 	if volumeclaim.IsConflict(err) {
@@ -367,11 +568,46 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		return err
 	}
 
-	err = r.labelWorktreePods(ctx, worktree, claim.Name)
-	if err != nil {
-		return err
-	}
+	if worktree.UID != "" {
+		pods := new(corev1.PodList)
 
+		err := r.List(ctx, pods, client.InNamespace(worktree.Namespace))
+		if err != nil {
+			return fmt.Errorf("list Worktree workload Pods: %w", err)
+		}
+
+		worktreeUID := string(worktree.UID)
+
+		for index := range pods.Items {
+			pod := &pods.Items[index]
+			if !repoobj.PodUsesPersistentVolumeClaim(pod, claim.Name) {
+				continue
+			}
+
+			currentUID := pod.Labels[repoobj.WorktreeUIDLabel]
+			if currentUID == worktreeUID {
+				continue
+			}
+
+			if currentUID != "" {
+				log.Info("Skipped Worktree Pod with conflicting association label", "pod", pod.Name, "label", currentUID, "expected", worktreeUID)
+				continue
+			}
+
+			before := pod.DeepCopy()
+
+			if pod.Labels == nil {
+				pod.Labels = make(map[string]string)
+			}
+
+			pod.Labels[repoobj.WorktreeUIDLabel] = worktreeUID
+
+			err := r.Patch(ctx, pod, client.MergeFrom(before))
+			if err != nil {
+				return fmt.Errorf("label Worktree workload Pod %q: %w", pod.Name, err)
+			}
+		}
+	}
 	if ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady); ready != nil &&
 		ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == worktree.Generation &&
 		worktree.Status.ObservedGeneration == worktree.Generation {
@@ -385,7 +621,20 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 
 		err := r.Get(ctx, legacyKey, legacyJob)
 		if errors.IsNotFound(err) {
-			return r.reconcileWorkspaceBootstrap(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
+			if meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) {
+				return r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Child volume and isolated Git checkout are ready", claim.Name, sourceClaimName, worktreePath)
+			}
+
+			pods := new(corev1.PodList)
+
+			err = r.List(ctx, pods, client.InNamespace(worktree.Namespace))
+			if err != nil {
+				return fmt.Errorf("list Pods while observing Workspace Worktree initialization: %w", err)
+			}
+
+			status, reason, message := workspaceBootstrapOutcome(worktree, claim.Name, pods)
+
+			return r.setWorktreeStatus(ctx, worktree, status, reason, message, claim.Name, sourceClaimName, worktreePath)
 		} else if err != nil {
 			return fmt.Errorf("get legacy generated Worktree bootstrap Job: %w", err)
 		}
@@ -433,7 +682,7 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 			message = "Worktree bootstrap Job failed"
 		}
 
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, sourceClaimName, worktreePath)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, bootstrapFailedReason, message, claim.Name, sourceClaimName, worktreePath)
 	}
 
 	if condition := repoobj.JobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
@@ -441,99 +690,6 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 	}
 
 	return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
-}
-
-func (r *WorktreeReconciler) waitForDeletion(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, wait *cleanupWait) error {
-	err := r.setDeletionBlocked(ctx, worktree, wait)
-	if err != nil {
-		return err
-	}
-
-	return reconcilex.RequeueAfter(worktreeRequeueDelay)
-}
-
-func (r *WorktreeReconciler) reconcileDelete(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) error {
-	// Once our cleanup is complete, leave remaining finalizers to their owners.
-	if !controllerutil.ContainsFinalizer(worktree, worktreeDeletionFinalizer) {
-		return nil
-	}
-	// Finish an admitted clone before releasing its source reservation. Deleting
-	// a pending PVC can leave a CSI CreateVolume operation in flight.
-	// Cleanup resolves the same identity as provisioning, including recovery
-	// before status is persisted. Absence at the CR name does not prove its
-	// selected PVC is gone.
-	claimName, wait, err := r.prepareWorktreeCleanup(ctx, worktree)
-	if err != nil {
-		return err
-	}
-
-	if wait != nil {
-		return r.waitForDeletion(ctx, worktree, wait)
-	}
-
-	claim := new(corev1.PersistentVolumeClaim)
-
-	claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}
-
-	err = r.APIReader.Get(ctx, claimKey, claim)
-	if err == nil && metav1.IsControlledBy(claim, worktree) {
-		if claim.DeletionTimestamp.IsZero() && claim.Status.Phase != corev1.ClaimBound {
-			return r.waitForDeletion(ctx, worktree, &cleanupWait{
-				reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
-				message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to finish provisioning", claim.Name),
-			})
-		}
-		// Foreground GC has already cancelled a terminating claim. It cannot bind
-		// now: release our guard, then wait for PVC/provisioner cleanup instead of
-		// waiting forever for ClaimBound. Keep the source reservation until absent.
-		err := worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
-		if err != nil {
-			return err
-		}
-
-		if !claim.DeletionTimestamp.IsZero() {
-			return r.waitForDeletion(ctx, worktree, &cleanupWait{
-				reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
-				message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to be deleted", claim.Name),
-			})
-		}
-	} else if err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("get: %w", err)
-	}
-
-	// Remaining finalizers belong to others; do not leave a stale blocker.
-	if meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked) != nil {
-		err := r.setDeletionBlocked(ctx, worktree, nil)
-		if err != nil {
-			return err
-		}
-	}
-
-	err = r.releaseClone(ctx, worktree)
-	if err != nil {
-		return err
-	}
-
-	key := client.ObjectKeyFromObject(worktree)
-
-	err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := new(repositoriesv1alpha1.Worktree)
-
-		err := r.APIReader.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		before := current.DeepCopy()
-		controllerutil.RemoveFinalizer(current, worktreeDeletionFinalizer)
-		// Foreground GC can complete deletion after the GET; absence is success.
-		return client.IgnoreNotFound(r.Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
-	})
-	if err != nil {
-		return fmt.Errorf("remove Worktree deletion finalizer: %w", err)
-	}
-
-	return nil
 }
 
 func (r *WorktreeReconciler) worktreesForWorkspace(_ context.Context, object client.Object) []ctrl.Request {
@@ -571,77 +727,6 @@ func worktreeForExec(_ context.Context, object client.Object) []ctrl.Request {
 	return []ctrl.Request{{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name}}
 }
 
-func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName, sourceClaimName, path string) error {
-	if meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) {
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Child volume and isolated Git checkout are ready", claimName, sourceClaimName, path)
-	}
-
-	pods := new(corev1.PodList)
-
-	err := r.List(ctx, pods, client.InNamespace(worktree.Namespace))
-	if err != nil {
-		return fmt.Errorf("list Pods while observing Workspace Worktree initialization: %w", err)
-	}
-
-	containerName := worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
-	initializing := false
-	failedMessage := ""
-	generatedWorkspace := worktree.Labels[worktrees.GeneratedForLabel]
-
-	for index := range pods.Items {
-		pod := &pods.Items[index]
-		if !repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
-			continue
-		}
-
-		if generatedWorkspace != "" && pod.Spec.OS != nil && pod.Spec.OS.Name == corev1.Windows && pod.Labels["workspaces.rc.ayaka.io/workspace"] == generatedWorkspace {
-			// Windows runs lifecycle initialization before starting rc-kube in
-			// its main container, not in Kubernetes init containers. Its health
-			// probe can succeed only after every initializer has completed.
-			for _, condition := range pod.Status.Conditions {
-				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue && pod.Status.Phase == corev1.PodRunning {
-					return r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Windows Workspace initialized the isolated Git checkout", claimName, sourceClaimName, path)
-				}
-			}
-
-			initializing = true
-		}
-
-		for _, status := range pod.Status.InitContainerStatuses {
-			if status.Name != containerName {
-				continue
-			}
-
-			terminated := status.State.Terminated
-			if terminated == nil && status.State.Waiting != nil {
-				terminated = status.LastTerminationState.Terminated
-			}
-
-			if terminated != nil {
-				if terminated.ExitCode == 0 {
-					return r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Workspace runtime initialized the isolated Git checkout", claimName, sourceClaimName, path)
-				}
-
-				failedMessage = fmt.Sprintf("Workspace bootstrap init container exited with code %d", terminated.ExitCode)
-
-				continue
-			}
-
-			initializing = true
-		}
-	}
-
-	if failedMessage != "" {
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapFailed", failedMessage, claimName, sourceClaimName, path)
-	}
-
-	if initializing {
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Workspace bootstrap init container is running", claimName, sourceClaimName, path)
-	}
-
-	return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "WaitingForWorkspace", "Child volume is waiting for a Workspace runtime to initialize its Git branch", claimName, sourceClaimName, path)
-}
-
 // allowsVolumeExpansion reports whether the StorageClass name sets
 // allowVolumeExpansion. A missing class does not allow it.
 func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name string) (bool, error) {
@@ -657,54 +742,6 @@ func allowsVolumeExpansion(ctx context.Context, reader client.Reader, name strin
 	}
 
 	return class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, nil
-}
-
-func (r *WorktreeReconciler) labelWorktreePods(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName string) error {
-	if worktree.UID == "" {
-		return nil
-	}
-
-	pods := new(corev1.PodList)
-
-	err := r.List(ctx, pods, client.InNamespace(worktree.Namespace))
-	if err != nil {
-		return fmt.Errorf("list Worktree workload Pods: %w", err)
-	}
-
-	worktreeUID := string(worktree.UID)
-	log := logf.FromContext(ctx)
-
-	for index := range pods.Items {
-		pod := &pods.Items[index]
-		if !repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
-			continue
-		}
-
-		currentUID := pod.Labels[repoobj.WorktreeUIDLabel]
-		if currentUID == worktreeUID {
-			continue
-		}
-
-		if currentUID != "" {
-			log.Info("Skipped Worktree Pod with conflicting association label", "pod", pod.Name, "label", currentUID, "expected", worktreeUID)
-			continue
-		}
-
-		before := pod.DeepCopy()
-
-		if pod.Labels == nil {
-			pod.Labels = make(map[string]string)
-		}
-
-		pod.Labels[repoobj.WorktreeUIDLabel] = worktreeUID
-
-		err := r.Patch(ctx, pod, client.MergeFrom(before))
-		if err != nil {
-			return fmt.Errorf("label Worktree workload Pod %q: %w", pod.Name, err)
-		}
-	}
-
-	return nil
 }
 
 func (r *WorktreeReconciler) setWorktreeVolumeReady(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, claimName, sourceClaimName, path string) error {
@@ -771,4 +808,66 @@ func (r *WorktreeReconciler) setWorktreeStatus(ctx context.Context, worktree *re
 				!slices.Equal(current.Status.Conditions, before.Conditions), nil
 		},
 	)
+}
+
+// workspaceBootstrapOutcome derives readiness from Linux init containers
+// or the Windows supervisor's readiness probe.
+func workspaceBootstrapOutcome(worktree *repositoriesv1alpha1.Worktree, claimName string, pods *corev1.PodList) (metav1.ConditionStatus, string, string) {
+	containerName := worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
+	initializing := false
+	failedMessage := ""
+	generatedWorkspace := worktree.Labels[worktrees.GeneratedForLabel]
+
+	for index := range pods.Items {
+		pod := &pods.Items[index]
+		if !repoobj.PodUsesPersistentVolumeClaim(pod, claimName) {
+			continue
+		}
+
+		if generatedWorkspace != "" && pod.Spec.OS != nil && pod.Spec.OS.Name == corev1.Windows && pod.Labels["workspaces.rc.ayaka.io/workspace"] == generatedWorkspace {
+			// Windows runs lifecycle initialization before starting rc-kube in
+			// its main container, not in Kubernetes init containers. Its health
+			// probe can succeed only after every initializer has completed.
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue && pod.Status.Phase == corev1.PodRunning {
+					return metav1.ConditionTrue, "WorktreeReady", "Windows Workspace initialized the isolated Git checkout"
+				}
+			}
+
+			initializing = true
+		}
+
+		for _, status := range pod.Status.InitContainerStatuses {
+			if status.Name != containerName {
+				continue
+			}
+
+			terminated := status.State.Terminated
+			if terminated == nil && status.State.Waiting != nil {
+				terminated = status.LastTerminationState.Terminated
+			}
+
+			if terminated != nil {
+				if terminated.ExitCode == 0 {
+					return metav1.ConditionTrue, "WorktreeReady", "Workspace runtime initialized the isolated Git checkout"
+				}
+
+				failedMessage = fmt.Sprintf("Workspace bootstrap init container exited with code %d", terminated.ExitCode)
+
+				continue
+			}
+
+			initializing = true
+		}
+	}
+
+	if failedMessage != "" {
+		return metav1.ConditionFalse, bootstrapFailedReason, failedMessage
+	}
+
+	if initializing {
+		return metav1.ConditionFalse, "Initializing", "Workspace bootstrap init container is running"
+	}
+
+	return metav1.ConditionFalse, "WaitingForWorkspace", "Child volume is waiting for a Workspace runtime to initialize its Git branch"
 }

@@ -25,7 +25,6 @@ import (
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -170,7 +169,7 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, blockers)
 
-	result, err := reconcilex.ResultFromError(r.reconcileDelete(context.Background(), worktree))
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 }
@@ -190,18 +189,18 @@ func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
 	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
 	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "independent-writer", UID: "independent-writer-uid", Mode: worktrees.Write}
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
-	kube := indexedFake(scheme).WithObjects(owner, worktree).Build()
+	kube := indexedFake(scheme).WithObjects(owner, worktree, &repositoriesv1alpha1.WorktreeExec{Name: writer.Name, Namespace: worktree.Namespace, UID: writer.UID}).Build()
 	r := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 	blockers, err := r.cleanupReferenceBlockers(ctx, worktree)
 	require.NoError(t, err)
 	assert.Equal(t, []string{owner.Name}, blockers, "runtime teardown still protects read-only and hot mounts")
 	owner.Finalizers = []string{metav1.FinalizerDeleteDependents}
 	require.NoError(t, kube.Update(ctx, owner))
-	result, err := reconcilex.ResultFromError(r.reconcileDelete(ctx, worktree))
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.Positive(t, result.RequeueAfter, "an independent writer must still finish")
 	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, client.ObjectKeyFromObject(worktree), worktree.UID, writer.Key()))
-	result, err = reconcilex.ResultFromError(r.reconcileDelete(ctx, worktree))
+	result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 	require.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(worktree), new(repositoriesv1alpha1.Worktree))))

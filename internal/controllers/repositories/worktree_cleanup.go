@@ -2,16 +2,12 @@ package repositories
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
@@ -20,7 +16,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
-	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // cleanupWait explains why Worktree cleanup cannot proceed yet. Its reason is
@@ -28,64 +23,6 @@ import (
 type cleanupWait struct {
 	reason  string
 	message string
-}
-
-// prepareWorktreeCleanup closes the same CAS fence used before every Pod or
-// Job creation, then waits for the holders admitted before it to drain. The
-// mount list remains a conservative reference check, not a lock. A legacy write
-// Lease from an older controller or CLI still blocks until it disappears.
-// When ready (wait is nil), it returns the resolved PVC name that cleanup must
-// act on. Otherwise wait names what cleanup is waiting for.
-func (r *WorktreeReconciler) prepareWorktreeCleanup(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (string, *cleanupWait, error) {
-	log := logf.FromContext(ctx)
-
-	remaining, err := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Close(ctx, worktree)
-	if err != nil {
-		return "", nil, err
-	}
-
-	if wait := holderWait(remaining); wait != nil {
-		return "", wait, nil
-	}
-
-	wait, err := r.cleanupReferenceWait(ctx, worktree)
-	if err != nil || wait != nil {
-		return "", wait, err
-	}
-
-	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
-	if err != nil {
-		return "", nil, fmt.Errorf("check legacy Worktree write Lease: %w", err)
-	}
-
-	if legacy != nil {
-		if !legacy.Deletion {
-			log.Info("Worktree deletion is waiting for legacy writer", "worktree", worktree.Name, "holder", legacy.Name)
-			return "", &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, message: fmt.Sprintf("Waiting for writer %q to release legacy write Lease %s", legacy.Name, legacy.Lease.Name)}, nil
-		}
-		// The old deletion protocol's own Lease grants nothing; the fence is closed.
-		err := r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID})
-		if err != nil && !errors.IsNotFound(err) {
-			return "", nil, fmt.Errorf("delete legacy Worktree deletion Lease: %w", err)
-		}
-	}
-
-	claimName, _, resolveErr := volumeclaim.Resolve(ctx, r.APIReader, worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
-	if resolveErr != nil && claimName == "" {
-		return "", nil, resolveErr
-	}
-
-	consumers, err := volumeclaim.ActivePodsUsingClaim(ctx, r.APIReader, worktree.Namespace, claimName)
-	if err != nil {
-		return "", nil, err
-	}
-
-	if len(consumers) > 0 {
-		slices.Sort(consumers)
-		return "", &cleanupWait{reason: repositoriesv1alpha1.DeletionBlockedReasonWaitingForPods, message: "Waiting for Pods using the Worktree volume to stop: " + strings.Join(consumers, ", ")}, nil
-	}
-
-	return claimName, nil, nil
 }
 
 // holderWait reports holders admitted before the fence closed. A writer is
@@ -165,59 +102,6 @@ func (r *WorktreeReconciler) cleanupReferenceBlockers(ctx context.Context, workt
 	}
 
 	return worktrees.ReferenceBlockers(ctx, r.Client, worktree.Namespace, worktree.Name)
-}
-
-// reconcileStorageDeletion handles a direct PVC DELETE without deleting its
-// live Worktree or silently cloning replacement data. The durable fence remains
-// after the PVC disappears, and other Kubernetes storage finalizers stay intact.
-func (r *WorktreeReconciler) reconcileStorageDeletion(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) error {
-	claimName, wait, err := r.prepareWorktreeCleanup(ctx, worktree)
-	if err != nil {
-		return err
-	}
-
-	if wait != nil {
-		statusErr := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for mounts, writers and Pods to stop")
-		if statusErr != nil {
-			return statusErr
-		}
-
-		return reconcilex.RequeueAfter(worktreeRequeueDelay)
-	}
-
-	claim := new(corev1.PersistentVolumeClaim)
-
-	err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: claimName}, claim)
-	if err == nil {
-		if !metav1.IsControlledBy(claim, worktree) || claim.DeletionTimestamp.IsZero() {
-			return r.setStorageDeletionStatus(ctx, worktree, "VolumeDeletionFenced", "Storage admission is permanently closed; inspect the Worktree before replacing it")
-		}
-
-		err := r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleting", "Storage deletion requested; waiting for PVC cleanup")
-		if err != nil {
-			return err
-		}
-
-		err = worktrees.ReleaseVolumeProtection(ctx, r.Client, claim)
-		if err != nil {
-			return err
-		}
-
-		return reconcilex.RequeueAfter(worktreeRequeueDelay)
-	} else if !errors.IsNotFound(err) {
-		if err != nil {
-			return fmt.Errorf("get: %w", err)
-		}
-
-		return nil
-	}
-
-	err = r.releaseClone(ctx, worktree)
-	if err != nil {
-		return err
-	}
-
-	return r.setStorageDeletionStatus(ctx, worktree, "VolumeDeleted", "Storage was explicitly deleted; this Worktree will not recreate a checkout")
 }
 
 func (r *WorktreeReconciler) setStorageDeletionStatus(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, reason, message string) error {

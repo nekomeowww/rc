@@ -125,3 +125,70 @@ func TestExecAdmittedBeforeCloseKeepsCleanupWaiting(t *testing.T) {
 	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, condition.Reason)
 	assert.Contains(t, condition.Message, "WorktreeExec/early-exec")
 }
+
+// ROOT CAUSE:
+//
+// WorktreeExec treated an empty cached Pod list after Job loss as proof
+// that the writer had stopped. Verify absence through the live API before
+// releasing the writer or publishing a terminal result.
+func TestWorktreeExecJobLoss(t *testing.T) {
+	t.Parallel()
+	t.Run("an empty cache cannot release a live writer", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		scheme := ownershipScheme(t)
+		_, worktree, _ := ownershipStorage(t)
+		exec, job := runningWorktreeExec(t, scheme)
+		exec.Status = repositoriesv1alpha1.WorktreeExecStatus{}
+		live := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(exec, worktree).Build()
+		cached := interceptor.NewClient(live, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.PodList); ok {
+					return nil
+				}
+
+				return c.List(ctx, list, opts...)
+			},
+		})
+		r := WorktreeExecReconciler{Client: cached, APIReader: live, Scheme: scheme, RunnerImage: ownershipRunnerImage}
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)}
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, live.Delete(ctx, job))
+		pod := &corev1.Pod{
+			Name:       "remaining",
+			Namespace:  exec.Namespace,
+			Labels:     map[string]string{"job-name": job.Name},
+			Finalizers: []string{foreignFinalizer},
+		}
+		require.NoError(t, live.Create(ctx, pod))
+
+		for range 2 {
+			result, err := r.Reconcile(ctx, req)
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter)
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
+			state, err := worktrees.Decode(worktree)
+			require.NoError(t, err)
+			require.Len(t, state.Holders, 1)
+			require.NoError(t, live.Get(ctx, req.NamespacedName, exec))
+			assert.Nil(t, exec.Status.CompletedAt)
+		}
+
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+		pod.Finalizers = nil
+		require.NoError(t, live.Update(ctx, pod))
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, req.NamespacedName, exec))
+		require.NotNil(t, exec.Status.CompletedAt)
+		require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
+		state, err := worktrees.Decode(worktree)
+		require.NoError(t, err)
+		assert.Empty(t, state.Holders)
+
+		jobs := new(batchv1.JobList)
+		require.NoError(t, live.List(ctx, jobs))
+		assert.Empty(t, jobs.Items)
+	})
+}

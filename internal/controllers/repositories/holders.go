@@ -85,51 +85,12 @@ func claimInUse(ctx context.Context, reader client.Reader, namespace, claimName 
 	return false, nil
 }
 
-// reconcileWorktreeHolders imports a legacy write Lease and sweeps stale
-// holders. It reports whether the Worktree changed. A stale holder kept for a
-// running Pod is swept again when that Pod changes: Pods using the volume
-// enqueue this Worktree.
-func (r *WorktreeReconciler) reconcileWorktreeHolders(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (bool, error) {
-	imported, err := r.importLegacyWriter(ctx, worktree)
-	if err != nil {
-		return false, err
-	}
-
-	swept, err := r.sweepWorktreeHolders(ctx, worktree)
-
-	return imported || swept, err
-}
-
-// importLegacyWriter migrates a write Lease created by an older controller or
-// rcctl into the hold set. It imports only while the holder still wants the
-// Worktree: a live, non-terminal WorktreeExec, or a live Workspace whose spec
-// mounts it writable. Those owners reconcile on Worktree changes and release
-// the holder themselves. Any other live Lease keeps blocking writers until
-// garbage collection or its owner removes it; a deletion Lease is handled by
-// cleanup. The holder is recorded before the Lease is deleted, so a writer is
-// never invisible to admission.
-func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (bool, error) {
-	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
-	if err != nil || legacy == nil || legacy.Deletion || legacy.Holder == "" {
-		return false, err
-	}
-
-	reference := metav1.GetControllerOf(legacy.Lease)
-	if reference == nil || reference.UID != legacy.Holder {
-		return false, nil
-	}
-
-	holder := holdset.Holder{Kind: reference.Kind, Name: reference.Name, UID: reference.UID, Mode: worktrees.Write, Since: legacy.Lease.CreationTimestamp}
-
-	wanted, err := r.legacyWriterWanted(ctx, worktree, holder)
-	if err != nil || !wanted {
-		return false, err
-	}
-
+// importLegacyWriter records a pre-existing writer even on a closed set.
+func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, holder holdset.Holder) (bool, bool, error) {
 	store := (worktrees.MountAccess{Client: r.Client, Reader: r.APIReader}).Store(client.ObjectKeyFromObject(worktree), worktree.UID)
 	imported, held := false, false
 
-	_, err = holdset.Update(ctx, store, func(obj client.Object, state *holdset.State) (bool, error) {
+	_, err := holdset.Update(ctx, store, func(obj client.Object, state *holdset.State) (bool, error) {
 		imported, held = false, false
 
 		if obj == nil {
@@ -161,27 +122,12 @@ func (r *WorktreeReconciler) importLegacyWriter(ctx context.Context, worktree *r
 		return true, nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("import legacy Worktree writer: %w", err)
+		return false, false, fmt.Errorf("import legacy Worktree writer: %w", err)
 	}
 
-	if !held {
-		return false, nil
-	}
-
-	err = r.Delete(ctx, legacy.Lease, client.Preconditions{UID: &legacy.Lease.UID, ResourceVersion: &legacy.Lease.ResourceVersion})
-	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return imported, fmt.Errorf("delete imported legacy Worktree write Lease: %w", err)
-	}
-
-	if imported {
-		logf.FromContext(ctx).Info("Imported legacy Worktree write Lease", "worktree", worktree.Name, "lease", legacy.Lease.Name, "holder", holder.Kind+"/"+holder.Name)
-	}
-
-	return imported, nil
+	return imported, held, nil
 }
 
-// legacyWriterWanted reports whether a legacy Lease's owner is live and still
-// asks to write this Worktree.
 func (r *WorktreeReconciler) legacyWriterWanted(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, holder holdset.Holder) (bool, error) {
 	key := client.ObjectKey{Namespace: worktree.Namespace, Name: holder.Name}
 
@@ -289,4 +235,26 @@ func (r *RepositoryReconciler) sweepRepositoryHolders(ctx context.Context, repos
 	}
 
 	return nil
+}
+
+// Only import a legacy writer that still wants this Worktree. Other live
+// Leases block admission until their owner or garbage collection removes them.
+func (r *WorktreeReconciler) legacyWriterForImport(ctx context.Context, worktree *repositoriesv1alpha1.Worktree) (*worktrees.LegacyWriter, holdset.Holder, error) {
+	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
+	if err != nil || legacy == nil || legacy.Deletion || legacy.Holder == "" {
+		return nil, holdset.Holder{}, err
+	}
+
+	reference := metav1.GetControllerOf(legacy.Lease)
+	if reference == nil || reference.UID != legacy.Holder {
+		return nil, holdset.Holder{}, nil
+	}
+
+	holder := holdset.Holder{Kind: reference.Kind, Name: reference.Name, UID: reference.UID, Mode: worktrees.Write, Since: legacy.Lease.CreationTimestamp}
+	wanted, err := r.legacyWriterWanted(ctx, worktree, holder)
+	if err != nil || !wanted {
+		return nil, holdset.Holder{}, err
+	}
+
+	return legacy, holder, nil
 }

@@ -46,6 +46,8 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
+const bootstrapFailedReason = "BootstrapFailed"
+
 // RepositoryReconciler reconciles a Repository object.
 type RepositoryReconciler struct {
 	client.Client
@@ -110,7 +112,25 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	}
 
 	if !repository.DeletionTimestamp.IsZero() {
-		return r.reconcileDeletionBlocked(ctx, repository)
+		// Report why a deleting Repository is still
+		// present. rc holds no Repository finalizer: only Kubernetes garbage collection
+		// (foreground deletion) or foreign finalizers keep it. rc reports the waits it
+		// can observe: live Pods using the parent volume, then the owned parent PVC.
+		wait, err := r.repositoryDeletionWait(ctx, repository)
+		if err != nil {
+			return err
+		}
+
+		err = r.setDeletionBlocked(ctx, repository, wait)
+		if err != nil {
+			return err
+		}
+
+		if wait == nil {
+			return nil
+		}
+
+		return reconcilex.RequeueAfter(2 * time.Second)
 	}
 	// A reservation whose owner was force-deleted would block writers forever.
 	err = r.sweepRepositoryHolders(ctx, repository)
@@ -323,7 +343,7 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 
 		message := repoobj.CheckoutFailureMessage(job, result)
 
-		err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, nil)
+		err = setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, bootstrapFailedReason, message, claim.Name, nil)
 		if err != nil {
 			return err
 		}
@@ -374,28 +394,6 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	}
 
 	return setRepositoryStorageReady(ctx, r.Client, repository, metav1.ConditionFalse, "Initializing", message, claim.Name, nil)
-}
-
-// reconcileDeletionBlocked publishes why a deleting Repository is still
-// present. rc holds no Repository finalizer: only Kubernetes garbage collection
-// (foreground deletion) or foreign finalizers keep it. rc reports the waits it
-// can observe: live Pods using the parent volume, then the owned parent PVC.
-func (r *RepositoryReconciler) reconcileDeletionBlocked(ctx context.Context, repository *repositoriesv1alpha1.Repository) error {
-	wait, err := r.repositoryDeletionWait(ctx, repository)
-	if err != nil {
-		return err
-	}
-
-	err = r.setDeletionBlocked(ctx, repository, wait)
-	if err != nil {
-		return err
-	}
-
-	if wait == nil {
-		return nil
-	}
-
-	return reconcilex.RequeueAfter(2 * time.Second)
 }
 
 func (r *RepositoryReconciler) repositoryDeletionWait(ctx context.Context, repository *repositoriesv1alpha1.Repository) (*cleanupWait, error) {

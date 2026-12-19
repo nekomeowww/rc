@@ -164,7 +164,6 @@ type RuntimePodInputs struct {
 // A nil resize observation preserves the previous condition. A completed
 // observation with no condition clears it.
 type WorkspaceStatusUpdate struct {
-	Generation          int64
 	Image               string
 	HomeClaimName       string
 	Environments        []workspacesv1alpha1.PinnedEnvironment

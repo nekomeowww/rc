@@ -231,6 +231,44 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 
 func TestRuntimeImageCheckpoint(t *testing.T) {
 	t.Parallel()
+	// ROOT CAUSE:
+	// The image checkpoint re-read by name and copied the earlier plan to a new
+	// generation. A delayed reconcile could pin a superseded image and start it.
+	// Compare the live Workspace with the one that selected the image first.
+	t.Run("rejects a superseded image before starting a replacement", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		f.reconcile(t)
+		f.suspend(t)
+		f.update(t, func(ws *workspacesv1alpha1.Workspace) {
+			ws.Generation = 2
+			ws.Spec.Image = testUpgradedRunnerImage
+			ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		})
+		key := client.ObjectKeyFromObject(f.workspace)
+		stale := true
+		f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				err := c.Get(ctx, key, obj, opts...)
+				ws, ok := obj.(*workspacesv1alpha1.Workspace)
+				if ok && err == nil && stale {
+					stale = false
+					ws.Spec.Image = testUpgradedImage
+					ws.Generation--
+				}
+
+				return err
+			},
+		})
+		_, err := f.reconciler.Reconcile(f.ctx, reconcile.Request{NamespacedName: key})
+		require.ErrorContains(t, err, "changed before image selection")
+		require.NoError(t, f.client.Get(f.ctx, key, f.workspace))
+		require.Equal(t, testRuntimeImage, f.workspace.Status.RuntimeImage)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, new(corev1.Pod))))
+		f.reconcile(t)
+		require.Equal(t, testUpgradedRunnerImage, f.runtimeContainerImage(t))
+	})
+
 	t.Run("retries a failed switch and resumes after a lost status response", func(t *testing.T) {
 		t.Parallel()
 

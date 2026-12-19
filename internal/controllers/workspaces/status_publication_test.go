@@ -295,7 +295,6 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		require.NoError(t, err)
 		err = fixture.reconciler.setWorkspaceStatus(
 			&workspaceContext{Context: fixture.ctx, Scope: scope},
-			client.ObjectKeyFromObject(fixture.workspace),
 			&workspaceobj.WorkspaceStatusUpdate{
 				Image:         testRuntimeImage,
 				HomeClaimName: fixture.workspace.Status.HomeVolumeClaimName,
@@ -303,6 +302,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 			metav1.ConditionFalse,
 			workspaceobj.ReasonStarting,
 			"Workspace runtime Pod is starting",
+			nil,
 		)
 		require.NoError(t, err)
 

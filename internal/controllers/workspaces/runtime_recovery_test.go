@@ -328,18 +328,35 @@ func TestRuntimeRecoveryWaitsForMountCleanupAndPodDeletion(t *testing.T) {
 	require.NotEqual(t, fixture.pod.UID, replacement.UID)
 }
 
+// ROOT CAUSE:
+//
+// Publishing Unmounting first overwrote Ready and suppressed RuntimeMissing.
+// Let the running branch record the loss before waiting for the orphan helper.
 func TestAbsentRuntimeKeepsWriterUntilOrphanMountIsGone(t *testing.T) {
 	t.Parallel()
 
 	fixture := newRuntimeRecoveryFixture(t)
+	fixture.setPodReady(t, "ready-runtime")
+	fixture.reconcile(t)
+	require.True(t, meta.IsStatusConditionTrue(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
 	worktree := fixture.admitWriter(t, "orphan-worktree")
 	helper := &corev1.Pod{
-		Name: "orphan-helper", Namespace: fixture.workspace.Namespace,
-		Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
+		Name:      "orphan-helper",
+		Namespace: fixture.workspace.Namespace,
+		Labels: map[string]string{
+			workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name,
+			workspaceobj.HotMountHelperLabel:     workspaceobj.HotMountLabelValue,
+		},
 		OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
-		Finalizers:      []string{"test/hold-mount"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		Finalizers:      []string{"test/hold-mount"},
+		Status:          corev1.PodStatus{Phase: corev1.PodRunning},
+	}
 	require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 	require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+	fixture.reconcile(t)
+	ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	require.NotNil(t, ready)
+	require.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, ready.Reason)
 	fixture.reconcile(t)
 	require.True(t, fixture.holdsWriter(t, worktree))
 	require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), new(corev1.Pod))), "do not create a runtime with stale mounts")

@@ -52,8 +52,9 @@ type EnvironmentQuery struct {
 }
 
 // ResolveRuntimeInputs returns the platform, image and pinned environment
-// inputs for a Workspace. Ignore the result on rejection or read failure.
-func (q EnvironmentQuery) ResolveRuntimeInputs(ctx context.Context, workspace *workspacesv1alpha1.Workspace, mgrCfg workspaceobj.ReconciledManagerConfig) (*workspaceobj.RuntimePodInputs, error) {
+// inputs for a Workspace. On rejection only ImageDriftCondition is valid.
+// Its nil result means no drift has been established yet.
+func (q EnvironmentQuery) ResolveRuntimeInputs(ctx context.Context, workspace *workspacesv1alpha1.Workspace, mgrCfg workspaceobj.ReconciledManagerConfig) (*workspaceobj.RuntimePlan, error) {
 	resolved, err := workspaceobj.PlanPlatform(workspace, mgrCfg)
 	if err != nil {
 		return resolved, err
@@ -152,7 +153,7 @@ func (q EnvironmentQuery) fetchEnvironments(ctx context.Context, workspace *work
 // and dropping to the Workspace user, which every process of the Workspace
 // would then run under, so it is not granted here. Until an owner accepts
 // that trade-off, such an Environment needs distribution.image.
-func (q EnvironmentQuery) checkSystemReplay(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
+func (q EnvironmentQuery) checkSystemReplay(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePlan, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
 	revision, found := workspaceobj.EnvironmentRevision(environment, resolved.Revision)
 	if !found || resolved.Runtime.OS() != corev1.Linux || revision.Image != "" {
 		return "", "", nil
@@ -185,7 +186,7 @@ func (q EnvironmentQuery) checkSystemReplay(ctx context.Context, workspace *work
 // the Workspace receives it, the first that the pinned revision offers: a
 // clone of its volume mounted read-only, its captured image as an image volume on
 // Linux, or a replay of its EnvSpec into a volume of the Workspace.
-func (q EnvironmentQuery) resolvePrefixEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs, environments []workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
+func (q EnvironmentQuery) resolvePrefixEnvironments(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePlan, environments []workspacesv1alpha1.WorkspaceEnvironment) (string, string, error) {
 	for index := range environments {
 		environment := &environments[index]
 		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
@@ -332,7 +333,7 @@ func (q EnvironmentQuery) fetchEnvSpec(ctx context.Context, namespace, environme
 
 // resolveWithoutEnvironment resolves a Workspace without a Home environment:
 // a blank Workspace, or one cloned through the removed spec.environmentRef.
-func (q EnvironmentQuery) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) error {
+func (q EnvironmentQuery) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePlan) error {
 	home, revision, err := q.fetchLegacyClonedHome(ctx, workspace)
 	if err != nil {
 		return err

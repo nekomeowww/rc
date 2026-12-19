@@ -241,7 +241,7 @@ func WorkspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmP
 // compatible with pre-warmed Pods; Workspaces needing custom init, DataPlane,
 // Environments, Credentials, Services, persistent Docker volumes, or custom
 // scheduling fall back to cold start.
-func WorkspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs, poolName string) bool {
+func WorkspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePlan, poolName string) bool {
 	if poolName == "" {
 		return false
 	}
@@ -285,7 +285,7 @@ func WorkspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resol
 
 func WarmPodMatchesWorkspace(
 	candidate *corev1.Pod,
-	resolved *RuntimePodInputs,
+	resolved *RuntimePlan,
 	desiredResources corev1.ResourceRequirements,
 ) bool {
 	if resolved.RuntimeDef == nil || len(candidate.Spec.Containers) == 0 {

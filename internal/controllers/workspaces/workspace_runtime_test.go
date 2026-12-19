@@ -83,7 +83,7 @@ func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 			resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 			requirements.NoError(err)
 
-			pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+			pod, err := workspaceobj.BuildRuntimePod(workspace, &workspaceobj.RuntimePodInputs{RuntimePlan: *resolved})
 			requirements.NoError(err)
 			assert.Len(t, lxcfsVolumeNames(pod), test.volumes)
 		})
@@ -153,7 +153,11 @@ func TestWindowsWorkspaceRuntime(t *testing.T) {
 		Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, NodeSelector: map[string]string{"pool": "desktop"}, Tolerations: []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}},
 	}
 	action := lifecycle.Action{Script: `New-Item -ItemType Directory C:\workspace\app`}
-	resolved := &workspaceobj.RuntimePodInputs{Image: "example/runner:windows", Initializers: []workspaceobj.WorkspaceInitializer{{Name: "checkout", Image: "example/runner:windows", Action: action}}, BeforeStop: []lifecycle.Action{{Command: []string{"node.exe", "cleanup.cjs"}}}}
+	resolved := &workspaceobj.RuntimePodInputs{
+		Image:        "example/runner:windows",
+		Initializers: []workspaceobj.WorkspaceInitializer{{Name: "checkout", Image: "example/runner:windows", Action: action}},
+		BeforeStop:   []lifecycle.Action{{Command: []string{"node.exe", "cleanup.cjs"}}},
+	}
 	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
 	requirements.NoError(err)
 	assertions.Equal(corev1.Windows, pod.Spec.OS.Name)
@@ -200,6 +204,7 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 
 	workspace.Spec.NodeSelector = nil
+
 	const sourceMount = "source"
 
 	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: sourceMount, Path: sourceMount}}
@@ -320,7 +325,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "example/macos:26.3", resolved.Image)
 	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", resolved.HomeHostPath)
-	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+	pod, err := workspaceobj.BuildRuntimePod(workspace, &workspaceobj.RuntimePodInputs{RuntimePlan: *resolved})
 	require.NoError(t, err)
 	assert.Nil(t, pod.Spec.OS)
 	assert.Equal(t, "darwin", pod.Spec.NodeSelector[corev1.LabelOSStable])

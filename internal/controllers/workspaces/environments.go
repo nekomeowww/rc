@@ -65,7 +65,7 @@ const (
 // reconcileEnvironmentConfigMap renders the environments ConfigMap (the runtime
 // activation and the builder config of every replay) and keeps it converged if
 // deleted or drifted while the runtime Pod exists.
-func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) (string, string, error) {
+func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePlan) (string, string, error) {
 	if len(workspace.Spec.Environments) == 0 {
 		return "", "", nil
 	}
@@ -130,25 +130,6 @@ func (r *WorkspaceReconciler) reconcileEnvironmentConfigMap(ctx context.Context,
 	return "", "", nil
 }
 
-// createEnvironmentClaims creates the volumes of the cloned and replayed
-// Prefix environments of resolved unless they exist. The Workspace controller
-// creates them with the home volume, once the pins they follow are recorded,
-// so the volumes provision in parallel.
-func (r *WorkspaceReconciler) createEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) error {
-	for _, prefix := range resolved.Prefixes {
-		switch prefix.Pinned.Materialization {
-		case workspacesv1alpha1.EnvironmentMaterializationClone, workspacesv1alpha1.EnvironmentMaterializationReplay:
-			err := r.createEnvironmentClaim(ctx, workspace, prefix)
-			if err != nil {
-				return err
-			}
-		case workspacesv1alpha1.EnvironmentMaterializationImage:
-		}
-	}
-
-	return nil
-}
-
 // createEnvironmentClaim creates the volume of a cloned or replayed Prefix
 // environment unless it exists. A clone is ReadWriteOnce: it belongs to one
 // Workspace, whose runtime mounts it read-only, and block CSI drivers cannot
@@ -208,7 +189,7 @@ func (r *WorkspaceReconciler) createEnvironmentClaim(ctx context.Context, worksp
 // Warning event, such as ProvisioningFailed, or one Pending for longer than
 // environmentClaimPendingTimeout. pending reports whether any volume is not
 // bound yet, so the caller polls for its events.
-func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePodInputs) (string, string, bool, error) {
+func (r *WorkspaceReconciler) checkEnvironmentClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.RuntimePlan) (string, string, bool, error) {
 	pending := false
 
 	for _, prefix := range resolved.Prefixes {

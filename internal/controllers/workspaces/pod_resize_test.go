@@ -121,9 +121,9 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 		Runtime:          runtimePlatform,
 		Image:            testResizeRunnerImageRef,
 		HomeClaimName:    testResizeHomeClaimName,
+		RCKubeImage:      testRCKubeImage,
 		ServiceAccount:   workspaceobj.DefaultWorkspaceServiceAccount,
 		AutomountSAToken: true,
-		RCKubeImage:      testRCKubeImage,
 	}
 	topology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 	require.NoError(t, err)
@@ -499,9 +499,9 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 			Runtime:          runtimePlatform,
 			Image:            testResizeRunnerImageRef,
 			HomeClaimName:    testResizeHomeClaimName,
+			RCKubeImage:      testRCKubeImage,
 			ServiceAccount:   workspaceobj.DefaultWorkspaceServiceAccount,
 			AutomountSAToken: true,
-			RCKubeImage:      testRCKubeImage,
 		}
 		topology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
 		require.NoError(t, err)

@@ -120,8 +120,8 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 // PlanPlatform resolves the target platform, validates OS capability
 // constraints against the Workspace spec, and populates platform-derived fields
 // on the planned workspace without performing any cluster I/O.
-func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManagerConfig) (*RuntimePodInputs, error) {
-	resolved := &RuntimePodInputs{
+func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManagerConfig) (*RuntimePlan, error) {
+	resolved := &RuntimePlan{
 		Image:         workspace.Status.RuntimeImage,
 		GPUResources:  gpuResourcesFromManagerConfig(cfg.Effective.GPU),
 		ManagerConfig: cfg,
@@ -195,7 +195,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 
 // PlanBlankWorkspace validates and resolves storage and image defaults for a
 // Workspace without a Home environment.
-func PlanBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) error {
+func PlanBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePlan) error {
 	if workspace.Spec.Storage == nil {
 		return PermanentRejection("StorageRequired", "A blank Workspace requires spec.storage")
 	}
@@ -212,7 +212,7 @@ func PlanBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *Runti
 
 // PlanHomeEnvironmentMatch verifies that an existing home PVC was created from
 // the same Home WorkspaceEnvironment that the Workspace currently references.
-func PlanHomeEnvironmentMatch(home *corev1.PersistentVolumeClaim, resolved *RuntimePodInputs) error {
+func PlanHomeEnvironmentMatch(home *corev1.PersistentVolumeClaim, resolved *RuntimePlan) error {
 	source := home.Annotations[workspaceEnvironmentAnnotation]
 	if resolved.Environment != "" && source != "" && source != resolved.Environment {
 		message := fmt.Sprintf(

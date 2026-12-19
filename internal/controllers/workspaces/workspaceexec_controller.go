@@ -452,17 +452,20 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 			}
 
 			access := workspacemodel.WorkspaceAccessStore{Client: r.Client}
-			if err := access.ApplyServiceAccount(ctx, environment.Namespace); err != nil {
+			err = access.ApplyServiceAccount(ctx, environment.Namespace)
+			if err != nil {
 				return err
 			}
-			if err := access.ApplyRole(ctx, environment.Namespace); err != nil {
+
+			err = access.ApplyRole(ctx, environment.Namespace)
+			if err != nil {
 				return err
 			}
 
 			err = access.ApplyRoleBinding(ctx, environment.Namespace)
 			if apierrors.IsInvalid(err) {
 				// RoleBinding.roleRef is immutable. Recreate a binding that points elsewhere.
-				err := access.DeleteRoleBinding(ctx, environment.Namespace)
+				err = access.DeleteRoleBinding(ctx, environment.Namespace)
 				if err != nil {
 					return err
 				}
@@ -662,6 +665,7 @@ func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*wo
 		if err != nil {
 			return err
 		}
+
 		err = r.releaseProcessEnvironment(ctx, ctx.Kube(), ctx.Object())
 		if err != nil {
 			return err

@@ -1,7 +1,6 @@
 package workspaces
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -27,7 +26,7 @@ import (
 // Dependency availability is required to start a runtime, not to stop it.
 //
 //nolint:gocyclo,nestif // Show each storage transition and cleanup barrier before allowing suspension.
-func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *workspacesv1alpha1.Workspace, inputs workspaceobj.RuntimePodInputs, home *corev1.PersistentVolumeClaim, update workspaceobj.WorkspaceStatusUpdate, active bool) error {
+func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, inputs workspaceobj.RuntimePlan, home *corev1.PersistentVolumeClaim, update workspaceobj.WorkspaceStatusUpdate, active bool) error {
 	resolved := &inputs
 	if active {
 		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), update, "ActiveProcesses", "Workspace cannot suspend while processes are active", reconcilex.Stop())
@@ -40,7 +39,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 	if err != nil {
 		return err
 	} else if !removed {
-		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), update, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), update, reasonUnmounting, "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	podStore := workspacemodel.NewRuntimePodStore(r.kube())
@@ -67,7 +66,30 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 	}
 
 	update.Outdated = resolved.RuntimeDriftCondition(false)
-	err = r.releaseClaims(ctx, workspace, runnerImage)
+	// Recheck consumers before releasing writers or deleting storage. A helper
+	// can appear while the runtime is stopping.
+	_, err = podStore.GetOneOf(ctx, workspace)
+	if err == nil {
+		return reconcilex.NextLoop()
+	}
+	if !errors.IsNotFound(err) {
+		return fmt.Errorf("verify suspended Workspace runtime Pod absence: %w", err)
+	}
+
+	removed, err = r.removeHotMounts(ctx, workspace, runnerImage)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), update, reasonUnmounting, "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+	}
+
+	err = r.releaseWorktreeMounts(ctx, workspace, nil)
+	if err != nil {
+		return err
+	}
+
+	err = r.releaseRepositoryMounts(ctx, workspace)
 	if err != nil {
 		return err
 	}
@@ -242,7 +264,15 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 	job := new(batchv1.Job)
 	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
 	err = r.APIReader.Get(ctx, jobKey, job)
-	if errors.IsNotFound(err) {
+	if err == nil {
+		ownerErr := checkArchiveOwner(workspace, job)
+		if ownerErr != nil {
+			return ownerErr
+		}
+	}
+
+	switch {
+	case errors.IsNotFound(err):
 		_, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass, mgrCfg.StorageArchive)
 		if err != nil {
 			return err
@@ -261,11 +291,9 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		}
 
 		logf.FromContext(ctx).Info("Created Workspace S3 archive Job", "job", job.Name)
-	} else if err != nil {
+	case err != nil:
 		return fmt.Errorf("get Workspace archive Job: %w", err)
-	} else if err = checkArchiveOwner(workspace, job); err != nil {
-		return err
-	} else if storagearchive.JobSucceeded(job) {
+	case storagearchive.JobSucceeded(job):
 		snapshotID := r.readArchiveJobSnapshotID(ctx, job)
 
 		// Persist Archived status BEFORE deleting the local PVC so a crash or
@@ -310,7 +338,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		}
 
 		return reconcilex.Stop()
-	} else if storagearchive.JobFailed(job) {
+	case storagearchive.JobFailed(job):
 		failureDetail := r.readArchiveJobFailureReason(ctx, job)
 
 		err := r.deleteArchiveCredsSecret(ctx, workspace)

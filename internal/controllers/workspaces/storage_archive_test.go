@@ -1367,13 +1367,13 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 			},
 		},
 	}
-	resolved := &workspaceobj.RuntimePodInputs{
+	resolved := &workspaceobj.RuntimePlan{
 		Image:         workspace.Spec.Image,
 		HomeClaimName: "workspace-pull-options-ws-home",
 		RCKubeImage:   "registry.example.com/rc-kube:v1",
 	}
 
-	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+	pod, err := workspaceobj.BuildRuntimePod(workspace, &workspaceobj.RuntimePodInputs{RuntimePlan: *resolved})
 	require.NoError(t, err)
 	require.Len(t, pod.Spec.Containers, 1)
 	assert.Equal(t, corev1.PullIfNotPresent, pod.Spec.Containers[0].ImagePullPolicy)
@@ -1386,7 +1386,7 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 	workspaceDefault.Spec.ImagePullPolicy = ""
 	workspaceDefault.Spec.ImagePullSecrets = nil
 
-	defaultPod, err := workspaceobj.BuildRuntimePod(workspaceDefault, resolved)
+	defaultPod, err := workspaceobj.BuildRuntimePod(workspaceDefault, &workspaceobj.RuntimePodInputs{RuntimePlan: *resolved})
 	require.NoError(t, err)
 	assert.Empty(t, defaultPod.Spec.Containers[0].ImagePullPolicy)
 	assert.Empty(t, defaultPod.Spec.ImagePullSecrets)
@@ -1992,7 +1992,9 @@ rollouts:
 		ctx := t.Context()
 		require := require.New(t)
 		_, ws, _, kube, r := newArchivedWorkspaceFixture(t, "foreign-secret", "gvisor", corev1.PersistentVolumeFilesystem, gvisorJobRolloutYAML)
+
 		const independentSecretKey = "value"
+
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
 		secret := &corev1.Secret{
 			Name:      storagearchive.CredsSecretName(ws),
@@ -3369,7 +3371,7 @@ func TestArchivePlacementFromRuntimeDefinition(t *testing.T) {
 			Value:    "kata",
 			Effect:   corev1.TaintEffectNoSchedule,
 		}
-		resolved := &workspaceobj.RuntimePodInputs{
+		resolved := &workspaceobj.RuntimePlan{
 			HomeClaimName: ws.Status.HomeVolumeClaimName,
 			RCKubeImage:   testRunnerImage,
 			RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{

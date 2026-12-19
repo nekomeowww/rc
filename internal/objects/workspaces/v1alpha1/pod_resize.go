@@ -63,7 +63,7 @@ func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.Res
 func IsWorkspacePodRebuildRequiredForResourcesChanges(
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
-	resolved *RuntimePodInputs,
+	resolved *RuntimePlan,
 ) bool {
 	if resolved != nil && resolved.RuntimeDef != nil && resolved.Runtime.OS() == corev1.Linux {
 		if resolved.RuntimeDef.Definition.SupportsInPlaceResize() {

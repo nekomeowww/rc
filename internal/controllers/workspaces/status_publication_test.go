@@ -24,6 +24,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const testReadyReason = "Ready"
@@ -286,8 +287,10 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		fixture.workspace.Status.RuntimePodName = adoptedPodName
 		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
 
-		err := fixture.reconciler.setWorkspaceStatus(
-			fixture.ctx,
+		scope, err := reconcilex.NewScope(fixture.workspace, reconcilex.NewKube(fixture.client))
+		require.NoError(t, err)
+		err = fixture.reconciler.setWorkspaceStatus(
+			&workspaceContext{Context: fixture.ctx, Scope: scope},
 			client.ObjectKeyFromObject(fixture.workspace),
 			&workspaceobj.WorkspaceStatusUpdate{
 				Image:         testRuntimeImage,

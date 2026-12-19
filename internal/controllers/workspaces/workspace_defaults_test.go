@@ -114,7 +114,7 @@ func TestWorkspaceDefaultWarmPoolAndPoolDockerDefault(t *testing.T) {
 			Name:      "ws-blank",
 			Namespace: testDefaultsNamespace,
 		}
-		resolved := &workspaceobj.RuntimePodInputs{
+		resolved := &workspaceobj.RuntimePlan{
 			Runtime: rt,
 			Image:   testDefaultsRunnerImage,
 		}

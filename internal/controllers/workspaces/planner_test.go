@@ -238,7 +238,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{}
-		resolved := &workspaceobj.RuntimePodInputs{}
+		resolved := &workspaceobj.RuntimePlan{}
 
 		err := workspaceobj.PlanBlankWorkspace(ws, resolved)
 		rej, ok := workspaceobj.AsPlanRejection(err)
@@ -259,7 +259,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 				Storage: storage,
 			},
 		}
-		resolved := &workspaceobj.RuntimePodInputs{
+		resolved := &workspaceobj.RuntimePlan{
 			Runtime:       winPlatform,
 			ManagerConfig: policy.staticManagerConfig(ws),
 			Image:         "example.com/runner:pinned",

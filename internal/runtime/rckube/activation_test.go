@@ -352,7 +352,7 @@ func TestActivateProcessEnvironmentMatchesTheScripts(t *testing.T) { //nolint:pa
 		t.Setenv(name, value)
 	}
 
-	unsetForTest(t, "ENV", "ONLY_PY", "HOME_TOOL", "RC_ENV_ACTIVE", "RC_ENV_PREFIX", "RC_ENV_HOME_ACTIVE", "RC_ENV_SAVED_SHARED", "RC_ENV_SAVED_EMPTY", "RC_ENV_SAVED_ONLY_PY", "RC_ENV_SAVED_PATH")
+	unsetForTest(t, "ENV", "ZDOTDIR", "ONLY_PY", "HOME_TOOL", "RC_ENV_ACTIVE", "RC_ENV_PREFIX", "RC_ENV_HOME_ACTIVE", "RC_ENV_SAVED_SHARED", "RC_ENV_SAVED_EMPTY", "RC_ENV_SAVED_ONLY_PY", "RC_ENV_SAVED_PATH")
 
 	require.NoError(t, activateProcessEnvironment(directory, testRuntimeActivation(filepath.Join(filepath.Dir(directory), "hooks"))))
 
@@ -517,8 +517,8 @@ func TestActivateShell(t *testing.T) {
 // without the image's /etc/profile.d stub: bash and zsh read rc-kube's
 // startup files through ActivateShell, and sh and dash read profile.sh
 // through ENV, which activateProcessEnvironment sets.
-func TestActivationInShellsRCKubeStarts(t *testing.T) {
-	t.Parallel()
+func TestActivationInShellsRCKubeStarts(t *testing.T) { //nolint:tparallel // Only the parent changes the process environment.
+	t.Setenv("ZDOTDIR", "")
 
 	for _, shell := range posixShells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
@@ -553,8 +553,8 @@ func TestActivationInShellsRCKubeStarts(t *testing.T) {
 // TestShellsRCKubeStartsReadTheUsersStartupFiles keeps the user's own bash
 // and zsh startup files, and the user's ZDOTDIR for later startup files and
 // child shells.
-func TestShellsRCKubeStartsReadTheUsersStartupFiles(t *testing.T) {
-	t.Parallel()
+func TestShellsRCKubeStartsReadTheUsersStartupFiles(t *testing.T) { //nolint:tparallel // Only the parent changes the process environment.
+	t.Setenv("ZDOTDIR", "")
 
 	for _, tt := range []struct {
 		shell   string

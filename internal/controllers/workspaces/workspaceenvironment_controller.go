@@ -200,6 +200,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 			Tolerations:  environment.Spec.Tolerations,
 		},
 	})
+
 	var reason, message string
 	if err != nil {
 		reason, message = workspaceobj.RuntimePlatformCondition(err)
@@ -248,13 +249,16 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				Namespace: environment.Namespace,
 			}
 
-			editor, err := ctx.GetCachedOne[*corev1.Pod](key)
+			editor, err := ctx.GetOne[*corev1.Pod](key)
+			if err == nil && !metav1.IsControlledBy(editor, environment) {
+				return fmt.Errorf("editor Pod %s is not owned by WorkspaceEnvironment %s", editor.Name, environment.Name)
+			}
 			if err != nil {
 				if !errors.IsNotFound(err) {
 					return fmt.Errorf("get Environment editor Pod before commit: %w", err)
 				}
 			} else {
-				err := r.Delete(ctx, editor)
+				err := r.Delete(ctx, editor, client.Preconditions{UID: &editor.UID})
 				if err != nil {
 					return fmt.Errorf("delete Environment editor Pod before commit: %w", err)
 				}
@@ -270,7 +274,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 			Namespace: environment.Namespace,
 		}
 
-		draft, err := ctx.GetCachedOne[*corev1.PersistentVolumeClaim](draftKey)
+		draft, err := ctx.GetOne[*corev1.PersistentVolumeClaim](draftKey)
 		if err != nil {
 			if errors.IsNotFound(err) {
 				workspaceobj.ApplyEnvironmentDraftCondition(environment, workspacesv1alpha1.EnvironmentReasonDraftMissing, "Environment draft volume does not exist")
@@ -294,8 +298,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 		revision := environment.Status.CurrentRevision + 1
 
 		current := environment
-		var content workspaceobj.EnvironmentRevisionContent
-		var capturedImage string
+
+		var (
+			content       workspaceobj.EnvironmentRevisionContent
+			capturedImage string
+		)
 		// The pending ConfigMap can be newer than the cached commit request.
 		pending := &corev1.ConfigMap{
 			Name:      workspacesv1alpha1.EnvironmentPendingCommitName(current.Name),
@@ -322,15 +329,15 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				digest := content.Digest()
 				pod := new(corev1.Pod)
 
-				err := r.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: environment.Namespace}, pod)
-				switch {
-				case err == nil && pod.Annotations[environmentCommitAnnotation] != request:
-					// The kept Pod of an earlier build or capture makes room.
-					if !metav1.IsControlledBy(pod, environment) {
-						return fmt.Errorf("build Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, environment.Name)
-					}
+				err := r.apiReader().Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: environment.Namespace}, pod)
+				if err == nil && !metav1.IsControlledBy(pod, environment) {
+					return fmt.Errorf("build Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, environment.Name)
+				}
 
-					err := client.IgnoreNotFound(r.Delete(ctx, pod))
+				switch {
+				case err == nil && (pod.Annotations[environmentCommitAnnotation] != request || pod.Annotations[environmentBuildDigestAnnotation] != digest):
+					// The kept Pod of an earlier build or capture makes room.
+					err := client.IgnoreNotFound(r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
 					if err != nil {
 						return fmt.Errorf("delete outdated build Pod: %w", err)
 					}
@@ -339,11 +346,12 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					} else if staleClaim != nil {
-						err = client.IgnoreNotFound(r.Delete(ctx, staleClaim))
+						err = client.IgnoreNotFound(r.Delete(ctx, staleClaim, client.Preconditions{UID: &staleClaim.UID}))
 						if err != nil {
 							return err
 						}
 					}
+
 					return r.setEnvironmentDraftCondition(ctx, key, reasonCapturingSystem, "Replacing the earlier build Pod before capturing the system part")
 				case errors.IsNotFound(err):
 					apply, build := workspaceobj.NewEnvironmentBuildConfigs(environment, content.Spec, platform)
@@ -358,6 +366,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					}
+
 					pod, err = r.createEnvironmentBuildPod(ctx, environment, platform, cfg, build, draft.Name, map[string]string{
 						environmentBuildDigestAnnotation: digest,
 						environmentCommitAnnotation:      request,
@@ -371,9 +380,12 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					return fmt.Errorf("get WorkspaceEnvironment build Pod: %w", err)
 				}
 
-				build := &workspacesv1alpha1.EnvironmentBuildStatus{PodName: pod.Name,
+				build := &workspacesv1alpha1.EnvironmentBuildStatus{
+					PodName:       pod.Name,
 					BuildKey:      digest,
-					EnvSpecDigest: digest, Phase: workspacesv1alpha1.EnvironmentBuildPhasePending}
+					EnvSpecDigest: digest,
+					Phase:         workspacesv1alpha1.EnvironmentBuildPhasePending,
+				}
 				switch pod.Status.Phase {
 				case corev1.PodSucceeded:
 					result, err := workspaceobj.DecodeEnvironmentBuildResult(pod)
@@ -416,6 +428,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if pod.Status.Phase == corev1.PodRunning {
 						build.Phase = workspacesv1alpha1.EnvironmentBuildPhaseRunning
 					}
+
 					err = r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuilding, "Capturing the system part of commit "+request+" in Pod "+pod.Name)
 					if err != nil {
 						return err
@@ -441,6 +454,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					workspaceobj.ApplyEnvironmentDraftCondition(current, workspacesv1alpha1.EnvironmentReasonEnvSpecConflict, conflict.Error())
 					return reconcilex.Stop()
 				}
+
 				return err
 			}
 			if current.Spec.EnvSpec == nil {
@@ -451,6 +465,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					return fmt.Errorf("re-fetch WorkspaceEnvironment before selecting its EnvSpec: %w", err)
 				}
 
+				// Never attach this request's source to a replacement or a newer commit.
+				if updated.UID != environment.UID || updated.Generation != environment.Generation || updated.Spec.Commit != environment.Spec.Commit || !updated.DeletionTimestamp.IsZero() {
+					return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+				}
+
 				updated.Spec.EnvSpec = &workspacesv1alpha1.EnvironmentEnvSpecSource{ConfigMapRef: reference}
 
 				err = r.Update(ctx, updated)
@@ -458,9 +477,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					return fmt.Errorf("select the committed EnvSpec ConfigMap: %w", err)
 				}
 
-				logf.FromContext(ctx).Info("Selected the committed EnvSpec ConfigMap", "configMap", reference.Name)
+				current = updated
 
+				logf.FromContext(ctx).Info("Selected the committed EnvSpec ConfigMap", "configMap", reference.Name)
 			}
+
 			err = ctx.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceEnvironment {
 				return new(workspacesv1alpha1.WorkspaceEnvironment)
 			})
@@ -472,7 +493,13 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				return err
 			}
 
-			current = ctx.Object()
+			fresh := ctx.Object()
+			if fresh.UID != current.UID || fresh.Generation != current.Generation || fresh.Spec.Commit != environment.Spec.Commit ||
+				fresh.Status.CurrentRevision != environment.Status.CurrentRevision || fresh.Status.DraftVolumeClaimName != draft.Name || !fresh.DeletionTimestamp.IsZero() {
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+			}
+
+			current = fresh
 		} else {
 			pending = nil
 			if !errors.IsNotFound(err) {
@@ -502,20 +529,47 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				if previous != nil {
 					capturedImage = previous.Image
 				}
-
 			}
 			if err != nil {
 				return err
 			}
 		}
+
 		workspaceobj.EnsureCurrentEnvironmentRevision(current)
 		revision = current.Status.CurrentRevision + 1
 
 		content.Image = capturedImage
 
-		entry, err := r.createEnvironmentRevision(ctx, current, revision, draft.Name, content)
+		entry, desiredRevision, err := r.newEnvironmentRevision(current, revision, draft.Name, content)
 		if err != nil {
 			return err
+		}
+		if desiredRevision != nil {
+			existing, err := r.revisionConfigMap(ctx, current, desiredRevision)
+			if err != nil {
+				return err
+			}
+			if existing != nil && !existing.DeletionTimestamp.IsZero() {
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+			}
+			if existing != nil && !sameRevisionContent(existing, desiredRevision) {
+				// Replace stale immutable content left before the status checkpoint.
+				err = r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion})
+				if client.IgnoreNotFound(err) != nil {
+					return fmt.Errorf("delete stale revision ConfigMap: %w", err)
+				}
+
+				existing = nil
+			}
+			if existing == nil {
+				err = r.Create(ctx, desiredRevision)
+				if errors.IsAlreadyExists(err) {
+					return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+				}
+				if err != nil {
+					return fmt.Errorf("create revision ConfigMap: %w", err)
+				}
+			}
 		}
 
 		entry.Image = capturedImage
@@ -524,7 +578,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 		// subsequent status update fails, the next reconcile recovers content
 		// from the already-persisted revision ConfigMap above.
 		if pending != nil {
-			err := r.Delete(ctx, pending)
+			err := r.Delete(ctx, pending, client.Preconditions{UID: &pending.UID, ResourceVersion: &pending.ResourceVersion})
 			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete pending commit ConfigMap: %w", err)
 			}
@@ -536,7 +590,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 		current.Status.CurrentVolumeClaimName = draft.Name
 		current.Status.DraftVolumeClaimName = ""
 		current.Status.EditorPodName = ""
-		current.Status.CommittedRequest = current.Spec.Commit
+		current.Status.CommittedRequest = environment.Spec.Commit
 		workspaceobj.RecordEnvironmentRevision(&current.Status, entry)
 		current.Status.Activation = entry.Activation.DeepCopy()
 		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
@@ -573,7 +627,10 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				Namespace: environment.Namespace,
 			}
 
-			editor, err := ctx.GetCachedOne[*corev1.Pod](key)
+			editor, err := ctx.GetOne[*corev1.Pod](key)
+			if err == nil && !metav1.IsControlledBy(editor, environment) {
+				return fmt.Errorf("editor Pod %s is not owned by WorkspaceEnvironment %s", editor.Name, environment.Name)
+			}
 			if err != nil {
 				if !errors.IsNotFound(err) {
 					return fmt.Errorf("get Environment editor Pod: %w", err)
@@ -615,7 +672,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				}
 
 				if editor.DeletionTimestamp == nil {
-					err = r.Delete(ctx, editor)
+					err = r.Delete(ctx, editor, client.Preconditions{UID: &editor.UID})
 					if err != nil && !errors.IsNotFound(err) {
 						return fmt.Errorf("replace Environment editor Pod: %w", err)
 					}
@@ -630,6 +687,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 
 				return reconcilex.Stop()
 			}
+
 			allocated, resizeCond, err := reconcileRuntimePodResources(ctx, r.Client, editor, environment.Spec.Resources)
 			if err != nil {
 				return err
@@ -663,16 +721,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 
 					if now.Before(deadline) {
 						ctx.RequeueAfter(deadline.Sub(now))
-
 					} else {
-						err = r.Delete(ctx, editor)
+						err = r.Delete(ctx, editor, client.Preconditions{UID: &editor.UID})
 						if err != nil {
 							return fmt.Errorf("delete idle Environment editor Pod: %w", err)
 						}
 
 						return reconcilex.Stop()
 					}
-
 				}
 			}
 		}
@@ -682,11 +738,12 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 			if err != nil {
 				return err
 			}
+
 			key := ctx.Key()
 			reference := environment.Spec.EnvSpec.ConfigMapRef
 			source := new(corev1.ConfigMap)
 
-			err = r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: environment.Namespace}, source)
+			err = r.apiReader().Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: environment.Namespace}, source)
 			if err != nil && !errors.IsNotFound(err) {
 				return fmt.Errorf("get EnvSpec ConfigMap: %w", err)
 			}
@@ -707,6 +764,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				if err != nil {
 					return err
 				}
+
 				break replay
 
 			case current != nil && current.EnvSpecDigest == digest:
@@ -714,12 +772,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				if err != nil {
 					return err
 				}
+
 				break replay
 
 			default:
 				spec, err := envspec.ParseYAML(content.EnvSpec)
 				if err != nil {
-					build := &workspacesv1alpha1.EnvironmentBuildStatus{Phase: workspacesv1alpha1.EnvironmentBuildPhaseFailed,
+					build := &workspacesv1alpha1.EnvironmentBuildStatus{
+						Phase:         workspacesv1alpha1.EnvironmentBuildPhaseFailed,
 						BuildKey:      digest,
 						EnvSpecDigest: digest,
 						Request:       environment.Spec.BuildRequest,
@@ -728,12 +788,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					}
+
 					break replay
 				}
 
 				content.Spec = spec
 				if reason, message := workspaceobj.CheckEnvSpec(environment, spec); reason != "" {
-					build := &workspacesv1alpha1.EnvironmentBuildStatus{Phase: workspacesv1alpha1.EnvironmentBuildPhaseFailed,
+					build := &workspacesv1alpha1.EnvironmentBuildStatus{
+						Phase:         workspacesv1alpha1.EnvironmentBuildPhaseFailed,
 						BuildKey:      digest,
 						EnvSpecDigest: digest,
 						Request:       environment.Spec.BuildRequest,
@@ -742,13 +804,15 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					}
+
 					break replay
 				}
 
 				if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
 					spec, err = workspaceobj.PlacePrefixEnvSpec(environment.Name, spec)
 					if err != nil {
-						build := &workspacesv1alpha1.EnvironmentBuildStatus{Phase: workspacesv1alpha1.EnvironmentBuildPhaseFailed,
+						build := &workspacesv1alpha1.EnvironmentBuildStatus{
+							Phase:         workspacesv1alpha1.EnvironmentBuildPhaseFailed,
 							BuildKey:      digest,
 							EnvSpecDigest: digest,
 							Request:       environment.Spec.BuildRequest,
@@ -757,12 +821,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						if err != nil {
 							return err
 						}
+
 						break replay
 					}
 
 					err = spec.Validate()
 					if err != nil {
-						build := &workspacesv1alpha1.EnvironmentBuildStatus{Phase: workspacesv1alpha1.EnvironmentBuildPhaseFailed,
+						build := &workspacesv1alpha1.EnvironmentBuildStatus{
+							Phase:         workspacesv1alpha1.EnvironmentBuildPhaseFailed,
 							BuildKey:      digest,
 							EnvSpecDigest: digest,
 							Request:       environment.Spec.BuildRequest,
@@ -771,13 +837,18 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						if err != nil {
 							return err
 						}
+
 						break replay
 					}
 				}
+
 				pod := new(corev1.Pod)
 				podKey := types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: environment.Namespace}
 
-				err = r.Get(ctx, podKey, pod)
+				err = r.apiReader().Get(ctx, podKey, pod)
+				if err == nil && !metav1.IsControlledBy(pod, environment) {
+					return fmt.Errorf("build Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, environment.Name)
+				}
 				if err != nil && !errors.IsNotFound(err) {
 					return fmt.Errorf("get WorkspaceEnvironment build Pod: %w", err)
 				}
@@ -801,10 +872,11 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 							if err != nil {
 								return err
 							}
+
 							break replay
 						}
 
-						err = r.Delete(ctx, claim)
+						err = r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})
 						if client.IgnoreNotFound(err) != nil {
 							return fmt.Errorf("delete stale build PersistentVolumeClaim: %w", err)
 						}
@@ -836,6 +908,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					}
+
 					pod, err = r.createEnvironmentBuildPod(ctx, environment, platform, cfg, build, claimName, map[string]string{
 						environmentBuildDigestAnnotation:               digest,
 						environmentBuildClaimAnnotation:                claimName,
@@ -861,14 +934,17 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					}
-					break replay
 
+					break replay
 				}
+
 				build := environment.Status.Build.DeepCopy()
 				if build == nil || build.PodName != pod.Name {
-					build = &workspacesv1alpha1.EnvironmentBuildStatus{PodName: pod.Name,
+					build = &workspacesv1alpha1.EnvironmentBuildStatus{
+						PodName:       pod.Name,
 						BuildKey:      digest,
-						EnvSpecDigest: digest}
+						EnvSpecDigest: digest,
+					}
 				}
 
 				build.Request, build.Attempt = workspaceobj.EnvironmentBuildPodRequest(pod), workspaceobj.EnvironmentBuildPodAttempt(pod)
@@ -897,7 +973,6 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 
 					replace = true
 				case pod.Status.Phase == corev1.PodSucceeded:
-
 					result, resultErr := workspaceobj.DecodeEnvironmentBuildResult(pod)
 					if resultErr == nil && result.Apply == nil {
 						resultErr = fmt.Errorf("the %s container wrote no result", rcplatform.BuildApplyContainerName)
@@ -913,6 +988,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						if err != nil {
 							return err
 						}
+
 						break replay
 					}
 
@@ -946,12 +1022,46 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						return fmt.Errorf("re-fetch WorkspaceEnvironment before build promotion: %w", err)
 					}
 
+					// A completed build may only advance the same Environment
+					// and revision that provided its input.
+					if current.UID != environment.UID || current.Generation != environment.Generation || !current.DeletionTimestamp.IsZero() ||
+						current.Spec.BuildRequest != environment.Spec.BuildRequest || current.Status.CurrentRevision != environment.Status.CurrentRevision {
+						return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+					}
+
 					workspaceobj.EnsureCurrentEnvironmentRevision(current)
 					revision := current.Status.CurrentRevision + 1
 
-					entry, err := r.createEnvironmentRevision(ctx, current, revision, pod.Annotations[environmentBuildClaimAnnotation], content)
+					entry, desiredRevision, err := r.newEnvironmentRevision(current, revision, pod.Annotations[environmentBuildClaimAnnotation], content)
 					if err != nil {
 						return err
+					}
+					if desiredRevision != nil {
+						existing, err := r.revisionConfigMap(ctx, current, desiredRevision)
+						if err != nil {
+							return err
+						}
+						if existing != nil && !existing.DeletionTimestamp.IsZero() {
+							return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+						}
+						if existing != nil && !sameRevisionContent(existing, desiredRevision) {
+							// Replace stale immutable content left before the status checkpoint.
+							err = r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion})
+							if client.IgnoreNotFound(err) != nil {
+								return fmt.Errorf("delete stale revision ConfigMap: %w", err)
+							}
+
+							existing = nil
+						}
+						if existing == nil {
+							err = r.Create(ctx, desiredRevision)
+							if errors.IsAlreadyExists(err) {
+								return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+							}
+							if err != nil {
+								return fmt.Errorf("create revision ConfigMap: %w", err)
+							}
+						}
 					}
 
 					if result.Capture != nil && result.Capture.ResolvedEnv != nil {
@@ -1017,8 +1127,10 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						if err != nil {
 							return err
 						}
+
 						break replay
 					}
+
 					attempt := workspaceobj.EnvironmentBuildPodAttempt(pod)
 					if attempt >= maxEnvironmentBuildAttempts {
 						err = r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuildFailed, fmt.Sprintf(
@@ -1026,6 +1138,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						if err != nil {
 							return err
 						}
+
 						break replay
 					}
 
@@ -1038,6 +1151,7 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 						if err != nil {
 							return err
 						}
+
 						break replay
 					}
 
@@ -1062,19 +1176,17 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					} else {
 						build.Phase = workspacesv1alpha1.EnvironmentBuildPhasePending
 					}
+
 					err = r.setEnvironmentBuildStatus(ctx, key, build, metav1.ConditionFalse, reasonBuilding, workspaceobj.BuildingMessage(environment, pod.Name))
 					if err != nil {
 						return err
 					}
+
 					break replay
 
 				}
 				if replace {
-					if !metav1.IsControlledBy(pod, environment) {
-						return fmt.Errorf("build Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, environment.Name)
-					}
-
-					err := client.IgnoreNotFound(r.Delete(ctx, pod))
+					err := client.IgnoreNotFound(r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
 					if err != nil {
 						return fmt.Errorf("delete outdated build Pod: %w", err)
 					}
@@ -1083,14 +1195,14 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					if err != nil {
 						return err
 					} else if staleClaim != nil {
-						err = client.IgnoreNotFound(r.Delete(ctx, staleClaim))
+						err = client.IgnoreNotFound(r.Delete(ctx, staleClaim, client.Preconditions{UID: &staleClaim.UID}))
 						if err != nil {
 							return err
 						}
 					}
-
 				}
 			}
+
 			err = ctx.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceEnvironment {
 				return new(workspacesv1alpha1.WorkspaceEnvironment)
 			})
@@ -1161,7 +1273,6 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 
 				return reconcilex.Stop()
 			}
-
 		}
 		// Activation changes keep the current volume and image. Pinned
 		// Workspaces continue to use the old activation.
@@ -1176,9 +1287,36 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 			if !equality.Semantic.DeepEqual(workspaceobj.ComposeEnvironmentActivation(content.Activation, content.Spec, environment.Spec), current.Activation) {
 				revision := environment.Status.CurrentRevision + 1
 
-				entry, err := r.createEnvironmentRevision(ctx, environment, revision, current.VolumeClaimName, content)
+				entry, desiredRevision, err := r.newEnvironmentRevision(environment, revision, current.VolumeClaimName, content)
 				if err != nil {
 					return err
+				}
+				if desiredRevision != nil {
+					existing, err := r.revisionConfigMap(ctx, environment, desiredRevision)
+					if err != nil {
+						return err
+					}
+					if existing != nil && !existing.DeletionTimestamp.IsZero() {
+						return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+					}
+					if existing != nil && !sameRevisionContent(existing, desiredRevision) {
+						// Replace stale immutable content left before the status checkpoint.
+						err = r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion})
+						if client.IgnoreNotFound(err) != nil {
+							return fmt.Errorf("delete stale revision ConfigMap: %w", err)
+						}
+
+						existing = nil
+					}
+					if existing == nil {
+						err = r.Create(ctx, desiredRevision)
+						if errors.IsAlreadyExists(err) {
+							return reconcilex.RequeueAfter(workspaceDependencyRequeue)
+						}
+						if err != nil {
+							return fmt.Errorf("create revision ConfigMap: %w", err)
+						}
+					}
 				}
 
 				entry.Image = current.Image
@@ -1188,7 +1326,6 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				environment.Status.Activation = entry.Activation.DeepCopy()
 
 				logf.FromContext(ctx).Info("Recorded WorkspaceEnvironment activation revision", "revision", revision, "volumeClaim", entry.VolumeClaimName)
-
 			}
 		}
 
@@ -1242,7 +1379,6 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 		}
 
 		if claim == nil {
-
 			claim = workspaceobj.NewEnvironmentClaim(environment, claimName, "", cfg.VolumeMode().ToValue(), cfg.StorageClass().ToValue())
 
 			err := controllerutil.SetControllerReference(environment, claim, r.Scheme)
@@ -1295,14 +1431,17 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 				reason = "Provisioning"
 				message = "Current volume is provisioning"
 			}
+
 			workspaceobj.ApplyEnvironmentStatus(environment, revision, committedImage, claim.Name, metav1.ConditionFalse, reason, message, workspaceobj.StorageReadyCondition(metav1.ConditionFalse, reason, message))
 			// Publication releases the previous revision even while the
 			// newly built volume waits for its first bind.
 			if revisionBeforeBuild == environment.Status.CurrentRevision {
 				return reconcilex.Stop()
 			}
+
 			break
 		}
+
 		environment.Status.CurrentRevision = revision
 		environment.Status.CurrentImage = committedImage
 		environment.Status.CurrentVolumeClaimName = claim.Name
@@ -1329,8 +1468,8 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 					return err
 				}
 			}
-
 		}
+
 		workspaceobj.ApplyEnvironmentStatus(
 			environment,
 			environment.Status.CurrentRevision,
@@ -1431,34 +1570,44 @@ func (r *WorkspaceEnvironmentReconciler) reconcile(ctx *environmentContext) erro
 	keptClaims = append(keptClaims, environment.Status.CurrentVolumeClaimName, environment.Status.DraftVolumeClaimName)
 
 	for _, entry := range collected {
+		var objects []client.Object
 		if entry.EnvSpecRef != nil {
-			configMap := &corev1.ConfigMap{
-				Name:      entry.EnvSpecRef.Name,
-				Namespace: environment.Namespace,
-			}
-
-			err := r.deleteOwned(ctx, environment, configMap)
-			if err != nil {
-				return fmt.Errorf("delete revision %d ConfigMap: %w", entry.Revision, err)
-			}
+			objects = append(objects, &corev1.ConfigMap{Name: entry.EnvSpecRef.Name, Namespace: environment.Namespace})
+		}
+		if entry.VolumeClaimName != "" && !lo.Contains(keptClaims, entry.VolumeClaimName) {
+			objects = append(objects, &corev1.PersistentVolumeClaim{Name: entry.VolumeClaimName, Namespace: environment.Namespace})
 		}
 
-		if entry.VolumeClaimName != "" && !lo.Contains(keptClaims, entry.VolumeClaimName) {
-			claim := new(corev1.PersistentVolumeClaim)
-
-			err := r.apiReader().Get(ctx, types.NamespacedName{
-				Name:      entry.VolumeClaimName,
-				Namespace: environment.Namespace,
-			}, claim)
+		for _, obj := range objects {
+			key := client.ObjectKeyFromObject(obj)
+			err := r.apiReader().Get(ctx, key, obj)
+			if errors.IsNotFound(err) {
+				continue
+			}
 			if err != nil {
-				if !errors.IsNotFound(err) {
-					return fmt.Errorf("get revision %d PersistentVolumeClaim: %w", entry.Revision, err)
-				}
-			} else if volumeclaim.CheckOwner(claim, environment) == nil {
-				err := r.Delete(ctx, claim)
+				return fmt.Errorf("get revision %d %T: %w", entry.Revision, obj, err)
+			}
+			if !metav1.IsControlledBy(obj, environment) {
+				continue
+			}
+			if obj.GetDeletionTimestamp().IsZero() {
+				uid := obj.GetUID()
+				err = r.Delete(ctx, obj, client.Preconditions{UID: &uid})
 				if client.IgnoreNotFound(err) != nil {
-					return fmt.Errorf("delete revision %d PersistentVolumeClaim: %w", entry.Revision, err)
+					return fmt.Errorf("delete revision %d %T: %w", entry.Revision, obj, err)
 				}
+			}
+			// DELETE can leave the object terminating behind another finalizer.
+			// Only a live read can retire this revision's cleanup record.
+			err = r.apiReader().Get(ctx, key, obj)
+			if errors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("verify revision %d %T deletion: %w", entry.Revision, obj, err)
+			}
+			if metav1.IsControlledBy(obj, environment) {
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 			}
 		}
 	}

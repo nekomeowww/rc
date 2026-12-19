@@ -327,7 +327,7 @@ func (s *Server) handleCommandLogs(c *echo.Context) (echox.Response, error) {
 
 	var buf bytes.Buffer
 
-	err := s.supervisor.Logs(id, &buf)
+	written, err := s.supervisor.LogsRange(id, cursor, maxLogChunkBytes, &buf)
 	if err != nil {
 		if errors.Is(err, processruntime.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
@@ -336,20 +336,9 @@ func (s *Server) handleCommandLogs(c *echo.Context) (echox.Response, error) {
 		return nil, apierrors.Internal(err.Error()).WithCode("COMMAND_LOGS_FAILED")
 	}
 
-	all := buf.Bytes()
+	nextCursor := cursor + written
 
-	var slice []byte
-
-	if cursor < int64(len(all)) {
-		slice = all[cursor:]
-		if len(slice) > maxLogChunkBytes {
-			slice = slice[:maxLogChunkBytes]
-		}
-	}
-
-	nextCursor := cursor + int64(len(slice))
-
-	resp := echox.Bytes(http.StatusOK, "text/plain; charset=utf-8", slice)
+	resp := echox.Bytes(http.StatusOK, "text/plain; charset=utf-8", buf.Bytes())
 	resp.Headers = http.Header{
 		execd.TailCursorHeader: []string{strconv.FormatInt(nextCursor, 10)},
 	}

@@ -100,8 +100,8 @@ func (s *Server) handleSession(sess charmssh.Session) {
 
 	defer sess.Signals(nil)
 
-	go s.watchSessionControl(sessCtx, info.PID, winCh, sigCh, hasPTY)
-	go s.copySessionInput(sess, info.PID, hasPTY)
+	go s.watchSessionControl(sessCtx, sub, winCh, sigCh, hasPTY)
+	go s.copySessionInput(sess, sub, hasPTY)
 
 	for _, chunk := range sub.Replay() {
 		writeErr := writeSessionChunk(sess, chunk, hasPTY)
@@ -140,7 +140,7 @@ func (s *Server) handleSession(sess charmssh.Session) {
 
 func (s *Server) watchSessionControl(
 	ctx context.Context,
-	pid uint32,
+	sub *rckube.DataPlaneSubscription,
 	winCh <-chan charmssh.Window,
 	sigCh <-chan charmssh.Signal,
 	hasPTY bool,
@@ -158,7 +158,7 @@ func (s *Server) watchSessionControl(
 			if hasPTY && win.Width > 0 && win.Height > 0 {
 				cols := uint16(min(win.Width, 65535))
 				rows := uint16(min(win.Height, 65535))
-				_ = s.supervisor.ResizeDataPlanePTY(pid, "", cols, rows)
+				_ = sub.ResizePTY(cols, rows)
 			}
 		case sig, ok := <-sigCh:
 			if !ok {
@@ -167,13 +167,13 @@ func (s *Server) watchSessionControl(
 			}
 
 			if force, valid := mapSSHSignal(string(sig)); valid {
-				_ = s.supervisor.SendDataPlaneSignal(pid, "", force)
+				_ = sub.SendSignal(force)
 			}
 		}
 	}
 }
 
-func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool) {
+func (s *Server) copySessionInput(sess charmssh.Session, sub *rckube.DataPlaneSubscription, hasPTY bool) {
 	buf := make([]byte, 32*1024)
 
 	for {
@@ -181,7 +181,7 @@ func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool
 		if n > 0 {
 			s.supervisor.Touch(time.Now())
 
-			writeErr := s.supervisor.SendDataPlaneInput(pid, "", buf[:n])
+			writeErr := sub.WriteInput(buf[:n])
 			if writeErr != nil {
 				return
 			}
@@ -189,7 +189,7 @@ func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool
 
 		if readErr != nil {
 			if !hasPTY {
-				_ = s.supervisor.CloseDataPlaneStdin(pid, "")
+				_ = sub.CloseStdin()
 			}
 
 			return

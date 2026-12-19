@@ -121,6 +121,10 @@ linters:
           alias: apierrors
         - pkg: github.com/nekomeowww/rc/apis/kubernetes/(\w+)/(v[\w\d]+)
           alias: $1$2
+        - pkg: go.opentelemetry.io/otel/sdk/metric
+          alias: sdkmetric
+        - pkg: go.opentelemetry.io/otel/sdk/metric/metricdata
+          alias: sdkmetricdata
     wsl_v5:
       allow-whole-block: true
       disable:

@@ -27,6 +27,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -34,6 +35,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 	t.Parallel()
 
 	const (
+		toolMode         = "TOOL_MODE"
 		codexAuthKey     = "auth.json"
 		sshSecretName    = "bot-ssh-secret"
 		sshKnownHostsKey = "known_hosts"
@@ -47,16 +49,16 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	newResolved := func(t *testing.T) *resolvedWorkspace {
+	newResolved := func(t *testing.T) *workspaceobj.ResolvedWorkspace {
 		t.Helper()
 
 		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		return &resolvedWorkspace{
-			runtime:     rt,
-			image:       "example.com/runner:latest",
-			rcKubeImage: "example.com/rc-kube:latest",
+		return &workspaceobj.ResolvedWorkspace{
+			Runtime:     rt,
+			Image:       "example.com/runner:latest",
+			RCKubeImage: "example.com/rc-kube:latest",
 		}
 	}
 
@@ -113,7 +115,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 						},
 					},
 					Envs: []configsv1alpha1.CredentialEnv{
-						{Name: "TOOL_MODE", Value: "ci"},
+						{Name: toolMode, Value: "ci"},
 					},
 				},
 			},
@@ -163,9 +165,11 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 		resolved := newResolved(t)
 
-		require.NoError(t, r.resolveWorkspaceCredentials(t.Context(), ws, resolved))
+		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, resolved.Runtime)
+		require.NoError(t, err)
+		resolved.ApplyCredentials(credentials)
 
-		pod, err := workspaceRuntimePod(ws, resolved)
+		pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 		require.NoError(t, err)
 
 		mountsByPath := make(map[string]corev1.VolumeMount)
@@ -195,7 +199,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		require.True(t, ok, "process credential file mount must exist")
 		assert.True(t, procMount.ReadOnly)
 		assert.Equal(t, "data", procMount.SubPath)
-		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "TOOL_MODE", Value: "ci"})
+		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: toolMode, Value: "ci"})
 
 		// SSHPrivateKey Credential key & known_hosts are projected under ~/.ssh.
 		sshKeyMount, ok := mountsByPath["/home/agent/.ssh/bot-ssh"]
@@ -209,7 +213,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		assert.Equal(t, sshKnownHostsKey, sshKHMount.SubPath)
 
 		// Exactly 4 credential mounts (codex primary, process file, ssh key, ssh known_hosts).
-		assert.Len(t, resolved.credentialMounts, 4)
+		assert.Len(t, resolved.CredentialMounts, 4)
 
 		// prepare-home-mounts creates nested parent directories as UID 1000 before SubPath mounts.
 		prepare := findInitContainer(pod, rcplatform.PrepareHomeMountsContainerName)
@@ -243,12 +247,46 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
 		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t))
+		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
 		require.Error(t, err)
+		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)
 		assert.Contains(t, err.Error(), "missing-codex")
 	})
 
-	t.Run("rejects conflicting Process Credential mount paths", func(t *testing.T) {
+	t.Run("returns no environment when a later credential is missing", func(t *testing.T) {
+		t.Parallel()
+
+		first := &configsv1alpha1.Credential{
+			Name:      "first",
+			Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Envs: []configsv1alpha1.CredentialEnv{
+						{Name: toolMode, Value: "example"},
+					},
+				},
+			},
+		}
+		ws := &workspacesv1alpha1.Workspace{
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				CredentialRefs: []workspacesv1alpha1.LocalReference{
+					{Name: first.Name},
+					{Name: "missing"},
+				},
+			},
+		}
+		r := &WorkspaceReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()}
+
+		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
+		rejection, ok := workspaceobj.AsPlanRejection(err)
+		require.True(t, ok)
+		assert.Equal(t, "CredentialNotFound", rejection.Reason)
+		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)
+	})
+
+	t.Run("discards earlier projections when Process Credential mount paths conflict", func(t *testing.T) {
 		t.Parallel()
 
 		secret := &corev1.Secret{
@@ -287,8 +325,9 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, credA, credB, ws).Build()
 		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t))
+		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
 		require.Error(t, err)
+		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)
 		assert.Contains(t, err.Error(), conflictToolPath)
 	})
 }

@@ -31,9 +31,9 @@ const nextLoopDelay = time.Millisecond
 // stop immediately and re-run on the next loop without counting as an error.
 var ErrNextLoop = errors.New("reconcile next loop")
 
-// ErrDone signals that the current reconcile pass has converged and should stop
+// ErrStop signals that the current reconcile pass has converged and should stop
 // executing remaining steps without requeuing or recording an error.
-var ErrDone = errors.New("reconcile done")
+var ErrStop = errors.New("reconcile done")
 
 type requeueAfterError struct {
 	after time.Duration
@@ -55,16 +55,34 @@ func RequeueAfter(d time.Duration) error {
 	}
 }
 
+// RequeueUntil stops until deadline. A zero deadline continues the chain.
+// Pass the request clock as now to keep timer calculations deterministic.
+func RequeueUntil(now, deadline time.Time) error {
+	if deadline.IsZero() {
+		return nil
+	}
+
+	return RequeueAfter(delayUntil(now, deadline))
+}
+
+func delayUntil(now, deadline time.Time) time.Duration {
+	if remaining := deadline.Sub(now); remaining > 0 {
+		return remaining
+	}
+
+	return nextLoopDelay
+}
+
 // NextLoop returns a control-flow error that instructs Runner to stop the
 // current reconcile pass and re-run shortly without recording an error.
 func NextLoop() error {
 	return ErrNextLoop
 }
 
-// Done returns a control-flow error that instructs Runner to stop running
+// Stop returns a control-flow error that instructs Runner to stop running
 // subsequent steps and finish the reconcile pass cleanly without requeuing.
-func Done() error {
-	return ErrDone
+func Stop() error {
+	return ErrStop
 }
 
 // Terminal wraps err as a controller-runtime TerminalError so the workqueue
@@ -122,6 +140,11 @@ func (e *ConditionError) Unwrap() error {
 	return e.Err
 }
 
+// Reject reports a permanent condition to the runner and waits for a watch event.
+func Reject(reason, message string) error {
+	return PermanentRejection(reason, message)
+}
+
 // PermanentRejection returns a ConditionError that does not requeue until a
 // new watch event arrives.
 func PermanentRejection(reason, message string) *ConditionError {
@@ -145,47 +168,54 @@ func RetryableRejection(reason, message string, after time.Duration) *ConditionE
 	}
 }
 
-// IsControlError reports whether err is a non-failure control-flow signal
-// produced by RequeueAfter, NextLoop, Done, or ConditionError.
+// IsControlError reports whether every branch of err is a control signal.
+// A real failure joined with a wait or rejection must still reach the queue.
 func IsControlError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	_, isRequeue := errors.AsType[*requeueAfterError](err)
-	_, isCondition := errors.AsType[*ConditionError](err)
-
-	return errors.Is(err, ErrDone) || errors.Is(err, ErrNextLoop) || isRequeue || isCondition
+	_, ok := classifyControl(err)
+	return ok
 }
 
-// ResultFromError translates a single-error reconcile return value into a
-// controller-runtime (ctrl.Result, error) pair.
+// ResultFromError translates control signals at the controller-runtime boundary.
+// When a hook joins control signals, keep the earliest requested wake-up.
 func ResultFromError(err error) (ctrl.Result, error) {
-	if err == nil || errors.Is(err, ErrDone) {
-		return ctrl.Result{}, nil
+	delay, ok := classifyControl(err)
+	if !ok {
+		return ctrl.Result{}, err
 	}
 
-	if condErr, ok := errors.AsType[*ConditionError](err); ok {
-		if condErr.RequeueAfter > 0 {
-			return ctrl.Result{
-				RequeueAfter: condErr.RequeueAfter,
-			}, nil
+	return ctrl.Result{RequeueAfter: delay}, nil
+}
+
+// Inspect one node at a time. Recursive errors.As would select the first
+// matching child of a join and hide failures or shorter waits in its siblings.
+func classifyControl(err error) (time.Duration, bool) {
+	switch signal := any(err).(type) {
+	case *ConditionError:
+		return max(0, signal.RequeueAfter), true
+	case *requeueAfterError:
+		return signal.after, true
+	case interface{ Unwrap() []error }:
+		branches := signal.Unwrap()
+
+		var earliest time.Duration
+		for _, branch := range branches {
+			delay, ok := classifyControl(branch)
+			if !ok {
+				return 0, false
+			}
+			if delay > 0 && (earliest == 0 || delay < earliest) {
+				earliest = delay
+			}
 		}
 
-		return ctrl.Result{}, nil
-	}
+		return earliest, len(branches) > 0
+	case interface{ Unwrap() error }:
+		return classifyControl(signal.Unwrap())
+	default:
+		if errors.Is(err, ErrNextLoop) {
+			return nextLoopDelay, true
+		}
 
-	if requeueErr, ok := errors.AsType[*requeueAfterError](err); ok {
-		return ctrl.Result{
-			RequeueAfter: requeueErr.after,
-		}, nil
+		return 0, errors.Is(err, ErrStop)
 	}
-
-	if errors.Is(err, ErrNextLoop) {
-		return ctrl.Result{
-			RequeueAfter: nextLoopDelay,
-		}, nil
-	}
-
-	return ctrl.Result{}, err
 }

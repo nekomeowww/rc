@@ -37,8 +37,8 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -50,304 +50,6 @@ const (
 	testSysboxRuntimeClass = "sysbox-runc"
 	testSysboxGlob         = "sysbox-*"
 )
-
-func TestPlanRuntimeDefinition(t *testing.T) {
-	t.Parallel()
-
-	t.Run("plans sysbox unprivileged DinD with hostUsers=false and Filesystem Docker fallback", func(t *testing.T) {
-		t.Parallel()
-
-		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:          corev1.Linux,
-			EvalContext: managerconfig.EvalContext{RuntimeClass: "sysbox-runc"},
-			Docker: &DockerConfig{
-				RuntimeClass:      testKataRuntimeClass,
-				StorageVolumeMode: DockerStorageVolumeModeBlock,
-			},
-		})
-		require.Nil(t, rej)
-		assert.Equal(t, "sysbox-runc", plan.RuntimeClassName)
-		require.NotNil(t, plan.HostUsers)
-		assert.False(t, *plan.HostUsers)
-		assert.True(t, plan.DockerUnprivileged)
-		assert.False(t, plan.UseBlockDocker, "sysbox must fall back to Filesystem Docker volume even when global mode is block")
-		assert.False(t, plan.UseLXCFS)
-	})
-
-	t.Run("rejects sysbox when actual home PVC is Block", func(t *testing.T) {
-		t.Parallel()
-
-		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:          corev1.Linux,
-			EvalContext: managerconfig.EvalContext{RuntimeClass: "sysbox-runc"},
-			HomeVolume:  homeVolumeInput{Existing: cfval.Of(corev1.PersistentVolumeBlock, cfval.SourceObserved)},
-		})
-		assert.Nil(t, plan)
-		require.NotNil(t, rej)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
-		assert.Contains(t, rej.Message, "volumeMode=Block")
-	})
-
-	t.Run("falls back to first supported mode when RuntimeDefinition only supports Block", func(t *testing.T) {
-		t.Parallel()
-
-		blockOnlyDef := configsv1alpha1.RuntimeDefinition{
-			Name: blockOnlyClass,
-			Spec: configsv1alpha1.RuntimeDefinitionSpec{
-				Match: configsv1alpha1.RuntimeDefinitionMatch{
-					RuntimeClasses: []string{blockOnlyClass},
-				},
-				Capabilities: &runtimedef.Capabilities{
-					Storage: &runtimedef.StorageCapability{
-						Volume: runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeBlock),
-					},
-				},
-			},
-		}
-
-		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                 corev1.Linux,
-			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
-			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
-			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceDefault)},
-		})
-		require.Nil(t, rej)
-		require.NotNil(t, plan)
-		assert.Equal(t, corev1.PersistentVolumeBlock, plan.HomeVolume.Effective)
-		assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.HomeVolume.Requested.ToValue())
-
-		_, rej = planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                 corev1.Linux,
-			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
-			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceExplicit)},
-			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
-		})
-		require.NotNil(t, rej)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
-		assert.Contains(t, rej.Message, "volumeMode=Filesystem")
-		assert.Contains(t, rej.Message, "use Block")
-	})
-
-	t.Run("rejects gvisor with DinD and accepts gvisor nvproxy with host-device DRA GPU", func(t *testing.T) {
-		t.Parallel()
-
-		gpu := managerconfig.GPUConfig{
-			Mode: managerconfig.GPUModeDRA,
-			DRA: &managerconfig.GPUDRAConfig{
-				DeviceClassName: "gpu.example.com",
-				DriverType:      managerconfig.DRADriverTypeHostDevice,
-			},
-		}
-
-		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:          corev1.Linux,
-			EvalContext: managerconfig.EvalContext{RuntimeClass: sandboxClass},
-			Docker:      new(DockerConfig),
-			GPU:         gpu,
-		})
-		require.NotNil(t, rej)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
-
-		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:          corev1.Linux,
-			EvalContext: managerconfig.EvalContext{RuntimeClass: sandboxClass, HasGPU: true},
-			GPU:         gpu,
-		})
-		require.Nil(t, rej)
-		assert.NotNil(t, plan.Definition.Capabilities.Resources.GPU.NVProxy)
-	})
-
-	t.Run("rejects kata with host-device DRA GPU", func(t *testing.T) {
-		t.Parallel()
-
-		gpu := managerconfig.GPUConfig{
-			Mode: managerconfig.GPUModeDRA,
-			DRA: &managerconfig.GPUDRAConfig{
-				DeviceClassName: "gpu.example.com",
-				DriverType:      managerconfig.DRADriverTypeHostDevice,
-			},
-		}
-
-		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:          corev1.Linux,
-			EvalContext: managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass, HasGPU: true},
-			GPU:         gpu,
-		})
-		require.NotNil(t, rej)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
-		assert.Contains(t, rej.Message, "VFIO")
-	})
-
-	t.Run("rejects unsafe default runtime DinD unless explicitly allowed", func(t *testing.T) {
-		t.Parallel()
-
-		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:     corev1.Linux,
-			Docker: new(DockerConfig),
-		})
-		require.NotNil(t, rej)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
-
-		_, rej = planRuntimeDefinition(runtimeDefinitionInput{
-			OS: corev1.Linux,
-			Docker: &DockerConfig{
-				AllowUnsafeDefaultRuntime: true,
-			},
-		})
-		require.Nil(t, rej)
-	})
-
-	t.Run("applies CEL when rule and Pod affinity overlay on matching GPU workspace", func(t *testing.T) {
-		t.Parallel()
-
-		affinity := &corev1.Affinity{
-			NodeAffinity: &corev1.NodeAffinity{
-				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-					NodeSelectorTerms: []corev1.NodeSelectorTerm{
-						{
-							MatchExpressions: []corev1.NodeSelectorRequirement{
-								{
-									Key:      "gpu.example.com/pool",
-									Operator: corev1.NodeSelectorOpIn,
-									Values:   []string{"sysbox"},
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-
-		runtimeDefs := []configsv1alpha1.RuntimeDefinition{
-			{
-				Name: "sysbox-gpu-affinity",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 10,
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						RuntimeClasses: []string{testSysboxGlob},
-						When:           "hasGPU",
-					},
-					Pod: &runtimedef.PodRequirements{
-						Affinity: affinity,
-					},
-					Capabilities: &runtimedef.Capabilities{
-						Resources: &runtimedef.ResourcesCapability{
-							CPU: &runtimedef.ResourceResizeCapability{
-								ResizeBehavior: &runtimedef.ResourceResizeBehavior{InPlace: &runtimedef.ResourceResizeBehaviorInPlace{}},
-							},
-							Memory: &runtimedef.ResourceResizeCapability{
-								ResizeBehavior: &runtimedef.ResourceResizeBehavior{InPlace: &runtimedef.ResourceResizeBehaviorInPlace{}},
-							},
-						},
-					},
-				},
-			},
-		}
-
-		withGPU, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                 corev1.Linux,
-			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass, HasGPU: true},
-			RuntimeDefinitions: runtimeDefs,
-		})
-		require.Nil(t, rej)
-		assert.Equal(t, affinity, withGPU.Placement.Affinity)
-		assert.True(t, withGPU.Definition.SupportsInPlaceResize())
-
-		withoutGPU, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                 corev1.Linux,
-			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
-			RuntimeDefinitions: runtimeDefs,
-		})
-		require.Nil(t, rej)
-		assert.Nil(t, withoutGPU.Placement.Affinity)
-		assert.False(t, withoutGPU.Definition.SupportsInPlaceResize())
-	})
-	t.Run("preserves docker tolerations when RuntimeDefinition only sets nodeSelector", func(t *testing.T) {
-		t.Parallel()
-
-		defs := []configsv1alpha1.RuntimeDefinition{
-			{
-				Name: "sysbox-node-only",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						RuntimeClasses: []string{testSysboxGlob},
-					},
-					Pod: &runtimedef.PodRequirements{
-						NodeSelector: map[string]string{"sysbox-runtime": "running"},
-					},
-				},
-			},
-		}
-
-		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:                 corev1.Linux,
-			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
-			RuntimeDefinitions: defs,
-			Docker: &DockerConfig{
-				RuntimeClass: testSysboxRuntimeClass,
-				Tolerations:  []corev1.Toleration{{Key: "dind", Operator: corev1.TolerationOpExists}},
-			},
-		})
-		require.Nil(t, rej)
-		assert.Equal(t, map[string]string{"sysbox-runtime": "running"}, plan.Placement.NodeSelector)
-		require.Len(t, plan.Placement.Tolerations, 1)
-		assert.Equal(t, "dind", plan.Placement.Tolerations[0].Key)
-	})
-
-	t.Run("rejects DataPlane on Kata without podCertificateSigner", func(t *testing.T) {
-		t.Parallel()
-
-		_, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:               corev1.Linux,
-			EvalContext:      managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass},
-			DataPlaneEnabled: true,
-		})
-		require.NotNil(t, rej)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rej.Reason)
-		assert.Contains(t, rej.Message, "podCertificateSigner")
-	})
-
-	t.Run("filters RuntimeDefinition watch namespaces via glob patterns", func(t *testing.T) {
-		t.Parallel()
-
-		def := &configsv1alpha1.RuntimeDefinition{
-			Spec: configsv1alpha1.RuntimeDefinitionSpec{
-				Match: configsv1alpha1.RuntimeDefinitionMatch{
-					Namespaces: []string{"team-*"},
-				},
-			},
-		}
-		assert.True(t, runtimeDefinitionMatchesNamespace(def, "team-ai"))
-		assert.False(t, runtimeDefinitionMatchesNamespace(def, "default"))
-		assert.True(t, runtimeDefinitionMatchesNamespace(nil, "default"))
-	})
-
-	// ROOT CAUSE:
-	//
-	// planRuntimeDefinition previously resolved Linux RuntimeDefinitions and
-	// copied def.Pod.HostUsers before checking in.OS != corev1.Linux.
-	// A non-Linux Workspace (Windows or Darwin) with a Linux defaultRuntimeClassName
-	// such as sysbox-runc inherited HostUsers=false onto its Pod spec.
-	//
-	// Returning early for non-Linux OS preserves only explicit placement fields
-	// and leaves HostUsers nil.
-	t.Run("non-Linux workspace does not inherit HostUsers from Linux RuntimeDefinition", func(t *testing.T) {
-		t.Parallel()
-
-		plan, rej := planRuntimeDefinition(runtimeDefinitionInput{
-			OS:           corev1.Windows,
-			NodeSelector: map[string]string{"node-pool": "win"},
-			Tolerations:  []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual}},
-		})
-		require.Nil(t, rej)
-		require.NotNil(t, plan)
-		assert.Nil(t, plan.HostUsers)
-		assert.Empty(t, plan.RuntimeClassName)
-		assert.Nil(t, plan.Placement.RuntimeClassName)
-		assert.Equal(t, map[string]string{"node-pool": "win"}, plan.Placement.NodeSelector)
-		require.Len(t, plan.Placement.Tolerations, 1)
-	})
-}
 
 func TestWorkspaceRuntimeDefinitionBlockHomeRejection(t *testing.T) {
 	t.Parallel()
@@ -403,7 +105,7 @@ func TestWorkspaceRuntimeDefinitionBlockHomeRejection(t *testing.T) {
 		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, ready.Reason)
+		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 		assert.Contains(t, ready.Message, "volumeMode=Block")
 
 		pvcs := new(corev1.PersistentVolumeClaimList)
@@ -471,7 +173,7 @@ func TestWorkspaceRuntimeDefinitionBlockHomeRejection(t *testing.T) {
 		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, ready.Reason)
+		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 		assert.Contains(t, ready.Message, "volumeMode=Block")
 
 		pods := new(corev1.PodList)
@@ -546,7 +248,7 @@ func TestWorkspaceRuntimeDefinitionBlockHomeRejection(t *testing.T) {
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
 		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
-		assert.NotEqual(t, reasonIncompatibleRuntimeCapabilities, ready.Reason)
+		assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 
 		pods := new(corev1.PodList)
 		require.NoError(t, kube.List(ctx, pods, client.InNamespace(testNamespace)))
@@ -697,7 +399,7 @@ func TestWorkspaceDefaultVolumeModeRuntimeFallback(t *testing.T) {
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(ws), updated))
 		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
-		assert.NotEqual(t, reasonIncompatibleRuntimeCapabilities, ready.Reason)
+		assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 
 		pvcs := new(corev1.PersistentVolumeClaimList)
 		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
@@ -804,7 +506,7 @@ func TestWorkspaceDefaultVolumeModeRuntimeFallback(t *testing.T) {
 		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, reasonIncompatibleRuntimeCapabilities, ready.Reason)
+		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 		assert.Contains(t, ready.Message, "volumeMode=Block")
 
 		pvcs := new(corev1.PersistentVolumeClaimList)
@@ -894,7 +596,7 @@ func TestWorkspaceDefaultVolumeModeRuntimeFallback(t *testing.T) {
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(pool), updated))
 		ready := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
-		assert.NotEqual(t, reasonIncompatibleRuntimeCapabilities, ready.Reason)
+		assert.NotEqual(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, ready.Reason)
 
 		pvcs := new(corev1.PersistentVolumeClaimList)
 		require.NoError(t, kube.List(ctx, pvcs, client.InNamespace(testNamespace)))
@@ -1022,20 +724,20 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}, nil, "")
 	require.NoError(t, err)
 	cfg1 := r.resolveManagerConfig(t.Context(), pool)
-	plan1, rej := planRuntimeDefinition(cfg1.runtimeInput(nil))
+	plan1, rej := workspaceobj.PlanRuntimeDefinition(cfg1.RuntimeInput(nil))
 	require.Nil(t, rej)
 
-	h1, err := warmPoolTemplateHash(pool, cfg1, plan1)
+	h1, err := workspaceobj.WarmPoolTemplateHash(pool, cfg1, plan1)
 	require.NoError(t, err)
 
 	explicit := pool.DeepCopy()
 	explicit.Spec.Storage.VolumeMode = new(plan1.HomeVolume.Effective)
 	explicit.Spec.RuntimeClassName = new(plan1.RuntimeClassName)
 	explicitCfg := r.resolveManagerConfig(t.Context(), explicit)
-	explicitPlan, rej := planRuntimeDefinition(explicitCfg.runtimeInput(nil))
+	explicitPlan, rej := workspaceobj.PlanRuntimeDefinition(explicitCfg.RuntimeInput(nil))
 	require.Nil(t, rej)
 
-	explicitHash, err := warmPoolTemplateHash(explicit, explicitCfg, explicitPlan)
+	explicitHash, err := workspaceobj.WarmPoolTemplateHash(explicit, explicitCfg, explicitPlan)
 	require.NoError(t, err)
 	assert.Equal(t, h1, explicitHash)
 
@@ -1044,15 +746,15 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}, nil, "")
 	require.NoError(t, err)
 	cfg2 := r.resolveManagerConfig(t.Context(), pool)
-	plan2, rej := planRuntimeDefinition(cfg2.runtimeInput(nil))
+	plan2, rej := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput(nil))
 	require.Nil(t, rej)
 
-	h2, err := warmPoolTemplateHash(pool, cfg2, plan2)
+	h2, err := workspaceobj.WarmPoolTemplateHash(pool, cfg2, plan2)
 	require.NoError(t, err)
 
 	assert.NotEqual(t, h1, h2, "changing defaultRuntimeClassName must invalidate warm pool template hash")
 
-	plan3, rej := planRuntimeDefinition(cfg2.runtimeInput([]configsv1alpha1.RuntimeDefinition{
+	plan3, rej := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput([]configsv1alpha1.RuntimeDefinition{
 		{
 			Name: "sysbox-lxcfs",
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -1069,82 +771,8 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}))
 	require.Nil(t, rej)
 
-	h3, err := warmPoolTemplateHash(pool, cfg2, plan3)
+	h3, err := workspaceobj.WarmPoolTemplateHash(pool, cfg2, plan3)
 	require.NoError(t, err)
 
 	assert.NotEqual(t, h2, h3, "changing effective RuntimeDefinition must invalidate warm pool template hash")
-}
-
-func TestPlanHomeVolume(t *testing.T) {
-	t.Parallel()
-
-	volume := runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeBlock)
-	def := &runtimedef.Definition{
-		Capabilities: &runtimedef.Capabilities{
-			Storage: &runtimedef.StorageCapability{Volume: volume},
-		},
-	}
-	plan, rejection := planHomeVolume(homeVolumeInput{}, "block-only", def)
-	require.Nil(t, rejection)
-	assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.Requested.ToValue())
-	assert.Equal(t, corev1.PersistentVolumeBlock, plan.Effective)
-
-	volume.Modes = nil
-	_, rejection = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
-	require.NotNil(t, rejection)
-	assert.Equal(t, reasonIncompatibleRuntimeCapabilities, rejection.Reason)
-}
-
-func TestRuntimePlacement(t *testing.T) {
-	t.Parallel()
-
-	const poolKey = "example.com/pool"
-
-	docker := corev1.Toleration{Key: "docker"}
-	user := corev1.Toleration{Key: "user"}
-	in := runtimeDefinitionInput{
-		EvalContext:  managerconfig.EvalContext{RuntimeClass: "isolated"},
-		NodeSelector: map[string]string{poolKey: "requested"},
-		Tolerations:  []corev1.Toleration{user, docker},
-		Docker: &DockerConfig{
-			RuntimeClass: "isolated",
-			NodeSelector: map[string]string{poolKey: "docker"},
-			Tolerations:  []corev1.Toleration{docker},
-		},
-	}
-
-	t.Run("uses Docker tolerations when only the selector is defined", func(t *testing.T) {
-		t.Parallel()
-
-		pod := runtimedef.PodRequirements{
-			NodeSelector: map[string]string{poolKey: "runtime"},
-		}
-		placement := in.resolvePlacement(pod)
-		assert.Equal(t, "runtime", placement.NodeSelector[poolKey])
-		assert.Equal(t, []corev1.Toleration{docker, user}, placement.Tolerations)
-		placement.NodeSelector[poolKey] = "changed"
-		assert.Equal(t, "requested", in.NodeSelector[poolKey])
-		assert.Equal(t, "runtime", pod.NodeSelector[poolKey])
-	})
-
-	t.Run("uses the Docker selector when only tolerations are defined", func(t *testing.T) {
-		t.Parallel()
-
-		pod := runtimedef.PodRequirements{
-			Tolerations: []corev1.Toleration{user},
-		}
-		placement := in.resolvePlacement(pod)
-		assert.Equal(t, "docker", placement.NodeSelector[poolKey])
-		assert.Equal(t, []corev1.Toleration{user, docker}, placement.Tolerations)
-	})
-
-	t.Run("ignores Docker settings for a different runtime class", func(t *testing.T) {
-		t.Parallel()
-
-		other := in
-		other.EvalContext.RuntimeClass = "unrelated-runtime"
-		placement := other.resolvePlacement(runtimedef.PodRequirements{})
-		assert.Equal(t, in.NodeSelector, placement.NodeSelector)
-		assert.Equal(t, in.Tolerations, placement.Tolerations)
-	})
 }

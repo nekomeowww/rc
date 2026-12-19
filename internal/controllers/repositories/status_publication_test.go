@@ -20,6 +20,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -328,12 +329,12 @@ func TestRepositoryDeletionBlockedReportsGarbageCollectionWaits(t *testing.T) {
 		Spec:   repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}},
 		Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: statusParentName},
 	}
-	claim := parentVolumeClaim(repository, statusParentName)
+	claim := repoobj.ParentVolumeClaim(repository, statusParentName)
 	require.NoError(t, controllerutil.SetControllerReference(repository, claim, scheme))
 	claim.Finalizers = []string{"kubernetes.io/pvc-protection"}
 	pod := &corev1.Pod{
 		Name: testSyncPodName, Namespace: ownershipNamespace,
-		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: workerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: statusParentName}}}},
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: repoobj.WorkerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: statusParentName}}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	kube := indexedFake(scheme).WithStatusSubresource(repository, claim, pod).WithObjects(repository, claim, pod).Build()

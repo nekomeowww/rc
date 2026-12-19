@@ -31,6 +31,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -107,11 +108,8 @@ func (r *ActorReconciler) bridgePodFailure(ctx context.Context, actor *workspace
 
 // resolveExecutors maps each Actor executor binding to either a Workspace
 // runner name or a per-Actor bridge Pod endpoint.
-func (r *ActorReconciler) resolveExecutors(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Actor],
-) (map[string]needy.ExecutorBinding, error) {
-	actor := scope.Object()
+func (r *ActorReconciler) resolveExecutors(ctx *reconcilex.Context[*workspacesv1alpha1.Actor]) (map[string]needy.ExecutorBinding, error) {
+	actor := ctx.Object()
 	bindings := make(map[string]needy.ExecutorBinding, len(actor.Spec.Executors))
 
 	var (
@@ -122,7 +120,7 @@ func (r *ActorReconciler) resolveExecutors(
 	for _, binding := range actor.Spec.Executors {
 		switch {
 		case (binding.WorkspaceRef == nil) == (binding.Endpoint == nil):
-			return nil, r.fail(ctx, scope, workspacesv1alpha1.ActorReasonInvalidProfile, fmt.Sprintf("Executor %s must set exactly one of workspaceRef and endpoint", binding.Name))
+			return nil, r.fail(ctx, workspacesv1alpha1.ActorReasonInvalidProfile, fmt.Sprintf("Executor %s must set exactly one of workspaceRef and endpoint", binding.Name))
 
 		case binding.WorkspaceRef != nil:
 			var workspace workspacesv1alpha1.Workspace
@@ -169,7 +167,7 @@ func (r *ActorReconciler) resolveExecutors(
 			pod, err := r.ensureBridgePod(ctx, actor, binding)
 			if err != nil {
 				if errors.Is(err, errBridgePodConflict) {
-					return nil, r.fail(ctx, scope, workspacesv1alpha1.ActorReasonExecutorNotReady, err.Error())
+					return nil, r.fail(ctx, workspacesv1alpha1.ActorReasonExecutorNotReady, err.Error())
 				}
 
 				return nil, err
@@ -190,10 +188,10 @@ func (r *ActorReconciler) resolveExecutors(
 			}
 
 			if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
-				return nil, r.fail(ctx, scope, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Bridge Pod %s of executor %s ended before the run started", pod.Name, binding.Name))
+				return nil, r.fail(ctx, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Bridge Pod %s of executor %s ended before the run started", pod.Name, binding.Name))
 			}
 
-			if !isBridgePodRunning(pod) {
+			if !workspaceobj.IsBridgePodRunning(pod) {
 				if waitReason == "" {
 					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
 					waitMessage = fmt.Sprintf("Waiting for bridge Pod %s of executor %s to be running", pod.Name, binding.Name)
@@ -210,7 +208,7 @@ func (r *ActorReconciler) resolveExecutors(
 	}
 
 	if waitReason != "" {
-		return nil, r.wait(scope, waitReason, waitMessage, actorPoll)
+		return nil, r.wait(ctx, waitReason, waitMessage, actorPoll)
 	}
 
 	return bindings, nil
@@ -253,18 +251,4 @@ func (r *ActorReconciler) ensureBridgePod(ctx context.Context, actor *workspaces
 	logf.FromContext(ctx).Info("Created needy executor bridge Pod", "pod", desired.Name, "executor", binding.Name)
 
 	return desired, nil
-}
-
-func isBridgePodRunning(pod *corev1.Pod) bool {
-	if pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" {
-		return false
-	}
-
-	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == needypod.ActorBridgeContainer && status.State.Running != nil {
-			return true
-		}
-	}
-
-	return false
 }

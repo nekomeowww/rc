@@ -17,22 +17,8 @@ limitations under the License.
 package needy
 
 import (
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
 )
 
 // Config is the manager's needy configuration.
 type Config = needypod.Config
-
-func setActorReady(actor *workspacesv1alpha1.Actor, status metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&actor.Status.Conditions, metav1.Condition{
-		Type:               workspacesv1alpha1.ActorConditionReady,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: actor.Generation,
-	})
-}

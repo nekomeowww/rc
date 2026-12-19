@@ -13,12 +13,16 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
 // countStatusWrites wraps base and counts status subresource writes.
@@ -51,28 +55,28 @@ func TestLifecycleDeadlines(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		configure func(*workspacesv1alpha1.Workspace)
-		processes workspaceProcesses
-		want      workspaceDeadlines
+		processes workspaceobj.WorkspaceProcesses
+		want      workspaceobj.WorkspaceDeadlines
 	}{
-		{name: "idle timeout", want: workspaceDeadlines{idleSuspendAt: at(now.Add(-10*time.Minute + time.Hour))}},
+		{name: "idle timeout", want: workspaceobj.WorkspaceDeadlines{IdleSuspendAt: at(now.Add(-10*time.Minute + time.Hour))}},
 		{name: "idle disabled", configure: func(ws *workspacesv1alpha1.Workspace) { ws.Spec.IdleTimeout = &metav1.Duration{} }},
-		{name: "active blocks idle", processes: workspaceProcesses{active: 1, any: true}},
-		{name: "suspended confirmed", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, reasonSuspended) }, want: workspaceDeadlines{deleteAt: at(now.Add(30 * time.Minute))}},
+		{name: "active blocks idle", processes: workspaceobj.WorkspaceProcesses{Active: 1, Any: true}},
+		{name: "suspended confirmed", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) }, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(now.Add(30 * time.Minute))}},
 		{name: "suspended still stopping", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, "Stopping") }},
 		{name: "suspended without opt-in", configure: func(ws *workspacesv1alpha1.Workspace) {
-			suspended(ws, reasonSuspended)
+			suspended(ws, workspaceobj.ReasonSuspended)
 			ws.Spec.DeleteAfterSuspended = nil
 		}},
-		{name: "active blocks suspended deletion", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, reasonSuspended) }, processes: workspaceProcesses{active: 2, any: true}},
+		{name: "active blocks suspended deletion", configure: func(ws *workspacesv1alpha1.Workspace) { suspended(ws, workspaceobj.ReasonSuspended) }, processes: workspaceobj.WorkspaceProcesses{Active: 2, Any: true}},
 		{name: "temporary never started", configure: func(ws *workspacesv1alpha1.Workspace) {
 			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, want: workspaceDeadlines{deleteAt: at(created.Add(temporaryWorkspaceStartTimeout))}},
+		}, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(created.Add(workspaceobj.TemporaryWorkspaceStartTimeout))}},
 		{name: "temporary without completion time", configure: func(ws *workspacesv1alpha1.Workspace) {
 			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, processes: workspaceProcesses{any: true}, want: workspaceDeadlines{recheck: temporaryWorkspaceCleanupDelay}},
+		}, processes: workspaceobj.WorkspaceProcesses{Any: true}, want: workspaceobj.WorkspaceDeadlines{Recheck: workspaceobj.TemporaryWorkspaceCleanupDelay}},
 		{name: "temporary completed", configure: func(ws *workspacesv1alpha1.Workspace) {
 			ws.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		}, processes: workspaceProcesses{any: true, lastCompletion: &completion}, want: workspaceDeadlines{deleteAt: at(completion.Add(temporaryWorkspaceCleanupDelay))}},
+		}, processes: workspaceobj.WorkspaceProcesses{Any: true, LastCompletion: &completion}, want: workspaceobj.WorkspaceDeadlines{DeleteAt: at(completion.Add(workspaceobj.TemporaryWorkspaceCleanupDelay))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -89,22 +93,6 @@ func TestLifecycleDeadlines(t *testing.T) {
 			assert.Equal(t, tc.want, lifecycleDeadlines(ws, tc.processes))
 		})
 	}
-}
-
-func TestWorkspaceDeadlinesRequeueAndPublishedPrecision(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	idle, deletion := now.Add(90*time.Second+300*time.Millisecond), now.Add(time.Hour)
-	deadlines := workspaceDeadlines{idleSuspendAt: &idle, deleteAt: &deletion}
-	assert.Equal(t, 90*time.Second+300*time.Millisecond, deadlines.requeueAfter(now), "act at the precise earliest deadline")
-	assert.Equal(t, temporaryWorkspaceCleanupDelay, workspaceDeadlines{recheck: temporaryWorkspaceCleanupDelay}.requeueAfter(now))
-	assert.Zero(t, workspaceDeadlines{}.requeueAfter(now))
-
-	status := deadlines.status(3, nil)
-	assert.Equal(t, now.Add(91*time.Second), status.IdleSuspendAt.Time, "never publish a deadline before the action")
-	assert.Equal(t, deletion, status.DeleteAt.Time)
-	assert.Equal(t, int32(3), status.ActiveExecutions)
 }
 
 func TestRetentionPublishesLifecycleOnlyOnChange(t *testing.T) {
@@ -140,7 +128,7 @@ func TestRetentionPublishesSuspendedDeleteDeadline(t *testing.T) {
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reasonSuspended}}
+	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended}}
 	persisted, delay := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
 	require.NotNil(t, persisted.Status.SuspendedAt, "stamp a legacy suspension in the same patch")
 	assert.Equal(t, now.Add(time.Hour), persisted.Status.Lifecycle.DeleteAt.UTC())
@@ -187,7 +175,7 @@ func TestWorkspaceReportsRuntimeMissingBeforeReplacement(t *testing.T) {
 	assert.Contains(t, ready.Message, fixture.pod.Name)
 	fixture.reconcile(t)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)), "replace the missing runtime")
-	assert.Equal(t, reasonStarting, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
+	assert.Equal(t, workspaceobj.ReasonStarting, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
 }
 
 func TestWorkspaceDeletionBlockedNamesBlockers(t *testing.T) {
@@ -272,4 +260,54 @@ func TestEnvironmentStorageReadyReportsBoundAndLost(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, storage.Status)
 	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)
 	assert.True(t, apierrors.IsNotFound(kube.Get(t.Context(), claimKey, new(corev1.PersistentVolumeClaim))), "never recreate committed content")
+}
+
+// TestWorkspaceStatusObservesTheGenerationItReconciled changes the spec while
+// a reconcile runs, as `rcctl workspace mount` does, and expects the status
+// to describe the generation the reconcile read: a client waiting for the new
+// generation must not take a status computed from the old spec as its own.
+func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+	workspace := lifecycleWorkspace(now)
+	workspace.Generation = 7
+	workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithObjects(workspace).Build()
+	reads := 0
+	kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		err := c.Get(ctx, key, obj, opts...)
+		if err != nil {
+			return err
+		}
+
+		if read, ok := obj.(*workspacesv1alpha1.Workspace); ok {
+			reads++
+			if reads == 1 {
+				// The reconcile reads the spec before the mount was added.
+				read.Generation = 6
+			}
+		}
+
+		return nil
+	}})
+	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
+
+	_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+	require.NoError(t, err)
+
+	persisted := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+	assert.Equal(t, int64(6), persisted.Status.ObservedGeneration, "the status describes the spec the reconcile read")
+	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, int64(6), ready.ObservedGeneration)
+	assert.False(t, conditions.ReadyAtGeneration(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady, 7, persisted.Status.ObservedGeneration),
+		"a client waiting for generation 7 keeps waiting")
 }

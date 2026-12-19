@@ -2,10 +2,12 @@ package workspaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
@@ -22,12 +24,14 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -41,6 +45,7 @@ const (
 	testArchiveBucket       = "workspace-archives-bucket"
 	testArchiveHMACSecret   = "test-hmac-secret"
 	testArchiveKind         = "Workspace"
+	testArchiveHomeUID      = "archive-home-uid"
 )
 
 type fakeStorageArchiveClient struct {
@@ -128,6 +133,7 @@ func TestWorkspaceStorageArchiveLifecycle(t *testing.T) {
 	}
 
 	homePVC := &corev1.PersistentVolumeClaim{
+		UID:       testArchiveHomeUID,
 		Name:      "workspace-arch-ws-home",
 		Namespace: testNamespace,
 		OwnerReferences: []metav1.OwnerReference{
@@ -437,10 +443,13 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 	inFlightJob := &batchv1.Job{
 		Name:      storagearchive.PushJobName(workspace),
 		Namespace: testNamespace,
+		UID:       "in-flight-job",
 		Status: batchv1.JobStatus{
 			Succeeded: 1,
 		},
 	}
+
+	require.NoError(t, controllerutil.SetControllerReference(workspace, inFlightJob, scheme))
 
 	credsSecret := &corev1.Secret{
 		Name:      storagearchive.CredsSecretName(workspace),
@@ -607,11 +616,10 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	clk := testingclock.NewFakeClock(now)
 
-	wffc := storagev1.VolumeBindingWaitForFirstConsumer
 	sc := &storagev1.StorageClass{
 		Name:              testArchiveStorageClass,
 		Provisioner:       testArchiveProvisioner,
-		VolumeBindingMode: &wffc,
+		VolumeBindingMode: lo.ToPtr(storagev1.VolumeBindingWaitForFirstConsumer),
 	}
 
 	t.Run("NoPriorSnapshotLeavesPendingPVCUnbound", func(t *testing.T) {
@@ -734,6 +742,7 @@ func TestStorageArchiveSkipsUnboundPendingPVC(t *testing.T) {
 		}
 
 		homePVC := &corev1.PersistentVolumeClaim{
+			UID:       testArchiveHomeUID,
 			Name:      "workspace-unbound-snap-ws-home",
 			Namespace: testNamespace,
 			OwnerReferences: []metav1.OwnerReference{
@@ -822,11 +831,10 @@ func TestStorageArchiveSuspend(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := testingclock.NewFakeClock(now)
 
-	wffc := storagev1.VolumeBindingWaitForFirstConsumer
 	sc := &storagev1.StorageClass{
 		Name:              testArchiveStorageClass,
 		Provisioner:       testArchiveProvisioner,
-		VolumeBindingMode: &wffc,
+		VolumeBindingMode: lo.ToPtr(storagev1.VolumeBindingWaitForFirstConsumer),
 	}
 
 	t.Run("reverts restoring workspace with bound PVC to archived without creating hold pod or archive job", func(t *testing.T) {
@@ -863,6 +871,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 		}
 
 		homePVC := &corev1.PersistentVolumeClaim{
+			UID:       testArchiveHomeUID,
 			Name:      "workspace-restoring-bound-ws-home",
 			Namespace: testNamespace,
 			OwnerReferences: []metav1.OwnerReference{
@@ -1354,30 +1363,30 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 			},
 		},
 	}
-	resolved := &resolvedWorkspace{
-		image:         workspace.Spec.Image,
-		homeClaimName: "workspace-pull-options-ws-home",
-		rcKubeImage:   "registry.example.com/rc-kube:v1",
+	resolved := &workspaceobj.ResolvedWorkspace{
+		Image:         workspace.Spec.Image,
+		HomeClaimName: "workspace-pull-options-ws-home",
+		RCKubeImage:   "registry.example.com/rc-kube:v1",
 	}
 
-	pod, err := workspaceRuntimePod(workspace, resolved)
+	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
 	require.NoError(t, err)
 	require.Len(t, pod.Spec.Containers, 1)
 	assert.Equal(t, corev1.PullIfNotPresent, pod.Spec.Containers[0].ImagePullPolicy)
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "regcred"}}, pod.Spec.ImagePullSecrets)
 
-	hashWithPullOpts := pod.Annotations[workspaceTopologyAnnotation]
+	hashWithPullOpts := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation]
 	require.NotEmpty(t, hashWithPullOpts)
 
 	workspaceDefault := workspace.DeepCopy()
 	workspaceDefault.Spec.ImagePullPolicy = ""
 	workspaceDefault.Spec.ImagePullSecrets = nil
 
-	defaultPod, err := workspaceRuntimePod(workspaceDefault, resolved)
+	defaultPod, err := workspaceobj.BuildRuntimePod(workspaceDefault, resolved)
 	require.NoError(t, err)
 	assert.Empty(t, defaultPod.Spec.Containers[0].ImagePullPolicy)
 	assert.Empty(t, defaultPod.Spec.ImagePullSecrets)
-	assert.NotEqual(t, hashWithPullOpts, defaultPod.Annotations[workspaceTopologyAnnotation], "topology hash should reflect pull policy/secret changes")
+	assert.NotEqual(t, hashWithPullOpts, defaultPod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "topology hash should reflect pull policy/secret changes")
 }
 
 func TestStorageArchiveSessionDurationConfig(t *testing.T) {
@@ -1900,6 +1909,7 @@ func TestStandaloneRuncArchiveRestoreJobLifecycle(t *testing.T) {
 		}
 
 		pvc := &corev1.PersistentVolumeClaim{
+			UID:       testArchiveHomeUID,
 			Name:      name + "-home",
 			Namespace: testNamespace,
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -2253,6 +2263,7 @@ func TestExt4BlockArchivePushAndRestore(t *testing.T) {
 		}
 
 		pvc := &corev1.PersistentVolumeClaim{
+			UID:       testArchiveHomeUID,
 			Name:      name + "-home",
 			Namespace: testNamespace,
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -2553,4 +2564,188 @@ func TestArchiveHelperPodsAndJobsDisableServiceLinks(t *testing.T) {
 	assert.Equal(t, storagearchive.BlockRestoreContainerName, blockRestoreJob.Spec.Template.Spec.Containers[0].Name)
 	require.NotNil(t, blockRestoreJob.Spec.Template.Spec.EnableServiceLinks)
 	assert.False(t, *blockRestoreJob.Spec.Template.Spec.EnableServiceLinks, "block restore Job disables service links")
+}
+
+// ROOT CAUSE:
+//
+// Archive cleanup deleted the Home PVC and hold Pod by name after observing
+// them. If another object took the same name, the old pass deleted it too.
+// Retrying with a fresh UID still deleted a foreign Pod. A successful Job
+// with the expected name could also falsely authorize Home deletion.
+// Check ownership on each observation and pin each deletion to its UID.
+func TestArchiveCleanupIdentity(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		state      workspacesv1alpha1.WorkspaceStorageArchiveState
+		hold       bool
+		foreignJob string
+		swapPush   bool
+	}{
+		{name: "after a successful push", state: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving},
+		{name: "when resuming cleanup", state: workspacesv1alpha1.WorkspaceStorageArchiveStateArchived},
+		{name: "when cancelling a restore", state: workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring},
+		{name: "when releasing a hold Pod", state: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, hold: true},
+		{name: "when deleting the completed push Job", state: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, swapPush: true},
+		{name: "rejects a successful foreign push Job", state: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, foreignJob: "push"},
+		{name: "rejects a successful foreign restore Job", state: workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, foreignJob: "restore"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			scheme := newArchiveTestScheme(t)
+			ws := &workspacesv1alpha1.Workspace{
+				Name:       "archive-race",
+				Namespace:  testNamespace,
+				UID:        "archive-race-workspace-uid",
+				Finalizers: []string{workspaceFinalizer},
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Image:        testRuntimeImage,
+					DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{
+						Size:    resource.MustParse("10Gi"),
+						Archive: &workspacesv1alpha1.StorageArchiveSpec{Enabled: true},
+					},
+				},
+				Status: workspacesv1alpha1.WorkspaceStatus{
+					HomeVolumeClaimName: "archive-race-home",
+					StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+						State:      tc.state,
+						SnapshotID: "snapshot",
+					},
+				},
+			}
+
+			claim := &corev1.PersistentVolumeClaim{
+				Name:      ws.Status.HomeVolumeClaimName,
+				Namespace: ws.Namespace,
+				UID:       testArchiveHomeUID,
+				Spec: corev1.PersistentVolumeClaimSpec{
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: ws.Spec.Storage.Size},
+					},
+				},
+				Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+			}
+			require.NoError(t, controllerutil.SetControllerReference(ws, claim, scheme))
+
+			var target client.Object = claim
+
+			objects := []client.Object{ws, claim}
+			switch {
+			case tc.foreignJob != "":
+				other := ws.DeepCopy()
+				other.UID = "previous-workspace"
+				job := &batchv1.Job{
+					Name:      storagearchive.PushJobName(ws),
+					Namespace: ws.Namespace,
+					UID:       "foreign-job",
+					Status:    batchv1.JobStatus{Succeeded: 1},
+				}
+				if tc.foreignJob == "restore" {
+					ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+					job.Name = storagearchive.RestoreJobName(ws)
+				}
+
+				require.NoError(t, controllerutil.SetControllerReference(other, job, scheme))
+				objects = append(objects, job)
+				target = job
+			case tc.hold:
+				target = &corev1.Pod{
+					Name:      storagearchive.HoldPodName(ws),
+					Namespace: ws.Namespace,
+					UID:       "hold-uid",
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, target, scheme))
+				objects = append(objects, target)
+			case tc.state == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving:
+				job := &batchv1.Job{
+					Name:      storagearchive.PushJobName(ws),
+					UID:       "completed-job",
+					Namespace: ws.Namespace,
+					Status:    batchv1.JobStatus{Succeeded: 1},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, job, scheme))
+				objects = append(objects, job)
+				if tc.swapPush {
+					target = job
+				}
+			}
+
+			replaced := false
+			key := client.ObjectKeyFromObject(target)
+			kube := fake.NewClientBuilder().WithScheme(scheme).
+				WithStatusSubresource(ws, claim, &batchv1.Job{}).
+				WithObjects(objects...).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if tc.foreignJob != "" || replaced || client.ObjectKeyFromObject(obj) != key {
+							return c.Delete(ctx, obj, opts...)
+						}
+
+						// The fake client does not enforce UID preconditions.
+						replacement, ok := target.DeepCopyObject().(client.Object)
+						require.True(t, ok)
+
+						replaced = true
+
+						replacement.SetUID("replacement")
+						replacement.SetOwnerReferences(nil)
+						replacement.SetResourceVersion("")
+						require.NoError(t, c.Delete(ctx, target))
+						require.NoError(t, c.Create(ctx, replacement))
+
+						pre := new(client.DeleteOptions).ApplyOptions(opts).Preconditions
+						if pre != nil && pre.UID != nil && *pre.UID == target.GetUID() {
+							return apierrors.NewConflict(corev1.Resource("objects"), key.Name, errors.New("UID changed"))
+						}
+
+						return c.Delete(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &WorkspaceReconciler{
+				Client:      kube,
+				APIReader:   kube,
+				Scheme:      scheme,
+				RunnerImage: testRunnerImage,
+				StorageArchive: storagearchive.Config{
+					ClusterName:        testArchiveCluster,
+					DefaultBucket:      testArchiveBucket,
+					DefaultRegion:      testArchiveRegion,
+					RepoPasswordSecret: testArchiveHMACSecret,
+				},
+			}
+
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
+			_, err := r.Reconcile(ctx, req)
+			if tc.foreignJob != "" {
+				require.ErrorContains(t, err, "not controlled by Workspace")
+				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+				require.NoError(t, kube.Get(ctx, key, target))
+				require.NoError(t, kube.Get(ctx, req.NamespacedName, ws))
+				assert.Equal(t, tc.state, ws.Status.StorageArchive.State)
+
+				return
+			}
+
+			assert.True(t, apierrors.IsConflict(err), "expected a UID conflict, got %v", err)
+			require.NoError(t, kube.Get(ctx, key, target))
+			assert.Equal(t, types.UID("replacement"), target.GetUID())
+
+			_, err = r.Reconcile(ctx, req)
+			if tc.hold || tc.swapPush {
+				require.ErrorContains(t, err, "not controlled by Workspace")
+				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+			} else {
+				// Foreign PVCs are reported as a storage conflict on the Workspace.
+				require.NoError(t, err)
+			}
+
+			require.NoError(t, kube.Get(ctx, key, target))
+			require.Equal(t, types.UID("replacement"), target.GetUID())
+		})
+	}
 }

@@ -21,11 +21,10 @@ import (
 	"strings"
 	"testing"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -37,6 +36,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -114,10 +114,10 @@ func TestWorkspaceExecReconcileStartsCommandAtReadyWorkspace(t *testing.T) {
 		Name: "codex-01k2example", Namespace: testNamespace, UID: types.UID("process-uid"),
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef:    workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
-			Command:      []string{agentTypeCodex, "implement the task"},
+			Command:      []string{workspaceobj.AgentTypeCodex, "implement the task"},
 			TTY:          true,
 			DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
-			AgentType:    agentTypeCodex,
+			AgentType:    workspaceobj.AgentTypeCodex,
 			EnvSecretRef: &workspacesv1alpha1.LocalReference{Name: testProcessEnvSecret},
 			Env:          []workspacesv1alpha1.ProcessEnvironmentVariable{{Name: "CI", Key: "CI"}},
 		},
@@ -225,19 +225,19 @@ func TestProcessCredentialProjectsFilesAndEnvsIndependently(t *testing.T) {
 
 	projection, err := reconciler.resolveCredentialProjections(ctx, testNamespace, process.Spec.CredentialRefs)
 	require.NoError(t, err)
-	assert.Equal(t, []processruntime.CredentialMount{{Source: "credentials/" + credentialName + "/files/0", Target: mountPath}}, projection.mounts)
-	assert.Equal(t, map[string]string{"TOOL_HOME": "/home/agent/.tool"}, projection.environment)
-	assert.Empty(t, projection.sshConfigFragments)
+	assert.Equal(t, []processruntime.CredentialMount{{Source: "credentials/" + credentialName + "/files/0", Target: mountPath}}, projection.Mounts)
+	assert.Equal(t, map[string]string{"TOOL_HOME": "/home/agent/.tool"}, projection.Environment)
+	assert.Empty(t, projection.SSHConfigFragments)
 
-	request, err := processStartRequest(ctx, process, &resolvedProcessTarget{
-		platform:              testRCPlatform(t),
-		credentials:           files,
-		mounts:                projection.mounts,
-		credentialEnvironment: projection.environment,
+	request, err := processStartRequest(ctx, process, &workspaceobj.ResolvedProcessTarget{
+		Platform:              testRCPlatform(t),
+		Credentials:           files,
+		Mounts:                projection.Mounts,
+		CredentialEnvironment: projection.Environment,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "/home/agent/.tool", request.Environment["TOOL_HOME"])
-	assert.Equal(t, projection.mounts, request.CredentialMounts)
+	assert.Equal(t, projection.Mounts, request.CredentialMounts)
 }
 
 func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
@@ -291,16 +291,16 @@ func TestSSHCredentialProjectsNativeConfiguration(t *testing.T) {
 
 	projection, err := reconciler.resolveCredentialProjections(ctx, testNamespace, process.Spec.CredentialRefs)
 	require.NoError(t, err)
-	assert.Empty(t, projection.mounts)
-	assert.Empty(t, projection.environment)
-	assert.Equal(t, credential.Spec.SSHPrivateKey.Config, projection.sshConfigFragments[credentialName])
+	assert.Empty(t, projection.Mounts)
+	assert.Empty(t, projection.Environment)
+	assert.Equal(t, credential.Spec.SSHPrivateKey.Config, projection.SSHConfigFragments[credentialName])
 
-	request, err := processStartRequest(ctx, process, &resolvedProcessTarget{
-		platform:    testRCPlatform(t),
-		credentials: files, sshConfigFragments: projection.sshConfigFragments,
+	request, err := processStartRequest(ctx, process, &workspaceobj.ResolvedProcessTarget{
+		Platform:    testRCPlatform(t),
+		Credentials: files, SSHConfigFragments: projection.SSHConfigFragments,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, projection.sshConfigFragments, request.SSHConfigFragments)
+	assert.Equal(t, projection.SSHConfigFragments, request.SSHConfigFragments)
 }
 
 func testRCPlatform(t *testing.T) rcplatform.Runtime {
@@ -331,7 +331,7 @@ func TestTerminalWorkspaceExecReleasesOnlyItsOwnEnvironmentSecret(t *testing.T) 
 				Name: "codex-done", Namespace: testNamespace, UID: types.UID("process-uid"), Finalizers: []string{executionFinalizer},
 				Spec: workspacesv1alpha1.WorkspaceExecSpec{
 					TargetRef:    workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testWorkspaceName},
-					Command:      []string{agentTypeCodex},
+					Command:      []string{workspaceobj.AgentTypeCodex},
 					EnvSecretRef: &workspacesv1alpha1.LocalReference{Name: testProcessEnvSecret},
 				},
 				Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &now},
@@ -369,7 +369,7 @@ func TestRunningWorkspaceExecBecomesLostWhenOriginalPodDisappears(t *testing.T) 
 		Name: "codex-lost", Namespace: testNamespace, UID: types.UID("process-uid"),
 		Spec: workspacesv1alpha1.WorkspaceExecSpec{
 			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testWorkspaceName},
-			Command:   []string{agentTypeCodex}, DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
+			Command:   []string{workspaceobj.AgentTypeCodex}, DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
 		},
 		Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning, RuntimePodName: testWorkspaceName, RuntimePodUID: "original-uid"},
 	}
@@ -396,7 +396,7 @@ func TestRuntimePodEventEnqueuesBoundActiveWorkspaceExecs(t *testing.T) {
 
 	pod := &corev1.Pod{
 		Name: "environment-editor", Namespace: testNamespace, UID: types.UID("replacement-pod-uid"),
-		Labels: map[string]string{environmentManagedByLabel: "environment"}}
+		Labels: map[string]string{workspaceobj.EnvironmentManagedByLabel: "environment"}}
 	running := &workspacesv1alpha1.WorkspaceExec{
 		Name: "running-on-replaced-pod", Namespace: testNamespace,
 		Status: workspacesv1alpha1.WorkspaceExecStatus{
@@ -460,7 +460,7 @@ func TestDeletingActiveWorkspaceExecStopsOriginalRuntimeBeforeRemovingFinalizer(
 					TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
 						Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testWorkspaceName,
 					},
-					Command: []string{agentTypeCodex},
+					Command: []string{workspaceobj.AgentTypeCodex},
 				},
 				Status: workspacesv1alpha1.WorkspaceExecStatus{
 					Phase: phase, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID),

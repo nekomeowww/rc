@@ -20,12 +20,13 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 const lifecycleExecutionName = "execution"
 
-func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses) workspaceDeadlines {
-	return lifecycleDeadlinesWithTimeouts(workspace, processes, defaultLifecycleTimeouts())
+func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes workspaceobj.WorkspaceProcesses) workspaceobj.WorkspaceDeadlines {
+	return workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, processes, workspaceobj.DefaultLifecycleTimeouts())
 }
 
 func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
@@ -142,7 +143,7 @@ func TestLifecycleActiveExecutionsBlockEveryStage(t *testing.T) {
 					if stage == "delete suspended" {
 						workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 						workspace.Status.SuspendedAt = &metav1.Time{Time: now.Add(-2 * time.Hour)}
-						workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reasonSuspended}}
+						workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended}}
 					}
 
 					if stage == "delete temporary" {
@@ -164,7 +165,7 @@ func TestLifecycleSuspendedRecoveryWindow(t *testing.T) {
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reasonSuspended, LastTransitionTime: metav1.NewTime(now.Add(-24 * time.Hour))}}
+	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended, LastTransitionTime: metav1.NewTime(now.Add(-24 * time.Hour))}}
 	kubeClient := lifecycleClient(t, workspace)
 	// A legacy Ready=False timestamp is not the suspension time. Grant a new
 	// full grace window once, then retain it through controller reconstruction.
@@ -192,7 +193,7 @@ func TestLifecycleSuspendedDeletionRequiresOptInAndConfirmation(t *testing.T) {
 			workspace := lifecycleWorkspace(now)
 			workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 			workspace.Status.SuspendedAt = &metav1.Time{Time: now.Add(-2 * time.Hour)}
-			workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: reasonSuspended}}
+			workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended}}
 
 			switch scenario {
 			case "missing policy":
@@ -253,7 +254,7 @@ func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 	kubeClient := lifecycleClient(t, workspace)
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 	key := client.ObjectKeyFromObject(workspace)
-	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, reasonSuspended, "stopped"))
+	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
 
 	persisted := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
@@ -262,7 +263,7 @@ func TestConfirmedSuspensionHasItsOwnClock(t *testing.T) {
 	assert.True(t, workspace.Status.Conditions[0].LastTransitionTime.Equal(&persisted.Status.Conditions[0].LastTransitionTime), "Ready=False does not transition when its reason changes")
 	firstSuspension := persisted.Status.SuspendedAt.DeepCopy()
 
-	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, reasonSuspended, "stopped"))
+	require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
 	assert.Equal(t, firstSuspension, persisted.Status.SuspendedAt, "reconciliation does not restart the clock")
 }

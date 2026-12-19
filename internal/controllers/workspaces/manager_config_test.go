@@ -29,6 +29,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
@@ -53,41 +54,16 @@ func TestRetentionReconcilerReadsHotReloadedStartTimeout(t *testing.T) {
 		},
 	}
 
-	d1 := lifecycleDeadlinesWithTimeouts(workspace, workspaceProcesses{}, rec.lifecycleTimeouts())
-	require.NotNil(t, d1.idleSuspendAt)
-	assert.Equal(t, created.Add(time.Hour), *d1.idleSuspendAt, "default start timeout is 1h")
+	d1 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, rec.lifecycleTimeouts())
+	require.NotNil(t, d1.IdleSuspendAt)
+	assert.Equal(t, created.Add(time.Hour), *d1.IdleSuspendAt, "default start timeout is 1h")
 
 	_, err = store.ReloadFromYAML([]byte("lifecycle:\n  workspaceStartTimeout: 2h\n"), "rv-2")
 	require.NoError(t, err)
 
-	d2 := lifecycleDeadlinesWithTimeouts(workspace, workspaceProcesses{}, rec.lifecycleTimeouts())
-	require.NotNil(t, d2.idleSuspendAt)
-	assert.Equal(t, created.Add(2*time.Hour), *d2.idleSuspendAt, "hot reload updates start timeout immediately")
-}
-
-func TestPodRuntimeConfigOutdatedDetection(t *testing.T) {
-	t.Parallel()
-
-	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, nil, "rv-1")
-	require.NoError(t, err)
-
-	initialHash := store.Current().RuntimeConfigHash
-	require.NotEmpty(t, initialHash)
-
-	pod := &corev1.Pod{
-		Annotations: map[string]string{
-			workspaceRuntimeConfigHashAnnotation: initialHash,
-		},
-	}
-
-	assert.False(t, podRuntimeConfigOutdated(pod, initialHash))
-
-	_, err = store.ReloadFromYAML([]byte("runtime:\n  rcKubeImage: registry.example.com/rc/rc-kube:next\n"), "rv-2")
-	require.NoError(t, err)
-
-	updatedHash := store.Current().RuntimeConfigHash
-	assert.NotEqual(t, initialHash, updatedHash)
-	assert.True(t, podRuntimeConfigOutdated(pod, updatedHash), "changing runtime defaults marks running Pod as outdated")
+	d2 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, rec.lifecycleTimeouts())
+	require.NotNil(t, d2.IdleSuspendAt)
+	assert.Equal(t, created.Add(2*time.Hour), *d2.IdleSuspendAt, "hot reload updates start timeout immediately")
 }
 
 func TestDockerLazyToggleDoesNotChangeTopologyHash(t *testing.T) {
@@ -98,28 +74,28 @@ func TestDockerLazyToggleDoesNotChangeTopologyHash(t *testing.T) {
 		Namespace: "tenant-a",
 	}
 
-	resolvedLazyOff := &resolvedWorkspace{
-		runtime: testRCPlatform(t),
-		image:   testRunnerImage,
-		docker: &rcplatform.WorkspaceDockerPodConfig{
+	resolvedLazyOff := &workspaceobj.ResolvedWorkspace{
+		Runtime: testRCPlatform(t),
+		Image:   testRunnerImage,
+		Docker: &rcplatform.WorkspaceDockerPodConfig{
 			Image: "docker:28-dind",
 			Lazy:  false,
 		},
 	}
 
-	resolvedLazyOn := &resolvedWorkspace{
-		runtime: testRCPlatform(t),
-		image:   testRunnerImage,
-		docker: &rcplatform.WorkspaceDockerPodConfig{
+	resolvedLazyOn := &workspaceobj.ResolvedWorkspace{
+		Runtime: testRCPlatform(t),
+		Image:   testRunnerImage,
+		Docker: &rcplatform.WorkspaceDockerPodConfig{
 			Image: "docker:28-dind",
 			Lazy:  true,
 		},
 	}
 
-	hashOff, err := workspaceTopologyHash(workspace, resolvedLazyOff)
+	hashOff, err := workspaceobj.ComputeTopologyHash(workspace, resolvedLazyOff)
 	require.NoError(t, err)
 
-	hashOn, err := workspaceTopologyHash(workspace, resolvedLazyOn)
+	hashOn, err := workspaceobj.ComputeTopologyHash(workspace, resolvedLazyOn)
 	require.NoError(t, err)
 
 	assert.Equal(t, hashOff, hashOn, "toggling docker.lazy must not change workspaceTopologyHash or replace running Pods")
@@ -164,25 +140,25 @@ rollouts:
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
-		assert.True(t, cfg.docker.Lazy)
+		assert.True(t, cfg.Docker.Lazy)
 
-		resolved := &resolvedWorkspace{
-			runtime:       testRCPlatform(t),
-			image:         cfg.RunnerImage().ToValue(),
-			rcKubeImage:   cfg.RCKubeImage().ToValue(),
-			homeClaimName: "ws-canary-home",
-			mgrCfg:        cfg,
+		resolved := &workspaceobj.ResolvedWorkspace{
+			Runtime:       testRCPlatform(t),
+			Image:         cfg.RunnerImage().ToValue(),
+			RCKubeImage:   cfg.RCKubeImage().ToValue(),
+			HomeClaimName: "ws-canary-home",
+			ManagerConfig: cfg,
 		}
-		resolved.storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
+		resolved.Storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
-		claim := workspaceHomeVolumeClaim(ws, resolved)
+		claim := workspaceobj.BuildHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
 		assert.Equal(t, corev1.PersistentVolumeBlock, *claim.Spec.VolumeMode)
 
-		pod, err := workspaceRuntimePod(ws, resolved)
+		pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 		require.NoError(t, err)
 
-		rawAnn := pod.Annotations[workspaceRolloutsAnnotation]
+		rawAnn := pod.Annotations[workspaceobj.WorkspaceRolloutsAnnotation]
 		require.NotEmpty(t, rawAnn, "non-default rollout decisions must be stamped on runtime Pod")
 
 		var decoded map[string]string
@@ -207,15 +183,15 @@ rollouts:
 		}
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
-		resolved := &resolvedWorkspace{
-			runtime:       testRCPlatform(t),
-			image:         cfg.RunnerImage().ToValue(),
-			homeClaimName: "ws-explicit-home",
-			storage:       workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
+		resolved := &workspaceobj.ResolvedWorkspace{
+			Runtime:       testRCPlatform(t),
+			Image:         cfg.RunnerImage().ToValue(),
+			HomeClaimName: "ws-explicit-home",
+			Storage:       workspacesv1alpha1.PersistentStorageSpec{VolumeMode: &explicitFS},
 		}
-		resolved.storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
+		resolved.Storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
-		claim := workspaceHomeVolumeClaim(ws, resolved)
+		claim := workspaceobj.BuildHomeVolumeClaim(ws, resolved)
 		require.NotNil(t, claim.Spec.VolumeMode)
 		assert.Equal(t, corev1.PersistentVolumeFilesystem, *claim.Spec.VolumeMode, "explicit spec.storage.volumeMode must override rollout")
 	})
@@ -238,7 +214,7 @@ rollouts:
 		canaryCfg := rec.resolveManagerConfig(context.Background(), canaryWS)
 
 		assert.Empty(t, prodCfg.Rollouts.ActiveDecisions)
-		assert.NotEqual(t, prodCfg.runtimeConfigHash, canaryCfg.runtimeConfigHash)
+		assert.NotEqual(t, prodCfg.RuntimeConfigHash, canaryCfg.RuntimeConfigHash)
 	})
 }
 
@@ -374,13 +350,13 @@ rollouts:
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 
-		placement := cfg.archivePlacement(ws, nil)
+		placement := cfg.ArchivePlacement(ws, nil)
 		assert.Equal(t, "docker", placement.NodeSelector["example.com/pool"])
 		assert.Nil(t, placement.RuntimeClassName)
 
 		ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
 		optOut := rec.resolveManagerConfig(t.Context(), ws)
-		assert.Empty(t, optOut.archivePlacement(ws, nil).NodeSelector)
+		assert.Empty(t, optOut.ArchivePlacement(ws, nil).NodeSelector)
 	})
 }
 
@@ -418,7 +394,7 @@ func TestStaticWorkspaceSettings(t *testing.T) {
 		PodLevelResources:        true,
 		NeedyImage:               "example/actor",
 		DataPlaneGatewaySPIFFEID: "spiffe://example.test/gateway",
-		GPUResources:             DefaultGPUResourceNames(),
+		GPUResources:             workspaceobj.DefaultGPUResourceNames(),
 	}
 	cfg := r.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.Workspace))
 	check := assert.New(t)
@@ -430,9 +406,9 @@ func TestStaticWorkspaceSettings(t *testing.T) {
 	pool := &WorkspaceWarmPoolReconciler{PodLevelResources: true}
 	warm := pool.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
 	check.Equal(cfg.Effective.Runtime.PodLevelResources, warm.Effective.Runtime.PodLevelResources)
-	check.Equal(managerconfig.DefaultDockerDinDImage, cfg.docker.DinDImage)
-	check.Equal(managerconfig.DefaultDockerStorageSize, cfg.docker.DefaultStorage.String())
-	check.Equal(cfg.docker, warm.docker)
+	check.Equal(managerconfig.DefaultDockerDinDImage, cfg.Docker.DinDImage)
+	check.Equal(managerconfig.DefaultDockerStorageSize, cfg.Docker.DefaultStorage.String())
+	check.Equal(cfg.Docker, warm.Docker)
 	check.True(r.Docker.DefaultStorage.IsZero())
 }
 
@@ -450,5 +426,5 @@ func TestWorkspaceConfigSetup(t *testing.T) {
 	require.ErrorContains(t, r.prepareManagerConfig(), "workspace runner image")
 	r.RunnerImage = "example/runner"
 	require.NoError(t, r.prepareManagerConfig())
-	assert.Equal(t, DefaultGPUResourceNames(), r.GPUResources)
+	assert.Equal(t, workspaceobj.DefaultGPUResourceNames(), r.GPUResources)
 }

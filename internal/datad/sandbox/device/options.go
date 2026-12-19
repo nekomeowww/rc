@@ -16,11 +16,11 @@ limitations under the License.
 
 package device
 
-import "github.com/nekomeowww/rc/internal/deviceclient"
+import "github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 
 // DefaultInternalLifecyclePort is the dedicated controller-only internal gRPC
 // port served by rc-kube inside Device Pods.
-const DefaultInternalLifecyclePort = deviceclient.DefaultInternalLifecyclePort
+const DefaultInternalLifecyclePort = devicesv1.DefaultInternalLifecyclePort
 
 type stopOptions struct {
 	force bool

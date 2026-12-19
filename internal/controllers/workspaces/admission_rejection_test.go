@@ -28,6 +28,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 var testPods = corev1.Resource(string(corev1.ResourcePods))
@@ -189,7 +190,7 @@ func TestRuntimePodAdmissionRejectionIsPublishedAndRetried(t *testing.T) {
 
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(corev1.Pod)))
 	ready = fixture.ready(t)
-	assert.Equal(t, reasonStarting, ready.Reason, "a successful create clears AdmissionRejected")
+	assert.Equal(t, workspaceobj.ReasonStarting, ready.Reason, "a successful create clears AdmissionRejected")
 
 	_, pending := fixture.reconciler.admissionRetries.pending(admissionRetryKey(fixture.workspace, admissionObjectRuntimePod))
 	assert.False(t, pending)
@@ -280,9 +281,9 @@ func TestHotMountHelperAdmissionRejectionIsReported(t *testing.T) {
 
 	const mountName = "rejected"
 
-	mount := hotWorktreeMount{name: mountName, worktree: mountName, path: mountName, claimName: mountName}
+	mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
 
-	result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []hotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+	result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
 
 	require.NoError(t, err)
 	assert.False(t, result.ready)

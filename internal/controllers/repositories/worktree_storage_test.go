@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -217,7 +218,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			// source. Only explicit Worktree storage constrains an existing child.
 			plan := worktrees.Plan{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}
 			claimName := volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)
-			claim := worktreeVolumeClaim(worktree, claimName, source.Name, plan, false)
+			claim := repoobj.WorktreeVolumeClaim(worktree, claimName, source.Name, plan, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
 
 			claim.Status.Phase = corev1.ClaimBound
@@ -315,7 +316,7 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 	claim := new(corev1.PersistentVolumeClaim)
 	require.NoError(t, c.Get(ctx, claimKey, claim))
 	assert.Equal(t, "60Gi", claim.Spec.Resources.Requests.Storage().String(), "clone at the source size")
-	assert.Equal(t, "80Gi", claim.Annotations[worktreeExpandToAnnotation], "record the size to expand to")
+	assert.Equal(t, "80Gi", claim.Annotations[repoobj.WorktreeExpandToAnnotation], "record the size to expand to")
 
 	claim.Status.Phase = corev1.ClaimBound
 	claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("60Gi")}
@@ -325,7 +326,7 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 	assert.Equal(t, "80Gi", claim.Spec.Resources.Requests.Storage().String(), "expand the bound clone")
 	assert.False(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady), "do not mount a volume that is still expanding")
 	assert.Equal(t, "Expanding", reconcileReason(), "wait while the volume has not grown")
-	assert.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktreeBootstrapJobName(worktree)}, new(batchv1.Job))), "do not check out before the volume grew")
+	assert.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}, new(batchv1.Job))), "do not check out before the volume grew")
 
 	// The resizer grew the volume; the kubelet grows the filesystem when the
 	// bootstrap Job mounts it.
@@ -333,7 +334,7 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 	require.NoError(t, c.Status().Update(ctx, claim))
 	assert.Equal(t, "Initializing", reconcileReason())
 	assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady))
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: worktreeBootstrapJobName(worktree)}, new(batchv1.Job)))
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}, new(batchv1.Job)))
 }
 
 func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.T) {
@@ -419,7 +420,7 @@ func TestWorktreeCloneLargerThanSourceWithoutExpansionRequestsTheFullSize(t *tes
 			claim := new(corev1.PersistentVolumeClaim)
 			require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}, claim))
 			assert.Equal(t, "80Gi", claim.Spec.Resources.Requests.Storage().String(), "a class that cannot expand gets the full size at creation")
-			assert.NotContains(t, claim.Annotations, worktreeExpandToAnnotation)
+			assert.NotContains(t, claim.Annotations, repoobj.WorktreeExpandToAnnotation)
 		})
 	}
 }

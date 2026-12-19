@@ -22,8 +22,10 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -54,7 +56,7 @@ func ownershipStorage(t *testing.T) (*repositoriesv1alpha1.Repository, *reposito
 	repository := &repositoriesv1alpha1.Repository{Name: "ownership-parent", Namespace: ownershipNamespace, Spec: repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}}, Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: "ownership-parent"}}
 	claimName := volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0)
 	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Finalizers: []string{worktreeDeletionFinalizer}, Labels: map[string]string{worktrees.GeneratedForLabel: ownershipWorkspaceName}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: claimName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}, {Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}}}
-	claim := worktreeVolumeClaim(worktree, claimName, repository.Name, worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+	claim := repoobj.WorktreeVolumeClaim(worktree, claimName, repository.Name, worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, ownershipScheme(t)))
 	claim.Status.Phase = corev1.ClaimBound
 
@@ -168,7 +170,7 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, blockers)
 
-	result, err := r.reconcileDelete(context.Background(), worktree)
+	result, err := reconcilex.ResultFromError(r.reconcileDelete(context.Background(), worktree))
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 }
@@ -195,21 +197,14 @@ func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
 	assert.Equal(t, []string{owner.Name}, blockers, "runtime teardown still protects read-only and hot mounts")
 	owner.Finalizers = []string{metav1.FinalizerDeleteDependents}
 	require.NoError(t, kube.Update(ctx, owner))
-	result, err := r.reconcileDelete(ctx, worktree)
+	result, err := reconcilex.ResultFromError(r.reconcileDelete(ctx, worktree))
 	require.NoError(t, err)
 	assert.Positive(t, result.RequeueAfter, "an independent writer must still finish")
 	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, client.ObjectKeyFromObject(worktree), worktree.UID, writer.Key()))
-	result, err = r.reconcileDelete(ctx, worktree)
+	result, err = reconcilex.ResultFromError(r.reconcileDelete(ctx, worktree))
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 	require.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(worktree), new(repositoriesv1alpha1.Worktree))))
-}
-
-func TestWorktreeVolumeIsProtectedFromFirstCreation(t *testing.T) {
-	t.Parallel()
-
-	claim := worktreeVolumeClaim(&repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace}, volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0), "repo", worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}, false)
-	assert.Contains(t, claim.Finalizers, worktrees.VolumeProtectionFinalizer)
 }
 
 func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {

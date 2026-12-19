@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
-	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 // DockerOptions configures on-demand DinD sidecar support for Workspaces.
@@ -51,7 +51,7 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 			"--docker-allow-unsafe-default-runtime is set.")
 	fs.BoolVar(&o.AllowUnsafeDefaultRuntime, "docker-allow-unsafe-default-runtime", false,
 		"Allow spec.docker without a VM RuntimeClass. Intended only for local development clusters such as kind.")
-	fs.StringVar(&o.DinDImage, "docker-dind-image", workspacescontroller.DefaultDockerDinDImage,
+	fs.StringVar(&o.DinDImage, "docker-dind-image", workspaceobj.DefaultDockerDinDImage,
 		"Docker-in-Docker sidecar image for Workspaces that enable spec.docker.")
 	fs.StringVar(&o.NodeSelector, "docker-node-selector", "",
 		"Node selector for Workspaces that enable spec.docker, as key=value pairs separated by commas.")
@@ -60,9 +60,9 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.StorageClass, "docker-storage-class", "",
 		"StorageClass for /var/lib/docker volumes (used for ephemeral Generic Ephemeral Volumes "+
 			"and as default for spec.docker.volume). Empty falls back to guest tmpfs for ephemeral storage.")
-	fs.StringVar(&o.StorageVolumeMode, "docker-storage-volume-mode", workspacescontroller.DockerStorageVolumeModeFilesystem,
+	fs.StringVar(&o.StorageVolumeMode, "docker-storage-volume-mode", workspaceobj.DockerStorageVolumeModeFilesystem,
 		"VolumeMode for ephemeral /var/lib/docker Generic Ephemeral Volumes: 'filesystem' or 'block' (recommended for Kata overlay2).")
-	fs.StringVar(&o.DefaultStorage, "docker-default-storage", workspacescontroller.DefaultDockerStorageSize,
+	fs.StringVar(&o.DefaultStorage, "docker-default-storage", workspaceobj.DefaultDockerStorageSize,
 		"Default /var/lib/docker storage size when spec.docker.volume is omitted or has no size.")
 	fs.StringVar(&o.RegistryMirror, "docker-registry-mirror", "",
 		"Optional registry mirror URL passed to dockerd as --registry-mirror.")
@@ -71,17 +71,17 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build validates the Docker flags and returns a DockerConfig.
-func (o *DockerOptions) Build() (workspacescontroller.DockerConfig, error) {
+func (o *DockerOptions) Build() (workspaceobj.DockerConfig, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.NodeSelector)
 	if err != nil {
-		return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-node-selector: %w", err)
+		return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-node-selector: %w", err)
 	}
 
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.Tolerations) != "" {
 		err := yaml.UnmarshalStrict([]byte(o.Tolerations), &parsedTolerations)
 		if err != nil {
-			return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-tolerations: %w", err)
+			return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-tolerations: %w", err)
 		}
 	}
 
@@ -89,24 +89,24 @@ func (o *DockerOptions) Build() (workspacescontroller.DockerConfig, error) {
 	if strings.TrimSpace(o.DefaultStorage) != "" {
 		parsedStorage, err = resource.ParseQuantity(o.DefaultStorage)
 		if err != nil {
-			return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-default-storage: %w", err)
+			return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-default-storage: %w", err)
 		}
 	}
 
 	volumeMode := strings.ToLower(strings.TrimSpace(o.StorageVolumeMode))
 	if volumeMode == "" {
-		volumeMode = workspacescontroller.DockerStorageVolumeModeFilesystem
+		volumeMode = workspaceobj.DockerStorageVolumeModeFilesystem
 	}
 
-	if volumeMode != workspacescontroller.DockerStorageVolumeModeFilesystem && volumeMode != workspacescontroller.DockerStorageVolumeModeBlock {
-		return workspacescontroller.DockerConfig{}, fmt.Errorf("--docker-storage-volume-mode: unsupported mode %q (want %q or %q)",
+	if volumeMode != workspaceobj.DockerStorageVolumeModeFilesystem && volumeMode != workspaceobj.DockerStorageVolumeModeBlock {
+		return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-storage-volume-mode: unsupported mode %q (want %q or %q)",
 			o.StorageVolumeMode,
-			workspacescontroller.DockerStorageVolumeModeFilesystem,
-			workspacescontroller.DockerStorageVolumeModeBlock,
+			workspaceobj.DockerStorageVolumeModeFilesystem,
+			workspaceobj.DockerStorageVolumeModeBlock,
 		)
 	}
 
-	return workspacescontroller.DockerConfig{
+	return workspaceobj.DockerConfig{
 		RuntimeClass:              o.RuntimeClass,
 		AllowUnsafeDefaultRuntime: o.AllowUnsafeDefaultRuntime,
 		DinDImage:                 o.DinDImage,

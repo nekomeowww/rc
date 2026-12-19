@@ -21,6 +21,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -135,7 +136,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: key.Name + "-environments", Namespace: namespace}, configMap)).To(Succeed())
 
 		var activation processruntime.RuntimeActivation
-		Expect(json.Unmarshal([]byte(configMap.Data[environmentActivationKey]), &activation)).To(Succeed())
+		Expect(json.Unmarshal([]byte(configMap.Data[workspaceobj.EnvironmentActivationKey]), &activation)).To(Succeed())
 
 		return activation, configMap
 	}
@@ -296,7 +297,7 @@ var _ = Describe("Workspaces with several environments", func() {
 			Expect(workspace.Status.HomeVolumeClaimName).To(BeEmpty())
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, new(corev1.Pod)))).To(BeTrue())
 		},
-		Entry("more than one Home environment", reasonMultipleHomeEnvironments, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
+		Entry("more than one Home environment", workspaceobj.ReasonMultipleHomeEnvironments, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
 			for _, name := range []string{testHomeEnvironment, testEnvironmentFedora} {
 				createEnvironment(name, workspacesv1alpha1.EnvironmentScopeHome, workspacesv1alpha1.EnvironmentRevision{
 					Revision:        1,
@@ -309,7 +310,7 @@ var _ = Describe("Workspaces with several environments", func() {
 				{Name: testEnvironmentFedora},
 			}
 		}),
-		Entry("a default naming the Home environment", reasonDefaultHomeEnvironment, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
+		Entry("a default naming the Home environment", workspaceobj.ReasonDefaultHomeEnvironment, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
 			createEnvironment(testHomeEnvironment, workspacesv1alpha1.EnvironmentScopeHome, workspacesv1alpha1.EnvironmentRevision{
 				Revision:        1,
 				VolumeClaimName: testHomeRevision,
@@ -336,7 +337,7 @@ var _ = Describe("Workspaces with several environments", func() {
 
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testHomeEnvironment}}
 		}),
-		Entry("an environment for another OS", reasonEnvironmentOSMismatch, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
+		Entry("an environment for another OS", workspaceobj.ReasonEnvironmentOSMismatch, func() []workspacesv1alpha1.WorkspaceEnvironmentReference {
 			environment := &workspacesv1alpha1.WorkspaceEnvironment{
 				Name: "winget", Namespace: namespace,
 				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
@@ -351,4 +352,92 @@ var _ = Describe("Workspaces with several environments", func() {
 			return []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}}
 		}),
 	)
+})
+
+const testShellHookName = "aliases"
+
+var _ = Describe("Environments API", func() {
+	It("defaults an Environment's scope to Home and keeps it immutable", func() {
+		namespace := &corev1.Namespace{GenerateName: "environment-scope-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name: "py", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:   testLinuxImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+				ShellHooks: []workspacesv1alpha1.EnvironmentShellHook{{
+					Name:   testShellHookName,
+					Script: "alias ll='ls -l'",
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+		Expect(environment.Spec.Scope).To(Equal(workspacesv1alpha1.EnvironmentScopeHome))
+
+		environment.Spec.Scope = workspacesv1alpha1.EnvironmentScopePrefix
+		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, environment))).To(BeTrue(), "scope is immutable")
+	})
+
+	It("requires every activation shell hook to set exactly one of path and name", func() {
+		namespace := &corev1.Namespace{GenerateName: "environment-activation-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name: "py", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:   testLinuxImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+			},
+		}
+		Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+
+		environment.Status.Activation = &workspacesv1alpha1.EnvironmentActivation{ShellHooks: []workspacesv1alpha1.EnvironmentActivationShellHook{{
+			Path: "/home/user/.rc/hooks/pixi.sh",
+			Name: testShellHookName,
+		}}}
+		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, environment))).To(BeTrue(), "path and name together are rejected")
+
+		environment.Status.Activation.ShellHooks[0].Name = ""
+		Expect(k8sClient.Status().Update(ctx, environment)).To(Succeed())
+
+		environment.Status.Revisions = []workspacesv1alpha1.EnvironmentRevision{{
+			Revision: 1,
+			Activation: &workspacesv1alpha1.EnvironmentActivation{ShellHooks: []workspacesv1alpha1.EnvironmentActivationShellHook{{
+				Path: "/home/user/.rc/hooks/pixi.sh",
+				Name: testShellHookName,
+			}}},
+		}}
+		Expect(apierrors.IsInvalid(k8sClient.Status().Update(ctx, environment))).To(BeTrue(), "a revision's activation follows the same rule")
+
+		environment.Status.Revisions[0].Activation.ShellHooks[0].Path = ""
+		Expect(k8sClient.Status().Update(ctx, environment)).To(Succeed())
+	})
+
+	It("accepts unique environment names with at most one default per Workspace", func() {
+		namespace := &corev1.Namespace{GenerateName: "workspace-environments-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name: "dev", Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+					{Name: testHomeEnvironment},
+					{Name: "py", Default: true},
+					{Name: "node", Default: true},
+				},
+			},
+		}
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, workspace))).To(BeTrue(), "two defaults are rejected")
+
+		workspace.Spec.Environments[2].Name = "py"
+		workspace.Spec.Environments[2].Default = false
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, workspace))).To(BeTrue(), "duplicate names are rejected")
+
+		workspace.Spec.Environments[2].Name = "node"
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
+	})
 })

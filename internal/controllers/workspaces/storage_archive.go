@@ -27,59 +27,35 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-func (cfg reconciledManagerConfig) archivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) rcplatform.Placement {
-	if resolved != nil && resolved.runtimeDef != nil {
-		placement := resolved.runtimeDef.Placement
-		// Archive hold Pods and push/restore Jobs always run on native runc.
-		placement.RuntimeClassName = nil
-
-		return placement
-	}
-
-	// Suspended Workspaces may have no active runtime plan. Keep the Docker
-	// node constraints without inheriting the runner's RuntimeClass.
-	in := runtimeDefinitionInput{
-		NodeSelector: workspace.Spec.NodeSelector,
-		Tolerations:  workspace.Spec.Tolerations,
-		Affinity:     workspace.Spec.Affinity,
-	}
-	if cfg.DockerEnabled().ToValue() {
-		in.Docker = &cfg.docker
-	}
-
-	return in.resolvePlacement(runtimedef.PodRequirements{})
-}
 
 // reconcileSuspendedArchive manages the warm-suspend hold Pod and delayed S3
 // kopia archive Job once the runtime Pod has stopped.
 func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-) (ctrl.Result, error) {
-	if !storagearchive.Enabled(workspace) || resolved.runtime.OS() != corev1.Linux {
+	resolved *workspaceobj.ResolvedWorkspace,
+) error {
+	if !storagearchive.Enabled(workspace) || resolved.Runtime.OS() != corev1.Linux {
 		err := r.deleteEphemeralDockerPVC(ctx, workspace)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		err = r.cleanupDisabledArchiveArtifacts(ctx, workspace)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
-		return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace runtime is suspended")
+		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, workspaceobj.ReasonSuspended, "Workspace runtime is suspended", reconcilex.Stop())
 	}
 
 	// Already marked Archived: finish cleaning up any leftover local PVC, Job,
@@ -94,7 +70,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	// unformatted volume that fails read-only mount, and an unrestored PVC
 	// (even if already Bound) risks overwriting a prior S3 snapshot with an
 	// empty disk.
-	if resolved.homeClaimUnbound || storagearchive.IsRestoring(workspace) {
+	if resolved.HomeClaimUnbound || storagearchive.IsRestoring(workspace) {
 		return r.reconcileUnboundSuspendedArchive(ctx, workspace, resolved)
 	}
 
@@ -105,7 +81,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 		suspendedAt = workspace.Status.SuspendedAt.Time
 	}
 
-	after := r.effectiveManagerConfig(ctx, workspace, resolved).storageArchive.AfterSuspended(workspace.Spec.Storage.Archive)
+	after := r.effectiveManagerConfig(ctx, workspace, resolved).StorageArchive.AfterSuspended(workspace.Spec.Storage.Archive)
 	elapsed := now.Sub(suspendedAt)
 	archivingInProgress := workspace.Status.StorageArchive != nil &&
 		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving
@@ -140,78 +116,96 @@ func (r *WorkspaceReconciler) cleanupDisabledArchiveArtifacts(ctx context.Contex
 	return r.deleteArchiveCredsSecret(ctx, workspace)
 }
 
+// Delete only the PVC observed before archiving or cancelling a restore.
+// A new claim may already occupy the same name when cleanup reaches the API.
+func (r *WorkspaceReconciler) deleteArchivedHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
+	if resolved.HomeClaimMissing || resolved.HomeClaimName == "" {
+		return nil
+	}
+	if resolved.HomeClaimUID == "" {
+		return fmt.Errorf("delete archived home PVC %s: missing observed UID", resolved.HomeClaimName)
+	}
+
+	claim := &corev1.PersistentVolumeClaim{
+		Namespace: workspace.Namespace,
+		Name:      resolved.HomeClaimName,
+	}
+	deleted, err := r.kube().DeleteOne(ctx, claim, client.Preconditions{UID: &resolved.HomeClaimUID})
+	if err != nil {
+		return fmt.Errorf("delete archived home PVC: %w", err)
+	}
+	if deleted {
+		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", claim.Name)
+	}
+
+	return nil
+}
+
 func (r *WorkspaceReconciler) reconcileArchivedCleanup(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-) (ctrl.Result, error) {
+	resolved *workspaceobj.ResolvedWorkspace,
+) error {
 	err := r.deleteArchiveCredsSecret(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	err = r.deleteArchiveJob(ctx, workspace)
+	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
+	_, err = r.deleteArchiveObject(ctx, workspace, key, new(batchv1.Job), "archive push Job")
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	if !resolved.homeClaimMissing && resolved.homeClaimName != "" {
-		claim := new(corev1.PersistentVolumeClaim)
-		claim.Name = resolved.homeClaimName
-		claim.Namespace = workspace.Namespace
-
-		err = r.Delete(ctx, claim)
-		if err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("delete archived home PVC: %w", err)
-		}
-
-		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", resolved.homeClaimName)
+	err = r.deleteArchivedHome(ctx, workspace, resolved)
+	if err != nil {
+		return err
 	}
 
 	err = r.deleteEphemeralDockerPVC(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	resolved.storageArchiveStatus = workspace.Status.StorageArchive.DeepCopy()
-	resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+	resolved.StorageArchiveStatus = workspace.Status.StorageArchive.DeepCopy()
+	resolved.SetStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
-	return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace home volume is archived in S3")
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3", reconcilex.Stop())
 }
 
 func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-) (ctrl.Result, error) {
+	resolved *workspaceobj.ResolvedWorkspace,
+) error {
 	_, err := r.deleteArchiveHoldPod(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	_, err = r.deleteArchivePushJob(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	err = r.deleteArchiveCredsSecret(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	err = r.deleteEphemeralDockerPVC(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	// If a prior S3 snapshot exists (e.g. a wake attempt created a fresh PVC
@@ -219,94 +213,88 @@ func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 	// restore-home completed), restore Archived state and remove the unused or
 	// incomplete local PVC.
 	if workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.SnapshotID != "" {
-		if resolved.homeClaimName != "" {
-			claim := new(corev1.PersistentVolumeClaim)
-			claim.Name = resolved.homeClaimName
-			claim.Namespace = workspace.Namespace
-
-			err = r.Delete(ctx, claim)
-			if err != nil && !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, fmt.Errorf("delete unrestored home PVC: %w", err)
-			}
+		err = r.deleteArchivedHome(ctx, workspace, resolved)
+		if err != nil {
+			return err
 		}
 
-		resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+		resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 			State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
 			SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 			ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
 		}
-		resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+		resolved.SetStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
-		return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace home volume is archived in S3")
+		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3", reconcilex.Stop())
 	}
 
-	return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace runtime is suspended")
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, workspaceobj.ReasonSuspended, "Workspace runtime is suspended", reconcilex.Stop())
 }
 
 func (r *WorkspaceReconciler) reconcileWarmSuspend(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	remaining time.Duration,
-) (ctrl.Result, error) {
+) error {
 	err := r.ensureArchiveHoldPod(ctx, workspace, resolved)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State: workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
 	}
 	if workspace.Status.StorageArchive != nil {
-		resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
-		resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt
+		resolved.StorageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+		resolved.StorageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt
 	}
 
-	return ctrl.Result{RequeueAfter: remaining}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace runtime is warm-suspended before S3 archive")
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before S3 archive", reconcilex.RequeueAfter(remaining))
 }
 
 func (r *WorkspaceReconciler) setArchiveConfigInvalid(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	errMsg string,
-) (ctrl.Result, error) {
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+) error {
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:     workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
 		LastError: errMsg,
 	}
 	if workspace.Status.StorageArchive != nil {
-		resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
-		resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
+		resolved.StorageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+		resolved.StorageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
 	}
 
-	return ctrl.Result{}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "ArchiveConfigInvalid", errMsg)
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "ArchiveConfigInvalid", errMsg, reconcilex.Stop())
 }
 
 func (r *WorkspaceReconciler) setArchivingRequeue(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	message string,
-) (ctrl.Result, error) {
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+) error {
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
 	}
 	if workspace.Status.StorageArchive != nil {
-		resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
-		resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
+		resolved.StorageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+		resolved.StorageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
 	}
 
-	return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Archiving", message)
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "Archiving", message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
 }
 
 func (r *WorkspaceReconciler) reconcileArchiveJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	now time.Time,
-) (ctrl.Result, error) {
-	archiveCfg := r.effectiveManagerConfig(ctx, workspace, resolved).storageArchive
+) error {
+	archiveCfg := r.effectiveManagerConfig(ctx, workspace, resolved).StorageArchive
 
 	target := archiveCfg.ResolveTarget(workspace)
 
@@ -317,7 +305,7 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 
 	var repoPass string
 
-	if !archiveCfg.UseExt4BlockPush(resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+	if !archiveCfg.UseExt4BlockPush(resolved.HomeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
 		var passErr error
 
 		repoPass, passErr = archiveCfg.DeriveRepoPassword(workspace)
@@ -328,7 +316,7 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 
 	removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if !removedHold {
@@ -344,7 +332,12 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 			return r.startArchivePushJob(ctx, workspace, resolved, target, repoPass)
 		}
 
-		return ctrl.Result{}, fmt.Errorf("get Workspace archive Job: %w", err)
+		return fmt.Errorf("get Workspace archive Job: %w", err)
+	}
+
+	err = checkArchiveOwner(workspace, job)
+	if err != nil {
+		return err
 	}
 
 	if storagearchive.JobSucceeded(job) {
@@ -361,26 +354,26 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 func (r *WorkspaceReconciler) startArchivePushJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	target storagearchive.Target,
 	repoPass string,
-) (ctrl.Result, error) {
+) error {
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
-	_, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass, mgrCfg.storageArchive)
+	_, err := r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass, mgrCfg.StorageArchive)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	job := storagearchive.BuildPushJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, mgrCfg.storageArchive, target, mgrCfg.archivePlacement(workspace, resolved))
+	job := storagearchive.BuildPushJob(workspace, resolved.HomeClaimName, resolved.HomeBlockVolume, resolved.RCKubeImage, mgrCfg.StorageArchive, target, mgrCfg.ArchivePlacement(workspace, resolved))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("set Workspace owner on archive Job: %w", err)
+		return fmt.Errorf("set Workspace owner on archive Job: %w", err)
 	}
 
 	err = r.Create(ctx, job)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("create Workspace archive Job: %w", err)
+		return fmt.Errorf("create Workspace archive Job: %w", err)
 	}
 
 	logf.FromContext(ctx).Info("Created Workspace S3 archive Job", "job", job.Name)
@@ -391,70 +384,62 @@ func (r *WorkspaceReconciler) startArchivePushJob(
 func (r *WorkspaceReconciler) completeArchiveJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	job *batchv1.Job,
 	now time.Time,
-) (ctrl.Result, error) {
+) error {
 	snapshotID := r.readArchiveJobSnapshotID(ctx, job)
 
 	// Persist Archived status BEFORE deleting the local PVC so a crash or
 	// status-update conflict can never leave the Workspace stuck in
 	// VolumeClaimLost with a missing PVC and State==Archiving.
 	archivedAt := metav1.NewTime(now)
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
 		SnapshotID: snapshotID,
 		ArchivedAt: &archivedAt,
 	}
-	resolved.setStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+	resolved.SetStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
 
-	err := r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonSuspended, "Workspace home volume is archived in S3")
+	err := r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "Workspace home volume is archived in S3")
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	err = r.deleteArchiveCredsSecret(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	err = r.deleteArchiveJob(ctx, workspace)
+	_, err = r.deleteObservedArchiveObject(ctx, workspace, job, "archive push Job")
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	if resolved.homeClaimName != "" {
-		claim := new(corev1.PersistentVolumeClaim)
-		claim.Name = resolved.homeClaimName
-		claim.Namespace = workspace.Namespace
-
-		err = r.Delete(ctx, claim)
-		if err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("delete archived home PVC: %w", err)
-		}
-
-		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", resolved.homeClaimName)
+	err = r.deleteArchivedHome(ctx, workspace, resolved)
+	if err != nil {
+		return err
 	}
 
 	err = r.deleteEphemeralDockerPVC(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	return ctrl.Result{}, nil
+	return reconcilex.Stop()
 }
 
 func (r *WorkspaceReconciler) failArchiveJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	job *batchv1.Job,
-) (ctrl.Result, error) {
+) error {
 	failureDetail := r.readArchiveJobFailureReason(ctx, job)
 
 	err := r.deleteArchiveCredsSecret(ctx, workspace)
@@ -462,35 +447,35 @@ func (r *WorkspaceReconciler) failArchiveJob(
 		logf.FromContext(ctx).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
 	}
 
-	err = r.deleteArchiveJob(ctx, workspace)
+	_, err = r.deleteObservedArchiveObject(ctx, workspace, job, "archive push Job")
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	err = r.ensureArchiveHoldPod(ctx, workspace, resolved)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("restore archive hold Pod after failed archive Job: %w", err)
+		return fmt.Errorf("restore archive hold Pod after failed archive Job: %w", err)
 	}
 
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:     workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
 		LastError: failureDetail,
 	}
 	if workspace.Status.StorageArchive != nil {
-		resolved.storageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
-		resolved.storageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
+		resolved.StorageArchiveStatus.SnapshotID = workspace.Status.StorageArchive.SnapshotID
+		resolved.StorageArchiveStatus.ArchivedAt = workspace.Status.StorageArchive.ArchivedAt.DeepCopy()
 	}
 
-	return ctrl.Result{RequeueAfter: 30 * time.Second}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "ArchiveFailed", resolved.storageArchiveStatus.LastError)
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "ArchiveFailed", resolved.StorageArchiveStatus.LastError, reconcilex.RequeueAfter(30*time.Second))
 }
 
-func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) error {
-	if resolved == nil || resolved.homeClaimName == "" {
+func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
+	if resolved == nil || resolved.HomeClaimName == "" {
 		return nil
 	}
 
@@ -503,11 +488,11 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 			return fmt.Errorf("get archive hold Pod: %w", err)
 		}
 	} else {
-		return nil
+		return checkArchiveOwner(workspace, pod)
 	}
 
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
-	hold := storagearchive.BuildHoldPod(workspace, resolved.homeClaimName, resolved.homeBlockVolume, mgrCfg.storageArchive, mgrCfg.archivePlacement(workspace, resolved))
+	hold := storagearchive.BuildHoldPod(workspace, resolved.HomeClaimName, resolved.HomeBlockVolume, mgrCfg.StorageArchive, mgrCfg.ArchivePlacement(workspace, resolved))
 
 	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
 	if err != nil {
@@ -522,12 +507,22 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 	return nil
 }
 
+// Archive names can be reused across Workspace incarnations. A successful
+// push only authorizes removing Home if the Job belongs to this Workspace.
+func checkArchiveOwner(workspace *workspacesv1alpha1.Workspace, obj client.Object) error {
+	if !metav1.IsControlledBy(obj, workspace) {
+		return fmt.Errorf("archive object %s is not controlled by Workspace %s", obj.GetName(), workspace.Name)
+	}
+
+	return nil
+}
+
 func (r *WorkspaceReconciler) deleteArchiveObject(
 	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
 	key client.ObjectKey,
 	obj client.Object,
 	kind string,
-	opts ...client.DeleteOption,
 ) (bool, error) {
 	err := r.APIReader.Get(ctx, key, obj)
 	if err != nil {
@@ -538,11 +533,34 @@ func (r *WorkspaceReconciler) deleteArchiveObject(
 		return false, fmt.Errorf("get %s: %w", kind, err)
 	}
 
-	if obj.GetDeletionTimestamp().IsZero() {
-		err = r.Delete(ctx, obj, opts...)
-		if err != nil && !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("delete %s: %w", kind, err)
+	return r.deleteObservedArchiveObject(ctx, workspace, obj, kind)
+}
+
+// Use the UID read with the Job result, even across a Workspace status write.
+func (r *WorkspaceReconciler) deleteObservedArchiveObject(ctx context.Context, workspace *workspacesv1alpha1.Workspace, obj client.Object, kind string) (bool, error) {
+	err := checkArchiveOwner(workspace, obj)
+	if err != nil {
+		if !workspace.DeletionTimestamp.IsZero() {
+			// An unrelated object must not block removal of the Workspace finalizer.
+			return true, nil
 		}
+
+		return false, err
+	}
+
+	if !obj.GetDeletionTimestamp().IsZero() {
+		return false, nil
+	}
+
+	uid := obj.GetUID()
+	opts := []client.DeleteOption{client.Preconditions{UID: &uid}}
+	if _, isJob := obj.(*batchv1.Job); isJob {
+		opts = append(opts, client.PropagationPolicy(metav1.DeletePropagationBackground))
+	}
+
+	err = r.Delete(ctx, obj, opts...)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("delete %s: %w", kind, err)
 	}
 
 	return false, nil
@@ -551,7 +569,7 @@ func (r *WorkspaceReconciler) deleteArchiveObject(
 func (r *WorkspaceReconciler) deleteArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
 	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}
 
-	return r.deleteArchiveObject(ctx, key, new(corev1.Pod), "archive hold Pod")
+	return r.deleteArchiveObject(ctx, workspace, key, new(corev1.Pod), "archive hold Pod")
 }
 
 // deleteArchivePushJob cancels and removes any in-flight or leftover archive
@@ -559,9 +577,8 @@ func (r *WorkspaceReconciler) deleteArchiveHoldPod(ctx context.Context, workspac
 // suspend to treat a stale Complete Job as a fresh archive.
 func (r *WorkspaceReconciler) deleteArchivePushJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
 	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
-	bg := metav1.DeletePropagationBackground
 
-	removed, err := r.deleteArchiveObject(ctx, key, new(batchv1.Job), "archive push Job", &client.DeleteOptions{PropagationPolicy: &bg})
+	removed, err := r.deleteArchiveObject(ctx, workspace, key, new(batchv1.Job), "archive push Job")
 	if err != nil || removed {
 		return removed, err
 	}
@@ -574,25 +591,10 @@ func (r *WorkspaceReconciler) deleteArchivePushJob(ctx context.Context, workspac
 	return false, nil
 }
 
-func (r *WorkspaceReconciler) deleteArchiveJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
-	job := new(batchv1.Job)
-	job.Name = storagearchive.PushJobName(workspace)
-	job.Namespace = workspace.Namespace
-	bg := metav1.DeletePropagationBackground
-
-	err := r.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &bg})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete Workspace archive Job: %w", err)
-	}
-
-	return nil
-}
-
 func (r *WorkspaceReconciler) deleteArchiveRestoreJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
 	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
-	bg := metav1.DeletePropagationBackground
 
-	return r.deleteArchiveObject(ctx, key, new(batchv1.Job), "archive restore Job", &client.DeleteOptions{PropagationPolicy: &bg})
+	return r.deleteArchiveObject(ctx, workspace, key, new(batchv1.Job), "archive restore Job")
 }
 
 func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
@@ -644,7 +646,7 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 		Namespace:   workspace.Namespace,
 		Annotations: annotations,
 		Labels: map[string]string{
-			workspaceManagedByLabel: workspace.Name,
+			workspaceobj.WorkspaceManagedByLabel: workspace.Name,
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: data,
@@ -699,10 +701,10 @@ func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
 func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	pod *corev1.Pod,
 ) (time.Duration, error) {
-	if !storagearchive.Enabled(workspace) || !storagearchive.IsRestoring(workspace) || resolved.runtime.OS() != corev1.Linux {
+	if !storagearchive.Enabled(workspace) || !storagearchive.IsRestoring(workspace) || resolved.Runtime.OS() != corev1.Linux {
 		return 0, nil
 	}
 
@@ -710,7 +712,7 @@ func (r *WorkspaceReconciler) ensureArchiveRestoreCredsFresh(
 		return 0, nil
 	}
 
-	return r.refreshArchiveRestoreCredsSecret(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).storageArchive)
+	return r.refreshArchiveRestoreCredsSecret(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).StorageArchive)
 }
 
 func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
@@ -793,36 +795,36 @@ func (r *WorkspaceReconciler) deleteArchiveCredsSecret(ctx context.Context, work
 // reconcileArchiveRestoreJob manages a standalone native runc restore Job
 // (<workspace>-archive-restore) when storageArchive.restoreMode is "job" (or
 // when a previously started restore Job is still in flight). Returning
-// handled=false lets Reconcile proceed immediately to runtime Pod creation.
+// A nil error lets Reconcile proceed immediately to runtime Pod creation.
 func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-) (ctrl.Result, bool, error) {
-	if resolved.runtime.OS() != corev1.Linux {
-		return ctrl.Result{}, false, nil
+	resolved *workspaceobj.ResolvedWorkspace,
+) error {
+	if resolved.Runtime.OS() != corev1.Linux {
+		return nil
 	}
 
 	if !storagearchive.Enabled(workspace) {
 		if workspace.Status.StorageArchive == nil {
-			return ctrl.Result{}, false, nil
+			return nil
 		}
 
 		removed, err := r.deleteArchiveRestoreJob(ctx, workspace)
 		if err != nil {
-			return ctrl.Result{}, true, err
+			return err
 		}
 
 		if !removed {
 			err = r.deleteArchiveCredsSecret(ctx, workspace)
 			if err != nil {
-				return ctrl.Result{}, true, err
+				return err
 			}
 
-			return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, true, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonProvisioning, "Cancelling in-flight archive restore Job before wake")
+			return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, reasonProvisioning, "Cancelling in-flight archive restore Job before wake", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 		}
 
-		return ctrl.Result{}, false, nil
+		return nil
 	}
 
 	if workspace.Status.StorageArchive == nil ||
@@ -831,20 +833,20 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 		if workspace.Status.StorageArchive != nil {
 			removed, err := r.deleteArchiveRestoreJob(ctx, workspace)
 			if err != nil {
-				return ctrl.Result{}, true, err
+				return err
 			}
 
 			if !removed {
-				return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, true, nil
+				return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 			}
 		}
 
-		return ctrl.Result{}, false, nil
+		return nil
 	}
 
-	archiveCfg := r.effectiveManagerConfig(ctx, workspace, resolved).storageArchive
+	archiveCfg := r.effectiveManagerConfig(ctx, workspace, resolved).StorageArchive
 
-	useBlockRestore := storagearchive.UseExt4BlockRestore(workspace.Status.StorageArchive.SnapshotID, resolved.homeBlockVolume)
+	useBlockRestore := storagearchive.UseExt4BlockRestore(workspace.Status.StorageArchive.SnapshotID, resolved.HomeBlockVolume)
 
 	job := new(batchv1.Job)
 	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
@@ -853,105 +855,107 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			if !archiveCfg.UseRestoreJob() && !useBlockRestore {
-				return ctrl.Result{}, false, nil
+				return nil
 			}
 
-			res, startErr := r.startArchiveRestoreJob(ctx, workspace, resolved)
-
-			return res, true, startErr
+			return r.startArchiveRestoreJob(ctx, workspace, resolved)
 		}
 
-		return ctrl.Result{}, true, fmt.Errorf("get Workspace archive restore Job: %w", err)
+		return fmt.Errorf("get Workspace archive restore Job: %w", err)
+	}
+
+	err = checkArchiveOwner(workspace, job)
+	if err != nil {
+		return err
 	}
 
 	if storagearchive.JobSucceeded(job) {
-		return r.completeArchiveRestoreJob(ctx, workspace, resolved)
+		return r.completeArchiveRestoreJob(ctx, workspace, resolved, job)
 	}
 
 	if storagearchive.JobFailed(job) {
-		res, failErr := r.failArchiveRestoreJob(ctx, workspace, resolved, job)
-
-		return res, true, failErr
+		return r.failArchiveRestoreJob(ctx, workspace, resolved, job)
 	}
 
 	requeue := workspaceDependencyRequeue
 
 	credsRequeue, err := r.refreshArchiveRestoreCredsSecret(ctx, workspace, archiveCfg)
 	if err != nil {
-		return ctrl.Result{}, true, err
+		return err
 	}
 
 	if credsRequeue > 0 && credsRequeue < requeue {
 		requeue = credsRequeue
 	}
 
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
 		SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 		ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
 	}
 
-	return ctrl.Result{RequeueAfter: requeue}, true, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Restoring", "Restoring Workspace home volume from S3")
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "Restoring", "Restoring Workspace home volume from S3", reconcilex.RequeueAfter(requeue))
 }
 
 func (r *WorkspaceReconciler) startArchiveRestoreJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-) (ctrl.Result, error) {
+	resolved *workspaceobj.ResolvedWorkspace,
+) error {
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
-	archiveCfg := mgrCfg.storageArchive
+	archiveCfg := mgrCfg.StorageArchive
 
 	target := archiveCfg.ResolveTarget(workspace)
 
 	err := storagearchive.ValidateTarget(target)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	var repoPass string
 
-	if !storagearchive.UseExt4BlockRestore(target.SnapshotID, resolved.homeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
+	if !storagearchive.UseExt4BlockRestore(target.SnapshotID, resolved.HomeBlockVolume) || strings.TrimSpace(archiveCfg.RepoPasswordSecret) != "" {
 		repoPass, err = archiveCfg.DeriveRepoPassword(workspace)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
 	_, err = r.ensureArchiveCredsSecret(ctx, workspace, target, repoPass, archiveCfg)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	job := storagearchive.BuildRestoreJob(workspace, resolved.homeClaimName, resolved.homeBlockVolume, resolved.rcKubeImage, archiveCfg, target, mgrCfg.archivePlacement(workspace, resolved))
+	job := storagearchive.BuildRestoreJob(workspace, resolved.HomeClaimName, resolved.HomeBlockVolume, resolved.RCKubeImage, archiveCfg, target, mgrCfg.ArchivePlacement(workspace, resolved))
 
 	err = controllerutil.SetControllerReference(workspace, job, r.Scheme)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("set Workspace owner on archive restore Job: %w", err)
+		return fmt.Errorf("set Workspace owner on archive restore Job: %w", err)
 	}
 
 	err = r.Create(ctx, job)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("create Workspace archive restore Job: %w", err)
+		return fmt.Errorf("create Workspace archive restore Job: %w", err)
 	}
 
 	logf.FromContext(ctx).Info("Created Workspace S3 archive restore Job", "job", job.Name)
 
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
 		SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 		ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
 	}
 
-	return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "Restoring", "Restoring Workspace home volume from S3")
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "Restoring", "Restoring Workspace home volume from S3", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 }
 
 func (r *WorkspaceReconciler) completeArchiveRestoreJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-) (ctrl.Result, bool, error) {
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved *workspaceobj.ResolvedWorkspace,
+	job *batchv1.Job,
+) error {
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
 		SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 		ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
@@ -959,62 +963,62 @@ func (r *WorkspaceReconciler) completeArchiveRestoreJob(
 
 	err := r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, reasonProvisioning, "Workspace home volume restored; cleaning up restore Job")
 	if err != nil {
-		return ctrl.Result{}, true, err
+		return err
 	}
 
-	removed, err := r.deleteArchiveRestoreJob(ctx, workspace)
+	removed, err := r.deleteObservedArchiveObject(ctx, workspace, job, "archive restore Job")
 	if err != nil {
-		return ctrl.Result{}, true, err
+		return err
 	}
 
 	err = r.deleteArchiveCredsSecret(ctx, workspace)
 	if err != nil {
-		return ctrl.Result{}, true, err
+		return err
 	}
 
 	logf.FromContext(ctx).Info("Completed Workspace S3 archive restore Job", "job", storagearchive.RestoreJobName(workspace))
 
 	if !removed {
-		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, true, nil
+		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	return ctrl.Result{}, false, nil
+	return nil
 }
 
 func (r *WorkspaceReconciler) failArchiveRestoreJob(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	job *batchv1.Job,
-) (ctrl.Result, error) {
+) error {
 	failureDetail := r.readArchiveRestoreJobFailureReason(ctx, job)
 
-	_, err := r.deleteArchiveRestoreJob(ctx, workspace)
+	_, err := r.deleteObservedArchiveObject(ctx, workspace, job, "archive restore Job")
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
 		SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 		ArchivedAt: workspace.Status.StorageArchive.ArchivedAt.DeepCopy(),
 		LastError:  failureDetail,
 	}
 
-	return ctrl.Result{RequeueAfter: 30 * time.Second}, r.setWorkspaceStatus(ctx, client.ObjectKeyFromObject(workspace), resolved, metav1.ConditionFalse, "RestoreFailed", failureDetail)
+	return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "RestoreFailed", failureDetail, reconcilex.RequeueAfter(30*time.Second))
 }
 
 func (r *WorkspaceReconciler) prepareArchiveRestore(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 ) error {
-	if !storagearchive.Enabled(workspace) || resolved.runtime.OS() != corev1.Linux {
+	if !storagearchive.Enabled(workspace) || resolved.Runtime.OS() != corev1.Linux {
 		return nil
 	}
 
-	if resolved.storageArchiveStatus != nil &&
-		resolved.storageArchiveStatus.State == workspacesv1alpha1.WorkspaceStorageArchiveStateActive {
+	if resolved.StorageArchiveStatus != nil &&
+		resolved.StorageArchiveStatus.State == workspacesv1alpha1.WorkspaceStorageArchiveStateActive {
 		return nil
 	}
 
@@ -1024,7 +1028,7 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return nil
 	}
 
-	archiveCfg := r.effectiveManagerConfig(ctx, workspace, resolved).storageArchive
+	archiveCfg := r.effectiveManagerConfig(ctx, workspace, resolved).StorageArchive
 
 	target := archiveCfg.ResolveTarget(workspace)
 
@@ -1033,7 +1037,7 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return err
 	}
 
-	if storagearchive.IsExt4BlockSnapshot(target.SnapshotID) && !resolved.homeBlockVolume {
+	if storagearchive.IsExt4BlockSnapshot(target.SnapshotID) && !resolved.HomeBlockVolume {
 		return errors.New("cannot restore ext4-block archive snapshot onto a Filesystem home PVC")
 	}
 
@@ -1047,15 +1051,15 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 		return err
 	}
 
-	resolved.restoreArchive = &storagearchive.RestorePlan{
+	resolved.RestoreArchive = &storagearchive.RestorePlan{
 		Target:          target,
 		SecretName:      storagearchive.CredsSecretName(workspace),
 		KopiaImage:      archiveCfg.KopiaImageOrDefault(),
-		HomeBlockVolume: resolved.homeBlockVolume,
+		HomeBlockVolume: resolved.HomeBlockVolume,
 		Config:          archiveCfg,
 		Override:        workspace.Spec.Storage.Archive,
 	}
-	resolved.storageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+	resolved.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
 		SnapshotID: workspace.Status.StorageArchive.SnapshotID,
 		ArchivedAt: workspace.Status.StorageArchive.ArchivedAt,
@@ -1177,10 +1181,4 @@ func (r *WorkspaceReconciler) formatArchiveJobFailureReason(ctx context.Context,
 	}
 
 	return fmt.Sprintf("%s failed (exit %d); %s", subject, term.ExitCode, tail)
-}
-
-func applyStorageArchiveStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) {
-	if resolved != nil && resolved.storageArchiveStatus != nil {
-		current.Status.StorageArchive = resolved.storageArchiveStatus.DeepCopy()
-	}
 }

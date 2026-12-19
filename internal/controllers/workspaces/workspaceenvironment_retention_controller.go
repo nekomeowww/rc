@@ -62,26 +62,25 @@ func (r *WorkspaceEnvironmentRetentionReconciler) getRunner() *reconcilex.Runner
 			func() *workspacesv1alpha1.WorkspaceEnvironment {
 				return new(workspacesv1alpha1.WorkspaceEnvironment)
 			},
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("history-retention", r.reconcileHistory),
-			),
+			reconcilex.WithReconciler(r.reconcileHistory),
 		)
 	})
 
 	return r.runner
 }
 
-func (r *WorkspaceEnvironmentRetentionReconciler) reconcileHistory(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceEnvironment],
-) error {
-	target := scope.Object()
+func (r *WorkspaceEnvironmentRetentionReconciler) reconcileHistory(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceEnvironment]) error {
+	target := ctx.Object()
 
 	r.retentionOnce.Do(func() {
-		r.retention = newHistoryRetention(scope.Kube().LiveReader(), r.History, nil)
+		r.retention = newHistoryRetention(ctx.Kube().LiveReader(), r.History, nil)
 	})
 
-	scope.RequeueAfter(r.retention.reconcile(ctx, target, target.Status.EditorPodName, target.Spec.ExecutionRetention))
+	after := r.retention.reconcile(ctx, target, target.Status.EditorPodName, target.Spec.ExecutionRetention)
 
-	return nil
+	if after <= 0 {
+		return nil
+	}
+
+	return reconcilex.RequeueAfter(after)
 }

@@ -22,15 +22,14 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -76,9 +75,7 @@ func (r *DeviceDefinitionReconciler) getRunner() *reconcilex.Runner[*devicesv1al
 				return new(devicesv1alpha1.DeviceDefinition)
 			},
 			reconcilex.WithEventRecorder[*devicesv1alpha1.DeviceDefinition](r.Recorder),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("validate-definition", r.validateDefinition),
-			),
+			reconcilex.WithReconciler(r.validateDefinition),
 			reconcilex.WithOnConditionError(func(
 				scope *reconcilex.Scope[*devicesv1alpha1.DeviceDefinition],
 				ce *reconcilex.ConditionError,
@@ -100,22 +97,19 @@ func (r *DeviceDefinitionReconciler) getRunner() *reconcilex.Runner[*devicesv1al
 	return r.runner
 }
 
-func (r *DeviceDefinitionReconciler) validateDefinition(
-	ctx context.Context,
-	scope *reconcilex.Scope[*devicesv1alpha1.DeviceDefinition],
-) error {
+func (r *DeviceDefinitionReconciler) validateDefinition(ctx *reconcilex.Context[*devicesv1alpha1.DeviceDefinition]) error {
 	logger := log.FromContext(ctx)
-	def := scope.Object()
-	def.Status.ObservedGeneration = scope.Generation()
+	def := ctx.Object()
+	def.Status.ObservedGeneration = ctx.Generation()
 
-	errs := validateDeviceDefinitionSpec(&def.Spec)
+	errs := deviceobj.ValidateDeviceDefinitionSpec(&def.Spec)
 	if len(errs) > 0 {
-		return reconcilex.PermanentRejection(reasonInvalidDriverConfig, errs.ToAggregate().Error())
+		return reconcilex.PermanentRejection(deviceobj.ReasonInvalidDriverConfig, errs.ToAggregate().Error())
 	}
 
 	conditions.Set(
 		&def.Status.Conditions,
-		scope.Generation(),
+		ctx.Generation(),
 		devicesv1alpha1.DeviceConditionReady,
 		metav1.ConditionTrue,
 		"Valid",
@@ -125,15 +119,4 @@ func (r *DeviceDefinitionReconciler) validateDefinition(
 	logger.Info("Reconciled DeviceDefinition", "name", def.Name, "driverKind", def.Spec.Driver.Kind(), "ready", true)
 
 	return nil
-}
-
-func validateDeviceDefinitionSpec(spec *devicesv1alpha1.DeviceDefinitionSpec) field.ErrorList {
-	errs := make(field.ErrorList, 0, len(spec.Assets)+len(spec.Endpoints)+1)
-
-	specPath := field.NewPath("spec")
-	errs = append(errs, spec.Driver.ValidateRequired(specPath.Child("driver"))...)
-	errs = append(errs, devicedef.ValidateAssets(specPath.Child("assets"), spec.Assets)...)
-	errs = append(errs, devicedef.ValidateEndpoints(specPath.Child("endpoints"), spec.Endpoints)...)
-
-	return errs
 }

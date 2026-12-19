@@ -28,6 +28,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -35,8 +36,8 @@ import (
 // runner credential, then the Actor itself after deleteAfterCompleted. The
 // credential is revoked only after the Pod has ended, because an ephemeral
 // runner whose credential is refused exits with an error.
-func (r *ActorReconciler) cleanUp(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor]) error {
-	actor := scope.Object()
+func (r *ActorReconciler) cleanUp(ctx *reconcilex.Context[*workspacesv1alpha1.Actor]) error {
+	actor := ctx.Object()
 	if !actor.Status.Phase.IsTerminal() {
 		return nil
 	}
@@ -56,7 +57,7 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, scope *reconcilex.Scope[*
 		return err
 	}
 
-	if needsCredentialRevocation(actor) {
+	if workspaceobj.NeedsCredentialRevocation(actor) {
 		err = r.revoke(ctx, actor)
 		if err != nil {
 			if errors.Is(err, errNeedyDaemonNotReady) {
@@ -66,9 +67,9 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, scope *reconcilex.Scope[*
 			return err
 		}
 
-		markCredentialRevoked(actor)
+		workspaceobj.MarkCredentialRevoked(actor)
 
-		err = scope.Checkpoint(ctx)
+		err = ctx.Checkpoint()
 		if err != nil {
 			return fmt.Errorf("checkpoint revoked annotation: %w", err)
 		}
@@ -78,7 +79,7 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, scope *reconcilex.Scope[*
 
 	after := actor.Spec.DeleteAfterCompleted
 	if after == nil || actor.Status.CompletedAt == nil {
-		return reconcilex.Done()
+		return reconcilex.Stop()
 	}
 
 	err = reconcilex.AwaitUntil(actor.Status.CompletedAt.Add(after.Duration), r.now())
@@ -88,12 +89,12 @@ func (r *ActorReconciler) cleanUp(ctx context.Context, scope *reconcilex.Scope[*
 
 	logf.FromContext(ctx).Info("Deleting completed Actor")
 
-	_, err = scope.Kube().DeleteIfExists(ctx, actor)
+	_, err = ctx.Kube().DeleteIfExists(ctx, actor)
 	if err != nil {
 		return fmt.Errorf("delete completed Actor %s: %w", actor.Name, err)
 	}
 
-	return reconcilex.Done()
+	return reconcilex.Stop()
 }
 
 // endRunnerPod returns nil when the runner Pod has ended, or a RequeueAfter
@@ -154,7 +155,7 @@ func (r *ActorReconciler) finalizeResources(ctx context.Context, actor *workspac
 		return err
 	}
 
-	if needsCredentialRevocation(actor) {
+	if workspaceobj.NeedsCredentialRevocation(actor) {
 		err = r.revoke(ctx, actor)
 		if err != nil {
 			if errors.Is(err, errNeedyDaemonNotReady) {
@@ -168,22 +169,10 @@ func (r *ActorReconciler) finalizeResources(ctx context.Context, actor *workspac
 			return err
 		}
 
-		markCredentialRevoked(actor)
+		workspaceobj.MarkCredentialRevoked(actor)
 	}
 
 	return nil
-}
-
-func needsCredentialRevocation(actor *workspacesv1alpha1.Actor) bool {
-	return actor.Status.RunnerName != "" && actor.Annotations[actorCredentialRevokedAnnotation] == ""
-}
-
-func markCredentialRevoked(actor *workspacesv1alpha1.Actor) {
-	if actor.Annotations == nil {
-		actor.Annotations = make(map[string]string)
-	}
-
-	actor.Annotations[actorCredentialRevokedAnnotation] = annotationTrue
 }
 
 func (r *ActorReconciler) stopLiveRun(ctx context.Context, actor *workspacesv1alpha1.Actor) error {

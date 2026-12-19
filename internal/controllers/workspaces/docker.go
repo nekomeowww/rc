@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,25 +29,14 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 const (
-	reasonDockerUnavailable            = "DockerUnavailable"
-	reasonInvalidDockerRuntimeClass    = "InvalidDockerRuntimeClass"
-	reasonDockerVolumeConflict         = "DockerVolumeConflict"
-	reasonDockerVolumeProvisioning     = "DockerVolumeProvisioning"
-	workspaceVolumeRoleLabel           = "workspaces.rc.ayaka.io/volume-role"
-	workspaceVolumeRoleEphemeralDocker = "ephemeral-docker"
+	reasonDockerVolumeConflict     = "DockerVolumeConflict"
+	reasonDockerVolumeProvisioning = "DockerVolumeProvisioning"
 )
-
-func workspaceDockerClaimName(workspaceName string) string {
-	return workspaceName + "-docker"
-}
-
-func workspaceDockerEphemeralClaimName(workspaceName string) string {
-	return workspaceName + "-docker-ephemeral"
-}
 
 // reconcileWorkspaceDocker validates spec.docker against the resolved
 // RuntimeDefinition (privileged or unprivileged DinD, placement, LXCFS, and
@@ -57,22 +45,22 @@ func workspaceDockerEphemeralClaimName(workspaceName string) string {
 func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 ) (string, string, error) {
 	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
 
-	dockerCfg := mgrCfg.docker
+	dockerCfg := mgrCfg.Docker
 	if !mgrCfg.DockerEnabled().ToValue() {
 		return "", "", nil
 	}
 
 	// Non-Linux Workspaces silently ignore the cluster-wide DefaultEnabled
 	// flag unless the user explicitly requested spec.docker.enabled=true.
-	if workspace.Spec.Docker == nil && resolved.runtime.OS() != corev1.Linux {
+	if workspace.Spec.Docker == nil && resolved.Runtime.OS() != corev1.Linux {
 		return "", "", nil
 	}
 
-	rtPlan, reason, message, err := resolveDockerRuntimeDefinition(workspace, resolved, mgrCfg)
+	rtPlan, reason, message, err := workspaceobj.ResolveDockerRuntimeDefinition(workspace, resolved, mgrCfg)
 	if err != nil {
 		return "", "", err
 	}
@@ -81,12 +69,12 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return reason, message, nil
 	}
 
-	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.allowsDockerWithoutFlag() {
-		return reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
+	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.AllowsDockerWithoutFlag() {
+		return workspaceobj.ReasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
 	}
 
-	if resolved.runtime.OS() != corev1.Linux {
-		return reasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
+	if resolved.Runtime.OS() != corev1.Linux {
+		return workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
 	}
 
 	useBlockVolume := rtPlan.UseBlockDocker
@@ -109,7 +97,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		}
 
 		podCfg.DataClaimName = claimName
-		resolved.dockerClaimName = claimName
+		resolved.DockerClaimName = claimName
 	case dockerCfg.StorageClass != "":
 		if adoptedClaim, actualBlock := r.adoptedWarmDockerClaimName(ctx, workspace); adoptedClaim != "" {
 			podCfg.DataClaimName = adoptedClaim
@@ -143,56 +131,20 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		podCfg.EphemeralStorage = &defaultSize
 	}
 
-	resolved.docker = podCfg
+	resolved.Docker = podCfg
 
 	return "", "", nil
-}
-
-func resolveDockerRuntimeDefinition(
-	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
-	mgrCfg reconciledManagerConfig,
-) (*plannedRuntimeDefinition, string, string, error) {
-	if resolved.runtimeDef != nil {
-		return resolved.runtimeDef, "", "", nil
-	}
-
-	dockerCfg := mgrCfg.docker
-
-	planned, rej := mgrCfg.planWorkspaceRuntimeDefinition(workspace, resolved, nil)
-	if rej != nil {
-		if reason := dockerCfg.UnavailableReason(); reason != "" {
-			return nil, reasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
-		}
-
-		if requestedRC := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRC != "" && requestedRC != dockerCfg.RuntimeClass {
-			return nil, reasonInvalidDockerRuntimeClass, fmt.Sprintf(
-				"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
-				requestedRC,
-				dockerCfg.RuntimeClass,
-			), nil
-		}
-
-		return nil, rej.Reason, rej.Message, nil
-	}
-
-	err := resolved.applyRuntimeDefinition(planned)
-	if err != nil {
-		return nil, "", "", err
-	}
-
-	return planned, "", "", nil
 }
 
 func (r *WorkspaceReconciler) reconcileDockerPVC(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	spec workspacesv1alpha1.PersistentStorageSpec,
-	dockerCfg DockerConfig,
+	dockerCfg workspaceobj.DockerConfig,
 ) (string, string, string, error) {
 	claimName := workspace.Status.DockerVolumeClaimName
 	if claimName == "" {
-		claimName = workspaceDockerClaimName(workspace.Name)
+		claimName = workspaceobj.WorkspaceDockerClaimName(workspace.Name)
 	}
 
 	if spec.StorageClassName == "" && dockerCfg.StorageClass != "" {
@@ -234,7 +186,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 			Name:      claimName,
 			Namespace: workspace.Namespace,
 			Labels: map[string]string{
-				workspaceManagedByLabel: workspace.Name,
+				workspaceobj.WorkspaceManagedByLabel: workspace.Name,
 			},
 			Spec: pvcSpec,
 		}
@@ -285,17 +237,13 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	return claimName, "", "", nil
 }
 
-func claimIsBlockVolume(claim *corev1.PersistentVolumeClaim) bool {
-	return claim != nil && claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode == corev1.PersistentVolumeBlock
-}
-
 func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	useBlockVolume bool,
-	dockerCfg DockerConfig,
+	dockerCfg workspaceobj.DockerConfig,
 ) (string, bool, string, string, error) {
-	claimName := workspaceDockerEphemeralClaimName(workspace.Name)
+	claimName := workspaceobj.WorkspaceDockerEphemeralClaimName(workspace.Name)
 	claim := new(corev1.PersistentVolumeClaim)
 
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
@@ -325,8 +273,8 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 			Name:      claimName,
 			Namespace: workspace.Namespace,
 			Labels: map[string]string{
-				workspaceManagedByLabel:  workspace.Name,
-				workspaceVolumeRoleLabel: workspaceVolumeRoleEphemeralDocker,
+				workspaceobj.WorkspaceManagedByLabel:  workspace.Name,
+				workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
 			},
 			Spec: pvcSpec,
 		}
@@ -347,10 +295,10 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 		if bindErr != nil {
 			return "", false, "", "", bindErr
 		} else if waitForConsumer {
-			return claimName, claimIsBlockVolume(claim), "", "", nil
+			return claimName, workspaceobj.ClaimIsBlockVolume(claim), "", "", nil
 		}
 
-		return claimName, claimIsBlockVolume(claim), reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName), nil
+		return claimName, workspaceobj.ClaimIsBlockVolume(claim), reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName), nil
 	}
 
 	if !metav1.IsControlledBy(claim, workspace) {
@@ -373,31 +321,31 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 		if bindErr != nil {
 			return "", false, "", "", bindErr
 		} else if waitForConsumer {
-			return claimName, claimIsBlockVolume(claim), "", "", nil
+			return claimName, workspaceobj.ClaimIsBlockVolume(claim), "", "", nil
 		}
 
 		return "", false, reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName), nil
 	}
 
-	return claimName, claimIsBlockVolume(claim), "", "", nil
+	return claimName, workspaceobj.ClaimIsBlockVolume(claim), "", "", nil
 }
 
 func (r *WorkspaceReconciler) adoptedWarmDockerClaimName(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, bool) {
 	claims := new(corev1.PersistentVolumeClaimList)
 
 	err := r.APIReader.List(ctx, claims, client.InNamespace(workspace.Namespace), client.MatchingLabels{
-		workspaceManagedByLabel:  workspace.Name,
-		workspaceVolumeRoleLabel: workspaceVolumeRoleEphemeralDocker,
+		workspaceobj.WorkspaceManagedByLabel:  workspace.Name,
+		workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
 	})
 	if err == nil {
-		ephemeralName := workspaceDockerEphemeralClaimName(workspace.Name)
+		ephemeralName := workspaceobj.WorkspaceDockerEphemeralClaimName(workspace.Name)
 		for i := range claims.Items {
 			claim := &claims.Items[i]
 			if claim.Name == ephemeralName || !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, workspace) {
 				continue
 			}
 
-			return claim.Name, claimIsBlockVolume(claim)
+			return claim.Name, workspaceobj.ClaimIsBlockVolume(claim)
 		}
 	}
 
@@ -413,7 +361,7 @@ func (r *WorkspaceReconciler) adoptedWarmDockerClaimName(ctx context.Context, wo
 		return "", false
 	}
 
-	return claimName, claimIsBlockVolume(claim)
+	return claimName, workspaceobj.ClaimIsBlockVolume(claim)
 }
 
 func (r *WorkspaceReconciler) deleteEphemeralDockerPVC(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
@@ -421,8 +369,8 @@ func (r *WorkspaceReconciler) deleteEphemeralDockerPVC(ctx context.Context, work
 	claims := new(corev1.PersistentVolumeClaimList)
 
 	err := r.APIReader.List(ctx, claims, client.InNamespace(workspace.Namespace), client.MatchingLabels{
-		workspaceManagedByLabel:  workspace.Name,
-		workspaceVolumeRoleLabel: workspaceVolumeRoleEphemeralDocker,
+		workspaceobj.WorkspaceManagedByLabel:  workspace.Name,
+		workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
 	})
 	if err != nil {
 		return fmt.Errorf("list ephemeral Docker PVCs: %w", err)
@@ -442,7 +390,7 @@ func (r *WorkspaceReconciler) deleteEphemeralDockerPVC(ctx context.Context, work
 		deleted[claim.Name] = struct{}{}
 	}
 
-	candidates := []string{workspaceDockerEphemeralClaimName(workspace.Name)}
+	candidates := []string{workspaceobj.WorkspaceDockerEphemeralClaimName(workspace.Name)}
 	if workspace.Status.RuntimePodName != "" && workspace.Status.RuntimePodName != workspace.Name {
 		candidates = append(candidates, workspace.Status.RuntimePodName+"-docker")
 	}
@@ -474,15 +422,4 @@ func (r *WorkspaceReconciler) deleteEphemeralDockerPVC(ctx context.Context, work
 	}
 
 	return nil
-}
-
-func applyDockerStatus(current *workspacesv1alpha1.Workspace, resolved *resolvedWorkspace) {
-	if resolved.dockerClaimName != "" {
-		current.Status.DockerVolumeClaimName = resolved.dockerClaimName
-		return
-	}
-
-	if current.Spec.Docker == nil || !current.Spec.Docker.Enabled || current.Spec.Docker.Volume == nil {
-		current.Status.DockerVolumeClaimName = ""
-	}
 }

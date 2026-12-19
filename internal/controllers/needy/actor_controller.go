@@ -40,18 +40,15 @@ import (
 	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/needypod"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
 const (
-	actorFinalizer = "workspaces.rc.ayaka.io/actor"
-	// actorCredentialRevokedAnnotation records that the actor runner's
-	// credential was revoked after its Pod ended.
-	actorCredentialRevokedAnnotation = "workspaces.rc.ayaka.io/needy-credential-revoked"
-	annotationTrue                   = "true"
-	needyDaemonPoll                  = 5 * time.Second
-	actorPoll                        = 10 * time.Second
+	actorFinalizer  = "workspaces.rc.ayaka.io/actor"
+	needyDaemonPoll = 5 * time.Second
+	actorPoll       = 10 * time.Second
 	// actorPodLinger is how long a runner Pod may outlive its ended run before
 	// it is deleted. An ephemeral runner exits on its own when the actor ends.
 	actorPodLinger = time.Minute
@@ -146,11 +143,11 @@ func NewActorReconciler(c client.Client, scheme *runtime.Scheme, cfg Config, opt
 		reconciler.kube,
 		func() *workspacesv1alpha1.Actor { return new(workspacesv1alpha1.Actor) },
 		reconcilex.WithFinalizer(actorFinalizer, reconciler.finalize),
-		reconcilex.WithSteps(
-			reconcilex.StepFunc("cleanup", reconciler.cleanUp),
-			reconcilex.StepFunc("config-check", reconciler.checkConfig),
-			reconcilex.StepFunc("run", reconciler.reconcileRun),
-		),
+		reconcilex.WithReconciler(reconcilex.Chain(
+			reconciler.cleanUp,
+			reconciler.checkConfig,
+			reconciler.reconcileRun,
+		)),
 	)
 
 	return reconciler
@@ -204,43 +201,43 @@ func (r *ActorReconciler) executorReader() client.Reader {
 	return r.Client
 }
 
-func (r *ActorReconciler) checkConfig(_ context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor]) error {
+func (r *ActorReconciler) checkConfig(ctx *reconcilex.Context[*workspacesv1alpha1.Actor]) error {
 	if reason := r.config().ActorUnavailableReason(); reason != "" {
-		return r.wait(scope, workspacesv1alpha1.ActorReasonNeedyNotConfigured, reason, time.Minute)
+		return r.wait(ctx, workspacesv1alpha1.ActorReasonNeedyNotConfigured, reason, time.Minute)
 	}
 
 	return nil
 }
 
 // wait publishes a Pending reason without failing the Actor.
-func (r *ActorReconciler) wait(scope *reconcilex.Scope[*workspacesv1alpha1.Actor], reason, message string, after time.Duration) error {
-	actor := scope.Object()
+func (r *ActorReconciler) wait(ctx *reconcilex.Context[*workspacesv1alpha1.Actor], reason, message string, after time.Duration) error {
+	actor := ctx.Object()
 	if actor.Status.Phase == "" {
 		actor.Status.Phase = workspacesv1alpha1.ActorPhasePending
 	}
 
-	actor.Status.ObservedGeneration = scope.Generation()
+	actor.Status.ObservedGeneration = ctx.Generation()
 
 	return reconcilex.AwaitCondition(&actor.Status.Conditions, metav1.Condition{
 		Type:               workspacesv1alpha1.ActorConditionReady,
 		Status:             metav1.ConditionFalse,
 		Reason:             reason,
 		Message:            message,
-		ObservedGeneration: scope.Generation(),
+		ObservedGeneration: ctx.Generation(),
 	}, after)
 }
 
 // fail ends the Actor without a run, or with a run that cannot be followed.
-func (r *ActorReconciler) fail(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Actor], reason, message string) error {
+func (r *ActorReconciler) fail(ctx *reconcilex.Context[*workspacesv1alpha1.Actor], reason, message string) error {
 	logf.FromContext(ctx).Info("Actor failed", "reason", reason, "message", message)
 
-	actor := scope.Object()
+	actor := ctx.Object()
 	actor.Status.Phase = workspacesv1alpha1.ActorPhaseFailed
 	actor.Status.Message = message
-	actor.Status.ObservedGeneration = scope.Generation()
+	actor.Status.ObservedGeneration = ctx.Generation()
 	now := metav1.NewTime(r.now())
 	actor.Status.CompletedAt = &now
-	setActorReady(actor, metav1.ConditionFalse, reason, message)
+	workspaceobj.SetActorReady(actor, metav1.ConditionFalse, reason, message)
 
 	return reconcilex.RequeueAfter(time.Second)
 }

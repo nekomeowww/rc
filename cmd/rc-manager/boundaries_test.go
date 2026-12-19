@@ -28,14 +28,20 @@ import (
 func TestPackageImportBoundaries(t *testing.T) {
 	t.Parallel()
 
-	listDeps := func(t *testing.T, target string) []string {
+	listPackages := func(t *testing.T, target, format string) []string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "go", "list", "-f", `{{range .Deps}}{{println .}}{{end}}`, target)
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-f", format, target)
 		cmd.Dir = "../.."
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "go list %s: %s", target, string(out))
 
 		return strings.Fields(string(out))
+	}
+
+	listDeps := func(t *testing.T, target string) []string {
+		t.Helper()
+
+		return listPackages(t, target, `{{range .Deps}}{{println .}}{{end}}`)
 	}
 
 	assertNoPrefix := func(t *testing.T, deps []string, forbidden ...string) {
@@ -80,6 +86,15 @@ func TestPackageImportBoundaries(t *testing.T) {
 			"github.com/nekomeowww/rc/internal/datad/gateway",
 			"github.com/nekomeowww/rc/internal/datad/sandbox",
 			"github.com/nekomeowww/rc/internal/cli",
+		)
+	})
+
+	t.Run("object packages do not import controllers or Kubernetes clients", func(t *testing.T) {
+		t.Parallel()
+		assertNoPrefix(t,
+			listPackages(t, "./internal/objects/...", `{{range .Imports}}{{println .}}{{end}}`),
+			"github.com/nekomeowww/rc/internal/controllers",
+			"sigs.k8s.io/controller-runtime/pkg/client",
 		)
 	})
 

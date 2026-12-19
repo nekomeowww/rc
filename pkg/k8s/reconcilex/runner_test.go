@@ -19,6 +19,7 @@ package reconcilex_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,12 +93,12 @@ func TestControlErrors(t *testing.T) {
 		assert.Equal(t, time.Millisecond, res.RequeueAfter)
 	})
 
-	t.Run("Done stops remaining steps with zero result and no error", func(t *testing.T) {
+	t.Run("Stop skips remaining steps with zero result and no error", func(t *testing.T) {
 		t.Parallel()
 
-		ctrlErr := reconcilex.Done()
+		ctrlErr := reconcilex.Stop()
 		assert.True(t, reconcilex.IsControlError(ctrlErr))
-		require.ErrorIs(t, ctrlErr, reconcilex.ErrDone)
+		require.ErrorIs(t, ctrlErr, reconcilex.ErrStop)
 
 		res, err := reconcilex.ResultFromError(ctrlErr)
 		require.NoError(t, err)
@@ -1324,4 +1325,233 @@ func TestRunner(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, res.IsZero())
 	})
+}
+
+func TestReconcilerFunc(t *testing.T) {
+	t.Parallel()
+
+	type podContext = reconcilex.Context[*corev1.Pod]
+
+	type podFunc = reconcilex.ReconcilerFunc[*podContext]
+
+	t.Run("wraps a nested chain and commits status on a clean stop", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{Name: testDemoName, Namespace: testNamespace}
+		cl := fake.NewClientBuilder().WithStatusSubresource(pod).WithObjects(pod).Build()
+
+		var calls []string
+
+		hook := func(name string) reconcilex.Hook[*podContext] {
+			return func(next podFunc) podFunc {
+				return func(c *podContext) error {
+					calls = append(calls, "enter "+name)
+					err := next(c)
+
+					calls = append(calls, "leave "+name)
+
+					return err
+				}
+			}
+		}
+		observe := func(c *podContext) error {
+			c.RequeueAfter(2 * time.Second)
+			return nil
+		}
+		apply := func(c *podContext) error {
+			calls = append(calls, "apply")
+			c.Object().Status.Message = "waiting"
+
+			return reconcilex.Stop()
+		}
+		unexpected := func(*podContext) error {
+			return errors.New("continued after stop")
+		}
+		fn := reconcilex.WithHooks(reconcilex.Chain(observe, apply), hook("outer"), hook("inner"))
+		runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(cl), func() *corev1.Pod { return new(corev1.Pod) },
+			reconcilex.WithReconciler(fn),
+			reconcilex.WithReconciler(unexpected),
+		)
+		key := client.ObjectKeyFromObject(pod)
+		result, err := runner.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Equal(t, 2*time.Second, result.RequeueAfter)
+		assert.Equal(t, []string{"enter outer", "enter inner", "apply", "leave inner", "leave outer"}, calls)
+
+		stored := new(corev1.Pod)
+		require.NoError(t, cl.Get(t.Context(), key, stored))
+		assert.Equal(t, "waiting", stored.Status.Message)
+	})
+
+	t.Run("keeps the earliest wake and skips the remaining work", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{Name: testDemoName, Namespace: testNamespace}
+		cl := fake.NewClientBuilder().WithObjects(pod).Build()
+		fn := func(c *podContext) error {
+			c.RequeueAfter(time.Second)
+			return reconcilex.RequeueAfter(time.Minute)
+		}
+		runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(cl), func() *corev1.Pod { return new(corev1.Pod) },
+			reconcilex.WithReconciler(reconcilex.Chain(fn, func(*podContext) error {
+				return errors.New("continued after retry")
+			})),
+		)
+		result, err := runner.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+		require.NoError(t, err)
+		assert.Equal(t, time.Second, result.RequeueAfter)
+	})
+
+	t.Run("allows a hook to reject before executing the body", func(t *testing.T) {
+		t.Parallel()
+
+		failure := errors.New("rejected")
+		fn := reconcilex.WithHooks(func(context.Context) error {
+			return errors.New("unexpected body")
+		}, func(_ reconcilex.ReconcilerFunc[context.Context]) reconcilex.ReconcilerFunc[context.Context] {
+			return func(context.Context) error { return failure }
+		})
+		err := fn(t.Context())
+		require.ErrorIs(t, err, failure)
+	})
+}
+
+// ROOT CAUSE:
+//
+// Recursive errors.As on a joined error selected a control signal before
+// checking its siblings. Walking each branch keeps operational failures
+// visible and selects the earliest wake-up among control-only branches.
+func TestControlSignals(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(100, 0)
+	require.NoError(t, reconcilex.RequeueUntil(now, time.Time{}))
+	due, err := reconcilex.ResultFromError(reconcilex.RequeueUntil(now, now))
+	require.NoError(t, err)
+	assert.Equal(t, time.Millisecond, due.RequeueAfter)
+
+	rejected := reconcilex.Reject("Unavailable", "missing dependency")
+
+	var condition *reconcilex.ConditionError
+	require.ErrorAs(t, rejected, &condition)
+	assert.Equal(t, "Unavailable", condition.Reason)
+
+	retry := reconcilex.RequeueUntil(now, now.Add(time.Minute))
+	wrapped := fmt.Errorf("observe: %w", errors.Join(reconcilex.Stop(), retry, reconcilex.RequeueAfter(time.Second)))
+	assert.True(t, reconcilex.IsControlError(wrapped))
+	result, err := reconcilex.ResultFromError(wrapped)
+	require.NoError(t, err)
+	assert.Equal(t, time.Second, result.RequeueAfter)
+
+	failure := errors.New("read failed")
+	mixed := fmt.Errorf("flush: %w", errors.Join(rejected, wrapped, failure))
+	assert.False(t, reconcilex.IsControlError(mixed))
+	result, err = reconcilex.ResultFromError(mixed)
+	require.ErrorIs(t, err, failure)
+	assert.Zero(t, result)
+}
+
+func TestAdapt(t *testing.T) {
+	t.Parallel()
+
+	type base = reconcilex.Context[*corev1.Pod]
+
+	type pass struct {
+		*base
+
+		observed int
+	}
+
+	type fn = reconcilex.ReconcilerFunc[*pass]
+
+	observe := func(c *pass) error {
+		c.observed++
+		return nil
+	}
+	verify := func(next fn) fn {
+		return func(c *pass) error {
+			assert.Zero(t, c.observed)
+			err := next(c)
+			assert.Equal(t, 2, c.observed)
+
+			return err
+		}
+	}
+	run := reconcilex.Chain(observe, observe).WithHooks(verify).Adapt(func(c *base) *pass {
+		return &pass{base: c}
+	})
+	pod := &corev1.Pod{Name: testDemoName, Namespace: testNamespace}
+	cl := fake.NewClientBuilder().WithObjects(pod).Build()
+
+	runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(cl), func() *corev1.Pod { return new(corev1.Pod) }, reconcilex.WithReconciler(run))
+	for range 2 {
+		_, err := runner.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+		require.NoError(t, err)
+	}
+}
+
+func TestContextResources(t *testing.T) {
+	t.Parallel()
+
+	owner := &corev1.Pod{Name: "owner", Namespace: testNamespace, UID: "owner-id"}
+	cached := &corev1.ConfigMap{Name: "config", Namespace: testNamespace, Data: map[string]string{"source": "cache"}}
+	live := cached.DeepCopy()
+	live.Data["source"] = "live"
+	clientCache := fake.NewClientBuilder().WithObjects(owner, cached).Build()
+	reader := fake.NewClientBuilder().WithObjects(live).Build()
+	scope, err := reconcilex.NewScope(owner, reconcilex.NewKube(clientCache, reconcilex.WithLiveReader(reader)))
+	require.NoError(t, err)
+	c := &reconcilex.Context[*corev1.Pod]{Context: t.Context(), Scope: scope}
+	key := client.ObjectKeyFromObject(cached)
+	fresh, err := c.GetOne[*corev1.ConfigMap](key)
+	require.NoError(t, err)
+	assert.Equal(t, "live", fresh.Data["source"])
+
+	observed, err := c.GetCachedOne[*corev1.ConfigMap](key)
+	require.NoError(t, err)
+	assert.Equal(t, "cache", observed.Data["source"])
+
+	liveList, err := c.ListMany[*corev1.ConfigMapList](client.InNamespace(testNamespace))
+	require.NoError(t, err)
+	require.Len(t, liveList.Items, 1)
+	assert.Equal(t, "live", liveList.Items[0].Data["source"])
+
+	cacheList, err := c.ListCachedMany[*corev1.ConfigMapList](client.InNamespace(testNamespace))
+	require.NoError(t, err)
+	require.Len(t, cacheList.Items, 1)
+	assert.Equal(t, "cache", cacheList.Items[0].Data["source"])
+
+	empty, err := c.ListCachedMany[*corev1.ConfigMapList](client.InNamespace("other"))
+	require.NoError(t, err)
+	assert.Empty(t, empty.Items)
+
+	require.NoError(t, c.Adopt(observed, nil))
+	adopted, err := c.GetCachedOne[*corev1.ConfigMap](key)
+	require.NoError(t, err)
+	assert.True(t, metav1.IsControlledBy(adopted, owner))
+
+	child := &corev1.Secret{Name: "child", Namespace: testNamespace}
+	changed, err := c.EnsureOwnedOne(child, func(secret *corev1.Secret) error {
+		secret.Type = corev1.SecretTypeOpaque
+		return nil
+	})
+	require.NoError(t, err)
+	assert.True(t, changed)
+
+	stored, err := c.GetCachedOne[*corev1.Secret](client.ObjectKeyFromObject(child))
+	require.NoError(t, err)
+	assert.True(t, metav1.IsControlledBy(stored, owner))
+	assert.Equal(t, corev1.SecretTypeOpaque, stored.Type)
+	deleted, err := c.DeleteOne(stored)
+	require.NoError(t, err)
+	assert.True(t, deleted)
+	deleted, err = c.DeleteOne(stored)
+	require.NoError(t, err)
+	assert.False(t, deleted)
+
+	waiting, err := reconcilex.ResultFromError(c.AwaitDeletedOne[*corev1.ConfigMap](key, time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, time.Second, waiting.RequeueAfter)
+	err = c.AwaitDeletedOne[*corev1.ConfigMap](key, time.Second)
+	require.NoError(t, err)
 }

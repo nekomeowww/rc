@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/controllers/workspaces/executionretention"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1/executionretention"
 )
 
 func TestTerminalWorkspaceExecExpiresAfterResultWindow(t *testing.T) {

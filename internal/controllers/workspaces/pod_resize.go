@@ -19,87 +19,35 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"slices"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	k8sresource "k8s.io/component-helpers/resource"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-// resourceQoSClass returns the QoS class implied by a container's resources,
-// or empty for BestEffort so Workspaces without resources keep their existing
-// topology hash. Kubernetes forbids in-place resizes that change a Pod's QoS
-// class, so the topology hash includes this class to trigger Pod replacement
-// when a spec change crosses QoS boundaries.
-func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass {
-	class := podresize.ComputeContainerQoS(resources)
-	if class == corev1.PodQOSBestEffort {
-		return ""
-	}
-
-	return class
-}
-
-// isPodRebuildRequiredForResourcesChanges reports whether changing the pod's
-// resizable compute resources must rebuild the pod instead of patching
-// pods/resize in place.
-func isPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.ResourceRequirements) bool {
-	if !rcplatform.RuntimeClassRequiresPodRebuildForResize(pod.Spec.RuntimeClassName) {
-		return false
-	}
-
-	plan, found := planPodResourceResize(pod, desired)
-
-	return found && plan.needsResize
-}
-
-// isWorkspacePodRebuildRequiredForResourcesChanges prefers the resolved
-// RuntimeDefinition resize capability when planned for a Linux Workspace,
-// falling back to the RuntimeClass heuristic otherwise.
-func isWorkspacePodRebuildRequiredForResourcesChanges(
-	pod *corev1.Pod,
-	desired corev1.ResourceRequirements,
-	resolved *resolvedWorkspace,
-) bool {
-	if resolved != nil && resolved.runtimeDef != nil && resolved.runtime.OS() == corev1.Linux {
-		if resolved.runtimeDef.Definition.SupportsInPlaceResize() {
-			return false
-		}
-
-		plan, found := planPodResourceResize(pod, desired)
-
-		return found && plan.needsResize
-	}
-
-	return isPodRebuildRequiredForResourcesChanges(pod, desired)
-}
 
 func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 	ctx context.Context,
 	key types.NamespacedName,
 	workspace *workspacesv1alpha1.Workspace,
-	resolved *resolvedWorkspace,
+	resolved *workspaceobj.ResolvedWorkspace,
 	pod *corev1.Pod,
 	expectedTopology string,
 	desiredResources corev1.ResourceRequirements,
 	active bool,
-) (ctrl.Result, bool, error) {
-	topologyChanged := pod.Annotations[workspaceTopologyAnnotation] != expectedTopology
-	replaceForResources := !topologyChanged && isWorkspacePodRebuildRequiredForResourcesChanges(pod, desiredResources, resolved)
+) error {
+	topologyChanged := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology
+	replaceForResources := !topologyChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(pod, desiredResources, resolved)
 
 	if !topologyChanged && !replaceForResources {
-		return ctrl.Result{}, false, nil
+		return nil
 	}
 
 	if active {
@@ -108,20 +56,20 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 			blockedMessage = "Workspace resources changed while processes are active"
 		}
 
-		return ctrl.Result{}, true, r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, "TopologyChangeBlocked", blockedMessage)
+		return r.setNotReady(ctx, key, resolved, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
 	}
 
 	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage)
 	if err != nil {
-		return ctrl.Result{}, false, err
+		return err
 	} else if !removed {
-		return ctrl.Result{RequeueAfter: workspaceDependencyRequeue}, true, r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, "Unmounting", "Workspace Worktree mounts are stopping")
+		return r.setNotReady(ctx, key, resolved, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	if pod.DeletionTimestamp == nil {
-		err = r.Delete(ctx, pod)
-		if err != nil && !errors.IsNotFound(err) {
-			return ctrl.Result{}, false, fmt.Errorf("replace Workspace runtime Pod: %w", err)
+		err = workspacemodel.NewRuntimePodStore(r.kube()).DeleteOneWithUID(ctx, pod)
+		if err != nil {
+			return fmt.Errorf("replace Workspace runtime Pod: %w", err)
 		}
 	}
 
@@ -130,60 +78,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 		replacingMessage = "Workspace runtime Pod resources changed"
 	}
 
-	return ctrl.Result{}, true, r.setWorkspaceStatus(ctx, key, resolved, metav1.ConditionFalse, "Replacing", replacingMessage)
-}
-
-type podResourceResizePlan struct {
-	podLevel       bool
-	runtimeIndex   int
-	dockerIndex    int
-	desiredPod     corev1.ResourceRequirements
-	desiredRuntime corev1.ResourceRequirements
-	desiredDocker  corev1.ResourceRequirements
-	needsResize    bool
-}
-
-func planPodResourceResize(pod *corev1.Pod, desired corev1.ResourceRequirements) (podResourceResizePlan, bool) {
-	if pod.Spec.Resources != nil {
-		desiredPod := podresize.ResizableOnlyResources(desired)
-
-		return podResourceResizePlan{
-			podLevel:    true,
-			desiredPod:  desiredPod,
-			needsResize: !podresize.InPlaceResourcesEqual(*pod.Spec.Resources, desiredPod),
-		}, true
-	}
-
-	runtimeIndex := slices.IndexFunc(pod.Spec.Containers, func(container corev1.Container) bool {
-		return container.Name == runtimeContainerName
-	})
-	if runtimeIndex < 0 {
-		return podResourceResizePlan{}, false
-	}
-
-	dockerIndex := slices.IndexFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
-		return container.Name == rcplatform.DockerContainerName
-	})
-	desiredRuntime := desired
-
-	var desiredDocker corev1.ResourceRequirements
-
-	if dockerIndex >= 0 {
-		desiredRuntime, desiredDocker = rcplatform.SplitDockerResources(desired)
-	}
-
-	needsResize := !podresize.InPlaceResourcesEqual(pod.Spec.Containers[runtimeIndex].Resources, desiredRuntime)
-	if dockerIndex >= 0 {
-		needsResize = needsResize || !podresize.InPlaceResourcesEqual(pod.Spec.InitContainers[dockerIndex].Resources, desiredDocker)
-	}
-
-	return podResourceResizePlan{
-		runtimeIndex:   runtimeIndex,
-		dockerIndex:    dockerIndex,
-		desiredRuntime: desiredRuntime,
-		desiredDocker:  desiredDocker,
-		needsResize:    needsResize,
-	}, true
+	return r.setNotReady(ctx, key, resolved, "Replacing", replacingMessage, reconcilex.Stop())
 }
 
 // reconcileRuntimePodResources applies in-place cpu and memory updates to the
@@ -196,21 +91,21 @@ func reconcileRuntimePodResources(
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
 ) (*corev1.ResourceRequirements, *metav1.Condition, error) {
-	plan, found := planPodResourceResize(pod, desired)
+	plan, found := workspaceobj.PlanPodResourceResize(pod, desired)
 	if !found {
 		return nil, nil, nil
 	}
 
-	if plan.needsResize {
+	if plan.NeedsResize {
 		before := pod.DeepCopy()
 
-		if plan.podLevel {
-			podresize.ApplyInPlaceResources(pod.Spec.Resources, plan.desiredPod)
+		if plan.PodLevel {
+			podresize.ApplyInPlaceResources(pod.Spec.Resources, plan.DesiredPod)
 		} else {
-			podresize.ApplyInPlaceResources(&pod.Spec.Containers[plan.runtimeIndex].Resources, plan.desiredRuntime)
+			podresize.ApplyInPlaceResources(&pod.Spec.Containers[plan.RuntimeIndex].Resources, plan.DesiredRuntime)
 
-			if plan.dockerIndex >= 0 {
-				podresize.ApplyInPlaceResources(&pod.Spec.InitContainers[plan.dockerIndex].Resources, plan.desiredDocker)
+			if plan.DockerIndex >= 0 {
+				podresize.ApplyInPlaceResources(&pod.Spec.InitContainers[plan.DockerIndex].Resources, plan.DesiredDocker)
 			}
 		}
 
@@ -219,7 +114,7 @@ func reconcileRuntimePodResources(
 			if podresize.IsRejectedError(err) {
 				log.FromContext(ctx).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())
 
-				return observedAllocatedResources(pod), &metav1.Condition{
+				return workspaceobj.ObservedAllocatedResources(pod), &metav1.Condition{
 					Type:    workspacesv1alpha1.ConditionResourcesResizing,
 					Status:  metav1.ConditionFalse,
 					Reason:  workspacesv1alpha1.ReasonResizeRejected,
@@ -233,100 +128,5 @@ func reconcileRuntimePodResources(
 		log.FromContext(ctx).Info("Patched Pod resources in place", "pod", pod.Name)
 	}
 
-	return observedAllocatedResources(pod), observedPodResizeCondition(pod), nil
-}
-
-func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
-	if pod.Spec.Resources != nil {
-		return observedPodLevelAllocatedResources(pod)
-	}
-
-	status, found := lo.Find(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
-		return status.Name == runtimeContainerName
-	})
-	if !found || status.Resources == nil {
-		return nil
-	}
-
-	total := status.Resources.DeepCopy()
-	if dockerStatus, hasDocker := lo.Find(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
-		return status.Name == rcplatform.DockerContainerName
-	}); hasDocker && dockerStatus.Resources != nil {
-		podresize.AddResizableResources(total.Requests, dockerStatus.Resources.Requests)
-		podresize.AddResizableResources(total.Limits, dockerStatus.Resources.Limits)
-	}
-
-	return total
-}
-
-func observedPodLevelAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
-	if pod.Status.Resources == nil {
-		return nil
-	}
-
-	total := pod.Status.Resources.DeepCopy()
-
-	status, found := lo.Find(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
-		return status.Name == runtimeContainerName
-	})
-	if !found || status.Resources == nil {
-		return total
-	}
-
-	nonResizable := podresize.NonResizableResources(*status.Resources)
-	total.Requests = mergeResourceLists(total.Requests, nonResizable.Requests)
-	total.Limits = mergeResourceLists(total.Limits, nonResizable.Limits)
-
-	return total
-}
-
-func mergeResourceLists(dst, src corev1.ResourceList) corev1.ResourceList {
-	if len(src) == 0 {
-		return dst
-	}
-
-	if dst == nil {
-		dst = corev1.ResourceList{}
-	}
-
-	for k, v := range src {
-		dst[k] = v.DeepCopy()
-	}
-
-	return dst
-}
-
-func observedPodResizeCondition(pod *corev1.Pod) *metav1.Condition {
-	if pending, found := conditions.FindTruePodCondition(pod, corev1.PodResizePending); found {
-		reason := pending.Reason
-		status := metav1.ConditionTrue
-
-		switch {
-		case k8sresource.IsPodResizeInfeasible(pod):
-			reason = workspacesv1alpha1.ReasonResizeInfeasible
-			status = metav1.ConditionFalse
-		case k8sresource.IsPodResizeDeferred(pod):
-			reason = workspacesv1alpha1.ReasonResizeDeferred
-		case reason == "":
-			reason = workspacesv1alpha1.ReasonResizeInProgress
-		}
-
-		return &metav1.Condition{
-			Type:    workspacesv1alpha1.ConditionResourcesResizing,
-			Status:  status,
-			Reason:  reason,
-			Message: lo.CoalesceOrEmpty(pending.Message, "Pod resource resize is pending"),
-		}
-	}
-
-	if inProgress, found := conditions.FindTruePodCondition(pod, corev1.PodResizeInProgress); found {
-		return &metav1.Condition{
-			Type:    workspacesv1alpha1.ConditionResourcesResizing,
-			Status:  metav1.ConditionTrue,
-			Reason:  workspacesv1alpha1.ReasonResizeInProgress,
-			Message: lo.CoalesceOrEmpty(inProgress.Message, "Pod resource resize is in progress"),
-		}
-	}
-
-	return nil
+	return workspaceobj.ObservedAllocatedResources(pod), workspaceobj.ObservedPodResizeCondition(pod), nil
 }

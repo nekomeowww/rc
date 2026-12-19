@@ -27,6 +27,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -331,7 +332,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 		MountPath: "/opt/rc/envs/tools",
 	}, "the replay initializer writes the volume")
 	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-		Name:      environmentConfigVolumeName,
+		Name:      workspaceobj.EnvironmentConfigVolumeName,
 		MountPath: "/run/rc/environments",
 		ReadOnly:  true,
 	})
@@ -342,7 +343,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 	assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: clonedClaimName, ReadOnly: true}, findPodVolume(pod, testEnvironmentVolume).PersistentVolumeClaim)
 	assert.Equal(t, &corev1.ImageVolumeSource{Reference: testCapturedImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, "rc-env-1").Image)
 	assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: replayClaimName}, findPodVolume(pod, "rc-env-2").PersistentVolumeClaim)
-	assert.Equal(t, fixture.key.Name+"-environments", findPodVolume(pod, environmentConfigVolumeName).ConfigMap.Name)
+	assert.Equal(t, fixture.key.Name+"-environments", findPodVolume(pod, workspaceobj.EnvironmentConfigVolumeName).ConfigMap.Name)
 
 	clone := fixture.claim(clonedClaimName)
 	assert.Equal(t, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, clone.Spec.AccessModes, "a clone belongs to one Workspace, which mounts it read-only; block CSI drivers cannot provision ReadOnlyMany file systems")
@@ -352,7 +353,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 
 	replay := fixture.claim(replayClaimName)
 	assert.Nil(t, replay.Spec.DataSource, "a replay starts from an empty volume")
-	assert.Equal(t, "1", replay.Annotations[workspaceRevisionAnnotation])
+	assert.Equal(t, "1", replay.Annotations[workspaceobj.WorkspaceRevisionAnnotation])
 
 	initializer := findInitContainer(pod, "rc-env-replay-2")
 	require.NotNil(t, initializer, "replay the environment before the runtime starts")
@@ -374,9 +375,9 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 		"/opt/rc/envs/tools",
 	}}}, actions, "the replay's steps find the prefix in RC_ENV_PREFIX")
 	assert.Nil(t, findInitContainer(pod, rcplatform.SeedHomeContainerName), "a blank home needs no seed")
-	assert.Equal(t, &corev1.ImageVolumeSource{Reference: testEnvToolsImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, environmentToolsVolumeName).Image)
+	assert.Equal(t, &corev1.ImageVolumeSource{Reference: testEnvToolsImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, workspaceobj.EnvironmentToolsVolumeName).Image)
 	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-		Name:      environmentToolsVolumeName,
+		Name:      workspaceobj.EnvironmentToolsVolumeName,
 		MountPath: rcplatform.EnvToolsDirectory,
 		SubPath:   "opt/rc/env-tools",
 		ReadOnly:  true,
@@ -390,7 +391,7 @@ func TestWorkspaceMountsPrefixEnvironmentsByMaterialization(t *testing.T) {
 
 	var activation processruntime.RuntimeActivation
 
-	require.NoError(t, json.Unmarshal([]byte(configMap.Data[environmentActivationKey]), &activation))
+	require.NoError(t, json.Unmarshal([]byte(configMap.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 	assert.Equal(t, "py", activation.Default)
 	require.Len(t, activation.Environments, 3)
 	assert.Equal(t, []string{"/opt/rc/envs/py/bin"}, activation.Environments[0].Activation.PathPrepend, "activate the pinned revision")
@@ -445,11 +446,11 @@ func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 		t.Parallel()
 		fixture := newEnvironmentsFixture(t, environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: "py"}), cloned())
 		fixture.start()
-		assert.Equal(t, reasonStarting, fixture.ready().Reason)
+		assert.Equal(t, workspaceobj.ReasonStarting, fixture.ready().Reason)
 		require.NoError(t, fixture.client.Create(context.Background(), &corev1.Event{
 			Name: claimName + ".provisioning", Namespace: testNamespace,
 			InvolvedObject: corev1.ObjectReference{
-				Kind:      persistentVolumeClaimKind,
+				Kind:      workspaceobj.PersistentVolumeClaimKind,
 				Name:      claimName,
 				Namespace: testNamespace,
 			},
@@ -475,7 +476,7 @@ func TestWorkspaceReportsEnvironmentVolumesThatDoNotBind(t *testing.T) {
 			Name:              claimName,
 			Namespace:         testNamespace,
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-environmentClaimPendingTimeout - time.Minute)),
-			Annotations:       map[string]string{workspaceRevisionAnnotation: "3"},
+			Annotations:       map[string]string{workspaceobj.WorkspaceRevisionAnnotation: "3"},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: workspacesv1alpha1.GroupVersion.String(),
 				Kind:       "Workspace",
@@ -508,7 +509,7 @@ func TestWorkspaceWithoutReplayMountsNoTools(t *testing.T) {
 
 	pod := fixture.start()
 
-	assert.Nil(t, findPodVolume(pod, environmentToolsVolumeName))
+	assert.Nil(t, findPodVolume(pod, workspaceobj.EnvironmentToolsVolumeName))
 }
 
 func TestWorkspaceKeepsPinnedPrefixRevision(t *testing.T) {
@@ -618,21 +619,21 @@ func TestWorkspaceReportsInvalidEnvironments(t *testing.T) {
 				{Name: testHomeEnvironment},
 				{Name: testEnvironmentFedora},
 			},
-			reason: reasonMultipleHomeEnvironments,
+			reason: workspaceobj.ReasonMultipleHomeEnvironments,
 		},
 		{
 			name: "a default naming the Home environment",
 			entries: []workspacesv1alpha1.WorkspaceEnvironmentReference{
 				{Name: testHomeEnvironment, Default: true},
 			},
-			reason: reasonDefaultHomeEnvironment,
+			reason: workspaceobj.ReasonDefaultHomeEnvironment,
 		},
 		{
 			name: "an environment for another OS",
 			entries: []workspacesv1alpha1.WorkspaceEnvironmentReference{
 				{Name: windows.Name},
 			},
-			reason: reasonEnvironmentOSMismatch,
+			reason: workspaceobj.ReasonEnvironmentOSMismatch,
 		},
 		{
 			name: "an overlay outside its Prefix directory",
@@ -822,7 +823,7 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 
 		var activation processruntime.RuntimeActivation
 
-		require.NoError(t, json.Unmarshal([]byte(fixture.configMap().Data[environmentActivationKey]), &activation))
+		require.NoError(t, json.Unmarshal([]byte(fixture.configMap().Data[workspaceobj.EnvironmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 	})
 
@@ -853,7 +854,7 @@ func TestWorkspaceEnvironmentsTopologyConvergence(t *testing.T) {
 
 		pod := new(corev1.Pod)
 		require.NoError(t, fixture.client.Get(context.Background(), fixture.key, pod))
-		assert.Nil(t, findPodVolume(pod, environmentConfigVolumeName))
+		assert.Nil(t, findPodVolume(pod, workspaceobj.EnvironmentConfigVolumeName))
 		assert.NotContains(t, pod.Spec.Containers[0].Args, "--activation-file")
 	})
 }
@@ -894,7 +895,7 @@ func TestWorkspaceHandlesDeletedEnvironmentClaim(t *testing.T) {
 		recreated := fixture.claim(claimName)
 		require.NotNil(t, recreated.Spec.DataSource)
 		assert.Equal(t, testPrefixRevision, recreated.Spec.DataSource.Name)
-		assert.Equal(t, "3", recreated.Annotations[workspaceRevisionAnnotation])
+		assert.Equal(t, "3", recreated.Annotations[workspaceobj.WorkspaceRevisionAnnotation])
 
 		recreated.Status.Phase = corev1.ClaimBound
 		require.NoError(t, fixture.client.Status().Update(context.Background(), recreated))
@@ -970,7 +971,7 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 
 		var activation processruntime.RuntimeActivation
 
-		require.NoError(t, json.Unmarshal([]byte(recreated.Data[environmentActivationKey]), &activation))
+		require.NoError(t, json.Unmarshal([]byte(recreated.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 		assert.True(t, metav1.IsControlledBy(recreated, fixture.workspace()))
 	})
@@ -995,7 +996,7 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 		fixture.reconcile()
 
 		cm := fixture.configMap()
-		cm.Data[environmentActivationKey] = "corrupted"
+		cm.Data[workspaceobj.EnvironmentActivationKey] = "corrupted"
 		require.NoError(t, fixture.client.Update(context.Background(), cm))
 
 		fixture.reconcile()
@@ -1003,7 +1004,7 @@ func TestWorkspaceReconcilesEnvironmentConfigMapDrift(t *testing.T) {
 
 		var activation processruntime.RuntimeActivation
 
-		require.NoError(t, json.Unmarshal([]byte(restored.Data[environmentActivationKey]), &activation))
+		require.NoError(t, json.Unmarshal([]byte(restored.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
 	})
 }
@@ -1027,7 +1028,7 @@ func TestHomeCloneConstraints(t *testing.T) {
 		{
 			name:    "waits for a missing source",
 			missing: true,
-			reason:  reasonEnvironmentNotReady,
+			reason:  workspaceobj.ReasonEnvironmentNotReady,
 		},
 		{
 			name:   "rejects a lost source",
@@ -1041,7 +1042,7 @@ func TestHomeCloneConstraints(t *testing.T) {
 		{
 			name:     "rejects explicit Block when the source is Filesystem",
 			explicit: new(corev1.PersistentVolumeBlock),
-			reason:   reasonIncompatibleRuntimeCapabilities,
+			reason:   workspaceobj.ReasonIncompatibleRuntimeCapabilities,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

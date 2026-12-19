@@ -32,6 +32,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -86,8 +87,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.List(ctx, &podList,
 			client.InNamespace(testNamespace),
 			client.MatchingLabels{
-				labelWarmPoolName:  testWarmPoolName,
-				labelWarmPoolState: warmPoolStateAvailable,
+				deviceobj.LabelWarmPoolName: testWarmPoolName,
+				labelWarmPoolState:          warmPoolStateAvailable,
 			},
 		))
 		require.Len(t, podList.Items, 2)
@@ -95,7 +96,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		// Mark first warm Pod Ready so a Device can claim it.
 		warmPod := &podList.Items[0]
 		assert.Equal(t, "sim", warmPod.Spec.NodeSelector["hardware"])
-		warmPVCName := warmPodPVCName(warmPod)
+		warmPVCName := deviceobj.WarmPodPVCName(warmPod)
 		warmPod.Status.Phase = corev1.PodRunning
 		warmPod.Status.PodIP = "10.0.0.99"
 		warmPod.Status.Conditions = []corev1.PodCondition{
@@ -107,8 +108,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.Status().Update(ctx, warmPod))
 
 		stalePod := &podList.Items[1]
-		stalePVCName := warmPodPVCName(stalePod)
-		staleSecretName := warmPodInternalTokenSecretName(stalePod)
+		stalePVCName := deviceobj.WarmPodPVCName(stalePod)
+		staleSecretName := deviceobj.WarmPodInternalTokenSecretName(stalePod)
 
 		// Create a matching Device that claims from duo-warm.
 		dev := &devicesv1alpha1.Device{
@@ -127,10 +128,10 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 
 		lc := &fakeLifecycleClient{}
 		devReconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: lc,
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
 		}
 
 		_, err = devReconciler.Reconcile(ctx, ctrl.Request{
@@ -155,8 +156,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.List(ctx, &afterRollover,
 			client.InNamespace(testNamespace),
 			client.MatchingLabels{
-				labelWarmPoolName:  testWarmPoolName,
-				labelWarmPoolState: warmPoolStateAvailable,
+				deviceobj.LabelWarmPoolName: testWarmPoolName,
+				labelWarmPoolState:          warmPoolStateAvailable,
 			},
 		))
 		assert.Len(t, afterRollover.Items, 2, "pool should replenish back to 2 fresh replicas after rollover")
@@ -235,10 +236,10 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.Create(ctx, dev))
 
 		devReconciler := &DeviceReconciler{
-			Client:          fakeClient,
-			APIReader:       fakeClient,
-			Scheme:          fakeClient.Scheme(),
-			LifecycleClient: &fakeLifecycleClient{},
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: new(fakeLifecycleClient).open,
 		}
 		_, err = devReconciler.Reconcile(ctx, ctrl.Request{
 			Namespace: testNamespace, Name: testDeviceSidecar,
@@ -352,8 +353,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.Len(t, pods.Items, 1)
 
 		warmPod := &pods.Items[0]
-		pvcName := warmPodPVCName(warmPod)
-		secName := warmPodInternalTokenSecretName(warmPod)
+		pvcName := deviceobj.WarmPodPVCName(warmPod)
+		secName := deviceobj.WarmPodInternalTokenSecretName(warmPod)
 
 		// Transfer PVC and Secret ownership to dev as if adoption is in flight.
 		var pvc corev1.PersistentVolumeClaim

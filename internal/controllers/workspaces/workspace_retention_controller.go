@@ -38,18 +38,13 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
-	temporaryWorkspaceCleanupDelay = 5 * time.Minute
-	temporaryWorkspaceStartTimeout = 15 * time.Minute
-	// workspaceStartTimeout is the least idle time a starting Workspace gets
-	// before it is Ready, so a short idleTimeout does not cut a cold start
-	// or a large archived-home restore.
-	workspaceStartTimeout = time.Hour
 	// runtimeActivityTimeout bounds the activity query at an idle deadline.
 	// A runtime that accepts the exec but never answers must not hold the
 	// retention worker, which every Workspace's deadlines share.
@@ -153,9 +148,7 @@ func (r *WorkspaceRetentionReconciler) getRunner() *reconcilex.Runner[*workspace
 					return r.Clock
 				},
 			}),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("reconcile-retention", r.reconcileRetention),
-			),
+			reconcilex.WithReconciler(r.reconcileRetention),
 		)
 	})
 
@@ -177,11 +170,8 @@ func reopenAdmissionIfClosed(ctx context.Context, gate workspaceadmission.Gate, 
 	return gate.Reopen(ctx, current)
 }
 
-func (r *WorkspaceRetentionReconciler) reconcileRetention(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Workspace],
-) error {
-	workspace := scope.Object()
+func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Context[*workspacesv1alpha1.Workspace]) error {
+	workspace := ctx.Object()
 
 	// Planning reads the cache; deleteExpired closes admission and rechecks
 	// through the API reader before any destructive request.
@@ -190,9 +180,9 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(
 		return err
 	}
 
-	now := scope.Now()
+	now := ctx.Now()
 
-	leaseExpiry, err := executorlease.Sweep(ctx, r.Client, scope.Kube().LiveReader(), workspace, now)
+	leaseExpiry, err := executorlease.Sweep(ctx, r.Client, ctx.Kube().LiveReader(), workspace, now)
 	if err != nil {
 		return err
 	}
@@ -216,8 +206,8 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(
 	deadlines := r.recordActivity(workspace, processes, now, leaseExpiry)
 
 	switch {
-	case deadlines.maxRunSuspendAt != nil && !now.Before(*deadlines.maxRunSuspendAt):
-		err := scope.Checkpoint(ctx)
+	case deadlines.MaxRunSuspendAt != nil && !now.Before(*deadlines.MaxRunSuspendAt):
+		err := ctx.Checkpoint()
 		if err != nil {
 			return err
 		}
@@ -236,9 +226,9 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(
 
 		logf.FromContext(ctx).Info("Requested Workspace suspension at its maximum run duration", "name", workspace.Name)
 
-		return reconcilex.Done()
-	case deadlines.idleSuspendAt != nil && !now.Before(*deadlines.idleSuspendAt):
-		postponed, err := r.postponeForRuntimeActivity(ctx, scope, now)
+		return reconcilex.Stop()
+	case deadlines.IdleSuspendAt != nil && !now.Before(*deadlines.IdleSuspendAt):
+		postponed, err := r.postponeForRuntimeActivity(ctx, ctx.Scope, now)
 		if err != nil {
 			return err
 		}
@@ -247,7 +237,7 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(
 			return reconcilex.RequeueAfter(postponed)
 		}
 
-		err = scope.Checkpoint(ctx)
+		err = ctx.Checkpoint()
 		if err != nil {
 			return err
 		}
@@ -259,9 +249,9 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(
 
 		logf.FromContext(ctx).Info("Requested idle Workspace suspension", "name", workspace.Name)
 
-		return reconcilex.Done()
-	case deadlines.deleteAt != nil && !now.Before(*deadlines.deleteAt):
-		err := scope.Checkpoint(ctx)
+		return reconcilex.Stop()
+	case deadlines.DeleteAt != nil && !now.Before(*deadlines.DeleteAt):
+		err := ctx.Checkpoint()
 		if err != nil {
 			return err
 		}
@@ -272,22 +262,22 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(
 		}
 
 		if deleted {
-			return reconcilex.Done()
+			return reconcilex.Stop()
 		}
 	default:
-		scope.RequeueAfter(deadlines.requeueAfter(now))
+		ctx.RequeueAfter(deadlines.RequeueAfter(now))
 	}
 
 	r.retentionOnce.Do(func() {
-		r.retention = newHistoryRetention(scope.Kube().LiveReader(), r.History, scope.Clock())
+		r.retention = newHistoryRetention(ctx.Kube().LiveReader(), r.History, ctx.Clock())
 	})
-	scope.RequeueAfter(r.retention.reconcile(ctx, workspace, workspace.Status.RuntimePodName, workspace.Spec.ExecutionRetention))
+	ctx.RequeueAfter(r.retention.reconcile(ctx, workspace, workspace.Status.RuntimePodName, workspace.Spec.ExecutionRetention))
 
 	return nil
 }
 
-func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
-	timeouts := defaultLifecycleTimeouts()
+func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() workspaceobj.LifecycleTimeouts {
+	timeouts := workspaceobj.DefaultLifecycleTimeouts()
 	if r.Config == nil {
 		return timeouts
 	}
@@ -299,15 +289,15 @@ func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
 
 	lc := snap.Config.Lifecycle
 	if lc.WorkspaceStartTimeout != nil && lc.WorkspaceStartTimeout.Duration > 0 {
-		timeouts.startTimeout = lc.WorkspaceStartTimeout.Duration
+		timeouts.StartTimeout = lc.WorkspaceStartTimeout.Duration
 	}
 
 	if lc.TemporaryWorkspaceStartTimeout != nil && lc.TemporaryWorkspaceStartTimeout.Duration > 0 {
-		timeouts.tempStartTimeout = lc.TemporaryWorkspaceStartTimeout.Duration
+		timeouts.TempStartTimeout = lc.TemporaryWorkspaceStartTimeout.Duration
 	}
 
 	if lc.TemporaryWorkspaceCleanupDelay != nil && lc.TemporaryWorkspaceCleanupDelay.Duration > 0 {
-		timeouts.tempCleanupDelay = lc.TemporaryWorkspaceCleanupDelay.Duration
+		timeouts.TempCleanupDelay = lc.TemporaryWorkspaceCleanupDelay.Duration
 	}
 
 	return timeouts
@@ -318,9 +308,9 @@ func (r *WorkspaceRetentionReconciler) lifecycleTimeouts() lifecycleTimeouts {
 // advances when execution history is later deleted. Attach is deliberately not
 // activity: an active execution already protects the Workspace, even when
 // detached.
-func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alpha1.Workspace, processes workspaceProcesses, now, leaseExpiry time.Time) workspaceDeadlines {
+func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alpha1.Workspace, processes workspaceobj.WorkspaceProcesses, now, leaseExpiry time.Time) workspaceobj.WorkspaceDeadlines {
 	previousLifecycle := workspace.Status.Lifecycle
-	active := processes.active > 0
+	active := processes.Active > 0
 
 	activity := workspace.CreationTimestamp.Time
 	if previous := workspace.Status.LastActivityTime; previous != nil && previous.After(activity) {
@@ -332,11 +322,11 @@ func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alp
 		activity = ready.LastTransitionTime.Time
 	}
 
-	if completion := processes.lastCompletion; completion != nil && completion.After(activity) {
+	if completion := processes.LastCompletion; completion != nil && completion.After(activity) {
 		activity = completion.Time
 	}
 
-	recordRun(workspace, ready)
+	workspaceobj.RecordRun(workspace, ready)
 
 	if workspace.Status.SuspendedAt != nil && (workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active) {
 		workspace.Status.SuspendedAt = nil
@@ -354,35 +344,20 @@ func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alp
 	// Legacy Suspended objects have no trustworthy timestamp: Ready=False may
 	// have started at Stopping or a failure. Grant the complete recovery window.
 	if !active && !workspace.Spec.IsTemporary() && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended &&
-		workspace.Status.SuspendedAt == nil && suspendedDeletionEnabled(workspace) {
+		workspace.Status.SuspendedAt == nil && workspaceobj.SuspendedDeletionEnabled(workspace) {
 		stamp := metav1.NewTime(now)
 		workspace.Status.SuspendedAt = &stamp
 	}
 
-	deadlines := lifecycleDeadlinesWithTimeouts(workspace, processes, r.lifecycleTimeouts())
+	deadlines := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, processes, r.lifecycleTimeouts())
 	if !leaseExpiry.IsZero() && workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		deadlines.idleSuspendAt = nil
-		deadlines.recheck = leaseExpiry.Sub(now)
+		deadlines.IdleSuspendAt = nil
+		deadlines.Recheck = leaseExpiry.Sub(now)
 	}
 
-	workspace.Status.Lifecycle = deadlines.status(processes.active, previousLifecycle)
+	workspace.Status.Lifecycle = deadlines.Status(processes.Active, previousLifecycle)
 
 	return deadlines
-}
-
-// recordRun starts the run clock at the first Ready of a run and clears it
-// once suspension is confirmed. A runtime Pod restart within a run keeps it,
-// so restarts cannot extend the maximum run.
-func recordRun(workspace *workspacesv1alpha1.Workspace, ready *metav1.Condition) {
-	switch {
-	case workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended:
-		if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == reasonSuspended {
-			workspace.Status.RunningSince = nil
-		}
-	case workspace.Status.RunningSince == nil && ready != nil && ready.Status == metav1.ConditionTrue:
-		started := ready.LastTransitionTime
-		workspace.Status.RunningSince = &started
-	}
 }
 
 // postponeForRuntimeActivity asks the running supervisor for activity it
@@ -427,7 +402,7 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(
 	queryCtx, cancel := context.WithTimeout(ctx, runtimeActivityTimeout)
 	defer cancel()
 
-	activity, err := r.Activity.LastActivity(queryCtx, platform.ProcessTarget(workspace.Namespace, pod.Name, runtimeContainerName))
+	activity, err := r.Activity.LastActivity(queryCtx, platform.ProcessTarget(workspace.Namespace, pod.Name, workspaceobj.RuntimeContainerName))
 	if err != nil {
 		if errors.Is(err, processruntime.ErrActivityUnsupported) {
 			return 0, nil
@@ -449,7 +424,7 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(
 
 	workspace.Status.LastActivityTime = &stamp
 	if workspace.Status.Lifecycle != nil {
-		workspace.Status.Lifecycle.IdleSuspendAt = ceilSecond(&deadline)
+		workspace.Status.Lifecycle.IdleSuspendAt = workspaceobj.CeilSecond(&deadline)
 	}
 
 	logf.FromContext(ctx).V(1).Info("Postponed idle Workspace suspension for runtime activity", "name", workspace.Name, "idleSuspendAt", deadline)
@@ -475,7 +450,7 @@ func (r *WorkspaceRetentionReconciler) postponeForUnreadActivity(
 
 	workspace.Status.LastActivityTime = &stamp
 	if workspace.Status.Lifecycle != nil {
-		workspace.Status.Lifecycle.IdleSuspendAt = ceilSecond(&deadline)
+		workspace.Status.Lifecycle.IdleSuspendAt = workspaceobj.CeilSecond(&deadline)
 	}
 
 	err := scope.Checkpoint(ctx)

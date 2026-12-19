@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -41,8 +42,8 @@ func (s *warmPoolStore) listAvailableByName(ctx context.Context, namespace, pool
 		ctx,
 		client.InNamespace(namespace),
 		client.MatchingLabels{
-			labelWarmPoolName:  poolName,
-			labelWarmPoolState: warmPoolStateAvailable,
+			deviceobj.LabelWarmPoolName: poolName,
+			labelWarmPoolState:          warmPoolStateAvailable,
 		},
 	)
 	if err != nil {
@@ -72,14 +73,14 @@ func (s *warmPoolStore) deleteReplica(
 		return fmt.Errorf("delete warm Pod %s: %w", pod.Name, err)
 	}
 
-	if pvcName := warmPodPVCName(pod); pvcName != "" {
+	if pvcName := deviceobj.WarmPodPVCName(pod); pvcName != "" {
 		err = s.deleteOwnedPVC(ctx, pool, pod.Namespace, pvcName)
 		if err != nil {
 			return err
 		}
 	}
 
-	if secretName := warmPodInternalTokenSecretName(pod); secretName != "" {
+	if secretName := deviceobj.WarmPodInternalTokenSecretName(pod); secretName != "" {
 		err = s.deleteOwnedSecret(ctx, pool, pod.Namespace, secretName)
 		if err != nil {
 			return err
@@ -151,50 +152,4 @@ func (s *warmPoolStore) deleteOwnedSecret(
 	}
 
 	return nil
-}
-
-func warmPodPVCName(pod *corev1.Pod) string {
-	if pod == nil {
-		return ""
-	}
-
-	if pvcName := pod.Annotations[annotationWarmPoolPVC]; pvcName != "" {
-		return pvcName
-	}
-
-	return podVolumeClaimName(pod, stateVolumeName)
-}
-
-func warmPodInternalTokenSecretName(pod *corev1.Pod) string {
-	if pod == nil {
-		return ""
-	}
-
-	if secretName := pod.Annotations[annotationWarmPoolInternalTokenSecret]; secretName != "" {
-		return secretName
-	}
-
-	return podVolumeSecretName(pod, internalTokenVolumeName)
-}
-
-func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {
-	for i := range pod.Spec.Volumes {
-		v := &pod.Spec.Volumes[i]
-		if v.Name == volumeName && v.PersistentVolumeClaim != nil {
-			return v.PersistentVolumeClaim.ClaimName
-		}
-	}
-
-	return ""
-}
-
-func podVolumeSecretName(pod *corev1.Pod, volumeName string) string {
-	for i := range pod.Spec.Volumes {
-		v := &pod.Spec.Volumes[i]
-		if v.Name == volumeName && v.Secret != nil {
-			return v.Secret.SecretName
-		}
-	}
-
-	return ""
 }

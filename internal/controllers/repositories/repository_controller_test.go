@@ -39,6 +39,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 )
 
 const repositoryTestRunnerImage = "ghcr.io/example/rc/runner:test"
@@ -84,7 +85,7 @@ var _ = Describe("Repository Controller", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		bootstrapJob := new(batchv1.Job)
-		Expect(k8sClient.Get(ctx, keyWithName(repositoryBootstrapJobName(repository)), bootstrapJob)).To(Succeed())
+		Expect(k8sClient.Get(ctx, keyWithName(repoobj.RepositoryBootstrapJobName(repository)), bootstrapJob)).To(Succeed())
 		Expect(bootstrapJob.Spec.Template.Spec.Containers[0].Image).To(Equal(repositoryTestRunnerImage))
 		Expect(bootstrapJob.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal(claim.Name))
 		Expect(bootstrapJob.Spec.Template.Spec.Containers[0].Args).To(ContainElement(testRemoteURL))
@@ -108,7 +109,7 @@ var _ = Describe("Repository Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, bootstrapJob)).To(Succeed())
 
 		persistedJob := new(batchv1.Job)
-		Expect(k8sClient.Get(ctx, keyWithName(repositoryBootstrapJobName(repository)), persistedJob)).To(Succeed())
+		Expect(k8sClient.Get(ctx, keyWithName(repoobj.RepositoryBootstrapJobName(repository)), persistedJob)).To(Succeed())
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())
@@ -130,6 +131,11 @@ var _ = Describe("Repository Controller", func() {
 		Expect(persisted.Status.LastUpdatedAt.Time).To(Equal(persistedJob.Status.CompletionTime.Time))
 	})
 
+	// ROOT CAUSE:
+	//
+	// A legacy checkout may report its log tail in the termination message.
+	// Copying the tail into retry and failure conditions exposed arbitrary
+	// credential-bearing text. Only known diagnostic labels may be repeated.
 	It("retries a failed bootstrap and reports the latest attempt's error", func() {
 		const repositoryName = "repository-bootstrap-retries"
 
@@ -155,7 +161,7 @@ var _ = Describe("Repository Controller", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		job := new(batchv1.Job)
-		Expect(k8sClient.Get(ctx, keyWithName(repositoryBootstrapJobName(repository)), job)).To(Succeed())
+		Expect(k8sClient.Get(ctx, keyWithName(repoobj.RepositoryBootstrapJobName(repository)), job)).To(Succeed())
 		Expect(job.Spec.BackoffLimit).To(HaveValue(BeNumerically(">", 0)), "a transient network error must not be fatal")
 		Expect(job.Spec.PodFailurePolicy).NotTo(BeNil())
 
@@ -170,7 +176,7 @@ var _ = Describe("Repository Controller", func() {
 
 			pod.Status.Phase = corev1.PodFailed
 			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-				Name:  repositoryCheckoutContainer,
+				Name:  repoobj.RepositoryCheckoutContainer,
 				Image: job.Spec.Template.Spec.Containers[0].Image,
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 					ExitCode:   128,
@@ -181,7 +187,7 @@ var _ = Describe("Repository Controller", func() {
 			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 		}
 		started := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
-		failAttempt("repository-bootstrap-retries-a", "error: RPC failed; curl 56 recv error\nfatal: early EOF\n", started.Add(time.Minute))
+		failAttempt("repository-bootstrap-retries-a", "error: RPC failed; curl 56 recv error private-marker\nfatal: early EOF\n", started.Add(time.Minute))
 		job.Status.StartTime = &started
 		job.Status.Failed = 1
 		Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
@@ -194,8 +200,9 @@ var _ = Describe("Repository Controller", func() {
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal("Initializing"), "a retrying bootstrap is still in progress")
 		Expect(ready.Message).To(ContainSubstring("fatal: early EOF"))
+		Expect(ready.Message).NotTo(ContainSubstring("private-marker"))
 
-		failAttempt("repository-bootstrap-retries-b", "fatal: unable to access remote: Could not resolve host\n", started.Add(2*time.Minute))
+		failAttempt("repository-bootstrap-retries-b", "fatal: unable to access remote: Could not resolve host private-marker\n", started.Add(2*time.Minute))
 		Expect(k8sClient.Get(ctx, keyWithName(job.Name), job)).To(Succeed())
 
 		failedAt := metav1.NewTime(started.Add(3 * time.Minute))
@@ -212,6 +219,7 @@ var _ = Describe("Repository Controller", func() {
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal("BootstrapFailed"))
 		Expect(ready.Message).To(ContainSubstring("2 attempt(s)"))
+		Expect(ready.Message).NotTo(ContainSubstring("private-marker"))
 		Expect(ready.Message).To(ContainSubstring("Could not resolve host"), "report the latest attempt, not the generic Job message")
 	})
 
@@ -373,7 +381,7 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, credential)
+		job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), repositoryTestRunnerImage, credential)
 		container := job.Spec.Template.Spec.Containers[0]
 		Expect(container.Env).To(ContainElement(corev1.EnvVar{
 			Name:  "GIT_SSH_COMMAND",
@@ -396,10 +404,10 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
+		job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 
-		Expect(args[5]).To(Equal(string(repositorySubmoduleModeNone)))
+		Expect(args[5]).To(Equal(string(repoobj.RepositorySubmoduleModeNone)))
 	})
 
 	It("initializes direct submodules when requested", func() {
@@ -415,10 +423,10 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
+		job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 
-		Expect(args[5]).To(Equal(string(repositorySubmoduleModeDirect)))
+		Expect(args[5]).To(Equal(string(repoobj.RepositorySubmoduleModeDirect)))
 	})
 
 	It("initializes nested submodules recursively after synchronizing the checkout", func() {
@@ -436,7 +444,7 @@ var _ = Describe("Repository Controller", func() {
 			},
 		}
 
-		job := repositoryCheckoutJob(repository, repositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
+		job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), repositoryTestRunnerImage, nil)
 		args := job.Spec.Template.Spec.Containers[0].Args
 		script := args[1]
 		resetIndex := strings.Index(script, "git -C /repository reset --hard")
@@ -444,7 +452,7 @@ var _ = Describe("Repository Controller", func() {
 		updateIndex := strings.Index(script, "git -C /repository submodule update --init $recursive")
 		verifyIndex := strings.Index(script, "git -C /repository rev-parse --verify HEAD")
 
-		Expect(args[5]).To(Equal(string(repositorySubmoduleModeRecursive)))
+		Expect(args[5]).To(Equal(string(repoobj.RepositorySubmoduleModeRecursive)))
 		Expect(args[6]).To(Equal(string(repositoriesv1alpha1.RepositorySubmoduleFailurePolicyFail)), "fail on a submodule by default")
 		Expect(resetIndex).To(BeNumerically(">=", 0), "reset the parent checkout")
 		Expect(syncIndex).To(BeNumerically(">", resetIndex), "sync nested submodule URLs after reset")

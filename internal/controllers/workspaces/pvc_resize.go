@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -41,7 +42,7 @@ func reconcilePersistentVolumeClaimSize(
 ) (*resource.Quantity, *metav1.Condition, error) {
 	capacity := volumeclaim.ObservedCapacity(claim)
 	if desired.Sign() <= 0 {
-		return capacity, observedPVCResizeCondition(claim, desired, capacity), nil
+		return capacity, workspaceobj.ObservedPVCResizeCondition(claim, desired, capacity), nil
 	}
 
 	current, hasCurrent := claim.Spec.Resources.Requests[corev1.ResourceStorage]
@@ -84,57 +85,5 @@ func reconcilePersistentVolumeClaimSize(
 
 	capacity = volumeclaim.ObservedCapacity(claim)
 
-	return capacity, observedPVCResizeCondition(claim, desired, capacity), nil
-}
-
-func observedPVCResizeCondition(
-	claim *corev1.PersistentVolumeClaim,
-	desired resource.Quantity,
-	capacity *resource.Quantity,
-) *metav1.Condition {
-	for index := range claim.Status.Conditions {
-		condition := &claim.Status.Conditions[index]
-		if condition.Status != corev1.ConditionTrue {
-			continue
-		}
-
-		switch condition.Type {
-		case corev1.PersistentVolumeClaimResizing:
-			message := condition.Message
-			if message == "" {
-				message = fmt.Sprintf("PersistentVolumeClaim %s is expanding to %s", claim.Name, desired.String())
-			}
-
-			return &metav1.Condition{
-				Type:    workspacesv1alpha1.ConditionStorageResizing,
-				Status:  metav1.ConditionTrue,
-				Reason:  workspacesv1alpha1.ReasonStorageResizing,
-				Message: message,
-			}
-		case corev1.PersistentVolumeClaimFileSystemResizePending:
-			message := condition.Message
-			if message == "" {
-				message = fmt.Sprintf("PersistentVolumeClaim %s is waiting for online filesystem expansion to %s", claim.Name, desired.String())
-			}
-
-			return &metav1.Condition{
-				Type:    workspacesv1alpha1.ConditionStorageResizing,
-				Status:  metav1.ConditionTrue,
-				Reason:  workspacesv1alpha1.ReasonStorageFileSystemResizePending,
-				Message: message,
-			}
-		default:
-		}
-	}
-
-	if capacity != nil && desired.Sign() > 0 && desired.Cmp(*capacity) > 0 {
-		return &metav1.Condition{
-			Type:    workspacesv1alpha1.ConditionStorageResizing,
-			Status:  metav1.ConditionTrue,
-			Reason:  workspacesv1alpha1.ReasonStorageResizing,
-			Message: fmt.Sprintf("PersistentVolumeClaim %s is expanding from %s to %s", claim.Name, capacity.String(), desired.String()),
-		}
-	}
-
-	return nil
+	return capacity, workspaceobj.ObservedPVCResizeCondition(claim, desired, capacity), nil
 }

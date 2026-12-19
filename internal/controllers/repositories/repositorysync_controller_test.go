@@ -7,27 +7,28 @@ import (
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	"github.com/nekomeowww/rc/internal/worktrees"
-	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const (
@@ -129,7 +130,7 @@ func TestSyncKeepsParentReadyAndReportsFailedSubmodules(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 
 	commit := strings.Repeat("b", 40)
-	message := commit + "\n" + repositorySubmoduleFailurePrefix + "c545def0000000000000000000000000000000000 example-submodule\n"
+	message := commit + "\n" + repoobj.RepositorySubmoduleFailurePrefix + "c545def000000000000000000000000000000000 example-submodule\n"
 	pod := &corev1.Pod{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: message}}}}}}
 	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
 	require.NoError(t, c.Create(t.Context(), pod))
@@ -169,7 +170,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 
-	message := strings.Repeat("b", 40) + "\n" + repositorySubmoduleFailurePrefix + "c545def0000000000000000000000000000000000 example-submodule\n"
+	message := strings.Repeat("b", 40) + "\n" + repoobj.RepositorySubmoduleFailurePrefix + "c545def000000000000000000000000000000000 example-submodule\n"
 	pod := &corev1.Pod{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 65, Message: message}}}}}}
 	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
 	require.NoError(t, c.Create(t.Context(), pod))
@@ -186,16 +187,6 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	require.Contains(t, ready.Message, "example-submodule at c545def", "replace the generic Job message")
 	require.Contains(t, ready.Message, "failurePolicy to Continue")
 	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady))
-}
-
-func TestParseCheckoutResult(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("c", 40)
-	result := parseCheckoutResult(commit + "\nsubmodule-failed " + strings.Repeat("d", 40) + " path with space\nnoise\n")
-	require.Equal(t, commit, result.commit)
-	require.Equal(t, []string{"path with space at " + strings.Repeat("d", 40)}, result.submoduleFailures)
-	require.Empty(t, parseCheckoutResult("not a commit").commit)
 }
 
 func TestSyncWaitsForAdmittedCloneAndRetryUsesNewRequest(t *testing.T) {
@@ -233,7 +224,7 @@ func TestExistingWorktreeRemainsReadyDuringSync(t *testing.T) {
 	c, repository, request := syncFixture(t)
 	worktree := &repositoriesv1alpha1.Worktree{Name: "existing", Namespace: repository.Namespace, UID: "worktree", Generation: 1, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}}, Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 1, VolumeClaimName: "existing", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	require.NoError(t, c.Create(t.Context(), worktree))
-	claim := worktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktrees.Plan{StorageClassName: "csi", Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+	claim := repoobj.WorktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktrees.Plan{StorageClassName: "csi", Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
 	claim.Status.Phase = corev1.ClaimBound
 	require.NoError(t, c.Create(t.Context(), claim))
@@ -259,7 +250,7 @@ func TestSyncUsesOnlyConfiguredCredential(t *testing.T) {
 	require.Len(t, job.Spec.Template.Spec.Volumes, 3)
 	require.Equal(t, "source-key", job.Spec.Template.Spec.Volumes[1].Secret.SecretName)
 	require.Equal(t, "source-hosts", job.Spec.Template.Spec.Volumes[2].Secret.SecretName)
-	require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: repositoryGitSSHCommand, Value: "ssh -i /run/rc/credentials/ssh-private-key -o UserKnownHostsFile=/run/rc/credentials/ssh-known-hosts -o IdentitiesOnly=yes"})
+	require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: repoobj.RepositoryGitSSHCommand, Value: "ssh -i /run/rc/credentials/ssh-private-key -o UserKnownHostsFile=/run/rc/credentials/ssh-known-hosts -o IdentitiesOnly=yes"})
 }
 
 // delayedJobCache reproduces the interval between Create and informer delivery.
@@ -344,6 +335,10 @@ func TestSyncMountsRecordedRepositoryClaim(t *testing.T) {
 	require.Equal(t, repository.Status.VolumeClaimName, job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
 }
 
+// ROOT CAUSE:
+//
+// Existing bootstrap failures can still contain raw output after an
+// upgrade. A new sync request must not copy that text into its status.
 func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
 	t.Parallel()
 	c, repository, request := syncFixture(t)
@@ -352,7 +347,7 @@ func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
 		Status:             metav1.ConditionFalse,
 		ObservedGeneration: repository.Generation,
 		Reason:             "BootstrapFailed",
-		Message:            "fatal: early EOF",
+		Message:            "fatal: early EOF private-marker",
 	}}
 	require.NoError(t, c.Status().Update(t.Context(), repository))
 	reconcileSync(t, c, request)
@@ -363,6 +358,7 @@ func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
 	require.Equal(t, "RepositoryFailed", succeeded.Reason)
 	require.Contains(t, succeeded.Message, "BootstrapFailed")
 	require.Contains(t, succeeded.Message, "fatal: early EOF")
+	require.NotContains(t, succeeded.Message, "private-marker")
 	require.NotNil(t, request.Status.CompletedAt, "a terminal request starts its retention clock")
 
 	jobs := new(batchv1.JobList)
@@ -370,22 +366,26 @@ func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
 	require.Empty(t, jobs.Items)
 }
 
+// ROOT CAUSE:
+//
+// Log fallback exported Git stderr to Pod status before the controller
+// could filter it. The container must report only its explicit result.
 func TestCheckoutJobRetriesTransientFailures(t *testing.T) {
 	t.Parallel()
 	_, repository, _ := syncFixture(t)
-	job := repositoryCheckoutJob(repository, "checkout", syncTestRunnerImage, nil)
-	require.Equal(t, new(repositoryCheckoutBackoffLimit), job.Spec.BackoffLimit)
-	require.Positive(t, repositoryCheckoutBackoffLimit)
+	job := repoobj.BuildCheckoutJob(repository, "checkout", syncTestRunnerImage, nil)
+	require.Equal(t, new(repoobj.RepositoryCheckoutBackoffLimit), job.Spec.BackoffLimit)
+	require.Positive(t, repoobj.RepositoryCheckoutBackoffLimit)
 	require.NotNil(t, job.Spec.PodFailurePolicy, "configuration and submodule policy failures must not be retried")
 	rule := job.Spec.PodFailurePolicy.Rules[0]
 	require.Equal(t, batchv1.PodFailurePolicyActionFailJob, rule.Action)
-	require.Equal(t, new(repositoryCheckoutContainer), rule.OnExitCodes.ContainerName)
-	require.Equal(t, []int32{repositoryCheckoutExitUsage, repositoryCheckoutExitSubmodules}, rule.OnExitCodes.Values)
+	require.Equal(t, new(repoobj.RepositoryCheckoutContainer), rule.OnExitCodes.ContainerName)
+	require.Equal(t, []int32{repoobj.RepositoryCheckoutExitUsage, repoobj.RepositoryCheckoutExitSubmodules}, rule.OnExitCodes.Values)
 
 	container := job.Spec.Template.Spec.Containers[0]
-	require.Equal(t, corev1.TerminationMessageFallbackToLogsOnError, container.TerminationMessagePolicy, "a failed attempt reports its Git error")
-	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repositoryCheckoutExitUsage)))
-	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repositoryCheckoutExitSubmodules)))
+	require.Equal(t, corev1.TerminationMessageReadFile, container.TerminationMessagePolicy)
+	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repoobj.RepositoryCheckoutExitUsage)))
+	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repoobj.RepositoryCheckoutExitSubmodules)))
 }
 
 func checkoutAttemptPod(t *testing.T, c client.Client, job *batchv1.Job, name string, finished time.Time, message string) {
@@ -396,7 +396,7 @@ func checkoutAttemptPod(t *testing.T, c client.Client, job *batchv1.Job, name st
 		Status: corev1.PodStatus{
 			Phase: corev1.PodFailed,
 			ContainerStatuses: []corev1.ContainerStatus{{
-				Name: repositoryCheckoutContainer,
+				Name: repoobj.RepositoryCheckoutContainer,
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 					ExitCode:   128,
 					FinishedAt: metav1.NewTime(finished),
@@ -409,7 +409,11 @@ func checkoutAttemptPod(t *testing.T, c client.Client, job *batchv1.Job, name st
 	require.NoError(t, c.Create(t.Context(), pod))
 }
 
-func TestSyncFailureReportsLastAttemptOutput(t *testing.T) {
+// ROOT CAUSE:
+//
+// The sync controller copied the last Pod log tail into both the request
+// and parent conditions. Keep the diagnostic category without the raw output.
+func TestSyncFailureDiagnostics(t *testing.T) {
 	t.Parallel()
 	c, repository, request := syncFixture(t)
 	reconcileSync(t, c, request)
@@ -418,7 +422,7 @@ func TestSyncFailureReportsLastAttemptOutput(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 
 	now := time.Now()
-	checkoutAttemptPod(t, c, job, "attempt-2", now, "fatal: unable to access remote: Could not resolve host\n")
+	checkoutAttemptPod(t, c, job, "attempt-2", now, "fatal: unable to access remote: Could not resolve host private-marker\n")
 	checkoutAttemptPod(t, c, job, "attempt-1", now.Add(-time.Minute), "error: RPC failed; curl 56 recv error\nfatal: early EOF\n")
 	job.Status.Failed = 2
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: testBackoffLimitMessage}}
@@ -432,7 +436,56 @@ func TestSyncFailureReportsLastAttemptOutput(t *testing.T) {
 	require.Contains(t, succeeded.Message, "2 attempt(s)")
 	require.Contains(t, succeeded.Message, "Could not resolve host", "report the latest attempt")
 	require.NotContains(t, succeeded.Message, "early EOF")
+	require.NotContains(t, succeeded.Message, "private-marker")
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 	require.Contains(t, ready.Message, "Could not resolve host")
+	require.NotContains(t, ready.Message, "private-marker")
+}
+
+// ROOT CAUSE:
+//
+// Both legacy Git log tails and Job failure messages reached status. A log
+// can even resemble a valid commit and submodule report. Ordinary failures
+// have no structured result and may report only the attempt count or label.
+func TestSyncUnstructuredFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		message string
+	}{
+		{name: "no result file"},
+		{name: "legacy log mimics a submodule report", message: strings.Repeat("a", 40) + "\nsubmodule-failed " + strings.Repeat("b", 40) + " private-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, repository, request := syncFixture(t)
+			reconcileSync(t, c, request)
+
+			job := new(batchv1.Job)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+			checkoutAttemptPod(t, c, job, "attempt", time.Now(), tc.message)
+			job.Status.Failed = 1
+			job.Status.Conditions = []batchv1.JobCondition{{
+				Type:    batchv1.JobFailed,
+				Status:  corev1.ConditionTrue,
+				Message: "private-marker",
+			}}
+			require.NoError(t, c.Status().Update(t.Context(), job))
+			reconcileSync(t, c, request)
+
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+
+			succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+			ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+
+			require.NotNil(t, succeeded)
+			require.NotNil(t, ready)
+			require.Equal(t, "Checkout failed after 1 attempt(s)", succeeded.Message)
+			require.Equal(t, succeeded.Message, ready.Message)
+		})
+	}
 }

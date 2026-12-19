@@ -21,7 +21,6 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -31,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -65,7 +65,7 @@ type oneShotPreparedJob[T client.Object] struct {
 	// onPrepareError runs if SetControllerReference or JobScheduled persistence fails.
 	onPrepareError func(ctx context.Context)
 	// afterCreate runs after Create(job) succeeds. Defaults to recording JobCreated.
-	afterCreate func(ctx context.Context, obj T, job *batchv1.Job) (ctrl.Result, error)
+	afterCreate func(ctx context.Context, obj T, job *batchv1.Job) error
 }
 
 // oneShotJobRunner owns the shared at-most-once Job lifecycle state machine
@@ -90,10 +90,10 @@ type oneShotJobRunner[T client.Object] struct {
 	retentionTTL  func(T) time.Duration
 	beforeRelease func(ctx context.Context, obj T, terminal *metav1.Condition) error
 	release       func(ctx context.Context, obj T) (bool, error)
-	preObserve    func(ctx context.Context, obj T) (ctrl.Result, bool, error)
-	onJobPresent  func(ctx context.Context, obj T, cond *metav1.Condition, job *batchv1.Job) (ctrl.Result, error)
-	onJobLost     func(ctx context.Context, obj T, cond *metav1.Condition) (ctrl.Result, error)
-	prepareCreate func(ctx context.Context, obj T) (oneShotPreparedJob[T], ctrl.Result, error)
+	preObserve    func(ctx context.Context, obj T) error
+	onJobPresent  func(ctx context.Context, obj T, cond *metav1.Condition, job *batchv1.Job) error
+	onJobLost     func(ctx context.Context, obj T, cond *metav1.Condition) error
+	prepareCreate func(ctx context.Context, obj T) (oneShotPreparedJob[T], error)
 }
 
 func (r oneShotJobRunner[T]) reader() client.Reader {
@@ -108,7 +108,7 @@ func (r oneShotJobRunner[T]) requeueInterval() time.Duration {
 	return cmp.Or(r.requeueAfter, defaultOneShotRequeueAfter)
 }
 
-func (r oneShotJobRunner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r oneShotJobRunner[T]) reconcile(ctx context.Context, req ctrl.Request) error {
 	// Request status and Job existence must reflect completed API writes, not
 	// informer delivery order. This preserves at-most-once execution.
 	reader := r.reader()
@@ -116,7 +116,7 @@ func (r oneShotJobRunner[T]) reconcile(ctx context.Context, req ctrl.Request) (c
 
 	err := reader.Get(ctx, req.NamespacedName, obj)
 	if err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return client.IgnoreNotFound(err)
 	}
 
 	recordedJobName, conds := r.status.status(obj)
@@ -131,24 +131,24 @@ func (r oneShotJobRunner[T]) reconcile(ctx context.Context, req ctrl.Request) (c
 	if r.finalizer != "" {
 		_, err = reconcilex.EnsureFinalizer(ctx, r.client, obj, r.finalizer)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
 	if r.preObserve != nil {
-		result, handled, err := r.preObserve(ctx, obj)
-		if handled || err != nil {
-			return result, err
+		err := r.preObserve(ctx, obj)
+		if err != nil {
+			return err
 		}
 	}
 
 	job, jobState, err := observeOneShotJob(ctx, reader, obj, recordedJobName)
 	if err != nil {
 		if r.observeErrPrefix != "" {
-			return ctrl.Result{}, fmt.Errorf("%s: %w", r.observeErrPrefix, err)
+			return fmt.Errorf("%s: %w", r.observeErrPrefix, err)
 		}
 
-		return ctrl.Result{}, err
+		return err
 	}
 
 	switch jobState {
@@ -157,7 +157,7 @@ func (r oneShotJobRunner[T]) reconcile(ctx context.Context, req ctrl.Request) (c
 			return r.onJobPresent(ctx, obj, condition, job)
 		}
 
-		return ctrl.Result{}, r.reflectJobStatus(ctx, obj, job)
+		return r.reflectJobStatus(ctx, obj, job)
 	case oneShotJobLost:
 		if r.onJobLost != nil {
 			return r.onJobLost(ctx, obj, condition)
@@ -165,16 +165,16 @@ func (r oneShotJobRunner[T]) reconcile(ctx context.Context, req ctrl.Request) (c
 
 		msg := cmp.Or(r.jobLostMessage, defaultOneShotJobLostMessage)
 
-		return ctrl.Result{}, r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionFalse, "JobLost", msg, recordedJobName)
+		return r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionFalse, "JobLost", msg, recordedJobName)
 	case oneShotJobConflict:
 		msg := cmp.Or(r.jobConflictMsg, defaultOneShotJobConflictMsg)
 
-		return ctrl.Result{}, r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionFalse, "JobConflict", msg, "")
+		return r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionFalse, "JobConflict", msg, "")
 	case oneShotJobAbsent:
 		return r.createJob(ctx, obj)
 	}
 
-	return ctrl.Result{}, nil
+	return nil
 }
 
 func (r oneShotJobRunner[T]) handleTerminalOrDeleting(
@@ -184,18 +184,18 @@ func (r oneShotJobRunner[T]) handleTerminalOrDeleting(
 	condition *metav1.Condition,
 	isTerminal bool,
 	deleting bool,
-) (ctrl.Result, error) {
+) error {
 	if isTerminal && *r.status.completedAt(obj) == nil {
 		err := r.status.backfillCompletedAt(ctx, r.client, key)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		// Re-read so subsequent finalizer removal or retention deletion uses
 		// the updated ResourceVersion.
 		err = r.reader().Get(ctx, key, obj)
 		if err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
+			return client.IgnoreNotFound(err)
 		}
 
 		_, conds := r.status.status(obj)
@@ -205,32 +205,32 @@ func (r oneShotJobRunner[T]) handleTerminalOrDeleting(
 	if r.beforeRelease != nil {
 		err := r.beforeRelease(ctx, obj, condition)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
 	if r.release != nil {
 		done, err := r.release(ctx, obj)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 
 		if !done {
-			return ctrl.Result{RequeueAfter: r.requeueInterval()}, nil
+			return reconcilex.RequeueAfter(r.requeueInterval())
 		}
 	}
 
 	if deleting || r.retentionTTL == nil {
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	return r.expire(ctx, obj, condition)
 }
 
-func (r oneShotJobRunner[T]) createJob(ctx context.Context, obj T) (ctrl.Result, error) {
-	prepared, result, err := r.prepareCreate(ctx, obj)
+func (r oneShotJobRunner[T]) createJob(ctx context.Context, obj T) error {
+	prepared, err := r.prepareCreate(ctx, obj)
 	if err != nil || prepared.job == nil {
-		return result, err
+		return err
 	}
 
 	job := prepared.job
@@ -241,7 +241,7 @@ func (r oneShotJobRunner[T]) createJob(ctx context.Context, obj T) (ctrl.Result,
 			prepared.onPrepareError(ctx)
 		}
 
-		return ctrl.Result{}, fmt.Errorf("%s: %w", cmp.Or(r.ownerErrPrefix, defaultOneShotOwnerErrPrefix), err)
+		return fmt.Errorf("%s: %w", cmp.Or(r.ownerErrPrefix, defaultOneShotOwnerErrPrefix), err)
 	}
 
 	scheduledMsg := cmp.Or(r.scheduledMessage, defaultOneShotScheduledMessage)
@@ -252,31 +252,31 @@ func (r oneShotJobRunner[T]) createJob(ctx context.Context, obj T) (ctrl.Result,
 			prepared.onPrepareError(ctx)
 		}
 
-		return ctrl.Result{}, err
+		return err
 	}
 
 	if prepared.beforeCreate != nil {
 		err = prepared.beforeCreate(ctx)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
 	err = r.client.Create(ctx, job)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("%s: %w", cmp.Or(r.createErrPrefix, defaultOneShotCreateErrPrefix), err)
+		return fmt.Errorf("%s: %w", cmp.Or(r.createErrPrefix, defaultOneShotCreateErrPrefix), err)
 	}
 
 	if prepared.afterCreate != nil {
 		return prepared.afterCreate(ctx, obj, job)
 	}
 
-	return ctrl.Result{}, r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
+	return r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionUnknown, "JobCreated", "Command Job was created", job.Name)
 }
 
 func (r oneShotJobRunner[T]) reflectJobStatus(ctx context.Context, obj T, job *batchv1.Job) error {
-	if status, reason, message, terminal := terminalJobOutcome(job); terminal {
-		return r.status.setAt(ctx, r.client, client.ObjectKeyFromObject(obj), status, reason, message, job.Name, jobCompletionTime(job))
+	if status, reason, message, terminal := repoobj.TerminalJobOutcome(job); terminal {
+		return r.status.setAt(ctx, r.client, client.ObjectKeyFromObject(obj), status, reason, message, job.Name, repoobj.JobCompletionTime(job))
 	}
 
 	return r.status.set(ctx, r.client, client.ObjectKeyFromObject(obj), metav1.ConditionUnknown, "CommandRunning", "Command has not completed", job.Name)
@@ -284,7 +284,7 @@ func (r oneShotJobRunner[T]) reflectJobStatus(ctx context.Context, obj T, job *b
 
 // expire runs only after the terminal result is recorded and consumers stop.
 // RequeueAfter restores the deadline on reconciliation, including after restart.
-func (r oneShotJobRunner[T]) expire(ctx context.Context, obj T, terminal *metav1.Condition) (ctrl.Result, error) {
+func (r oneShotJobRunner[T]) expire(ctx context.Context, obj T, terminal *metav1.Condition) error {
 	completed := *r.status.completedAt(obj)
 	if completed == nil && terminal != nil {
 		// Failures recorded before completion timestamps were added still have a
@@ -293,12 +293,12 @@ func (r oneShotJobRunner[T]) expire(ctx context.Context, obj T, terminal *metav1
 	}
 
 	if completed == nil {
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	ttl := r.retentionTTL(obj)
 	if remaining := time.Until(completed.Add(ttl)); remaining > 0 {
-		return ctrl.Result{RequeueAfter: remaining}, nil
+		return reconcilex.RequeueAfter(remaining)
 	}
 
 	policy := metav1.DeletePropagationBackground
@@ -309,7 +309,7 @@ func (r oneShotJobRunner[T]) expire(ctx context.Context, obj T, terminal *metav1
 		Preconditions:     &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
 	})
 
-	return ctrl.Result{}, client.IgnoreNotFound(err)
+	return client.IgnoreNotFound(err)
 }
 
 const (
@@ -457,49 +457,4 @@ func (a oneShotStatusAdapter[T]) backfillCompletedAt(ctx context.Context, kubeCl
 		},
 		reconcilex.WithOptimisticLock(),
 	)
-}
-
-// jobCompletionTime is the Job's completion time, or the transition time of
-// its terminal condition when Kubernetes records no completion time (a failed
-// Job). It returns nil when neither is known.
-func jobCompletionTime(job *batchv1.Job) *metav1.Time {
-	if job.Status.CompletionTime != nil {
-		return job.Status.CompletionTime
-	}
-
-	for _, condition := range job.Status.Conditions {
-		if condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) && !condition.LastTransitionTime.IsZero() {
-			return &condition.LastTransitionTime
-		}
-	}
-
-	return nil
-}
-
-func terminalJobOutcome(job *batchv1.Job) (metav1.ConditionStatus, string, string, bool) {
-	for _, condition := range job.Status.Conditions {
-		if condition.Status != corev1.ConditionTrue {
-			continue
-		}
-
-		switch condition.Type {
-		case batchv1.JobComplete:
-			return metav1.ConditionTrue, "CommandSucceeded", "Command completed successfully", true
-		case batchv1.JobFailed:
-			message := condition.Message
-			if message == "" {
-				message = "Command failed"
-			}
-
-			return metav1.ConditionFalse, "CommandFailed", message, true
-		default:
-		}
-	}
-
-	return metav1.ConditionUnknown, "", "", false
-}
-
-func jobFinished(job *batchv1.Job) bool {
-	_, _, _, terminal := terminalJobOutcome(job) //nolint:dogsled // only terminal state is checked here
-	return terminal
 }

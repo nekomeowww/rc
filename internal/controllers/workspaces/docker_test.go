@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
@@ -42,7 +43,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	newBaseResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace) *resolvedWorkspace {
+	newBaseResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace) *workspaceobj.ResolvedWorkspace {
 		t.Helper()
 
 		rt, err := rcplatform.Resolve(rcplatform.Target{
@@ -56,9 +57,9 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		return &resolvedWorkspace{
-			runtime:  rt,
-			lxcfsDir: "/var/lib/lxcfs",
+		return &workspaceobj.ResolvedWorkspace{
+			Runtime:  rt,
+			LXCFSDir: "/var/lib/lxcfs",
 		}
 	}
 
@@ -76,7 +77,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		reason, msg, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
 		require.NoError(t, err)
-		assert.Equal(t, reasonDockerUnavailable, reason)
+		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, reason)
 		assert.Contains(t, msg, "--docker-runtime-class")
 	})
 
@@ -96,12 +97,12 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
-			Docker:    DockerConfig{RuntimeClass: "kata-runtime"},
+			Docker:    workspaceobj.DockerConfig{RuntimeClass: "kata-runtime"},
 		}
 
 		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
 		require.NoError(t, err)
-		assert.Equal(t, reasonInvalidDockerRuntimeClass, reason)
+		assert.Equal(t, workspaceobj.ReasonInvalidDockerRuntimeClass, reason)
 	})
 
 	t.Run("merges placement, skips LXCFS, and provisions persistent Docker PVC", func(t *testing.T) {
@@ -127,7 +128,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
-			Docker: DockerConfig{
+			Docker: workspaceobj.DockerConfig{
 				RuntimeClass: "kata-runtime",
 				NodeSelector: labels.Set{testKVMKey: testTrueValue},
 				Tolerations: []corev1.Toleration{
@@ -145,7 +146,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
 		require.NoError(t, err)
 		assert.Equal(t, reasonDockerVolumeProvisioning, reason)
-		assert.Empty(t, resolved.lxcfsDir, "skips LXCFS on Kata/KVM nodes")
+		assert.Empty(t, resolved.LXCFSDir, "skips LXCFS on Kata/KVM nodes")
 
 		// Bind the PVC and reconcile again.
 		pvc := new(corev1.PersistentVolumeClaim)
@@ -158,10 +159,10 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		reason, _, err = r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
 		require.NoError(t, err)
 		assert.Empty(t, reason)
-		require.NotNil(t, resolved.docker)
-		assert.Equal(t, "ws-3-docker", resolved.docker.DataClaimName)
-		assert.Equal(t, "ws-3-docker", resolved.dockerClaimName)
-		assert.Empty(t, resolved.lxcfsDir)
+		require.NotNil(t, resolved.Docker)
+		assert.Equal(t, "ws-3-docker", resolved.Docker.DataClaimName)
+		assert.Equal(t, "ws-3-docker", resolved.DockerClaimName)
+		assert.Empty(t, resolved.LXCFSDir)
 	})
 
 	t.Run("ControllerNodeSelectorOverridesWorkspaceAndPropagatesToArchive", func(t *testing.T) {
@@ -180,7 +181,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
 			},
 		}
-		cfg := DockerConfig{
+		cfg := workspaceobj.DockerConfig{
 			RuntimeClass: "kata-clh-runtime-rs",
 			NodeSelector: labels.Set{"example.com/pool": "kvm"},
 			Tolerations: []corev1.Toleration{
@@ -194,7 +195,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 
 		mgrCfg := (&WorkspaceReconciler{Docker: cfg}).staticManagerConfig(ws)
-		placement := mgrCfg.archivePlacement(ws, nil)
+		placement := mgrCfg.ArchivePlacement(ws, nil)
 		assert.Nil(t, placement.RuntimeClassName)
 		assert.Equal(t, "kvm", placement.NodeSelector["example.com/pool"])
 		assert.Equal(t, "zone-a", placement.NodeSelector["example.com/zone"])
@@ -213,50 +214,4 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}, hold.Spec.Tolerations)
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
 	})
-}
-
-func TestObservedAllocatedResourcesWithDocker(t *testing.T) {
-	t.Parallel()
-
-	pod := &corev1.Pod{
-		Status: corev1.PodStatus{
-			ContainerStatuses: []corev1.ContainerStatus{
-				{
-					Name: runtimeContainerName,
-					Resources: &corev1.ResourceRequirements{
-						Requests: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse("3"),
-							corev1.ResourceMemory: resource.MustParse("6Gi"),
-						},
-						Limits: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse("3"),
-							corev1.ResourceMemory: resource.MustParse("6Gi"),
-						},
-					},
-				},
-			},
-			InitContainerStatuses: []corev1.ContainerStatus{
-				{
-					Name: rcplatform.DockerContainerName,
-					Resources: &corev1.ResourceRequirements{
-						Requests: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse("1"),
-							corev1.ResourceMemory: resource.MustParse("2Gi"),
-						},
-						Limits: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse("1"),
-							corev1.ResourceMemory: resource.MustParse("2Gi"),
-						},
-					},
-				},
-			},
-		},
-	}
-
-	got := observedAllocatedResources(pod)
-	require.NotNil(t, got)
-	assert.Equal(t, int64(4000), got.Requests.Cpu().MilliValue())
-	assert.Equal(t, int64(8<<30), got.Requests.Memory().Value())
-	assert.Equal(t, int64(4000), got.Limits.Cpu().MilliValue())
-	assert.Equal(t, int64(8<<30), got.Limits.Memory().Value())
 }

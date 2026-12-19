@@ -19,9 +19,7 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"maps"
 	"path"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,15 +29,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/enva/pkg/builder"
-	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (*resolvedProcessTarget, string, string, error) {
+func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (*workspaceobj.ResolvedProcessTarget, string, string, error) {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 	key := types.NamespacedName{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}
@@ -61,7 +58,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
 	}})
 	if platformErr != nil {
-		reason, message := runtimePlatformCondition(platformErr)
+		reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
 		return nil, reason, message, nil
 	}
 
@@ -78,7 +75,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	if draft == nil {
 		source := environment.Status.CurrentVolumeClaimName
 		mode, sourceErr := cloneSourceMode(ctx, r.kube().LiveReader(), environment, source)
-		if rej, ok := asPlanRejection(sourceErr); ok {
+		if rej, ok := workspaceobj.AsPlanRejection(sourceErr); ok {
 			if rej.Retryable {
 				return nil, reasonTargetNotReady, rej.Message, nil
 			}
@@ -89,7 +86,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 			return nil, "", "", sourceErr
 		}
 
-		draft = newEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
+		draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
 
 		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
 		if err != nil {
@@ -109,7 +106,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning", nil
 	}
 
-	if !environmentClaimMatches(draft, environment.Spec.Storage, environment.Status.CurrentVolumeClaimName) {
+	if !workspaceobj.EnvironmentClaimMatches(draft, environment.Spec.Storage, environment.Status.CurrentVolumeClaimName) {
 		return nil, "DraftVolumeMismatch", "Environment draft volume does not clone current", nil
 	}
 
@@ -137,7 +134,7 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	// its image, so the process target comes from the Pod itself.
 	platform, platformErr := rcplatform.FromPod(editor)
 	if platformErr != nil {
-		reason, message := runtimePlatformCondition(platformErr)
+		reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
 		return nil, reason, message, nil
 	}
 
@@ -156,11 +153,11 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		return nil, "", "", err
 	}
 
-	return &resolvedProcessTarget{
-		platform: platform, runtime: platform.ProcessTarget(environment.Namespace, editor.Name, runtimeContainerName),
-		podUID: string(editor.UID), workingDir: process.Spec.WorkingDirectory, defaultDirectory: rcplatform.HomeDirectory, environment: environmentVariables,
-		agentProfile: agentProfile, credentials: credentialFiles, mounts: credentialProjection.mounts, credentialEnvironment: credentialProjection.environment,
-		sshConfigFragments: credentialProjection.sshConfigFragments,
+	return &workspaceobj.ResolvedProcessTarget{
+		Platform: platform, Runtime: platform.ProcessTarget(environment.Namespace, editor.Name, workspaceobj.RuntimeContainerName),
+		PodUID: string(editor.UID), WorkingDir: process.Spec.WorkingDirectory, DefaultDirectory: rcplatform.HomeDirectory, Environment: environmentVariables,
+		AgentProfile: agentProfile, Credentials: credentialFiles, Mounts: credentialProjection.Mounts, CredentialEnvironment: credentialProjection.Environment,
+		SSHConfigFragments: credentialProjection.SSHConfigFragments,
 	}, "", "", nil
 }
 
@@ -171,7 +168,7 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 
 	err := r.Get(ctx, key, editor)
 	if apierrors.IsNotFound(err) {
-		editor, err = newEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
+		editor, err = workspaceobj.NewEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
 		if err != nil {
 			return nil, "", "", fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
 		}
@@ -212,56 +209,6 @@ func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, e
 	}
 
 	return editor, "", "", nil
-}
-
-func newEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, image, rcKubeImage string) (*corev1.Pod, error) {
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{
-		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
-	}})
-	if err != nil {
-		return nil, err
-	}
-
-	topology, err := environmentEditorTopologyHash(environment)
-	if err != nil {
-		return nil, err
-	}
-
-	intent := rcplatform.EditorPodIntent{
-		Metadata: metav1.ObjectMeta{
-			Name:      environment.Name + "-editor",
-			Namespace: environment.Namespace,
-			Labels:    map[string]string{environmentManagedByLabel: environment.Name},
-			Annotations: map[string]string{
-				environmentEditorTopologyAnnotation: topology,
-			},
-		},
-		Image:           image,
-		HomeClaim:       draftClaimName,
-		ServiceAccount:  defaultWorkspaceServiceAccount,
-		TranscriptScope: "environment/" + string(environment.UID) + "/" + draftClaimName,
-		RCKubeImage:     rcKubeImage,
-		Resources:       environment.Spec.Resources,
-		ResizePolicy:    environment.Spec.ResizePolicy,
-	}
-	// A Prefix environment is edited where its build and Workspaces mount
-	// it, so what an edit session installs keeps its paths. The home is
-	// scratch space, so tool managers install into the prefix too.
-	if environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix {
-		prefixPath := path.Join(envspec.DefaultOverlayMountRoot, environment.Name)
-		intent.PrefixPath = prefixPath
-
-		toolEnv := builder.ToolDataDirEnv(platform.MountPath(path.Join(prefixPath, builder.ToolDataDirName)))
-
-		for _, name := range slices.Sorted(maps.Keys(toolEnv)) {
-			intent.Env = append(intent.Env, corev1.EnvVar{
-				Name:  name,
-				Value: toolEnv[name],
-			})
-		}
-	}
-
-	return platform.EnvironmentEditorPod(intent)
 }
 
 func (r *WorkspaceExecReconciler) setEnvironmentDraftStatus(ctx context.Context, key types.NamespacedName, draftName string, editorName string, status metav1.ConditionStatus, reason string, message string) error {

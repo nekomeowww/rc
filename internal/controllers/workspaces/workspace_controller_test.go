@@ -40,6 +40,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -216,27 +217,11 @@ func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T)
 		}}},
 	}
 
-	resolved, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &resolvedWorkspace{})
+	resolved, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &workspaceobj.ResolvedWorkspace{})
 	requirements.NoError(err)
-	requirements.Len(resolved.volumeMounts, 2)
-	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.volumeMounts[0])
-	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/mnt/rc/worktrees/explicit"}, resolved.volumeMounts[1])
-}
-
-func TestWorkspaceInitializationFailureReportsCrashLoopExit(t *testing.T) {
-	t.Parallel()
-
-	pod := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
-		Name: "rc-initialize-0",
-		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
-			Reason: "CrashLoopBackOff",
-		}},
-		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 17}},
-	}}}}
-	reason, message := workspaceInitializationFailure(pod)
-	assert.Equal(t, "InitializationFailed", reason)
-	assert.Contains(t, message, "rc-initialize-0")
-	assert.Contains(t, message, "17")
+	requirements.Len(resolved.VolumeMounts, 2)
+	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.VolumeMounts[0])
+	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/mnt/rc/worktrees/explicit"}, resolved.VolumeMounts[1])
 }
 
 const (
@@ -385,7 +370,7 @@ func TestWorkspaceReconcileRefusesAHomeOfAnotherEnvironment(t *testing.T) {
 	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	requirements.NotNil(ready)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
-	assert.Equal(t, reasonHomeEnvironmentChanged, ready.Reason)
+	assert.Equal(t, workspaceobj.ReasonHomeEnvironmentChanged, ready.Reason)
 	assert.Contains(t, ready.Message, first.Name)
 }
 
@@ -481,7 +466,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	home.Status.Phase = corev1.ClaimBound
 	requirements.NoError(kubeClient.Status().Update(ctx, home), "mark Workspace home bound")
 
-	wrongRole := &rbacv1.Role{Name: defaultWorkspaceServiceAccount, Namespace: workspace.Namespace, Rules: []rbacv1.PolicyRule{{Resources: []string{"wrong"}, Verbs: []string{"get"}}}}
+	wrongRole := &rbacv1.Role{Name: workspaceobj.DefaultWorkspaceServiceAccount, Namespace: workspace.Namespace, Rules: []rbacv1.PolicyRule{{Resources: []string{"wrong"}, Verbs: []string{"get"}}}}
 	requirements.NoError(kubeClient.Create(ctx, wrongRole), "seed drifted shared Role")
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	requirements.NoError(err, "create Workspace runtime")
@@ -497,7 +482,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	assertions.Equal(environment.Status.CurrentImage, pod.Spec.Containers[0].Image, "use captured Environment image")
 	assertions.Equal([]string{rcplatform.RCKubeExecutable, "serve"}, pod.Spec.Containers[0].Command, "run the injected supervisor")
 	assertions.Equal("rc-workspace", pod.Spec.ServiceAccountName, "inject default namespaced ServiceAccount")
-	assertions.Equal(workspaceRuntimePolicyVersion, pod.Annotations[workspaceRuntimePolicyAnnotation], "record the restricted runtime policy")
+	assertions.Equal(workspaceobj.WorkspaceRuntimePolicyVersion, pod.Annotations[workspaceobj.WorkspaceRuntimePolicyAnnotation], "record the restricted runtime policy")
 	assertions.False(*pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation, "prevent processes from gaining root")
 	requirements.NotNil(pod.Spec.Containers[0].SecurityContext.Capabilities, "runtime container declares capabilities")
 	assertions.Equal([]corev1.Capability{"ALL"}, pod.Spec.Containers[0].SecurityContext.Capabilities.Drop, "drop every runtime capability")
@@ -529,7 +514,7 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 
 	role := new(rbacv1.Role)
 	requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, role), "get shared Role")
-	assertions.Contains(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{verbGet}}, "nested rcctl can preflight storage with read-only access")
+	assertions.Contains(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{workspaceobj.VerbGet}}, "nested rcctl can preflight storage with read-only access")
 	assertions.Contains(role.Rules[1].Resources, "workspaceexecs", "nested rcctl can manage process resources")
 
 	holders := worktreeHoldersOf(t, kubeClient, worktree)
@@ -606,13 +591,13 @@ func TestWorkspaceReconcileClonesEnvironmentAndCreatesRuntime(t *testing.T) {
 	requirements.NoError(kubeClient.Get(ctx, key, persisted))
 	ready = meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 	requirements.NotNil(ready)
-	assertions.Equal(reasonWorktreeInUse, ready.Reason, "surface the conflict as a condition")
+	assertions.Equal(workspaceobj.ReasonWorktreeInUse, ready.Reason, "surface the conflict as a condition")
 	assertions.Contains(ready.Message, "Workspace/another")
 	// Once a helper writes the Worktree, losing its writer unmounts it at once.
 	requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	helper := &corev1.Pod{
 		Name: "lost-writer-helper", Namespace: workspace.Namespace,
-		Labels: map[string]string{workspaceManagedByLabel: workspace.Name, hotMountHelperLabel: hotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
+		Labels: map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
 	requirements.NoError(controllerutil.SetControllerReference(workspace, helper, scheme))
 	requirements.NoError(kubeClient.Create(ctx, helper))
 

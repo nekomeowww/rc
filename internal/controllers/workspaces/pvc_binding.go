@@ -24,6 +24,8 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 const (
@@ -57,7 +59,7 @@ func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *core
 		return false, fmt.Errorf("get StorageClass %s: %w", *claim.Spec.StorageClassName, err)
 	}
 
-	return isWaitForFirstConsumer(class), nil
+	return workspaceobj.IsWaitForFirstConsumer(class), nil
 }
 
 func defaultStorageClassBindsOnFirstConsumer(ctx context.Context, reader client.Reader) (bool, error) {
@@ -72,13 +74,9 @@ func defaultStorageClassBindsOnFirstConsumer(ctx context.Context, reader client.
 		sc := &classes.Items[i]
 		if sc.Annotations[defaultStorageClassAnnotation] == storageClassDefaultAnnotationValue ||
 			sc.Annotations[betaDefaultStorageClassAnnotation] == storageClassDefaultAnnotationValue {
-			return isWaitForFirstConsumer(sc), nil
+			return workspaceobj.IsWaitForFirstConsumer(sc), nil
 		}
 	}
 
 	return false, nil
-}
-
-func isWaitForFirstConsumer(class *storagev1.StorageClass) bool {
-	return class.VolumeBindingMode != nil && *class.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer
 }

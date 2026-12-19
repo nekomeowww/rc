@@ -36,6 +36,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -336,7 +337,7 @@ func TestWorkspaceEnvironmentWithoutAnImageNeedsARunnerImage(t *testing.T) {
 	require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
 	ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
 	require.NotNil(t, ready)
-	assert.Equal(t, reasonImageRequired, ready.Reason)
+	assert.Equal(t, workspaceobj.ReasonImageRequired, ready.Reason)
 	assert.Error(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: "environment-imageless-current-1", Namespace: testNamespace}, new(corev1.PersistentVolumeClaim)), "nothing is created without an image")
 }
 
@@ -495,11 +496,11 @@ func TestEnvironmentImageDefaults(t *testing.T) {
 }
 
 func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName string) (*corev1.Pod, error) {
-	return newEditorPod(environment, draftClaimName, environment.EditorImage(), testRCKubeImage)
+	return workspaceobj.NewEditorPod(environment, draftClaimName, environment.EditorImage(), testRCKubeImage)
 }
 
 func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
-	return newEnvironmentClaim(environment, name, source, environment.Spec.Storage.VolumeModeOrDefault(), environment.Spec.Storage.StorageClassName)
+	return workspaceobj.NewEnvironmentClaim(environment, name, source, environment.Spec.Storage.VolumeModeOrDefault(), environment.Spec.Storage.StorageClassName)
 }
 
 // ROOT CAUSE:
@@ -512,7 +513,7 @@ func TestEnvironmentStorageShape(t *testing.T) {
 	env.Spec.Storage.VolumeMode = new(corev1.PersistentVolumeFilesystem)
 	claim := environmentVolumeClaim(env, "draft", "")
 	claim.Spec.VolumeMode = nil
-	assert.True(t, environmentStorageShapeMatches(claim, env.Spec.Storage))
+	assert.True(t, workspaceobj.EnvironmentStorageShapeMatches(claim, env.Spec.Storage))
 	env.Spec.Storage.VolumeMode = new(corev1.PersistentVolumeBlock)
-	assert.False(t, environmentStorageShapeMatches(claim, env.Spec.Storage))
+	assert.False(t, workspaceobj.EnvironmentStorageShapeMatches(claim, env.Spec.Storage))
 }

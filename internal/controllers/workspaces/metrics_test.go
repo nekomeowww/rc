@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdkmetricdata "go.opentelemetry.io/otel/sdk/metric/metricdata"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,16 +35,17 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
-func collectControllerMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
+func collectControllerMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[string]sdkmetricdata.Metrics {
 	t.Helper()
 
-	var rm metricdata.ResourceMetrics
+	var rm sdkmetricdata.ResourceMetrics
 
 	require.NoError(t, reader.Collect(context.Background(), &rm))
 
-	out := make(map[string]metricdata.Metrics)
+	out := make(map[string]sdkmetricdata.Metrics)
 
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
@@ -57,9 +58,9 @@ func collectControllerMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[
 
 func findCtrlInt64DP(
 	t *testing.T,
-	dps []metricdata.DataPoint[int64],
+	dps []sdkmetricdata.DataPoint[int64],
 	want ...attribute.KeyValue,
-) (metricdata.DataPoint[int64], bool) {
+) (sdkmetricdata.DataPoint[int64], bool) {
 	t.Helper()
 
 	wantSet := attribute.NewSet(want...)
@@ -69,14 +70,14 @@ func findCtrlInt64DP(
 		}
 	}
 
-	return metricdata.DataPoint[int64]{}, false
+	return sdkmetricdata.DataPoint[int64]{}, false
 }
 
 func findCtrlHistDP(
 	t *testing.T,
-	dps []metricdata.HistogramDataPoint[float64],
+	dps []sdkmetricdata.HistogramDataPoint[float64],
 	want ...attribute.KeyValue,
-) (metricdata.HistogramDataPoint[float64], bool) {
+) (sdkmetricdata.HistogramDataPoint[float64], bool) {
 	t.Helper()
 
 	wantSet := attribute.NewSet(want...)
@@ -86,7 +87,7 @@ func findCtrlHistDP(
 		}
 	}
 
-	return metricdata.HistogramDataPoint[float64]{}, false
+	return sdkmetricdata.HistogramDataPoint[float64]{}, false
 }
 
 func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
@@ -166,7 +167,7 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 				{
 					Type:   workspacesv1alpha1.WorkspaceConditionReady,
 					Status: metav1.ConditionFalse,
-					Reason: reasonSuspended,
+					Reason: workspaceobj.ReasonSuspended,
 				},
 			},
 		},
@@ -194,7 +195,7 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 
 	countDP, found := findCtrlInt64DP(
 		t,
-		collected[metrics.MetricWorkspaceCount].Data.(metricdata.Gauge[int64]).DataPoints,
+		collected[metrics.MetricWorkspaceCount].Data.(sdkmetricdata.Gauge[int64]).DataPoints,
 		metrics.AttrWorkspacePhase.String(metrics.WorkspacePhaseRunning),
 		metrics.AttrWorkspaceMode.String(metrics.WorkspaceModeDedicated),
 	)
@@ -203,7 +204,7 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 
 	suspDP, found := findCtrlInt64DP(
 		t,
-		collected[metrics.MetricWorkspaceCount].Data.(metricdata.Gauge[int64]).DataPoints,
+		collected[metrics.MetricWorkspaceCount].Data.(sdkmetricdata.Gauge[int64]).DataPoints,
 		metrics.AttrWorkspacePhase.String(metrics.WorkspacePhaseSuspended),
 		metrics.AttrWorkspaceMode.String(metrics.WorkspaceModeDedicated),
 	)
@@ -212,7 +213,7 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 
 	execDP, found := findCtrlInt64DP(
 		t,
-		collected[metrics.MetricWorkspaceExecutionAct].Data.(metricdata.Gauge[int64]).DataPoints,
+		collected[metrics.MetricWorkspaceExecutionAct].Data.(sdkmetricdata.Gauge[int64]).DataPoints,
 		metrics.AttrWorkspaceMode.String(metrics.WorkspaceModeDedicated),
 	)
 	require.True(t, found)
@@ -220,7 +221,7 @@ func TestRegisterWorkspaceMetricsObserver(t *testing.T) {
 
 	// Verify no workspace name or namespace attribute leaks onto any metric.
 	for name, m := range collected {
-		if gauge, ok := m.Data.(metricdata.Gauge[int64]); ok {
+		if gauge, ok := m.Data.(sdkmetricdata.Gauge[int64]); ok {
 			for _, dp := range gauge.DataPoints {
 				for _, kv := range dp.Attributes.ToSlice() {
 					assert.NotContains(t, string(kv.Key), "name", "metric %s leaked high-cardinality attribute %s", name, kv.Key)
@@ -268,13 +269,13 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	// 1. Starting -> Unschedulable (transient scale-up wait, must NOT record failure)
 	//    -> AdmissionRejected (recorded once, repeated reconcile ignored) -> Ready (cold start)
 	before := captureWorkspaceStatusSnapshot(ws)
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 1, t0.Add(2*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 1, t0.Add(2*time.Second))
 	ws.Status.ObservedGeneration = 1
 	ws.Status.Conditions = []metav1.Condition{
 		{
 			Type:   workspacesv1alpha1.WorkspaceConditionReady,
 			Status: metav1.ConditionFalse,
-			Reason: reasonStarting,
+			Reason: workspaceobj.ReasonStarting,
 		},
 	}
 
@@ -316,12 +317,12 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	ws.Status.SuspendedAt = &suspendedAt
 	ws.Status.ObservedGeneration = 2
 	ws.Status.Conditions[0].Status = metav1.ConditionFalse
-	ws.Status.Conditions[0].Reason = reasonSuspended
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 2, t0.Add(615*time.Second))
+	ws.Status.Conditions[0].Reason = workspaceobj.ReasonSuspended
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 2, t0.Add(615*time.Second))
 
 	// Repeated Suspended reconcile -> must NOT double-count suspend or active duration.
 	before = captureWorkspaceStatusSnapshot(ws)
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 2, t0.Add(630*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 2, t0.Add(630*time.Second))
 
 	// ROOT CAUSE:
 	// Editing a spec field (bumping metadata.generation) on an already-suspended
@@ -332,7 +333,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(t0.Add(615 * time.Second))
 	before = captureWorkspaceStatusSnapshot(ws)
 	ws.Status.ObservedGeneration = 3
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 3, t0.Add(900*time.Second))
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 3, t0.Add(900*time.Second))
 
 	// 3. Resume initiated at t0+1215s (suspended for 600s) -> Ready at t0+1220s (resume took 5s).
 	ws.Generation = 4
@@ -340,8 +341,8 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	before = captureWorkspaceStatusSnapshot(ws)
 	ws.Status.SuspendedAt = nil
 	ws.Status.ObservedGeneration = 4
-	ws.Status.Conditions[0].Reason = reasonStarting
-	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 4, t0.Add(1215*time.Second))
+	ws.Status.Conditions[0].Reason = workspaceobj.ReasonStarting
+	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 4, t0.Add(1215*time.Second))
 
 	before = captureWorkspaceStatusSnapshot(ws)
 	r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 4, t0.Add(1220*time.Second))
@@ -349,7 +350,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	collected := collectControllerMetrics(t, reader)
 
 	// Starts: 1 cold success, 1 cold failure (admission_rejected), 1 resume success (0 unschedulable failures)
-	startsDPs := collected[metrics.MetricWorkspaceStarts].Data.(metricdata.Sum[int64]).DataPoints
+	startsDPs := collected[metrics.MetricWorkspaceStarts].Data.(sdkmetricdata.Sum[int64]).DataPoints
 	coldOK, found := findCtrlInt64DP(
 		t,
 		startsDPs,
@@ -388,7 +389,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	assert.Equal(t, int64(1), resumeOK.Value)
 
 	// Start durations: cold=10s (12-2), resume=5s
-	startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+	startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
 	coldDur, found := findCtrlHistDP(
 		t,
 		startDurDPs,
@@ -410,7 +411,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	// Suspend duration: trigger=idle, 3s, count=1
 	suspDur, found := findCtrlHistDP(
 		t,
-		collected[metrics.MetricWorkspaceSuspendDur].Data.(metricdata.Histogram[float64]).DataPoints,
+		collected[metrics.MetricWorkspaceSuspendDur].Data.(sdkmetricdata.Histogram[float64]).DataPoints,
 		metrics.AttrWorkspaceSuspendTrigger.String(metrics.SuspendTriggerIdle),
 	)
 	require.True(t, found)
@@ -418,7 +419,7 @@ func TestWorkspaceTransitionMetrics_NoDuplicateRecording(t *testing.T) {
 	assert.InDelta(t, 3.0, suspDur.Sum, 1e-6)
 
 	// State durations: active=603s (615-12), suspended=600s (1215-615), count=1 each
-	stateDurDPs := collected[metrics.MetricWorkspaceStateDuration].Data.(metricdata.Histogram[float64]).DataPoints
+	stateDurDPs := collected[metrics.MetricWorkspaceStateDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
 	activeDur, found := findCtrlHistDP(
 		t,
 		stateDurDPs,
@@ -505,7 +506,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonSuspended,
+						Reason:             workspaceobj.ReasonSuspended,
 						LastTransitionTime: suspendedAt,
 					},
 				},
@@ -514,15 +515,15 @@ func TestWorkspaceStartDuration(t *testing.T) {
 
 		before := captureWorkspaceStatusSnapshot(ws)
 		ws.Status.SuspendedAt = nil
-		ws.Status.Conditions[0].Reason = reasonStarting
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonStarting
 		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(resumeAt)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, resumeAt)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 2, resumeAt)
 
 		before = captureWorkspaceStatusSnapshot(ws)
 		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, resumeAt.Add(5*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
-		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
 		resumeDur, found := findCtrlHistDP(
 			t,
 			startDurDPs,
@@ -555,7 +556,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonSuspended,
+						Reason:             workspaceobj.ReasonSuspended,
 						LastTransitionTime: suspendedAt,
 					},
 				},
@@ -563,15 +564,15 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		}
 
 		before := captureWorkspaceStatusSnapshot(ws)
-		ws.Status.Conditions[0].Reason = reasonStarting
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonStarting
 		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(resumeAt)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, resumeAt)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 2, resumeAt)
 
 		before = captureWorkspaceStatusSnapshot(ws)
 		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, resumeAt.Add(6*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
-		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
 		resumeDur, found := findCtrlHistDP(
 			t,
 			startDurDPs,
@@ -612,7 +613,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonStarting,
+						Reason:             workspaceobj.ReasonStarting,
 						LastTransitionTime: metav1.NewTime(resumeAt),
 					},
 				},
@@ -623,7 +624,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 2, resumeAt.Add(7*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
-		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
 		require.Len(t, startDurDPs, 1)
 		assert.Equal(t, uint64(1), startDurDPs[0].Count)
 		assert.InDelta(t, 7.0, startDurDPs[0].Sum, 1e-6)
@@ -696,7 +697,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, 2, startedAt.Add(8*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
-		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
 		failDur, found := findCtrlHistDP(
 			t,
 			startDurDPs,
@@ -762,12 +763,12 @@ func TestWorkspaceStartDuration(t *testing.T) {
 
 		// Normal cold start: onset at t0+3s, ready at t0+11s -> 8s (not 11s from CreationTimestamp).
 		before := captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 1, t0.Add(3*time.Second))
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 1, t0.Add(3*time.Second))
 		ws.Status.Conditions = []metav1.Condition{
 			{
 				Type:               workspacesv1alpha1.WorkspaceConditionReady,
 				Status:             metav1.ConditionFalse,
-				Reason:             reasonStarting,
+				Reason:             workspaceobj.ReasonStarting,
 				LastTransitionTime: metav1.NewTime(t0.Add(3 * time.Second)),
 			},
 		}
@@ -790,7 +791,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonStarting,
+						Reason:             workspaceobj.ReasonStarting,
 						LastTransitionTime: metav1.NewTime(t0.Add(4 * time.Second)),
 					},
 				},
@@ -814,7 +815,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		collected := collectControllerMetrics(t, reader)
 		coldDur, found := findCtrlHistDP(
 			t,
-			collected[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints,
+			collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints,
 			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
 			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
 		)
@@ -825,7 +826,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		collectedRestarted := collectControllerMetrics(t, readerRestarted)
 		coldDurRestarted, found := findCtrlHistDP(
 			t,
-			collectedRestarted[metrics.MetricWorkspaceStartDuration].Data.(metricdata.Histogram[float64]).DataPoints,
+			collectedRestarted[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints,
 			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindCold),
 			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
 		)
@@ -862,7 +863,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonSuspended,
+						Reason:             workspaceobj.ReasonSuspended,
 						LastTransitionTime: suspendedAt,
 					},
 				},
@@ -871,30 +872,30 @@ func TestWorkspaceStartDuration(t *testing.T) {
 
 		// Resume onset
 		before := captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, t0)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 2, t0)
 		ws.Status.SuspendedAt = nil
-		ws.Status.Conditions[0].Reason = reasonStarting
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonStarting
 		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(t0)
 
 		// Init failure #1
 		before = captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonInitializationFailed, 2, t0.Add(30*time.Second))
-		ws.Status.Conditions[0].Reason = reasonInitializationFailed
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonInitializationFailed, 2, t0.Add(30*time.Second))
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonInitializationFailed
 		ws.Status.ObservedGeneration = 2
 
 		// Kubelet restarts initContainer -> flips back to Starting
 		before = captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonStarting, 2, t0.Add(40*time.Second))
-		ws.Status.Conditions[0].Reason = reasonStarting
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 2, t0.Add(40*time.Second))
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonStarting
 
 		// Init failure #2 on the same start attempt
 		before = captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonInitializationFailed, 2, t0.Add(90*time.Second))
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonInitializationFailed, 2, t0.Add(90*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
 		failDP, found := findCtrlInt64DP(
 			t,
-			collected[metrics.MetricWorkspaceStarts].Data.(metricdata.Sum[int64]).DataPoints,
+			collected[metrics.MetricWorkspaceStarts].Data.(sdkmetricdata.Sum[int64]).DataPoints,
 			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindResume),
 			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeFailure),
 			metrics.AttrErrorType.String("initialization_failed"),
@@ -923,7 +924,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonSuspended,
+						Reason:             workspaceobj.ReasonSuspended,
 						LastTransitionTime: suspendedAt,
 					},
 				},
@@ -936,7 +937,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		ws.Status.Conditions[0].Reason = "Archiving"
 
 		before = captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 3, t0.Add(time.Hour+15*time.Second))
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 3, t0.Add(time.Hour+15*time.Second))
 
 		collected := collectControllerMetrics(t, reader)
 		_, hasSuspendDur := collected[metrics.MetricWorkspaceSuspendDur]
@@ -1015,7 +1016,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 					{
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
-						Reason:             reasonStarting,
+						Reason:             workspaceobj.ReasonStarting,
 						LastTransitionTime: staleFalseAt,
 					},
 				},
@@ -1023,7 +1024,7 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		}
 
 		before := captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 5, timedOutAt)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 5, timedOutAt)
 
 		collected := collectControllerMetrics(t, reader)
 		_, hasSuspendDur := collected[metrics.MetricWorkspaceSuspendDur]
@@ -1063,12 +1064,12 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		}
 
 		before := captureWorkspaceStatusSnapshot(ws)
-		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, reasonSuspended, 6, suspendedAt)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 6, suspendedAt)
 
 		collected := collectControllerMetrics(t, reader)
 		suspDur, found := findCtrlHistDP(
 			t,
-			collected[metrics.MetricWorkspaceSuspendDur].Data.(metricdata.Histogram[float64]).DataPoints,
+			collected[metrics.MetricWorkspaceSuspendDur].Data.(sdkmetricdata.Histogram[float64]).DataPoints,
 			metrics.AttrWorkspaceSuspendTrigger.String(metrics.SuspendTriggerIdle),
 		)
 		require.True(t, found)

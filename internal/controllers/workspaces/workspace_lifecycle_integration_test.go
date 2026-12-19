@@ -189,3 +189,24 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(admitted).To(BeFalse())
 	})
 })
+
+var _ = Describe("WorkspaceExec API validation", func() {
+	It("allows a stop transition when optional execution fields are absent", func() {
+		process := &workspacesv1alpha1.WorkspaceExec{
+			GenerateName: "validation-",
+			Namespace:    testAPINamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef:    workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: "workspace"},
+				Command:      []string{testTrueValue},
+				DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
+			},
+		}
+		Expect(k8sClient.Create(ctx, process)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, process) })
+
+		current := new(workspacesv1alpha1.WorkspaceExec)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(process), current)).To(Succeed())
+		current.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
+		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+	})
+})

@@ -43,6 +43,10 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
+// Job names can be reused while Pods of the old Job are still running.
+// The template carries the execution UID for the lifetime of its Pods.
+const worktreeExecUIDAnnotation = "repositories.rc.ayaka.io/worktree-exec-uid"
+
 const worktreeExecDependencyRequeue = 2 * time.Second
 
 var worktreeExecStatus = oneShotStatusAdapter[*repositoriesv1alpha1.WorktreeExec]{
@@ -146,24 +150,51 @@ func (r *WorktreeExecReconciler) reconcile(ctx context.Context, req ctrl.Request
 
 		failure, detail, stopping := repoobj.WorktreeExecStoppingFailure(condition)
 		switch state {
-		case oneShotJobConflict:
-			return r.setSucceeded(ctx, exec, metav1.ConditionFalse, "JobConflict", "A Job with the requested name already exists", "")
-		case oneShotJobLost:
+		case oneShotJobConflict, oneShotJobLost:
+			if exec.Status.JobName == "" {
+				return r.setSucceeded(ctx, exec, metav1.ConditionFalse, "JobConflict", "A Job with the requested name already exists", "")
+			}
+			// A foreign Job may have reused the recorded name while the old
+			// Pods still hold the writer. Its Pods must never be stopped here.
 			// Only live absence permits release, even if the informer has seen no Pods.
+			worktree := new(repositoriesv1alpha1.Worktree)
+			err = r.APIReader.Get(ctx, worktreeKey, worktree)
+			if client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("read Worktree for lost Job: %w", err)
+			}
 			pods := new(corev1.PodList)
-			err = r.APIReader.List(ctx, pods, client.InNamespace(exec.Namespace), client.MatchingLabels{"job-name": exec.Status.JobName})
+			err = r.APIReader.List(ctx, pods, client.InNamespace(exec.Namespace))
 			if err != nil {
 				return fmt.Errorf("list Pods for lost Worktree Exec Job: %w", err)
 			}
 
+			waiting := false
 			for index := range pods.Items {
 				pod := &pods.Items[index]
-				err = r.Delete(ctx, pod, client.PropagationPolicy(metav1.DeletePropagationForeground), client.Preconditions{UID: &pod.UID})
+				owner := metav1.GetControllerOf(pod)
+				ownedByJob := owner != nil && owner.Kind == "Job" && owner.APIVersion == batchv1.SchemeGroupVersion.String() && owner.Name == exec.Status.JobName
+				marked := exec.UID != "" && pod.Annotations[worktreeExecUIDAnnotation] == string(exec.UID)
+				usesClaim := worktree.Status.VolumeClaimName != "" && repoobj.PodUsesPersistentVolumeClaim(pod, worktree.Status.VolumeClaimName)
+				if !marked && !usesClaim {
+					continue
+				}
+				if !marked || !ownedByJob || !usesClaim || (job != nil && owner.UID == job.UID) {
+					// Older Jobs lack the execution UID. Wait for possible writers
+					// to stop, but do not delete a Pod of uncertain provenance.
+					if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+						waiting = true
+					}
+
+					continue
+				}
+
+				waiting = true
+				err = r.Delete(ctx, pod, client.PropagationPolicy(metav1.DeletePropagationForeground), client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion})
 				if err != nil && !apierrors.IsNotFound(err) {
 					return fmt.Errorf("stop Pod %q for lost Worktree Exec Job: %w", pod.Name, err)
 				}
 			}
-			if len(pods.Items) > 0 {
+			if waiting {
 				err = r.setSucceeded(ctx, exec, metav1.ConditionUnknown, "StoppingAfterJobLost", "Command Job disappeared; waiting for its Pods to stop", exec.Status.JobName)
 				if err != nil {
 					return err
@@ -255,6 +286,7 @@ func (r *WorktreeExecReconciler) reconcile(ctx context.Context, req ctrl.Request
 			}
 
 			job = repoobj.BuildWorktreeExecJob(exec, worktree, r.RunnerImage)
+			job.Spec.Template.Annotations = map[string]string{worktreeExecUIDAnnotation: string(exec.UID)}
 			err = controllerutil.SetControllerReference(exec, job, r.Scheme)
 			if err != nil {
 				preparationErr = fmt.Errorf("set WorktreeExec owner on Job: %w", err)

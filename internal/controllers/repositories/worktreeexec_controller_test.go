@@ -300,7 +300,11 @@ var _ = Describe("WorktreeExec Job", func() {
 		exec := worktreeExecWithRecordedJob()
 		worktree := withHolders(readyWorktreeForExec(), repoobj.ExecHolder(exec))
 		pod := &corev1.Pod{
-			Name: "orphaned-command-pod", Namespace: exec.Namespace, Labels: map[string]string{"job-name": exec.Status.JobName}}
+			Name:      "orphaned-command-pod",
+			Namespace: exec.Namespace,
+			Labels:    map[string]string{"job-name": exec.Status.JobName},
+			Spec:      repoobj.BuildWorktreeExecJob(exec, worktree, testRunnerImage).Spec.Template.Spec,
+		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&repositoriesv1alpha1.WorktreeExec{}).WithObjects(exec, worktree, pod).Build()
 		reconciler := &WorktreeExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 		request := reconcile.Request{NamespacedName: clientObjectKey(exec)}
@@ -317,6 +321,9 @@ var _ = Describe("WorktreeExec Job", func() {
 		Expect(condition).NotTo(BeNil())
 		Expect(condition.Status).To(Equal(metav1.ConditionUnknown))
 		Expect(condition.Reason).To(Equal("StoppingAfterJobLost"))
+		// An older Pod has no execution UID. Only the Job controller or
+		// garbage collector can remove it safely.
+		Expect(kubeClient.Delete(context.Background(), pod)).To(Succeed())
 
 		_, err = reconciler.Reconcile(context.Background(), request)
 

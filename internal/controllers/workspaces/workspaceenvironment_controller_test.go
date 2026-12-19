@@ -1025,8 +1025,13 @@ func TestEnvironmentCommitRecovery(t *testing.T) {
 func TestEnvironmentBuildPromotion(t *testing.T) {
 	t.Parallel()
 
-	const foreignBuild = "foreign build Pod"
-	for _, change := range []string{"new specification", "replacement Environment", foreignBuild} {
+	const (
+		foreignBuild        = "foreign build Pod"
+		staleRevision       = "replaces stale revision content"
+		terminatingRevision = "waits for terminating revision content"
+		foreignRevision     = "rejects a revision from another Environment"
+	)
+	for _, change := range []string{"new specification", "replacement Environment", foreignBuild, staleRevision, terminatingRevision, foreignRevision} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
@@ -1069,7 +1074,56 @@ func TestEnvironmentBuildPromotion(t *testing.T) {
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: `{"activation":{}}`}},
 			}}
 			live := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(env, pod).WithObjects(env, source, pod).Build()
+
 			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
+			switch change {
+			case staleRevision, terminatingRevision, foreignRevision:
+				old := &corev1.ConfigMap{
+					Name:      workspaceobj.EnvironmentRevisionConfigMapName(env.Name, 1),
+					Namespace: env.Namespace,
+					UID:       "old-revision",
+					Immutable: new(true),
+					Data:      map[string]string{ref.Key: "stale"},
+				}
+				if change != foreignRevision {
+					require.NoError(controllerutil.SetControllerReference(env, old, scheme))
+				}
+				if change == terminatingRevision {
+					old.Finalizers = []string{"test/retain"}
+				}
+
+				require.NoError(live.Create(ctx, old))
+				if change == terminatingRevision {
+					require.NoError(live.Delete(ctx, old))
+				}
+
+				r := WorkspaceEnvironmentReconciler{Client: live, APIReader: live, Scheme: scheme}
+				res, err := r.Reconcile(ctx, req)
+				require.NoError(live.Get(ctx, req.NamespacedName, env))
+
+				stored := new(corev1.ConfigMap)
+				require.NoError(live.Get(ctx, client.ObjectKeyFromObject(old), stored))
+
+				switch change {
+				case foreignRevision:
+					require.ErrorContains(err, "not owned")
+					require.Zero(env.Status.CurrentRevision)
+					require.Equal(old.UID, stored.UID)
+				case terminatingRevision:
+					require.NoError(err)
+					require.Positive(res.RequeueAfter)
+					require.Zero(env.Status.CurrentRevision)
+					require.Equal(old.UID, stored.UID)
+				case staleRevision:
+					require.NoError(err)
+					require.Equal(int64(1), env.Status.CurrentRevision)
+					require.Equal(data, stored.Data[ref.Key])
+					require.True(metav1.IsControlledBy(stored, env))
+				}
+
+				return
+			}
+
 			changed := false
 			wrapped := interceptor.NewClient(live, interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

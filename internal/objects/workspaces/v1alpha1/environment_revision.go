@@ -27,6 +27,7 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
@@ -36,6 +37,11 @@ const (
 	// envSpecShellHookName names the shell hook of an EnvSpec's runtime in a
 	// revision's activation.
 	envSpecShellHookName = "envspec"
+	// environmentRevisionLabel records the revision of a revision ConfigMap.
+	environmentRevisionLabel = "workspaces.rc.ayaka.io/environment-revision"
+	// EnvironmentRevisionImageAnnotation records the captured image of a
+	// revision ConfigMap so interrupted commits preserve it across recovery.
+	EnvironmentRevisionImageAnnotation = "workspaces.rc.ayaka.io/revision-image"
 )
 
 // EnvironmentRevisionContent is what a revision ConfigMap stores: the EnvSpec
@@ -46,8 +52,95 @@ type EnvironmentRevisionContent struct {
 	Activation *workspacesv1alpha1.EnvironmentActivation
 	// Spec is envSpec parsed, or nil without one.
 	Spec *envspec.EnvSpec
-	// Image is the captured image recorded alongside this revision.
-	Image string
+	// CommitImage preserves the captured image across an interrupted commit.
+	CommitImage string
+}
+
+// RevisionSource names the materialized storage, runtime image and EnvSpec
+// for a new revision. Only a commit also records its image in the ConfigMap
+// to recover between deleting pending content and publishing status.
+type RevisionSource struct {
+	VolumeClaimName string
+	Image           string
+	Content         EnvironmentRevisionContent
+}
+
+// BuildRevision derives the next history entry and its optional immutable
+// ConfigMap from the same Environment snapshot.
+func (source RevisionSource) BuildRevision(environment *workspacesv1alpha1.WorkspaceEnvironment) (workspacesv1alpha1.EnvironmentRevision, *corev1.ConfigMap, error) {
+	revision := environment.Status.CurrentRevision + 1
+	content := source.Content
+	entry := workspacesv1alpha1.EnvironmentRevision{
+		Revision:        revision,
+		VolumeClaimName: source.VolumeClaimName,
+		Image:           source.Image,
+	}
+	if len(content.EnvSpec) == 0 {
+		entry.Activation = ComposeEnvironmentActivation(content.Activation, nil, environment.Spec)
+		return entry, nil, nil
+	}
+
+	owner := metav1.NewControllerRef(environment, workspacesv1alpha1.SchemeGroupVersion.WithKind("WorkspaceEnvironment"))
+
+	configMap := &corev1.ConfigMap{
+		Name:      EnvironmentRevisionConfigMapName(environment.Name, revision),
+		Namespace: environment.Namespace,
+		Labels: map[string]string{
+			EnvironmentManagedByLabel: environment.Name,
+			environmentRevisionLabel:  strconv.FormatInt(revision, 10),
+		},
+		Immutable:       new(true),
+		OwnerReferences: []metav1.OwnerReference{*owner},
+		Data: map[string]string{
+			workspacesv1alpha1.EnvironmentEnvSpecKey: string(content.EnvSpec),
+		},
+	}
+
+	if content.CommitImage != "" {
+		configMap.Annotations = map[string]string{
+			EnvironmentRevisionImageAnnotation: content.CommitImage,
+		}
+	}
+
+	if content.Activation != nil {
+		data, err := json.Marshal(content.Activation)
+		if err != nil {
+			return workspacesv1alpha1.EnvironmentRevision{}, nil, fmt.Errorf("encode revision activation: %w", err)
+		}
+
+		configMap.Data[workspacesv1alpha1.EnvironmentActivationKey] = string(data)
+	}
+
+	entry.EnvSpecRef = &workspacesv1alpha1.LocalReference{Name: configMap.Name}
+	entry.EnvSpecDigest = content.Digest()
+	entry.Activation = ComposeEnvironmentActivation(content.Activation, content.Spec, environment.Spec)
+
+	return entry, configMap, nil
+}
+
+// RevisionConfigMapDiff describes the gap between an immutable revision and
+// its live snapshot. Replacing stale content requires both deletion and creation.
+type RevisionConfigMapDiff struct {
+	Terminating bool
+	Stale       *corev1.ConfigMap
+	Missing     *corev1.ConfigMap
+}
+
+// CompareRevisionConfigMaps compares the revision payload and captured image.
+// A terminating name must be observed again before it can be reused.
+func CompareRevisionConfigMaps(existing, desired *corev1.ConfigMap) RevisionConfigMapDiff {
+	switch {
+	case desired == nil:
+		return RevisionConfigMapDiff{}
+	case existing == nil:
+		return RevisionConfigMapDiff{Missing: desired}
+	case !existing.DeletionTimestamp.IsZero():
+		return RevisionConfigMapDiff{Terminating: true}
+	case maps.Equal(existing.Data, desired.Data) && existing.Annotations[EnvironmentRevisionImageAnnotation] == desired.Annotations[EnvironmentRevisionImageAnnotation]:
+		return RevisionConfigMapDiff{}
+	default:
+		return RevisionConfigMapDiff{Stale: existing, Missing: desired}
+	}
 }
 
 // DecodeEnvironmentRevisionContent reads the content of a pending commit or a

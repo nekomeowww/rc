@@ -18,190 +18,138 @@ package workspaces
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
-func TestReconcileDataPlaneSPIFFEAndTokenIdempotency(t *testing.T) {
+const testGatewayID = "spiffe://cluster.example.com/ns/example/sa/gateway"
+
+func TestWorkspaceDataPlane(t *testing.T) {
 	t.Parallel()
-
-	const (
-		wsNamespace = "team-a"
-		gwID        = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
-	)
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	workspace := &workspacesv1alpha1.Workspace{
-		Name:      "dev-abc",
-		Namespace: wsNamespace,
-		UID:       "ws-uid-spiffe",
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
-				Enabled: true,
-				SSH:     &workspacesv1alpha1.WorkspaceDataPlaneSSHSpec{Enabled: true},
+	t.Run("reuses the token and mounts the SPIFFE socket", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		f.workspace.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true, SSH: &workspacesv1alpha1.WorkspaceDataPlaneSSHSpec{Enabled: true}}
+		f.reconciler.DataPlaneGatewaySPIFFEID = testGatewayID
+		require.NoError(t, f.client.Update(f.ctx, f.workspace))
+		f.reconcile(t)
+		pod := new(corev1.Pod)
+		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.workspace), pod))
+		args := strings.Join(pod.Spec.Containers[0].Args, " ")
+		require.Contains(t, args, testGatewayID)
+		require.Contains(t, args, "/spiffe-workload-api/spire-agent.sock")
+		require.Contains(t, args, "--ssh-listen")
+		require.NotNil(t, f.workspace.Status.DataPlane)
+		require.Empty(t, f.workspace.Status.DataPlane.ServerCertSecretName)
+		require.Equal(t, "quota-data-plane-token", f.workspace.Status.DataPlane.AccessTokenSecretName)
+		secret := new(corev1.Secret)
+		key := client.ObjectKey{Namespace: f.workspace.Namespace, Name: f.workspace.Status.DataPlane.AccessTokenSecretName}
+		require.NoError(t, f.client.Get(f.ctx, key, secret))
+		token := secret.Data[gateway.DefaultAccessTokenSecretKey]
+		require.GreaterOrEqual(t, len(token), 32)
+		f.reconcile(t)
+		require.NoError(t, f.client.Get(f.ctx, key, secret))
+		require.Equal(t, token, secret.Data[gateway.DefaultAccessTokenSecretKey])
+		for _, name := range []string{"rc-data-plane-ca", "quota-data-plane-tls"} {
+			key.Name = name
+			require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, secret)))
+		}
+	})
+	t.Run("requires a gateway before creating the token", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		f.workspace.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true}
+		require.NoError(t, f.client.Update(f.ctx, f.workspace))
+		_, err := f.reconciler.Reconcile(f.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)})
+		require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
+		key := client.ObjectKey{Namespace: f.workspace.Namespace, Name: "quota-data-plane-token"}
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, new(corev1.Secret))))
+	})
+	t.Run("projects the configured Pod certificate signer", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		f.workspace.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true}
+		f.reconciler.DataPlaneGatewaySPIFFEID = testGatewayID
+		f.reconciler.DataPlanePodCertificateSigner = " spiffe.io/spire "
+		require.NoError(t, f.client.Update(f.ctx, f.workspace))
+		f.reconcile(t)
+		pod := new(corev1.Pod)
+		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.workspace), pod))
+		var signers []string
+		for _, volume := range pod.Spec.Volumes {
+			if volume.Projected == nil {
+				continue
+			}
+			for _, source := range volume.Projected.Sources {
+				if source.PodCertificate != nil {
+					signers = append(signers, source.PodCertificate.SignerName)
+				}
+			}
+		}
+		require.Equal(t, []string{"spiffe.io/spire"}, signers)
+	})
+	t.Run("waits for an external token before starting the runtime", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		ref := &corev1.SecretKeySelector{Key: gateway.DefaultAccessTokenSecretKey}
+		ref.Name = "access"
+		f.workspace.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true, AccessTokenSecretRef: ref}
+		f.reconciler.DataPlaneGatewaySPIFFEID = testGatewayID
+		require.NoError(t, f.client.Update(f.ctx, f.workspace))
+		result := f.reconcile(t)
+		require.Positive(t, result.RequeueAfter)
+		require.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, f.ready(t).Reason)
+		require.Nil(t, f.workspace.Status.DataPlane)
+		key := client.ObjectKeyFromObject(f.workspace)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, new(corev1.Pod))))
+		secret := &corev1.Secret{
+			Name:      ref.Name,
+			Namespace: f.workspace.Namespace,
+			Data:      map[string][]byte{ref.Key: make([]byte, 32)},
+		}
+		require.NoError(t, f.client.Create(f.ctx, secret))
+		f.reconcile(t)
+		require.NotNil(t, f.workspace.Status.DataPlane)
+		require.Equal(t, ref.Name, f.workspace.Status.DataPlane.AccessTokenSecretName)
+		require.NoError(t, f.client.Get(f.ctx, key, new(corev1.Pod)))
+	})
+	t.Run("reuses a token committed before the create response was lost", func(t *testing.T) {
+		t.Parallel()
+		f := newAdmissionFixture(t, true)
+		f.workspace.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true}
+		f.reconciler.DataPlaneGatewaySPIFFEID = testGatewayID
+		require.NoError(t, f.client.Update(f.ctx, f.workspace))
+		f.reconciler.Client = interceptor.NewClient(f.client, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				err := c.Create(ctx, obj, opts...)
+				if _, ok := obj.(*corev1.Secret); ok && err == nil {
+					return context.DeadlineExceeded
+				}
+				return err
 			},
-		},
-	}
-
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(workspace).
-		Build()
-
-	reconciler := &WorkspaceReconciler{
-		Client:                   kubeClient,
-		Scheme:                   scheme,
-		DataPlaneGatewaySPIFFEID: gwID,
-	}
-
-	ctx := context.Background()
-	plane, err := reconciler.reconcileDataPlane(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
-	require.NoError(t, err)
-	require.NotNil(t, plane.pod)
-	require.NotNil(t, plane.status)
-	require.Equal(t, gwID, plane.pod.GatewaySPIFFEID)
-	require.Equal(t, "/spiffe-workload-api", plane.pod.SPIFFESocketDir)
-	require.Equal(t, "spire-agent.sock", plane.pod.SPIFFESocketFile)
-	require.True(t, plane.pod.EnableSSH)
-	require.Empty(t, plane.status.ServerCertSecretName)
-	require.Equal(t, "dev-abc-data-plane-token", plane.status.AccessTokenSecretName)
-
-	tokenSecret := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-token"}, tokenSecret))
-	firstToken := string(tokenSecret.Data[gateway.DefaultAccessTokenSecretKey])
-	require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
-
-	// Re-running reconcileDataPlane must be idempotent and keep the same token.
-	_, err = reconciler.reconcileDataPlane(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
-	require.NoError(t, err)
-
-	tokenSecret2 := &corev1.Secret{}
-	require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-token"}, tokenSecret2))
-	require.Equal(t, firstToken, string(tokenSecret2.Data[gateway.DefaultAccessTokenSecretKey]))
-
-	// Must NOT create any CA or TLS Secret.
-	caSecret := &corev1.Secret{}
-	require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "rc-data-plane-ca"}, caSecret)))
-
-	tlsSecret := &corev1.Secret{}
-	require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-tls"}, tlsSecret)))
-}
-
-func TestReconcileDataPlaneRequiresGatewaySPIFFEID(t *testing.T) {
-	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	workspace := &workspacesv1alpha1.Workspace{
-		Name:      "demo",
-		Namespace: "dataplane-missing-id",
-		UID:       "ws-uid-2",
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
-				Enabled: true,
-			},
-		},
-	}
-
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(workspace).
-		Build()
-
-	reconciler := &WorkspaceReconciler{
-		Client: kubeClient,
-		Scheme: scheme,
-	}
-
-	_, err := reconciler.reconcileDataPlane(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
-	require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
-}
-
-func TestReconcileDataPlanePodCertificateSigner(t *testing.T) {
-	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	workspace := &workspacesv1alpha1.Workspace{
-		Name:      "demo-pcr",
-		Namespace: testTenantA,
-		UID:       "ws-uid-pcr",
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
-				Enabled: true,
-			},
-		},
-	}
-
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(workspace).
-		Build()
-
-	reconciler := &WorkspaceReconciler{
-		Client:                        kubeClient,
-		Scheme:                        scheme,
-		DataPlaneGatewaySPIFFEID:      "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway",
-		DataPlanePodCertificateSigner: " spiffe.io/spire ",
-	}
-
-	plane, err := reconciler.reconcileDataPlane(t.Context(), workspace, reconciler.resolveManagerConfig(t.Context(), workspace))
-	require.NoError(t, err)
-	require.NotNil(t, plane.pod)
-	require.Equal(t, "spiffe.io/spire", plane.pod.PodCertificateSigner)
-}
-
-func TestDataPlaneAccessTokenReference(t *testing.T) {
-	t.Parallel()
-
-	ws := new(workspacesv1alpha1.Workspace)
-	ws.Namespace = "sample"
-	ref := new(corev1.SecretKeySelector)
-	ref.Name = "access"
-	ref.Key = gateway.DefaultAccessTokenSecretKey
-	ws.Spec.DataPlane = &workspacesv1alpha1.WorkspaceDataPlaneSpec{
-		Enabled:              true,
-		AccessTokenSecretRef: ref,
-	}
-	r := &WorkspaceReconciler{
-		Client:                   fake.NewClientBuilder().Build(),
-		DataPlaneGatewaySPIFFEID: "spiffe://example.org/gateway",
-	}
-	ctx := t.Context()
-	cfg := r.resolveManagerConfig(ctx, ws)
-	plane, err := r.reconcileDataPlane(ctx, ws, cfg)
-	require.Zero(t, plane)
-
-	rej, ok := workspaceobj.AsPlanRejection(err)
-	require.True(t, ok)
-	require.True(t, rej.Retryable)
-	require.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, rej.Reason)
-
-	secret := &corev1.Secret{
-		Name:      ref.Name,
-		Namespace: ws.Namespace,
-		Data:      map[string][]byte{ref.Key: make([]byte, minDataPlaneAccessTokenSize)},
-	}
-	require.NoError(t, r.Create(ctx, secret))
-	plane, err = r.reconcileDataPlane(ctx, ws, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, plane.status)
-	require.Equal(t, ref.Name, plane.status.AccessTokenSecretName)
+		})
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)}
+		_, err := f.reconciler.Reconcile(f.ctx, req)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, req.NamespacedName, new(corev1.Pod))))
+		key := client.ObjectKey{Namespace: f.workspace.Namespace, Name: "quota-data-plane-token"}
+		first := new(corev1.Secret)
+		require.NoError(t, f.client.Get(f.ctx, key, first))
+		f.reconciler.Client = f.client
+		f.reconcile(t)
+		current := new(corev1.Secret)
+		require.NoError(t, f.client.Get(f.ctx, key, current))
+		require.Equal(t, first.Data, current.Data)
+		require.NoError(t, f.client.Get(f.ctx, req.NamespacedName, new(corev1.Pod)))
+	})
 }

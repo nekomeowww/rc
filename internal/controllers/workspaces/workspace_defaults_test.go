@@ -89,13 +89,10 @@ func TestWorkspaceDockerDefaultEnabled(t *testing.T) {
 			Name:      "ws-win",
 			Namespace: testDefaultsNamespace,
 		}
-		resolved := &workspaceobj.ResolvedWorkspace{Runtime: rt}
-
-		reason, msg, err := r.reconcileWorkspaceDocker(t.Context(), ws, resolved)
-		require.NoError(t, err)
-		assert.Empty(t, reason)
-		assert.Empty(t, msg)
-		assert.Nil(t, resolved.Docker)
+		pod, claim, rej := r.staticManagerConfig(ws).PlanDocker(ws, rt.OS(), nil)
+		require.Nil(t, rej)
+		assert.Nil(t, pod)
+		assert.Nil(t, claim)
 	})
 }
 

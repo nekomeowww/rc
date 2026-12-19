@@ -18,7 +18,10 @@ package workspaces
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"github.com/samber/lo"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,10 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -38,135 +40,105 @@ import (
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
-func TestReconcileWorkspaceDocker(t *testing.T) {
+func TestWorkspaceDocker(t *testing.T) {
 	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
-
-	newBaseResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace) *workspaceobj.ResolvedWorkspace {
-		t.Helper()
-
-		rt, err := rcplatform.Resolve(rcplatform.Target{
-			OS: corev1.Linux,
-			Placement: rcplatform.Placement{
-				NodeSelector:     ws.Spec.NodeSelector,
-				Tolerations:      ws.Spec.Tolerations,
-				Affinity:         ws.Spec.Affinity,
-				RuntimeClassName: ws.Spec.RuntimeClassName,
-			},
+	for _, tc := range []struct {
+		name         string
+		runtimeClass *string
+		docker       workspaceobj.DockerConfig
+	}{
+		{name: "rejects Docker without a compatible runtime"},
+		{name: "rejects unsupported runtime before provisioning", runtimeClass: new("gvisor"), docker: workspaceobj.DockerConfig{RuntimeClass: testKataRuntimeClass}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "unsupported",
+				Namespace: testNamespace,
+				UID:       "workspace",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					RuntimeClassName: tc.runtimeClass,
+					Image:            testRuntimeImage,
+					Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+				},
+			}
+			ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+			f := newEnvironmentsFixture(t, ws)
+			f.reconciler.Docker = tc.docker
+			f.reconcile()
+			assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, f.ready().Reason, f.ready().Message)
+			claims := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, f.client.List(t.Context(), claims))
+			assert.Empty(t, claims.Items)
 		})
-		require.NoError(t, err)
-
-		return &workspaceobj.ResolvedWorkspace{
-			Runtime:  rt,
-			LXCFSDir: "/var/lib/lxcfs",
-		}
 	}
 
-	t.Run("rejects when controller has no Docker RuntimeClass", func(t *testing.T) {
+	t.Run("waits for the persistent Docker volume before creating a Pod with runtime placement", func(t *testing.T) {
 		t.Parallel()
-
 		ws := &workspacesv1alpha1.Workspace{
-			Name: "ws-1", Namespace: testNamespace,
+			Name:      "persistent",
+			Namespace: testNamespace,
+			UID:       "workspace",
 			Spec: workspacesv1alpha1.WorkspaceSpec{
-				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
-			},
-		}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
-
-		reason, msg, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
-		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, reason)
-		assert.Contains(t, msg, "--docker-runtime-class")
-	})
-
-	t.Run("rejects conflicting spec.runtimeClassName", func(t *testing.T) {
-		t.Parallel()
-
-		gvisor := "gvisor"
-		ws := &workspacesv1alpha1.Workspace{
-			Name: "ws-2", Namespace: testNamespace,
-			Spec: workspacesv1alpha1.WorkspaceSpec{
-				RuntimeClassName: &gvisor,
-				Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
-			},
-		}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-		r := &WorkspaceReconciler{
-			Client:    fakeClient,
-			APIReader: fakeClient,
-			Scheme:    scheme,
-			Docker:    workspaceobj.DockerConfig{RuntimeClass: "kata-runtime"},
-		}
-
-		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
-		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.ReasonInvalidDockerRuntimeClass, reason)
-	})
-
-	t.Run("merges placement, skips LXCFS, and provisions persistent Docker PVC", func(t *testing.T) {
-		t.Parallel()
-
-		ws := &workspacesv1alpha1.Workspace{
-			Name: "ws-3", Namespace: testNamespace, UID: types.UID("uid-3"),
-			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image: testRuntimeImage,
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
 					Enabled: true,
-					Volume: &workspacesv1alpha1.PersistentStorageSpec{
-						StorageClassName: "gp3",
-						Size:             resource.MustParse("30Gi"),
-					},
+					Volume:  &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: "gp3", Size: resource.MustParse("30Gi")},
 				},
 			},
 		}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-
+		home := &corev1.PersistentVolumeClaim{
+			Name:            ws.Name,
+			Namespace:       ws.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind(testArchiveKind))},
+			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+		f := newEnvironmentsFixture(t, ws, home)
 		const testKVMKey = "example.com/kvm"
-
-		r := &WorkspaceReconciler{
-			Client:    fakeClient,
-			APIReader: fakeClient,
-			Scheme:    scheme,
-			Docker: workspaceobj.DockerConfig{
-				RuntimeClass: "kata-runtime",
-				NodeSelector: labels.Set{testKVMKey: testTrueValue},
-				Tolerations: []corev1.Toleration{
-					{
-						Key:      testKVMKey,
-						Operator: corev1.TolerationOpEqual,
-						Value:    testTrueValue,
-						Effect:   corev1.TaintEffectNoSchedule,
-					},
-				},
-			},
+		f.reconciler.Docker = workspaceobj.DockerConfig{
+			RuntimeClass: testKataRuntimeClass,
+			NodeSelector: labels.Set{testKVMKey: testTrueValue},
+			Tolerations:  []corev1.Toleration{{Key: testKVMKey, Operator: corev1.TolerationOpEqual, Value: testTrueValue, Effect: corev1.TaintEffectNoSchedule}},
 		}
-
-		resolved := newBaseResolved(t, ws)
-		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
-		require.NoError(t, err)
-		assert.Equal(t, reasonDockerVolumeProvisioning, reason)
-		assert.Empty(t, resolved.LXCFSDir, "skips LXCFS on Kata/KVM nodes")
-
-		// Bind the PVC and reconcile again.
-		pvc := new(corev1.PersistentVolumeClaim)
-		require.NoError(t, fakeClient.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: "ws-3-docker"}, pvc))
+		f.reconciler.LXCFSDir = "/var/lib/lxcfs"
+		store, ok := f.client.(client.WithWatch)
+		require.True(t, ok)
+		creates := 0
+		f.reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					creates++
+					if err := c.Create(ctx, obj, opts...); err != nil {
+						return err
+					}
+					return context.DeadlineExceeded
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		_, err := f.reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: f.key})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.True(t, apierrors.IsNotFound(f.client.Get(t.Context(), f.key, new(corev1.Pod))))
+		result := f.reconcileResult()
+		assert.Equal(t, 1, creates, "recover the accepted PVC after losing its create response")
+		require.Equal(t, reasonDockerVolumeProvisioning, f.ready().Reason, f.ready().Message)
+		assert.Positive(t, result.RequeueAfter)
+		assert.True(t, apierrors.IsNotFound(f.client.Get(t.Context(), f.key, new(corev1.Pod))))
+		pvc := f.claim("persistent-docker")
 		assert.True(t, metav1.IsControlledBy(pvc, ws))
 		pvc.Status.Phase = corev1.ClaimBound
-		require.NoError(t, fakeClient.Status().Update(context.Background(), pvc))
-
-		resolved = newBaseResolved(t, ws)
-		reason, _, err = r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
-		require.NoError(t, err)
-		assert.Empty(t, reason)
-		require.NotNil(t, resolved.Docker)
-		assert.Equal(t, "ws-3-docker", resolved.Docker.DataClaimName)
-		assert.Equal(t, "ws-3-docker", resolved.DockerClaimName)
-		assert.Empty(t, resolved.LXCFSDir)
+		require.NoError(t, f.client.Status().Update(t.Context(), pvc))
+		f.reconcile()
+		pod := new(corev1.Pod)
+		require.NoError(t, f.client.Get(t.Context(), f.key, pod), f.ready().Message)
+		assert.Equal(t, pvc.Name, f.workspace().Status.DockerVolumeClaimName)
+		assert.Equal(t, testTrueValue, pod.Spec.NodeSelector[testKVMKey])
+		assert.Contains(t, pod.Spec.Tolerations, f.reconciler.Docker.Tolerations[0])
+		for _, volume := range pod.Spec.Volumes {
+			assert.False(t, strings.HasPrefix(volume.Name, rcplatform.LXCFSVolumePrefix))
+		}
 	})
-
 	t.Run("ControllerNodeSelectorOverridesWorkspaceAndPropagatesToArchive", func(t *testing.T) {
 		t.Parallel()
 
@@ -242,8 +214,7 @@ func TestEphemeralDockerPVCTracking(t *testing.T) {
 	t.Run("deletes adopted warm docker PVC after suspend clears RuntimePodName", func(t *testing.T) {
 		t.Parallel()
 
-		ctx := context.Background()
-		scheme := newArchiveTestScheme(t)
+		ctx := t.Context()
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "docker-leak-ws",
@@ -273,28 +244,23 @@ func TestEphemeralDockerPVCTracking(t *testing.T) {
 			},
 		}
 
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithObjects(ws, warmDockerPVC).
-			Build()
-
-		reconciler := &WorkspaceReconciler{
-			Client:    kubeClient,
-			APIReader: kubeClient,
-			Scheme:    scheme,
+		ws.Spec.Image = testRuntimeImage
+		ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		home := &corev1.PersistentVolumeClaim{
+			Name:            ws.Name,
+			Namespace:       ws.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind(testArchiveKind))},
+			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		}
-
-		require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
-
-		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
-		assert.True(t, apierrors.IsNotFound(err), "adopted warm docker PVC must be deleted even after RuntimePodName is cleared")
+		f := newEnvironmentsFixture(t, ws, home, warmDockerPVC)
+		f.reconcile()
+		err := f.client.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
+		assert.True(t, apierrors.IsNotFound(err), f.ready().Message)
 	})
 
 	t.Run("reuses adopted warm docker PVC on warm wake when RuntimePodName is empty", func(t *testing.T) {
 		t.Parallel()
-
-		ctx := context.Background()
-		scheme := newArchiveTestScheme(t)
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "docker-wake-ws",
@@ -331,34 +297,21 @@ func TestEphemeralDockerPVCTracking(t *testing.T) {
 			},
 		}
 
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithObjects(ws, warmDockerPVC).
-			Build()
-
-		reconciler := &WorkspaceReconciler{
-			Client:    kubeClient,
-			APIReader: kubeClient,
-			Scheme:    scheme,
-			Docker: workspaceobj.DockerConfig{
-				RuntimeClass: testResizeNonKataRuntimeClass,
-				StorageClass: testDockerStorageClass,
-			},
+		ws.Spec.Image = testRuntimeImage
+		ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+		f := newEnvironmentsFixture(t, ws, warmDockerPVC)
+		f.reconciler.Docker = workspaceobj.DockerConfig{
+			RuntimeClass: testKataRuntimeClass,
+			StorageClass: testDockerStorageClass,
 		}
+		pod := f.start()
+		volume, ok := lo.Find(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == rcplatform.DockerDataVolumeName })
+		require.True(t, ok)
+		require.NotNil(t, volume.PersistentVolumeClaim)
+		assert.Equal(t, warmDockerPVC.Name, volume.PersistentVolumeClaim.ClaimName)
+		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
+		assert.Equal(t, false, formatted)
 
-		linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
-		require.NoError(t, err)
-
-		resolved := &workspaceobj.ResolvedWorkspace{
-			Runtime:    linuxRuntime,
-			RuntimeDef: new(workspaceobj.PlannedRuntimeDefinition),
-		}
-		reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
-		require.NoError(t, err)
-		assert.Empty(t, reason)
-		assert.Empty(t, msg)
-		require.NotNil(t, resolved.Docker)
-		assert.Equal(t, warmDockerPVC.Name, resolved.Docker.DataClaimName, "warm wake must reuse adopted warm docker PVC by label")
 	})
 
 	t.Run("labels warm pool docker PVC with ephemeral-docker role on creation", func(t *testing.T) {
@@ -393,15 +346,11 @@ func TestEphemeralDockerPVCTracking(t *testing.T) {
 //
 // Return the actual blockVolume boolean from reconciled/adopted Docker PVCs
 // based on claim.Spec.VolumeMode and assign it to podCfg.BlockVolume.
-func TestReconcileWorkspaceDockerVolumeMode(t *testing.T) {
+func TestWorkspaceDockerVolumeMode(t *testing.T) {
 	t.Parallel()
 
 	t.Run("uses actual VolumeMode of reused ephemeral docker PVC instead of desired config", func(t *testing.T) {
 		t.Parallel()
-
-		ctx := context.Background()
-		scheme := newArchiveTestScheme(t)
-		fsMode := corev1.PersistentVolumeFilesystem
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "docker-mode-ephemeral-ws",
@@ -431,52 +380,33 @@ func TestReconcileWorkspaceDockerVolumeMode(t *testing.T) {
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
-				VolumeMode: &fsMode,
+				VolumeMode: new(corev1.PersistentVolumeFilesystem),
 			},
 			Status: corev1.PersistentVolumeClaimStatus{
 				Phase: corev1.ClaimBound,
 			},
 		}
 
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithObjects(ws, ephemeralPVC).
-			Build()
-
-		reconciler := &WorkspaceReconciler{
-			Client:    kubeClient,
-			APIReader: kubeClient,
-			Scheme:    scheme,
-			Docker: workspaceobj.DockerConfig{
-				RuntimeClass: testResizeNonKataRuntimeClass,
-				StorageClass: testDockerStorageClass,
-			},
+		ws.Spec.Image = testRuntimeImage
+		ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+		f := newEnvironmentsFixture(t, ws, ephemeralPVC)
+		f.reconciler.Docker = workspaceobj.DockerConfig{
+			RuntimeClass:      testKataRuntimeClass,
+			StorageClass:      testDockerStorageClass,
+			StorageVolumeMode: workspaceobj.DockerStorageVolumeModeBlock,
 		}
+		pod := f.start()
+		volume, ok := lo.Find(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == rcplatform.DockerDataVolumeName })
+		require.True(t, ok)
+		require.NotNil(t, volume.PersistentVolumeClaim)
+		assert.Equal(t, ephemeralPVC.Name, volume.PersistentVolumeClaim.ClaimName)
+		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
+		assert.Equal(t, false, formatted)
 
-		linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
-		require.NoError(t, err)
-
-		resolved := &workspaceobj.ResolvedWorkspace{
-			Runtime: linuxRuntime,
-			RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
-				UseBlockDocker: true,
-			},
-		}
-
-		reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
-		require.NoError(t, err)
-		assert.Empty(t, reason)
-		assert.Empty(t, msg)
-		require.NotNil(t, resolved.Docker)
-		assert.False(t, resolved.Docker.BlockVolume, "must match existing Filesystem PVC instead of desired Block mode")
 	})
 
 	t.Run("uses actual VolumeMode of adopted warm docker PVC instead of desired config", func(t *testing.T) {
 		t.Parallel()
-
-		ctx := context.Background()
-		scheme := newArchiveTestScheme(t)
-		blockMode := corev1.PersistentVolumeBlock
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "docker-mode-warm-ws",
@@ -506,44 +436,28 @@ func TestReconcileWorkspaceDockerVolumeMode(t *testing.T) {
 				},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
-				VolumeMode: &blockMode,
+				VolumeMode: new(corev1.PersistentVolumeBlock),
 			},
 			Status: corev1.PersistentVolumeClaimStatus{
 				Phase: corev1.ClaimBound,
 			},
 		}
 
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithObjects(ws, warmPVC).
-			Build()
-
-		reconciler := &WorkspaceReconciler{
-			Client:    kubeClient,
-			APIReader: kubeClient,
-			Scheme:    scheme,
-			Docker: workspaceobj.DockerConfig{
-				RuntimeClass: testResizeNonKataRuntimeClass,
-				StorageClass: testDockerStorageClass,
-			},
+		ws.Spec.Image = testRuntimeImage
+		ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+		f := newEnvironmentsFixture(t, ws, warmPVC)
+		f.reconciler.Docker = workspaceobj.DockerConfig{
+			RuntimeClass: testKataRuntimeClass,
+			StorageClass: testDockerStorageClass,
 		}
+		pod := f.start()
+		volume, ok := lo.Find(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == rcplatform.DockerDataVolumeName })
+		require.True(t, ok)
+		require.NotNil(t, volume.PersistentVolumeClaim)
+		assert.Equal(t, warmPVC.Name, volume.PersistentVolumeClaim.ClaimName)
+		_, formatted := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == rcplatform.DockerFormatContainerName })
+		assert.Equal(t, true, formatted)
 
-		linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
-		require.NoError(t, err)
-
-		resolved := &workspaceobj.ResolvedWorkspace{
-			Runtime: linuxRuntime,
-			RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
-				UseBlockDocker: false,
-			},
-		}
-
-		reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
-		require.NoError(t, err)
-		assert.Empty(t, reason)
-		assert.Empty(t, msg)
-		require.NotNil(t, resolved.Docker)
-		assert.True(t, resolved.Docker.BlockVolume, "must match existing Block PVC instead of desired Filesystem mode")
 	})
 }
 
@@ -560,8 +474,6 @@ func TestPersistentDockerPVCRetention(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	scheme := newArchiveTestScheme(t)
-
 	ws := &workspacesv1alpha1.Workspace{
 		Name:      "ws-persist-docker",
 		Namespace: testNamespace,
@@ -576,29 +488,20 @@ func TestPersistentDockerPVCRetention(t *testing.T) {
 		},
 	}
 
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(ws).
-		Build()
-
-	reconciler := &WorkspaceReconciler{
-		Client:    kubeClient,
-		APIReader: kubeClient,
-		Scheme:    scheme,
-	}
-
-	claimName, reason, message, err := reconciler.reconcileDockerPVC(ctx, ws, *ws.Spec.Docker.Volume, workspaceobj.DockerConfig{})
-	require.NoError(t, err)
-	assert.Equal(t, workspaceobj.WorkspaceDockerClaimName(ws.Name), claimName)
-	assert.NotEmpty(t, reason)
-	assert.NotEmpty(t, message)
-
-	require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
-
-	claim := new(corev1.PersistentVolumeClaim)
-	require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{
-		Namespace: ws.Namespace,
-		Name:      claimName,
-	}, claim))
+	ws.Spec.Image = testRuntimeImage
+	ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}
+	f := newEnvironmentsFixture(t, ws)
+	f.reconciler.Docker = workspaceobj.DockerConfig{RuntimeClass: testKataRuntimeClass}
+	f.reconcile()
+	home := f.claim(f.workspace().Status.HomeVolumeClaimName)
+	home.Status.Phase = corev1.ClaimBound
+	require.NoError(t, f.client.Status().Update(ctx, home))
+	f.reconcile()
+	require.Equal(t, reasonDockerVolumeProvisioning, f.ready().Reason)
+	ws = f.workspace()
+	ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+	require.NoError(t, f.client.Update(ctx, ws))
+	f.reconcile()
+	claim := f.claim(workspaceobj.WorkspaceDockerClaimName(ws.Name))
 	assert.NotEqual(t, workspaceobj.WorkspaceVolumeRoleEphemeralDocker, claim.Labels[workspaceobj.WorkspaceVolumeRoleLabel])
 }

@@ -3,36 +3,104 @@ ignorePaths: []
 dictionaryDefinitions: []
 dictionaries: []
 words:
+  - agentcredentials
+  - apiequality
   - apierrors
   - apimachinery
+  - apimeta
+  - applyconfigurations
   - appsv1
+  - Automount
   - ayaka
   - batchv1
+  - Burstable
+  - cfval
   - clientset
   - configsv1alpha1
   - controllerutil
+  - coordinationv1
   - corev1
+  - envd
   - execrepository
+  - executorlease
   - finalizer
   - finalizers
+  - gocyclo
   - gomega
+  - gvisor
   - importcredential
+  - k8sconditions
+  - Karpenter
+  - kata
+  - kopia
   - kubebuilder
   - kubeconfig
+  - LXCFS
+  - managerconfig
   - metav1
+  - metricdata
+  - musttag
   - nekomeowww
+  - nestif
+  - nilerr
+  - nolint
   - onsi
   - persistentvolumeclaims
   - pflag
+  - podresize
+  - podvolume
+  - portforward
+  - processruntime
+  - PVCRW
+  - rbacv1
   - rcctl
+  - rcplatform
+  - reconcilex
+  - regcred
   - repositoriesv1alpha1
+  - repositoryaccess
   - repositoryexec
   - repositoryexecs
   - repositoryservice
+  - repositorysyncs
+  - resourceclaimtemplates
+  - resourcev1
+  - rolebindings
+  - rollouts
+  - runtimedefinitions
+  - rustup
+  - samber
+  - sdkmetric
+  - sdkmetricdata
   - Seccomp
+  - serviceaccounts
+  - spiffe
+  - SPIFFEID
+  - stderrors
+  - storagearchive
+  - storageclasses
+  - storagev1
+  - stretchr
+  - Subresource
+  - testingclock
+  - tini
+  - Tmpfs
   - Tolerations
+  - topolvm
   - utilrand
+  - volumeclaim
+  - warmpool
+  - workspaceadmission
+  - workspaceenvironments
+  - workspaceexecs
+  - workspacemodel
+  - workspaceobj
+  - workspacesv1alpha1
+  - workspacewarmpools
   - Worktree
   - worktrees
+  - devicesv1alpha1
+  - devicev1alpha1
+  - deviceobj
 ignoreWords: []
 import: []

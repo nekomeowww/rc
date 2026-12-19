@@ -140,7 +140,7 @@ func (r *WorkspaceWarmPoolReconciler) getRunner() *reconcilex.Runner[*workspaces
 	return r.runner
 }
 
-//nolint:gocyclo // Keep capacity decisions and ordered Pod and volume writes visible together.
+//nolint:gocyclo,nestif // Keep capacity decisions and ordered Pod and volume writes visible together.
 func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceWarmPool]) error {
 	log := logf.FromContext(ctx)
 	pool := ctx.Object()
@@ -170,6 +170,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 	}
 
 	var retiring []corev1.Pod
+
 	activePods := make([]corev1.Pod, 0, len(availablePods))
 	readyCount := int32(0)
 
@@ -182,7 +183,6 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		// Recycle terminal or stale-template idle Pods without touching claimed Pods.
 		// When planning fails, keep healthy idle Pods unless scale-down removes them.
 		if conditions.IsPodTerminal(&pod) || (rej == nil && pod.Annotations[warmPoolTemplateHashAnnotation] != templateHash) {
-
 			retiring = append(retiring, pod)
 			continue
 		}
@@ -218,6 +218,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 				readyCount--
 			}
 		}
+
 		activePods = activePods[excess:]
 		current = desired
 	}
@@ -247,6 +248,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		referenced[workspaceobj.PodHomeClaimName(&activePods[i])] = true
 		referenced[workspaceobj.PodDockerClaimName(&activePods[i])] = true
 	}
+
 	unused := lo.Filter(claims.Items, func(pvc corev1.PersistentVolumeClaim, _ int) bool {
 		return !referenced[pvc.Name] && pvc.DeletionTimestamp.IsZero() && metav1.IsControlledBy(&pvc, pool)
 	})
@@ -255,6 +257,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		if err != nil {
 			return fmt.Errorf("list warm volume consumers: %w", err)
 		}
+
 		inUse := make(map[string]bool)
 		for i := range consumers.Items {
 			for _, volume := range consumers.Items[i].Spec.Volumes {
@@ -263,11 +266,13 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 				}
 			}
 		}
+
 		for i := range unused {
 			pvc := &unused[i]
 			if inUse[pvc.Name] {
 				continue
 			}
+
 			err = r.Delete(ctx, pvc, client.Preconditions{ResourceVersion: &pvc.ResourceVersion})
 			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete unused warm PVC %s: %w", pvc.Name, err)
@@ -381,6 +386,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 
 		current = desired
 	}
+
 	pool.Status.ObservedGeneration = pool.Generation
 	pool.Status.TotalReplicas = current
 	pool.Status.ReadyReplicas = readyCount

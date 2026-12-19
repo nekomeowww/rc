@@ -152,7 +152,7 @@ var _ = Describe("WorktreeExec Job", func() {
 
 		exec.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionTrue}}
 		Expect(client.Update(context.Background(), exec)).To(Succeed())
-		_, releaseErr := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: exec.Name, Namespace: exec.Namespace}})
+		_, releaseErr := reconciler.Reconcile(context.Background(), reconcile.Request{Name: exec.Name, Namespace: exec.Namespace})
 		Expect(releaseErr).NotTo(HaveOccurred())
 
 		persisted := new(coordinationv1.Lease)
@@ -302,7 +302,7 @@ var _ = Describe("WorktreeExec Job", func() {
 		pod := &corev1.Pod{
 			Name:      "orphaned-command-pod",
 			Namespace: exec.Namespace,
-			Labels:    map[string]string{"job-name": exec.Status.JobName},
+			Labels:    map[string]string{legacyJobNameLabel: exec.Status.JobName},
 			Spec:      repoobj.BuildWorktreeExecJob(exec, worktree, testRunnerImage).Spec.Template.Spec,
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&repositoriesv1alpha1.WorktreeExec{}).WithObjects(exec, worktree, pod).Build()

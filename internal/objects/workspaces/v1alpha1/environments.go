@@ -144,7 +144,7 @@ func homeImage(environment *workspacesv1alpha1.WorkspaceEnvironment, revision wo
 // of the Home environment. A Workspace whose runtime image is recorded keeps
 // its pin; a new one takes the current revision: a Clone of its volume, or
 // on Linux its captured image with the image's home as the seed.
-func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
+func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs, environment *workspacesv1alpha1.WorkspaceEnvironment) (string, string) {
 	resolved.Environment = environment.Name
 	ready := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)
 
@@ -194,7 +194,7 @@ func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *R
 // MountEnvironments adds the volumes, mounts, and replay initializers of
 // the Prefix environments, and the environments ConfigMap with the
 // activation file, to the runtime of a Workspace that lists environments.
-func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alpha1.Workspace) error {
+func (resolved *RuntimePodInputs) MountEnvironments(workspace *workspacesv1alpha1.Workspace) error {
 	if len(workspace.Spec.Environments) == 0 {
 		return nil
 	}
@@ -293,7 +293,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 // ActivatedWorkspace returns workspace with the pins the runtime Pod is
 // created with, without the environments that predate status.revisions:
 // they record no activation.
-func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) *workspacesv1alpha1.Workspace {
+func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) *workspacesv1alpha1.Workspace {
 	byName := lo.SliceToMap(resolved.Environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) (string, workspacesv1alpha1.WorkspaceEnvironment) {
 		return environment.Name, environment
 	})
@@ -309,7 +309,7 @@ func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *Resol
 // pin is kept, the Home environment is pinned once its home exists, and
 // every Prefix environment once it is resolved. Pins of environments no
 // longer in spec.environments are dropped.
-func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1.Workspace) []workspacesv1alpha1.PinnedEnvironment {
+func (resolved *RuntimePodInputs) PinEnvironments(workspace *workspacesv1alpha1.Workspace) []workspacesv1alpha1.PinnedEnvironment {
 	listed := lo.SliceToMap(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) (string, bool) {
 		return entry.Name, true
 	})

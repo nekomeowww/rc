@@ -50,13 +50,13 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 	require.NoError(t, configsv1alpha1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	newResolved := func(t *testing.T) *workspaceobj.ResolvedWorkspace {
+	newResolved := func(t *testing.T) *workspaceobj.RuntimePodInputs {
 		t.Helper()
 
 		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		return &workspaceobj.ResolvedWorkspace{
+		return &workspaceobj.RuntimePodInputs{
 			Runtime:     rt,
 			Image:       "example.com/runner:latest",
 			RCKubeImage: "example.com/rc-kube:latest",
@@ -273,7 +273,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				CredentialRefs: []workspacesv1alpha1.LocalReference{
 					{Name: first.Name},
-					{Name: "missing"},
+					{Name: testMissingName},
 				},
 			},
 		}

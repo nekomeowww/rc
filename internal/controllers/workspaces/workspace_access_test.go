@@ -51,7 +51,7 @@ func TestWorkspaceReleasesParentBeforeDependencyChecks(t *testing.T) {
 			}
 
 			workspace := &workspacesv1alpha1.Workspace{
-				Name: "dependency-blocked", Namespace: testNamespace, UID: "workspace",
+				Name: "dependency-blocked", Namespace: testNamespace, UID: testWorkspaceUID,
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					Image:        testRuntimeImage,
 					DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,

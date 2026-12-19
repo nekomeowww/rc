@@ -43,6 +43,11 @@ import (
 
 const (
 	testNamespace            = "development"
+	testWorkspaceUID         = "workspace"
+	testDraftExecName        = "draft-exec"
+	testReplacementUID       = "replacement"
+	testPreviousName         = "previous"
+	testMissingName          = "missing"
 	testWorkspaceName        = "coding"
 	testStorageClass         = "clone-capable"
 	testRuntimeRunningPhase  = "Running"
@@ -70,6 +75,7 @@ func (processRuntime *recordingProcessRuntime) Start(_ context.Context, target p
 	processRuntime.startedRequest = request
 
 	processRuntime.starts++
+
 	return processRuntime.startState, processRuntime.startErr
 }
 
@@ -495,6 +501,7 @@ func TestDeletingActiveWorkspaceExecStopsOriginalRuntimeBeforeRemovingFinalizer(
 
 func TestWorkspaceExecStartRecovery(t *testing.T) {
 	t.Parallel()
+
 	for _, tc := range []struct {
 		name    string
 		replace bool
@@ -520,7 +527,7 @@ func TestWorkspaceExecStartRecovery(t *testing.T) {
 				Finalizers: []string{executionFinalizer},
 				Spec: workspacesv1alpha1.WorkspaceExecSpec{
 					TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
-					Command:   []string{"true"},
+					Command:   []string{testTrueValue},
 				},
 			}
 			kube := newRetentionTestClient(t, workspace, pod, process)
@@ -537,11 +544,12 @@ func TestWorkspaceExecStartRecovery(t *testing.T) {
 			require.Equal(workspacesv1alpha1.WorkspaceExecPhaseStarting, process.Status.Phase)
 			require.Equal(string(process.UID), runtimeClient.startedRequest.UID)
 			runtimeClient.startErr = nil
+
 			switch {
 			case tc.replace:
 				require.NoError(kube.Delete(ctx, pod))
 				pod.ResourceVersion = ""
-				pod.UID = "replacement"
+				pod.UID = testReplacementUID
 				require.NoError(kube.Create(ctx, pod))
 			case tc.remove:
 				require.NoError(kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
@@ -549,6 +557,7 @@ func TestWorkspaceExecStartRecovery(t *testing.T) {
 				require.NoError(kube.Update(ctx, workspace))
 				require.NoError(kube.Delete(ctx, workspace))
 			}
+
 			result, err := r.Reconcile(ctx, req)
 			require.NoError(err)
 			require.NoError(kube.Get(ctx, req.NamespacedName, process))

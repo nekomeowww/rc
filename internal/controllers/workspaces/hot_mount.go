@@ -47,6 +47,8 @@ func (b *hotMountBackoff) pending(key string) (time.Duration, bool) {
 	return b.retries.pending(key)
 }
 
+const reasonHotMountCleanup = "HotMountCleanup"
+
 type hotMountReconcileResult struct {
 	ready      bool
 	reason     string
@@ -177,7 +179,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 					return hotMountReconcileResult{}, fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
 				}
 
-				return hotMountReconcileResult{reason: "HotMountCleanup", message: "Cleaning up failed hot Worktree mount"}, nil
+				return hotMountReconcileResult{reason: reasonHotMountCleanup, message: "Cleaning up failed hot Worktree mount"}, nil
 			}
 
 			if !metav1.IsControlledBy(cleaner, workspace) {
@@ -185,11 +187,11 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 			}
 
 			if cleaner.Status.Phase == corev1.PodFailed {
-				return hotMountReconcileResult{reason: "HotMountCleanup", message: "Hot Worktree mount cleanup failed"}, nil
+				return hotMountReconcileResult{reason: reasonHotMountCleanup, message: "Hot Worktree mount cleanup failed"}, nil
 			}
 
 			if cleaner.Status.Phase != corev1.PodSucceeded {
-				return hotMountReconcileResult{reason: "HotMountCleanup", message: "Cleaning up failed hot Worktree mount"}, nil
+				return hotMountReconcileResult{reason: reasonHotMountCleanup, message: "Cleaning up failed hot Worktree mount"}, nil
 			}
 
 			// An exited helper (for example after a node reboot restarted the runtime

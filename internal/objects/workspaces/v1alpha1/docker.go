@@ -138,6 +138,7 @@ func (cfg ReconciledManagerConfig) PlanDocker(
 	if !cfg.DockerEnabled().ToValue() || (workspace.Spec.Docker == nil && os != corev1.Linux) {
 		return nil, nil, nil
 	}
+
 	docker := cfg.Docker
 	if reason := docker.UnavailableReason(); reason != "" && !runtime.AllowsDockerWithoutFlag() {
 		return nil, nil, PermanentRejection(ReasonDockerUnavailable, "Docker is disabled on this controller: "+reason)
@@ -157,6 +158,7 @@ func (cfg ReconciledManagerConfig) PlanDocker(
 		Labels:    map[string]string{WorkspaceManagedByLabel: workspace.Name},
 	}
 	class := docker.StorageClass
+
 	size := docker.DefaultStorage.DeepCopy()
 	switch {
 	case workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil:
@@ -171,6 +173,7 @@ func (cfg ReconciledManagerConfig) PlanDocker(
 		if !volume.Size.IsZero() {
 			size = volume.Size.DeepCopy()
 		}
+
 		claim.Spec.AccessModes = slices.Clone(volume.AccessModes)
 	case class != "":
 		claim.Name = WorkspaceDockerEphemeralClaimName(workspace.Name)
@@ -188,7 +191,9 @@ func (cfg ReconciledManagerConfig) PlanDocker(
 	if len(claim.Spec.AccessModes) == 0 {
 		claim.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
 	}
+
 	claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: size}
+
 	return pod, claim, nil
 }
 
@@ -196,9 +201,9 @@ func ClaimIsBlockVolume(claim *corev1.PersistentVolumeClaim) bool {
 	return claim != nil && claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode == corev1.PersistentVolumeBlock
 }
 
-func ApplyDockerStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) {
-	if resolved.DockerClaimName != "" {
-		current.Status.DockerVolumeClaimName = resolved.DockerClaimName
+func ApplyDockerStatus(current *workspacesv1alpha1.Workspace, claimName string) {
+	if claimName != "" {
+		current.Status.DockerVolumeClaimName = claimName
 		return
 	}
 

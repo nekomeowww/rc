@@ -12,8 +12,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
-	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const (
@@ -249,17 +247,3 @@ func HotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 // Workspace mounts writable. rcctl mount returns before admission, so this
 // condition is where a writer conflict surfaces.
 const ReasonWorktreeInUse = "WorktreeInUse"
-
-// WorktreeModes returns the holder mode each mounted Worktree needs.
-func WorktreeModes(resolved *ResolvedWorkspace) map[string]holdset.Mode {
-	modes := make(map[string]holdset.Mode, len(resolved.WorktreeMounts))
-	for _, worktree := range resolved.WorktreeMounts {
-		modes[worktree.Name] = worktrees.Read
-	}
-
-	for _, claim := range resolved.WriteClaims {
-		modes[claim.Worktree] = worktrees.Write
-	}
-
-	return modes
-}

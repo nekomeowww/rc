@@ -114,6 +114,7 @@ func (r *WorkspaceEnvironmentReconciler) writeEnvironmentBuildConfigMap(
 	if err != nil {
 		return fmt.Errorf("write build ConfigMap: %w", err)
 	}
+
 	return nil
 }
 func (r *WorkspaceEnvironmentReconciler) createEnvironmentBuildPod(

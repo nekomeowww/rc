@@ -456,6 +456,7 @@ func TestWorkspaceStorageArchiveWakeCancelsInFlightJob(t *testing.T) {
 		Name:      storagearchive.CredsSecretName(workspace),
 		Namespace: testNamespace,
 	}
+	require.NoError(t, controllerutil.SetControllerReference(workspace, credsSecret, scheme))
 
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -901,6 +902,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			Name:      storagearchive.CredsSecretName(workspace),
 			Namespace: testNamespace,
 		}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, credsSecret, scheme))
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -998,6 +1000,7 @@ func TestStorageArchiveSuspend(t *testing.T) {
 			Name:      storagearchive.CredsSecretName(workspace),
 			Namespace: testNamespace,
 		}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, credsSecret, scheme))
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -1364,7 +1367,7 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 			},
 		},
 	}
-	resolved := &workspaceobj.ResolvedWorkspace{
+	resolved := &workspaceobj.RuntimePodInputs{
 		Image:         workspace.Spec.Image,
 		HomeClaimName: "workspace-pull-options-ws-home",
 		RCKubeImage:   "registry.example.com/rc-kube:v1",
@@ -1979,6 +1982,39 @@ rollouts:
         value: job
 `
 
+	// ROOT CAUSE:
+	//
+	// Archive cleanup and credential writes identified a Secret by name only.
+	// A foreign replacement could receive credentials or be deleted. Verify
+	// the live owner and use the observed UID for deletion.
+	t.Run("keeps a foreign credentials Secret through restore and finalization", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		require := require.New(t)
+		_, ws, _, kube, r := newArchivedWorkspaceFixture(t, "foreign-secret", "gvisor", corev1.PersistentVolumeFilesystem, gvisorJobRolloutYAML)
+		const independentSecretKey = "value"
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
+		secret := &corev1.Secret{
+			Name:      storagearchive.CredsSecretName(ws),
+			Namespace: ws.Namespace,
+			UID:       "foreign",
+			Data:      map[string][]byte{independentSecretKey: []byte("independent")},
+		}
+		require.NoError(kube.Create(ctx, secret))
+		_, err := r.Reconcile(ctx, req)
+		require.ErrorContains(err, "not controlled")
+
+		persisted := new(corev1.Secret)
+		require.NoError(kube.Get(ctx, client.ObjectKeyFromObject(secret), persisted))
+		require.Equal(secret.Data, persisted.Data)
+		require.True(apierrors.IsNotFound(kube.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.RestoreJobName(ws)}, new(batchv1.Job))))
+		require.NoError(kube.Delete(ctx, ws))
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(err)
+		require.True(apierrors.IsNotFound(kube.Get(ctx, req.NamespacedName, new(workspacesv1alpha1.Workspace))))
+		require.NoError(kube.Get(ctx, client.ObjectKeyFromObject(secret), persisted))
+		require.Equal(secret.UID, persisted.UID)
+	})
 	t.Run("reuses the accepted restore Job after losing its create response", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -1986,17 +2022,21 @@ rollouts:
 		_, ws, archive, kube, r := newArchivedWorkspaceFixture(t, "lost-response", "gvisor", corev1.PersistentVolumeFilesystem, gvisorJobRolloutYAML)
 		store, ok := kube.(client.WithWatch)
 		require.True(ok)
+
 		requests := 0
 		r.Client = interceptor.NewClient(store, interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if job, ok := obj.(*batchv1.Job); ok {
 					requests++
 					job.UID = "accepted"
-					if err := c.Create(ctx, obj, opts...); err != nil {
+					err := c.Create(ctx, obj, opts...)
+					if err != nil {
 						return err
 					}
+
 					return context.DeadlineExceeded
 				}
+
 				return c.Create(ctx, obj, opts...)
 			},
 		})
@@ -2008,12 +2048,14 @@ rollouts:
 		require.Equal(workspaceDependencyRequeue, result.RequeueAfter)
 		require.Equal(1, requests)
 		require.Len(archive.mintedPrefixes, 1)
+
 		job := new(batchv1.Job)
 		require.NoError(kube.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.RestoreJobName(ws)}, job))
 		require.Equal(types.UID("accepted"), job.UID)
 		require.True(metav1.IsControlledBy(job, ws))
 		require.NoError(kube.Get(ctx, req.NamespacedName, ws))
 		require.Equal(workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, ws.Status.StorageArchive.State)
+
 		home := new(corev1.PersistentVolumeClaim)
 		require.NoError(kube.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: ws.Status.HomeVolumeClaimName}, home))
 		require.Equal(types.UID(testArchiveHomeUID), home.UID)
@@ -2027,27 +2069,33 @@ rollouts:
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
 		_, err := r.Reconcile(ctx, req)
 		require.NoError(err)
+
 		secretKey := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
 		before := new(corev1.Secret)
 		require.NoError(kube.Get(ctx, secretKey, before))
+
 		jobKey := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.RestoreJobName(ws)}
 		job := new(batchv1.Job)
 		require.NoError(kube.Get(ctx, jobKey, job))
 		clk.Step(55 * time.Minute)
+
 		mint := archive.mintFunc
 		archive.mintFunc = func(string, int) (*storagearchive.Credentials, error) { return nil, context.DeadlineExceeded }
 		_, err = r.Reconcile(ctx, req)
 		require.ErrorIs(err, context.DeadlineExceeded)
+
 		current := new(corev1.Secret)
 		require.NoError(kube.Get(ctx, secretKey, current))
 		require.Equal(before.ResourceVersion, current.ResourceVersion)
 		require.True(apierrors.IsNotFound(kube.Get(ctx, req.NamespacedName, new(corev1.Pod))))
+
 		archive.mintFunc = mint
 		result, err := r.Reconcile(ctx, req)
 		require.NoError(err)
 		require.Equal(workspaceDependencyRequeue, result.RequeueAfter)
 		require.NoError(kube.Get(ctx, secretKey, current))
 		require.NotEqual(before.Data[storagearchive.SecretKeySessionToken], current.Data[storagearchive.SecretKeySessionToken])
+
 		persisted := new(batchv1.Job)
 		require.NoError(kube.Get(ctx, jobKey, persisted))
 		require.Equal(job.ResourceVersion, persisted.ResourceVersion)
@@ -2767,7 +2815,7 @@ func TestArchiveCleanupIdentity(t *testing.T) {
 
 						replaced = true
 
-						replacement.SetUID("replacement")
+						replacement.SetUID(testReplacementUID)
 						replacement.SetOwnerReferences(nil)
 						replacement.SetResourceVersion("")
 						require.NoError(t, c.Delete(ctx, target))
@@ -2808,7 +2856,7 @@ func TestArchiveCleanupIdentity(t *testing.T) {
 
 			assert.True(t, apierrors.IsConflict(err), "expected a UID conflict, got %v", err)
 			require.NoError(t, kube.Get(ctx, key, target))
-			assert.Equal(t, types.UID("replacement"), target.GetUID())
+			assert.Equal(t, types.UID(testReplacementUID), target.GetUID())
 
 			_, err = r.Reconcile(ctx, req)
 			if tc.hold || tc.swapPush {
@@ -2820,7 +2868,7 @@ func TestArchiveCleanupIdentity(t *testing.T) {
 			}
 
 			require.NoError(t, kube.Get(ctx, key, target))
-			require.Equal(t, types.UID("replacement"), target.GetUID())
+			require.Equal(t, types.UID(testReplacementUID), target.GetUID())
 		})
 	}
 }
@@ -3321,7 +3369,7 @@ func TestArchivePlacementFromRuntimeDefinition(t *testing.T) {
 			Value:    "kata",
 			Effect:   corev1.TaintEffectNoSchedule,
 		}
-		resolved := &workspaceobj.ResolvedWorkspace{
+		resolved := &workspaceobj.RuntimePodInputs{
 			HomeClaimName: ws.Status.HomeVolumeClaimName,
 			RCKubeImage:   testRunnerImage,
 			RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
@@ -3498,7 +3546,7 @@ func TestArchiveFailurePreservesMetadata(t *testing.T) {
 			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			archivedAt := metav1.NewTime(now.Add(-2 * time.Hour))
 			ws := &workspacesv1alpha1.Workspace{
-				Name:       "previous",
+				Name:       testPreviousName,
 				Namespace:  testNamespace,
 				UID:        "owner",
 				Finalizers: []string{workspaceFinalizer},
@@ -3547,6 +3595,7 @@ func TestArchiveFailurePreservesMetadata(t *testing.T) {
 				require.NoError(t, controllerutil.SetControllerReference(ws, job, scheme))
 				builder.WithObjects(job)
 			}
+
 			kube := builder.Build()
 			r := &WorkspaceReconciler{
 				Client:               kube,

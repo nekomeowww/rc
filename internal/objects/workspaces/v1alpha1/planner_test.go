@@ -118,7 +118,7 @@ func TestPlanHomeEnvironmentMatch(t *testing.T) {
 				workspaceEnvironmentAnnotation: testPlannerEnvA,
 			},
 		}
-		resolved := &ResolvedWorkspace{
+		resolved := &RuntimePodInputs{
 			Environment: "env-b",
 		}
 
@@ -138,7 +138,7 @@ func TestPlanHomeEnvironmentMatch(t *testing.T) {
 				workspaceEnvironmentAnnotation: testPlannerEnvA,
 			},
 		}
-		resolved := &ResolvedWorkspace{
+		resolved := &RuntimePodInputs{
 			Environment: testPlannerEnvA,
 		}
 

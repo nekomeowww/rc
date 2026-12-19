@@ -419,21 +419,13 @@ func TestReadyWarmWakeSkipsBlindArchiveCredsSecretDelete(t *testing.T) {
 			}
 			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
-			secretDeletes := 0
+			secret := &corev1.Secret{Name: storagearchive.CredsSecretName(ws), Namespace: ws.Namespace, UID: "credentials"}
+			require.NoError(t, controllerutil.SetControllerReference(ws, secret, scheme))
 			baseClient := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC).
 				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-				WithObjects(ws, homePVC).
-				WithInterceptorFuncs(interceptor.Funcs{
-					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-						if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == storagearchive.CredsSecretName(ws) {
-							secretDeletes++
-						}
-
-						return c.Delete(ctx, obj, opts...)
-					},
-				}).
+				WithObjects(ws, homePVC, secret).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -460,14 +452,14 @@ func TestReadyWarmWakeSkipsBlindArchiveCredsSecretDelete(t *testing.T) {
 			wsLatest.Status.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{State: tc.archiveState}
 			require.NoError(t, baseClient.Status().Update(context.Background(), wsLatest))
 
-			secretDeletes = 0
 			_, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 			require.NoError(t, err)
 
+			err = baseClient.Get(t.Context(), client.ObjectKeyFromObject(secret), new(corev1.Secret))
 			if tc.expectDelete {
-				assert.Equal(t, 1, secretDeletes, "Restoring transition must delete archive creds Secret")
+				assert.True(t, apierrors.IsNotFound(err), "Restoring transition must delete the archive credentials Secret")
 			} else {
-				assert.Zero(t, secretDeletes, "warm wake should not fire blind DELETE on archive creds Secret")
+				require.NoError(t, err, "warm wake must leave the credentials Secret alone")
 			}
 		})
 	}
@@ -544,6 +536,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 				if obj.GetUID() == "" {
 					obj.SetUID(types.UID("created-" + obj.GetName()))
 				}
+
 				return c.Create(ctx, obj, opts...)
 			},
 		}).
@@ -588,16 +581,19 @@ func reconcileWarmClaim(ctx context.Context, r *WorkspaceReconciler, ws *workspa
 	if err != nil {
 		return false, err
 	}
+
 	current := new(workspacesv1alpha1.Workspace)
 	err = r.APIReader.Get(ctx, key, current)
 	if err != nil || current.Status.RuntimePodName == "" {
 		return false, err
 	}
+
 	pod := new(corev1.Pod)
 	err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: current.Status.RuntimePodName}, pod)
 	if err != nil {
 		return false, err
 	}
+
 	return metav1.IsControlledBy(pod, ws) && pod.Labels[workspaceobj.WarmPoolStateLabel] == warmPoolStateClaimed, nil
 }
 
@@ -674,7 +670,6 @@ func TestWarmPoolFallback(t *testing.T) {
 					},
 				}
 				require.NoError(t, f.kube.Create(t.Context(), &def))
-
 			},
 		},
 		{
@@ -1163,6 +1158,7 @@ func TestWarmPoolHomeConflict(t *testing.T) {
 		f := newWarmClaimFixture(t, 1)
 		f.ws.Spec.Storage.StorageClassName = "fast"
 		check.NoError(f.kube.Update(ctx, f.ws))
+
 		home := new(corev1.PersistentVolumeClaim)
 		key := client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(&f.pods[0])}
 		check.NoError(f.kube.Get(ctx, key, home))
@@ -1223,6 +1219,7 @@ func TestWarmHomeMode(t *testing.T) {
 // the Pod update and verify them again before completing each transfer.
 func TestWarmAdoption(t *testing.T) {
 	t.Parallel()
+
 	for _, tc := range []struct {
 		name       string
 		losePod    bool
@@ -1253,6 +1250,7 @@ func TestWarmAdoption(t *testing.T) {
 					if err != nil {
 						return err
 					}
+
 					switch obj.(type) {
 					case *corev1.Pod:
 						if tc.losePod {
@@ -1263,6 +1261,7 @@ func TestWarmAdoption(t *testing.T) {
 							return lost
 						}
 					}
+
 					return nil
 				},
 				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
@@ -1273,12 +1272,14 @@ func TestWarmAdoption(t *testing.T) {
 					if ws, ok := obj.(*workspacesv1alpha1.Workspace); ok && ws.Status.RuntimePodName != "" {
 						return lost
 					}
+
 					return nil
 				},
 			})
 			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.ws)}
 			_, err := f.reconciler(writer).Reconcile(ctx, req)
 			check.ErrorIs(err, lost)
+
 			pods := new(corev1.PodList)
 			selector := client.MatchingLabels{workspaceobj.WarmPoolStateLabel: warmPoolStateClaimed}
 			check.NoError(f.kube.List(ctx, pods, selector))
@@ -1295,11 +1296,13 @@ func TestWarmAdoption(t *testing.T) {
 				delete(first.Annotations, warmHomeUIDAnnotation)
 				check.NoError(f.kube.Update(ctx, first))
 			}
+
 			key := client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(first)}
 			home := new(corev1.PersistentVolumeClaim)
 			check.NoError(f.kube.Get(ctx, key, home))
 			uid := home.UID
 			check.NotEmpty(uid)
+
 			_, err = f.reconciler(f.kube).Reconcile(ctx, req)
 			check.NoError(err)
 			check.NoError(f.kube.Get(ctx, req.NamespacedName, f.ws))
@@ -1317,6 +1320,7 @@ func TestWarmAdoption(t *testing.T) {
 			check.Len(pods.Items, 2)
 		})
 	}
+
 	t.Run("does not transfer a same-name replacement after losing the Pod update response", func(t *testing.T) {
 		t.Parallel()
 		check := require.New(t)
@@ -1329,12 +1333,14 @@ func TestWarmAdoption(t *testing.T) {
 				if _, ok := obj.(*corev1.Pod); ok && err == nil {
 					return lost
 				}
+
 				return err
 			},
 		})
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.ws)}
 		_, err := f.reconciler(writer).Reconcile(ctx, req)
 		check.ErrorIs(err, lost)
+
 		pods := new(corev1.PodList)
 		check.NoError(f.kube.List(ctx, pods, client.MatchingLabels{workspaceobj.WarmPoolStateLabel: warmPoolStateClaimed}))
 		check.Len(pods.Items, 1)
@@ -1343,7 +1349,7 @@ func TestWarmAdoption(t *testing.T) {
 		check.NoError(f.kube.Get(ctx, key, home))
 		check.NoError(f.kube.Delete(ctx, home))
 		home.ResourceVersion = ""
-		home.UID = "replacement"
+		home.UID = testReplacementUID
 		check.NoError(f.kube.Create(ctx, home))
 		_, err = f.reconciler(f.kube).Reconcile(ctx, req)
 		check.ErrorContains(err, "identity")
@@ -1353,10 +1359,10 @@ func TestWarmAdoption(t *testing.T) {
 		check.Empty(f.ws.Status.HomeVolumeClaimName)
 	})
 }
-func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.ResolvedWorkspace {
+func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.RuntimePodInputs {
 	t.Helper()
 
-	res := &workspaceobj.ResolvedWorkspace{
+	res := &workspaceobj.RuntimePodInputs{
 		Runtime:       platform,
 		Image:         image,
 		ManagerConfig: cfg,

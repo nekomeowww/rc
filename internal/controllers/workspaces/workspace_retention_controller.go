@@ -172,6 +172,7 @@ func reopenAdmissionIfClosed(ctx context.Context, gate workspaceadmission.Gate, 
 	return gate.Reopen(ctx, current)
 }
 
+//nolint:gocyclo // Keep timeouts, live admission checks and deletion in decision order.
 func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Context[*workspacesv1alpha1.Workspace]) error {
 	workspace := ctx.Object()
 
@@ -268,6 +269,7 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 		if err != nil {
 			return err
 		}
+
 		for index := range executions {
 			process := &executions[index]
 			if process.Status.Phase.Terminal() || process.Spec.DesiredState == workspacesv1alpha1.WorkspaceExecDesiredStateStopped {
@@ -288,8 +290,10 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 
 		reason = workspacesv1alpha1.WorkspaceAutomaticSuspendMaxRunDuration
 	case deadlines.IdleSuspendAt != nil && !now.Before(*deadlines.IdleSuspendAt):
-		var last *time.Time
-		var readErr error
+		var (
+			last    *time.Time
+			readErr error
+		)
 		if r.Activity != nil && workspace.Status.RuntimePodName != "" && workspace.Spec.IdleTimeout != nil {
 			target, err := runningActivityTarget(ctx, ctx.Kube(), workspace)
 			if err != nil {
@@ -298,6 +302,7 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 			if target != nil {
 				queryCtx, cancel := context.WithTimeout(ctx, runtimeActivityTimeout)
 				observed, activityErr := r.Activity.LastActivity(queryCtx, *target)
+
 				cancel()
 				// A busy supervisor may also miss reports. Restart the idle clock
 				// for an unanswered query. Older supervisors do not track activity.
@@ -320,23 +325,29 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 				workspace.Status.Lifecycle.IdleSuspendAt = workspaceobj.CeilSecond(&deadline)
 			}
 			if readErr != nil {
-				if err := ctx.Checkpoint(); err != nil {
+				err := ctx.Checkpoint()
+				if err != nil {
 					return errors.Join(fmt.Errorf("read runtime activity: %w", readErr), fmt.Errorf("record unread runtime activity: %w", err))
 				}
+
 				logf.FromContext(ctx).Info("Postponed idle Workspace suspension: runtime activity could not be read", "name", workspace.Name, "idleSuspendAt", deadline, "error", readErr.Error())
 			} else {
 				logf.FromContext(ctx).V(1).Info("Postponed idle Workspace suspension for runtime activity", "name", workspace.Name, "idleSuspendAt", deadline)
 			}
+
 			return reconcilex.RequeueAfter(deadline.Sub(now))
 		}
-		if err := ctx.Checkpoint(); err != nil {
+		err := ctx.Checkpoint()
+		if err != nil {
 			return err
 		}
+
 		reason = workspacesv1alpha1.WorkspaceAutomaticSuspendIdle
 	case deadlines.DeleteAt != nil && !now.Before(*deadlines.DeleteAt):
 		if err := ctx.Checkpoint(); err != nil {
 			return err
 		}
+
 		candidate := ctx.Object().DeepCopy()
 		gate := workspaceadmission.Gate{Client: r.Client, Reader: ctx.Kube().LiveReader()}
 		if err := gate.Close(ctx, candidate); err != nil {
@@ -361,7 +372,9 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete expired Workspace: %w", err)
 		}
+
 		logf.FromContext(ctx).Info("Requested expired Workspace deletion", "name", candidate.Name)
+
 		return reconcilex.Stop()
 	default:
 		ctx.RequeueAfter(deadlines.RequeueAfter(now))
@@ -369,7 +382,8 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 
 	if reason != "" {
 		candidate := ctx.Object().DeepCopy()
-		if err := r.requestSuspension(ctx, candidate, reason); err != nil {
+		err := r.requestSuspension(ctx, candidate, reason)
+		if err != nil {
 			return err
 		}
 
@@ -389,8 +403,10 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 		}
 
 		logf.FromContext(ctx).Info("Requested Workspace suspension", "name", candidate.Name, "reason", reason)
+
 		return reconcilex.Stop()
 	}
+
 	podName := workspace.Status.RuntimePodName
 	if r.History == nil || podName == "" || !workspace.DeletionTimestamp.IsZero() {
 		return nil
@@ -404,6 +420,7 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 	if uid == "" {
 		return nil
 	}
+
 	after := r.retention.next(uid, now)
 	if after == 0 {
 		// History is diagnostic. Retry failures on the next interval.
@@ -411,10 +428,14 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "Could not prune process history", "pod", podName)
 		}
+
 		r.retention.record(uid, now)
+
 		after = historyPruneInterval
 	}
+
 	ctx.RequeueAfter(after)
+
 	return nil
 }
 
@@ -471,6 +492,7 @@ func runningActivityTarget(ctx context.Context, kube *reconcilex.Kube, workspace
 	}
 
 	target := platform.ProcessTarget(workspace.Namespace, pod.Name, workspaceobj.RuntimeContainerName)
+
 	return &target, nil
 }
 

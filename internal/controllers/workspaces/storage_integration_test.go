@@ -146,16 +146,17 @@ var _ = Describe("PVC isolation", func() {
 		Expect(pods.Items[0].Spec.Volumes).To(ContainElement(HaveField(workspaceobj.PersistentVolumeClaimKind, HaveField("ClaimName", Equal(legacy.Name)))))
 
 		process := &workspacesv1alpha1.WorkspaceExec{
-			Name:       "draft-exec",
+			Name:       testDraftExecName,
 			Namespace:  environment.Namespace,
 			Finalizers: []string{executionFinalizer},
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
 				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, Name: environment.Name},
-				Command:   []string{"true"},
+				Command:   []string{testTrueValue},
 			},
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Runtime: new(recordingProcessRuntime)}
+
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
 		for range 2 {
 			_, err := execController.Reconcile(ctx, req)
@@ -165,6 +166,7 @@ var _ = Describe("PVC isolation", func() {
 			Expect(ready).NotTo(BeNil())
 			Expect(ready.Reason).To(Equal(reasonTargetNotReady))
 		}
+
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(environment), environment)).To(Succeed())
 		Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
 

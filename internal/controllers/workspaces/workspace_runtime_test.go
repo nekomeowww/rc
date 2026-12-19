@@ -80,7 +80,7 @@ func TestLXCFSDirAppliesOnlyToLinuxWorkspaces(t *testing.T) {
 					Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				},
 			}
-			resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+			resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 			requirements.NoError(err)
 
 			pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
@@ -153,7 +153,7 @@ func TestWindowsWorkspaceRuntime(t *testing.T) {
 		Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, NodeSelector: map[string]string{"pool": "desktop"}, Tolerations: []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}},
 	}
 	action := lifecycle.Action{Script: `New-Item -ItemType Directory C:\workspace\app`}
-	resolved := &workspaceobj.ResolvedWorkspace{Image: "example/runner:windows", Initializers: []workspaceobj.WorkspaceInitializer{{Name: "checkout", Image: "example/runner:windows", Action: action}}, BeforeStop: []lifecycle.Action{{Command: []string{"node.exe", "cleanup.cjs"}}}}
+	resolved := &workspaceobj.RuntimePodInputs{Image: "example/runner:windows", Initializers: []workspaceobj.WorkspaceInitializer{{Name: "checkout", Image: "example/runner:windows", Action: action}}, BeforeStop: []lifecycle.Action{{Command: []string{"node.exe", "cleanup.cjs"}}}}
 	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
 	requirements.NoError(err)
 	assertions.Equal(corev1.Windows, pod.Spec.OS.Name)
@@ -189,19 +189,21 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage, WindowsRunnerImage: "example/windows"}
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
-	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 	requirements.NoError(err)
 	assert.Equal(t, "example/windows", resolved.Image)
 
 	workspace.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
-	_, err = reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	_, err = (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 	rej, ok := workspaceobj.AsPlanRejection(err)
 	requirements.True(ok)
 	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 
 	workspace.Spec.NodeSelector = nil
-	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
-	_, err = reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	const sourceMount = "source"
+
+	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: sourceMount, Path: sourceMount}}
+	_, err = (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 	requirements.NoError(err, "Windows mounts are resolved against their source PVCs")
 }
 
@@ -285,7 +287,7 @@ func TestWindowsDeferredMountUsesMainRuntimeImage(t *testing.T) {
 	assert.Empty(t, resolved.Initializers[0].Action.Command)
 	assert.Contains(t, resolved.Initializers[0].Action.Script, "$LASTEXITCODE")
 	assert.Equal(t, `C:\workspace\code`, resolved.Initializers[0].Action.WorkingDirectory)
-	_, err = workspaceobj.BuildRuntimePod(workspace, &workspaceobj.ResolvedWorkspace{
+	_, err = workspaceobj.BuildRuntimePod(workspace, &workspaceobj.RuntimePodInputs{
 		Runtime:      platform,
 		Image:        query.Image,
 		Initializers: resolved.Initializers,
@@ -314,7 +316,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 		Name: "xcode", Namespace: "development",
 		Spec: workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
 	}
-	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 	require.NoError(t, err)
 	assert.Equal(t, "example/macos:26.3", resolved.Image)
 	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", resolved.HomeHostPath)

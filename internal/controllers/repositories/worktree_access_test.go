@@ -23,6 +23,9 @@ import (
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
+// The legacy label lacks the batch.kubernetes.io prefix on batchv1.JobNameLabel.
+const legacyJobNameLabel = "job-name"
+
 func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 	t.Parallel()
 
@@ -161,7 +164,7 @@ func TestWorktreeExecJobLoss(t *testing.T) {
 			Spec:        job.Spec.Template.Spec,
 			Annotations: job.Spec.Template.Annotations,
 			Namespace:   exec.Namespace,
-			Labels:      map[string]string{"job-name": job.Name},
+			Labels:      map[string]string{legacyJobNameLabel: job.Name},
 			Finalizers:  []string{foreignFinalizer},
 		}
 		job.UID = "lost-job"
@@ -215,7 +218,7 @@ func TestWorktreeExecJobIdentity(t *testing.T) {
 		foreign := &corev1.Pod{
 			Name:      "unrelated",
 			Namespace: exec.Namespace,
-			Labels:    map[string]string{"job-name": exec.Name},
+			Labels:    map[string]string{legacyJobNameLabel: exec.Name},
 		}
 		live := indexedFake(scheme).WithStatusSubresource(exec, tree).WithObjects(tree, exec, foreign).Build()
 		r := WorktreeExecReconciler{Client: live, APIReader: live, Scheme: scheme, RunnerImage: ownershipRunnerImage}

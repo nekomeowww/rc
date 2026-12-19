@@ -33,9 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
@@ -77,7 +75,10 @@ const (
 	verbWatch                         = "watch"
 )
 
-type ResolvedWorkspace struct {
+// RuntimePodInputs supplies the runtime builders and the shared topology
+// calculation. Consumers receive the assembled value without controller
+// progress, recovery instructions or pending status writes.
+type RuntimePodInputs struct {
 	Runtime rcplatform.Runtime
 	// Image is the image of the current or next runtime Pod. It is
 	// status.runtimeImage once that is recorded, so an image change does not
@@ -98,30 +99,24 @@ type ResolvedWorkspace struct {
 	Prefixes     []PrefixEnvironment
 	// activationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile        string
-	Revision              int64
-	Storage               workspacesv1alpha1.PersistentStorageSpec
-	SourceClaimName       string
-	SourceEnvironment     *workspacesv1alpha1.WorkspaceEnvironment
-	HomeClaimName         string
-	HomeClaimUID          types.UID
-	HomeClaimMissing      bool
-	HomeClaimUnbound      bool
-	HomeVolume            homeVolumeInput
-	HomeBlockVolume       bool
-	HomeReadWriteOncePod  bool
-	RestoreArchive        *storagearchive.RestorePlan
-	StorageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
-	VolumeMounts          []corev1.VolumeMount
-	Volumes               []corev1.Volume
-	HotMounts             []HotWorktreeMount
-	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
-	Outdated              bool
-	ManagerConfigOutdated bool
+	activationFile    string
+	Revision          int64
+	Storage           workspacesv1alpha1.PersistentStorageSpec
+	SourceClaimName   string
+	SourceEnvironment *workspacesv1alpha1.WorkspaceEnvironment
+	HomeClaimName     string
+
+	HomeVolume      homeVolumeInput
+	HomeBlockVolume bool
+
+	VolumeMounts         []corev1.VolumeMount
+	Volumes              []corev1.Volume
+	StaticWorktreeMounts []workspacesv1alpha1.WorkspaceMount
+	Outdated             bool
+
 	ServiceAccount        string
 	AutomountSAToken      bool
 	WriteClaims           []WorkspaceWriteClaim
-	WorktreeMounts        []*repositoriesv1alpha1.Worktree
 	Initializers          []WorkspaceInitializer
 	BeforeStop            []lifecycle.Action
 	Services              []processruntime.Service
@@ -149,26 +144,37 @@ type ResolvedWorkspace struct {
 	// NeedyImage is set when the runtime runs a needy executor.
 	NeedyImage string
 	// DataPlane configures the E2B envd Data Plane on the runtime Pod.
-	DataPlane       *rcplatform.WorkspaceDataPlanePodConfig
-	DataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
+	DataPlane *rcplatform.WorkspaceDataPlanePodConfig
+
 	// Docker configures the DinD Native Sidecar when spec.docker.enabled is true.
-	Docker          *rcplatform.WorkspaceDockerPodConfig
-	DockerClaimName string
-	// StorageReady is published as StorageReady once home storage has been
-	// evaluated in this pass; nil leaves the previous condition unchanged.
-	StorageReady             *metav1.Condition
-	HomeStorageCapacity      *resource.Quantity
-	StorageResizing          *metav1.Condition
-	StorageResizingEvaluated bool
-	AllocatedResources       *corev1.ResourceRequirements
-	ResourcesResizing        *metav1.Condition
-	ResourcesResizingChecked bool
-	ManagerConfig            ReconciledManagerConfig
-	ObservedGeneration       int64
+	Docker *rcplatform.WorkspaceDockerPodConfig
+
+	ManagerConfig ReconciledManagerConfig
 }
 
-func (resolved *ResolvedWorkspace) SetStorage(status metav1.ConditionStatus, reason, message string) {
-	resolved.StorageReady = StorageReadyCondition(status, reason, message)
+// WorkspaceStatusUpdate contains only values for the status subresource.
+// Neither Pod construction nor admission reads from a pending update.
+// A nil resize observation preserves the previous condition. A completed
+// observation with no condition clears it.
+type WorkspaceStatusUpdate struct {
+	Generation          int64
+	Image               string
+	HomeClaimName       string
+	Environments        []workspacesv1alpha1.PinnedEnvironment
+	DataPlane           *workspacesv1alpha1.WorkspaceDataPlaneStatus
+	DockerClaimName     string
+	StorageArchive      *workspacesv1alpha1.WorkspaceStorageArchiveStatus
+	StorageReady        *metav1.Condition
+	HomeStorageCapacity *resource.Quantity
+	StorageResize       *ResizeObservation
+	RuntimeResize       *ResizeObservation
+	Outdated            *metav1.Condition
+}
+
+// ResizeObservation carries a completed comparison with the live resource.
+type ResizeObservation struct {
+	Allocated *corev1.ResourceRequirements
+	Condition *metav1.Condition
 }
 
 // StorageReadyCondition is the StorageReady condition shared by Workspace and
@@ -212,7 +218,7 @@ func NeedsHomeProvisioning(workspace *workspacesv1alpha1.Workspace) bool {
 // RestoreImageFromHome restores the original image and revision
 // from the home PVC annotations when status has not recorded them yet,
 // including a home cloned before status.environments existed.
-func (resolved *ResolvedWorkspace) RestoreImageFromHome(
+func (resolved *RuntimePodInputs) RestoreImageFromHome(
 	workspace *workspacesv1alpha1.Workspace,
 	home *corev1.PersistentVolumeClaim,
 ) {
@@ -293,7 +299,7 @@ func resolveLifecycleAction(action workspacesv1alpha1.WorkspaceLifecycleAction) 
 	}, nil
 }
 
-func BuildHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) *corev1.PersistentVolumeClaim {
+func BuildHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) *corev1.PersistentVolumeClaim {
 	volumeMode := resolved.Storage.VolumeModeOrDefault()
 
 	claim := &corev1.PersistentVolumeClaim{
@@ -324,7 +330,7 @@ func BuildHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *Res
 	return claim
 }
 
-func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (*corev1.Pod, error) {
+func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) (*corev1.Pod, error) {
 	platform := resolved.Runtime
 	if platform.OS() == "" {
 		var err error
@@ -423,7 +429,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 }
 
 //nolint:tagliatelle // topology hash preserves existing Go field names
-func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (string, error) {
+func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) (string, error) {
 	mounts := workspace.Spec.Mounts
 	if resolved.Runtime.OS() == corev1.Linux {
 		mounts = make([]workspacesv1alpha1.WorkspaceMount, 0, len(workspace.Spec.Mounts))
@@ -666,14 +672,14 @@ func UpdateWorkspaceLifecycleTimestamps(
 	}
 }
 
-func ApplyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace, generation int64) {
-	if resolved.ResourcesResizingChecked {
-		current.Status.AllocatedResources = resolved.AllocatedResources
-		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing, resolved.ResourcesResizing, generation)
+// ApplyResize publishes only completed resize observations.
+func (update WorkspaceStatusUpdate) ApplyResize(current *workspacesv1alpha1.Workspace, generation int64) {
+	if observation := update.RuntimeResize; observation != nil {
+		current.Status.AllocatedResources = observation.Allocated
+		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing, observation.Condition, generation)
 	}
-
-	if resolved.StorageResizingEvaluated {
-		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing, resolved.StorageResizing, generation)
+	if observation := update.StorageResize; observation != nil {
+		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing, observation.Condition, generation)
 	}
 }
 
@@ -690,16 +696,17 @@ func setOrRemoveWorkspaceCondition(conditions *[]metav1.Condition, conditionType
 
 // ImageChangePending reports whether the runtime uses an image other than the
 // desired image of a blank Workspace.
-func (resolved *ResolvedWorkspace) ImageChangePending() bool {
+func (resolved *RuntimePodInputs) ImageChangePending() bool {
 	return resolved.DesiredImage != "" && resolved.DesiredImage != resolved.Image
 }
 
 // ImageDriftCondition reports drift that can be established before observing
 // the runtime Pod. A nil result leaves any previous observation intact.
-func (resolved *ResolvedWorkspace) ImageDriftCondition() *metav1.Condition {
+func (resolved *RuntimePodInputs) ImageDriftCondition() *metav1.Condition {
 	if resolved == nil {
 		return nil
 	}
+
 	condition := &metav1.Condition{
 		Type:   workspacesv1alpha1.WorkspaceConditionOutdated,
 		Status: metav1.ConditionTrue,
@@ -714,30 +721,33 @@ func (resolved *ResolvedWorkspace) ImageDriftCondition() *metav1.Condition {
 	default:
 		return nil
 	}
+
 	return condition
 }
 
 // RuntimeDriftCondition includes the manager comparison for a running Pod.
 // A Workspace without a runtime only needs the image comparison.
-func (resolved *ResolvedWorkspace) RuntimeDriftCondition() *metav1.Condition {
+func (resolved *RuntimePodInputs) RuntimeDriftCondition(managerChanged bool) *metav1.Condition {
 	if resolved == nil {
 		return nil
 	}
 	if image := resolved.ImageDriftCondition(); image != nil {
 		return image
 	}
+
 	condition := &metav1.Condition{
 		Type:    workspacesv1alpha1.WorkspaceConditionOutdated,
 		Status:  metav1.ConditionFalse,
 		Reason:  "Current",
 		Message: "Workspace matches its source Environment revision",
 	}
-	if resolved.ManagerConfigOutdated {
+	if managerChanged {
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = "ManagerConfigChanged"
 		condition.Message = "Manager runtime defaults changed; updated settings apply at the next start"
 	} else if resolved.Environment == "" {
 		condition.Message = "Workspace uses its desired image"
 	}
+
 	return condition
 }

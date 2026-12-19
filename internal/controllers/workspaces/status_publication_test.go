@@ -219,7 +219,7 @@ func TestWorkspaceStatusObservesTheGenerationItReconciled(t *testing.T) {
 	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	workspace := lifecycleWorkspace(now)
 	workspace.Generation = 7
-	workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
+	workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: testMissingName}}
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
@@ -289,7 +289,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		err := fixture.reconciler.setWorkspaceStatus(
 			fixture.ctx,
 			client.ObjectKeyFromObject(fixture.workspace),
-			&workspaceobj.ResolvedWorkspace{
+			&workspaceobj.WorkspaceStatusUpdate{
 				Image:         testRuntimeImage,
 				HomeClaimName: fixture.workspace.Status.HomeVolumeClaimName,
 			},

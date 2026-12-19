@@ -86,7 +86,7 @@ func ObservedPVCResizeCondition(
 	return nil
 }
 
-func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) rcplatform.Placement {
+func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *RuntimePodInputs) rcplatform.Placement {
 	if resolved != nil && resolved.RuntimeDef != nil {
 		placement := resolved.RuntimeDef.Placement
 		// Archive hold Pods and push/restore Jobs always run on native runc.
@@ -107,10 +107,4 @@ func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha
 	}
 
 	return in.resolvePlacement(runtimedef.PodRequirements{})
-}
-
-func ApplyStorageArchiveStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) {
-	if resolved != nil && resolved.StorageArchiveStatus != nil {
-		current.Status.StorageArchive = resolved.StorageArchiveStatus.DeepCopy()
-	}
 }

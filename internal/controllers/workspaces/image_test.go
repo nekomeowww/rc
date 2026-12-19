@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/internal/workspacemodel"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -219,7 +221,7 @@ func TestEnvironmentWorkspaceKeepsItsCapturedImage(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(environment, workspace).Build()
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testUpgradedRunnerImage}
 
-	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	resolved, err := (workspacemodel.EnvironmentQuery{Reader: reconciler.Client, LiveReader: reconciler.APIReader}).ResolveRuntimeInputs(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
 	requirements.NoError(err)
 	assert.Equal(t, testRuntimeImage, resolved.Image, "an Environment clone keeps the image captured at creation")
 	assert.Empty(t, resolved.DesiredImage, "spec.image and the base image do not apply to an Environment clone")

@@ -88,6 +88,7 @@ func (r *WorkspaceEnvironmentRetentionReconciler) reconcileHistory(ctx *reconcil
 	if uid == "" {
 		return nil
 	}
+
 	now := ctx.Now()
 	after := r.retention.next(uid, now)
 	if after == 0 {
@@ -96,8 +97,11 @@ func (r *WorkspaceEnvironmentRetentionReconciler) reconcileHistory(ctx *reconcil
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "Could not prune process history", "pod", podName)
 		}
+
 		r.retention.record(uid, now)
+
 		after = historyPruneInterval
 	}
+
 	return reconcilex.RequeueAfter(after)
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package managerconfig
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"path"
@@ -258,4 +259,22 @@ func validateKopiaResources(res *KopiaResourceQuantities, fldPath *field.Path) f
 	}
 
 	return errs
+}
+
+// ValidateWorkspaceDefaults checks legacy static Workspace settings before
+// controller registration. The live store validates the whole ManagerConfig.
+func (cfg RuntimeConfig) ValidateWorkspaceDefaults() error {
+	if cfg.RunnerImage == "" {
+		return errors.New("workspace runner image must not be empty")
+	}
+
+	if cfg.DarwinWorkspaceRoot != "" && !path.IsAbs(cfg.DarwinWorkspaceRoot) {
+		return errors.New("darwin Workspace root must be absolute")
+	}
+
+	if cfg.LXCFSDir != "" && !path.IsAbs(cfg.LXCFSDir) {
+		return errors.New("LXCFS directory must be absolute")
+	}
+
+	return nil
 }

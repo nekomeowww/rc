@@ -334,7 +334,6 @@ func TestWarmPoolStore(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	assert.Equal(t, claimedPod.Name, claimed.Name)
-
 }
 
 func TestGetCloneSource(t *testing.T) {

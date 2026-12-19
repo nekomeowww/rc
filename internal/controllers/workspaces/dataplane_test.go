@@ -43,6 +43,7 @@ func TestWorkspaceDataPlane(t *testing.T) {
 		f.reconciler.DataPlaneGatewaySPIFFEID = testGatewayID
 		require.NoError(t, f.client.Update(f.ctx, f.workspace))
 		f.reconcile(t)
+
 		pod := new(corev1.Pod)
 		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.workspace), pod))
 		args := strings.Join(pod.Spec.Containers[0].Args, " ")
@@ -52,6 +53,7 @@ func TestWorkspaceDataPlane(t *testing.T) {
 		require.NotNil(t, f.workspace.Status.DataPlane)
 		require.Empty(t, f.workspace.Status.DataPlane.ServerCertSecretName)
 		require.Equal(t, "quota-data-plane-token", f.workspace.Status.DataPlane.AccessTokenSecretName)
+
 		secret := new(corev1.Secret)
 		key := client.ObjectKey{Namespace: f.workspace.Namespace, Name: f.workspace.Status.DataPlane.AccessTokenSecretName}
 		require.NoError(t, f.client.Get(f.ctx, key, secret))
@@ -60,6 +62,7 @@ func TestWorkspaceDataPlane(t *testing.T) {
 		f.reconcile(t)
 		require.NoError(t, f.client.Get(f.ctx, key, secret))
 		require.Equal(t, token, secret.Data[gateway.DefaultAccessTokenSecretKey])
+
 		for _, name := range []string{"rc-data-plane-ca", "quota-data-plane-tls"} {
 			key.Name = name
 			require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, secret)))
@@ -72,6 +75,7 @@ func TestWorkspaceDataPlane(t *testing.T) {
 		require.NoError(t, f.client.Update(f.ctx, f.workspace))
 		_, err := f.reconciler.Reconcile(f.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)})
 		require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
+
 		key := client.ObjectKey{Namespace: f.workspace.Namespace, Name: "quota-data-plane-token"}
 		require.True(t, apierrors.IsNotFound(f.client.Get(f.ctx, key, new(corev1.Secret))))
 	})
@@ -83,19 +87,23 @@ func TestWorkspaceDataPlane(t *testing.T) {
 		f.reconciler.DataPlanePodCertificateSigner = " spiffe.io/spire "
 		require.NoError(t, f.client.Update(f.ctx, f.workspace))
 		f.reconcile(t)
+
 		pod := new(corev1.Pod)
 		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(f.workspace), pod))
+
 		var signers []string
 		for _, volume := range pod.Spec.Volumes {
 			if volume.Projected == nil {
 				continue
 			}
+
 			for _, source := range volume.Projected.Sources {
 				if source.PodCertificate != nil {
 					signers = append(signers, source.PodCertificate.SignerName)
 				}
 			}
 		}
+
 		require.Equal(t, []string{"spiffe.io/spire"}, signers)
 	})
 	t.Run("waits for an external token before starting the runtime", func(t *testing.T) {
@@ -135,6 +143,7 @@ func TestWorkspaceDataPlane(t *testing.T) {
 				if _, ok := obj.(*corev1.Secret); ok && err == nil {
 					return context.DeadlineExceeded
 				}
+
 				return err
 			},
 		})
@@ -147,6 +156,7 @@ func TestWorkspaceDataPlane(t *testing.T) {
 		require.NoError(t, f.client.Get(f.ctx, key, first))
 		f.reconciler.Client = f.client
 		f.reconcile(t)
+
 		current := new(corev1.Secret)
 		require.NoError(t, f.client.Get(f.ctx, key, current))
 		require.Equal(t, first.Data, current.Data)

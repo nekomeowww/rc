@@ -173,6 +173,7 @@ func TestResolveWorkspaceServicesReportsMissingReferences(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 	services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(serviceWorkspace())
 	require.Empty(t, reason)
+
 	err := workspacemodel.CheckServiceReferences(ctx, kubeClient, testNamespace, environment)
 	rej, ok := workspaceobj.AsPlanRejection(err)
 	require.True(t, ok)

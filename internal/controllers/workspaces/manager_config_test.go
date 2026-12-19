@@ -106,7 +106,7 @@ rollouts:
 		assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 		assert.True(t, cfg.Docker.Lazy)
 
-		resolved := &workspaceobj.ResolvedWorkspace{
+		resolved := &workspaceobj.RuntimePodInputs{
 			Runtime:       testRCPlatform(t),
 			Image:         cfg.RunnerImage().ToValue(),
 			RCKubeImage:   cfg.RCKubeImage().ToValue(),
@@ -147,7 +147,7 @@ rollouts:
 		}
 		cfg := rec.resolveManagerConfig(context.Background(), ws)
 
-		resolved := &workspaceobj.ResolvedWorkspace{
+		resolved := &workspaceobj.RuntimePodInputs{
 			Runtime:       testRCPlatform(t),
 			Image:         cfg.RunnerImage().ToValue(),
 			HomeClaimName: "ws-explicit-home",
@@ -379,16 +379,13 @@ func TestStaticWorkspaceSettings(t *testing.T) {
 func TestWorkspaceConfigSetup(t *testing.T) {
 	t.Parallel()
 
-	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, nil, "")
-	require.NoError(t, err)
-
-	r := &WorkspaceReconciler{Config: store}
-	require.NoError(t, r.prepareManagerConfig())
-	assert.Empty(t, r.GPUResources)
-
-	r.Config = nil
-	require.ErrorContains(t, r.prepareManagerConfig(), "workspace runner image")
-	r.RunnerImage = "example/runner"
-	require.NoError(t, r.prepareManagerConfig())
-	assert.Equal(t, workspaceobj.DefaultGPUResourceNames(), r.GPUResources)
+	cfg := managerconfig.RuntimeConfig{}
+	require.ErrorContains(t, cfg.ValidateWorkspaceDefaults(), "workspace runner image")
+	cfg.RunnerImage = "example/runner"
+	require.NoError(t, cfg.ValidateWorkspaceDefaults())
+	cfg.LXCFSDir = "relative"
+	require.ErrorContains(t, cfg.ValidateWorkspaceDefaults(), "absolute")
+	cfg.LXCFSDir = ""
+	cfg.DarwinWorkspaceRoot = "relative"
+	require.ErrorContains(t, cfg.ValidateWorkspaceDefaults(), "absolute")
 }

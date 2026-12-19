@@ -117,7 +117,7 @@ func TestWorkspaceInPlacePodResize(t *testing.T) {
 	runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	resolved := &workspaceobj.ResolvedWorkspace{
+	resolved := &workspaceobj.RuntimePodInputs{
 		Runtime:          runtimePlatform,
 		Image:            testResizeRunnerImageRef,
 		HomeClaimName:    testResizeHomeClaimName,
@@ -495,7 +495,7 @@ func TestWorkspaceKataPodResizeReplacesPod(t *testing.T) {
 		runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		resolved := &workspaceobj.ResolvedWorkspace{
+		resolved := &workspaceobj.RuntimePodInputs{
 			Runtime:          runtimePlatform,
 			Image:            testResizeRunnerImageRef,
 			HomeClaimName:    testResizeHomeClaimName,

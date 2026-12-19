@@ -43,44 +43,48 @@ func countStatusWrites(base client.WithWatch, writes *int) client.WithWatch {
 	})
 }
 
-func TestRetentionPublishesLifecycleOnlyOnChange(t *testing.T) {
+func TestRetentionStatus(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	ready := now.Add(-10 * time.Minute)
-	workspace := lifecycleWorkspace(now)
-	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour + 500*time.Millisecond}
-	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(ready)}}
-	base := lifecycleClient(t, workspace).(client.WithWatch)
-	persisted, delay := reconcileLifecycle(t, base, now)
-	require.NotNil(t, persisted.Status.Lifecycle)
-	assert.Equal(t, 50*time.Minute+500*time.Millisecond, delay, "RequeueAfter and status share one deadline")
-	assert.Equal(t, ready.Add(time.Hour+time.Second), persisted.Status.Lifecycle.IdleSuspendAt.UTC())
-	assert.Nil(t, persisted.Status.Lifecycle.DeleteAt)
-	assert.Zero(t, persisted.Status.Lifecycle.ActiveExecutions)
+	t.Run("publishes lifecycle only when it changes", func(t *testing.T) {
+		t.Parallel()
 
-	writes := 0
-	_, _ = reconcileLifecycle(t, countStatusWrites(base, &writes), now.Add(time.Minute))
-	assert.Zero(t, writes, "unchanged lifecycle and history must not patch status")
+		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+		ready := now.Add(-10 * time.Minute)
+		workspace := lifecycleWorkspace(now)
+		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour + 500*time.Millisecond}
+		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(ready)}}
+		base := lifecycleClient(t, workspace).(client.WithWatch)
+		persisted, delay := reconcileLifecycle(t, base, now)
+		require.NotNil(t, persisted.Status.Lifecycle)
+		assert.Equal(t, 50*time.Minute+500*time.Millisecond, delay, "RequeueAfter and status share one deadline")
+		assert.Equal(t, ready.Add(time.Hour+time.Second), persisted.Status.Lifecycle.IdleSuspendAt.UTC())
+		assert.Nil(t, persisted.Status.Lifecycle.DeleteAt)
+		assert.Zero(t, persisted.Status.Lifecycle.ActiveExecutions)
 
-	require.NoError(t, base.Create(context.Background(), lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseRunning)))
-	persisted, delay = reconcileLifecycle(t, base, now.Add(2*time.Minute))
-	assert.Equal(t, int32(1), persisted.Status.Lifecycle.ActiveExecutions)
-	assert.Nil(t, persisted.Status.Lifecycle.IdleSuspendAt, "active executions block idle suspension")
-	assert.Zero(t, delay)
-}
+		writes := 0
+		_, _ = reconcileLifecycle(t, countStatusWrites(base, &writes), now.Add(time.Minute))
+		assert.Zero(t, writes, "unchanged lifecycle and history must not patch status")
 
-func TestRetentionPublishesSuspendedDeleteDeadline(t *testing.T) {
-	t.Parallel()
+		require.NoError(t, base.Create(context.Background(), lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseRunning)))
+		persisted, delay = reconcileLifecycle(t, base, now.Add(2*time.Minute))
+		assert.Equal(t, int32(1), persisted.Status.Lifecycle.ActiveExecutions)
+		assert.Nil(t, persisted.Status.Lifecycle.IdleSuspendAt, "active executions block idle suspension")
+		assert.Zero(t, delay)
+	})
 
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	workspace := lifecycleWorkspace(now)
-	workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-	workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended}}
-	persisted, delay := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
-	require.NotNil(t, persisted.Status.SuspendedAt, "stamp a legacy suspension in the same patch")
-	assert.Equal(t, now.Add(time.Hour), persisted.Status.Lifecycle.DeleteAt.UTC())
-	assert.Equal(t, time.Hour, delay)
+	t.Run("publishes the suspended deletion deadline", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+		workspace := lifecycleWorkspace(now)
+		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended}}
+		persisted, delay := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
+		require.NotNil(t, persisted.Status.SuspendedAt, "stamp a legacy suspension in the same patch")
+		assert.Equal(t, now.Add(time.Hour), persisted.Status.Lifecycle.DeleteAt.UTC())
+		assert.Equal(t, time.Hour, delay)
+	})
 }
 
 func TestWorkspaceStorageReadyReportsBoundLostAndConflict(t *testing.T) {

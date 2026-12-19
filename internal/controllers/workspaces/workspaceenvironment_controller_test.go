@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nekomeowww/rc/enva/pkg/report"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -1107,6 +1109,36 @@ func TestEnvironmentBuildPromotion(t *testing.T) {
 
 			require.NoError(err)
 			require.Positive(res.RequeueAfter)
+		})
+	}
+}
+
+// testFailedBuildStep is a step that failed a build.
+const testFailedBuildStep = "tools"
+
+func TestEnvironmentBuildResultTransient(t *testing.T) {
+	t.Parallel()
+
+	failed := func(log string) workspaceobj.EnvironmentBuildResult {
+		return workspaceobj.EnvironmentBuildResult{Apply: &report.ApplyResult{FailedStep: &report.FailedStep{Name: testFailedBuildStep, LogTail: log}}}
+	}
+
+	for _, test := range []struct {
+		name      string
+		result    workspaceobj.EnvironmentBuildResult
+		transient bool
+	}{
+		{"retries a TLS interruption", failed("curl: (56) GnuTLS recv error (-110): The TLS connection was non-properly terminated."), true},
+		{"retries a primary download failure", failed("Failed to download primary link https://example.com/sdk.tar.gz"), true},
+		{"retries a temporary DNS failure", failed("dial tcp: lookup example.com: Temporary failure in name resolution"), true},
+		{"retries an unreadable report after a reset", workspaceobj.EnvironmentBuildResult{Unreadable: "the apply container exited with code 1: read: connection reset by peer"}, true},
+		{"rejects a tool unavailable on this platform", failed("mise ERROR xcodegen is not available on linux"), false},
+		{"rejects a missing package", failed("error: no matching package found for jq"), false},
+		{"does not retry an empty result", workspaceobj.EnvironmentBuildResult{}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, test.transient, test.result.Transient())
 		})
 	}
 }

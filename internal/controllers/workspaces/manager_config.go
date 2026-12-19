@@ -24,10 +24,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
-const (
-	reasonManagerConfigChanged = "ManagerConfigChanged"
-)
-
 func (r *WorkspaceReconciler) effectiveManagerConfig(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,

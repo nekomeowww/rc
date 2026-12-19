@@ -362,7 +362,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 			// Withdraw the published reference on dependency rejection. The
 			// existing Secret and runtime remain owned by this Workspace.
 			resolved.DataPlaneStatus = nil
-			err = r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), resolved, metav1.ConditionFalse, rej.Reason, rej.Message)
+			err = r.setWorkspaceStatusAtGeneration(ctx, ctx.Key(), ctx.Generation(), resolved, resolved.ImageDriftCondition(), metav1.ConditionFalse, rej.Reason, rej.Message)
 			if err != nil {
 				return err
 			}
@@ -1055,7 +1055,7 @@ func (r *WorkspaceReconciler) publishPlanRejection(
 	resolved *workspaceobj.ResolvedWorkspace,
 	rej *workspaceobj.PlanRejection,
 ) error {
-	err := r.setWorkspaceStatusAtGeneration(ctx, key, observedGeneration, resolved, metav1.ConditionFalse, rej.Reason, rej.Message)
+	err := r.setWorkspaceStatusAtGeneration(ctx, key, observedGeneration, resolved, resolved.ImageDriftCondition(), metav1.ConditionFalse, rej.Reason, rej.Message)
 	if err != nil {
 		return err
 	}
@@ -1281,7 +1281,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatus(
 		generation = resolved.ObservedGeneration
 	}
 
-	return r.setWorkspaceStatusAtGeneration(ctx, key, generation, resolved, readyStatus, reason, message)
+	return r.setWorkspaceStatusAtGeneration(ctx, key, generation, resolved, resolved.RuntimeDriftCondition(), readyStatus, reason, message)
 }
 
 func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
@@ -1289,6 +1289,7 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 	key types.NamespacedName,
 	observedGeneration int64,
 	resolved *workspaceobj.ResolvedWorkspace,
+	outdated *metav1.Condition,
 	readyStatus metav1.ConditionStatus,
 	reason string,
 	message string,
@@ -1353,33 +1354,11 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 
 		workspaceobj.ApplyWorkspaceResizeStatus(current, resolved, generation)
 
-		outdatedStatus := metav1.ConditionFalse
-		outdatedReason := "Current"
+	}
 
-		outdatedMessage := "Workspace matches its source Environment revision"
-		if resolved.Environment == "" {
-			outdatedMessage = "Workspace uses its desired image"
-		}
-
-		switch {
-		case resolved.Outdated:
-			outdatedStatus = metav1.ConditionTrue
-			outdatedReason = "EnvironmentAdvanced"
-			outdatedMessage = "Workspace uses an older Environment revision or image"
-		case resolved.ImageChangePending():
-			outdatedStatus = metav1.ConditionTrue
-			outdatedReason = workspacesv1alpha1.WorkspaceReasonImageChangePending
-			outdatedMessage = fmt.Sprintf("Workspace moves to image %s at its next start", resolved.DesiredImage)
-		case resolved.ManagerConfigOutdated:
-			outdatedStatus = metav1.ConditionTrue
-			outdatedReason = reasonManagerConfigChanged
-			outdatedMessage = "Manager runtime defaults changed; updated settings apply at the next start"
-		}
-
-		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-			Type: workspacesv1alpha1.WorkspaceConditionOutdated, Status: outdatedStatus,
-			ObservedGeneration: generation, Reason: outdatedReason, Message: outdatedMessage,
-		})
+	if outdated != nil {
+		outdated.ObservedGeneration = generation
+		meta.SetStatusCondition(&current.Status.Conditions, *outdated)
 	}
 
 	if readyStatus == metav1.ConditionTrue || reason == workspaceobj.ReasonSuspended {

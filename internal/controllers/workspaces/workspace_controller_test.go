@@ -809,6 +809,11 @@ func revisionPVC(t *testing.T, scheme *runtime.Scheme, env *workspacesv1alpha1.W
 	return claim
 }
 
+// ROOT CAUSE:
+//
+// Dependency rejection published Current before comparing the runtime Pod
+// with the manager configuration. Preserve the last observation and its
+// generation until a comparison can establish a new result.
 func TestWorkspaceDependencyStatus(t *testing.T) {
 	t.Parallel()
 	f := newRuntimeRecoveryFixture(t)
@@ -832,7 +837,8 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 	secret := client.ObjectKey{Namespace: ws.Namespace, Name: ws.Status.DataPlane.AccessTokenSecretName}
 	previous := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
 	require.NotNil(t, previous)
-	require.Equal(t, reasonManagerConfigChanged, previous.Reason)
+	require.Equal(t, "ManagerConfigChanged", previous.Reason)
+	previous = previous.DeepCopy()
 	ws.Generation++
 	ws.Spec.ConfigMapRefs = []workspacesv1alpha1.LocalReference{{Name: "missing"}}
 	require.NoError(t, f.client.Update(f.ctx, ws))
@@ -848,6 +854,18 @@ func TestWorkspaceDependencyStatus(t *testing.T) {
 		current := new(corev1.Pod)
 		require.NoError(t, f.client.Get(f.ctx, client.ObjectKeyFromObject(pod), current))
 		require.Equal(t, pod.UID, current.UID)
-		require.Equal(t, "Current", meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated).Reason)
+		require.Equal(t, previous, meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated))
 	}
+
+	// Removing the invalid reference restores the original topology.
+	ws.Spec.ConfigMapRefs = nil
+	ws.Generation++
+	require.NoError(t, f.client.Update(f.ctx, ws))
+	f.reconcile(t)
+	recovered := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
+	require.NotNil(t, recovered)
+	require.Equal(t, ws.Generation, recovered.ObservedGeneration)
+	require.Equal(t, previous.Reason, recovered.Reason)
+	require.NotNil(t, ws.Status.DataPlane)
+	require.Equal(t, secret.Name, ws.Status.DataPlane.AccessTokenSecretName)
 }

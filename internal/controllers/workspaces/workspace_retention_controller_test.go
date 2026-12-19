@@ -31,6 +31,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -488,4 +489,76 @@ func TestIdleSuspension(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, activity.deadline, "the activity query always has a deadline")
 	})
+}
+
+// ROOT CAUSE:
+//
+// The post-fence read checked only active processes. A terminal execution
+// missing from the cache could lose its entire result window to an expired
+// start deadline. Recompute deletion eligibility from the live summary.
+func TestTemporaryWorkspaceRetention(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	completed := metav1.NewTime(now)
+	for _, tc := range []struct {
+		name       string
+		completion *metav1.Time
+	}{
+		{name: "recent completion is absent from the cache", completion: &completed},
+		{name: "the terminal execution has no completion timestamp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			check := require.New(t)
+			ctx := t.Context()
+			clk := clocktesting.NewFakePassiveClock(now)
+			workspace := &workspacesv1alpha1.Workspace{
+				Name:              "grace",
+				Namespace:         testNamespace,
+				UID:               "grace-owner",
+				CreationTimestamp: metav1.NewTime(now.Add(-workspaceobj.TemporaryWorkspaceStartTimeout - time.Minute)),
+				Finalizers:        []string{workspaceFinalizer},
+				Spec:              workspacesv1alpha1.WorkspaceSpec{RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit},
+			}
+			process := &workspacesv1alpha1.WorkspaceExec{
+				Name:      "recent",
+				Namespace: testNamespace,
+				Spec: workspacesv1alpha1.WorkspaceExecSpec{
+					TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
+				},
+				Status: workspacesv1alpha1.WorkspaceExecStatus{
+					Phase:       workspacesv1alpha1.WorkspaceExecPhaseSucceeded,
+					CompletedAt: tc.completion,
+				},
+			}
+			live := fake.NewClientBuilder().WithScheme(newArchiveTestScheme(t)).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithStatusSubresource(workspace, process).
+				WithObjects(workspace, process).Build()
+			cached := interceptor.NewClient(live, interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*workspacesv1alpha1.WorkspaceExecList); ok {
+						return nil
+					}
+
+					return c.List(ctx, list, opts...)
+				},
+			})
+			r := &WorkspaceRetentionReconciler{Client: cached, APIReader: live, Clock: clk}
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
+			result, err := r.Reconcile(ctx, req)
+			check.NoError(err)
+			check.NoError(live.Get(ctx, req.NamespacedName, workspace))
+			check.True(workspace.DeletionTimestamp.IsZero(), "retain the result through the full grace period")
+			check.False(workspace.Status.ExecutionAdmissionClosed)
+			check.Equal(workspaceobj.TemporaryWorkspaceCleanupDelay, result.RequeueAfter)
+			if tc.completion != nil {
+				clk.SetTime(now.Add(workspaceobj.TemporaryWorkspaceCleanupDelay))
+				_, err = r.Reconcile(ctx, req)
+				check.NoError(err)
+				check.NoError(live.Get(ctx, req.NamespacedName, workspace))
+				check.NotNil(workspace.DeletionTimestamp)
+			}
+		})
+	}
 }

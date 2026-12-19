@@ -28,16 +28,12 @@ import (
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -69,7 +65,6 @@ import (
 
 const (
 	reasonWorktreeDeleting               = workspacemodel.ReasonWorktreeDeleting
-	workspaceAccessFieldOwner            = "rc-workspaces-controller"
 	workspaceDependencyRequeue           = 2 * time.Second
 	workspaceFinalizer                   = worktrees.WorkspaceCleanupFinalizer
 	legacyWorkspaceWriteClaimsAnnotation = "workspaces.rc.ayaka.io/write-claims"
@@ -1255,132 +1250,22 @@ func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, works
 }
 
 func ensureWorkspaceAccess(ctx context.Context, kubeClient client.Client, namespace string) error {
-	applyOpts := []client.ApplyOption{
-		client.FieldOwner(workspaceAccessFieldOwner),
-		client.ForceOwnership,
+	access := workspacemodel.WorkspaceAccessStore{Client: kubeClient}
+	if err := access.ApplyServiceAccount(ctx, namespace); err != nil {
+		return err
 	}
-	key := client.ObjectKey{Namespace: namespace, Name: workspaceobj.DefaultWorkspaceServiceAccount}
-
-	existingSA := new(corev1.ServiceAccount)
-
-	err := kubeClient.Get(ctx, key, existingSA)
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get Workspace ServiceAccount: %w", err)
-		}
-
-		serviceAccount := corev1ac.ServiceAccount(workspaceobj.DefaultWorkspaceServiceAccount, namespace)
-
-		err = kubeClient.Apply(ctx, serviceAccount, applyOpts...)
-		if err != nil {
-			return fmt.Errorf("ensure Workspace ServiceAccount: %w", err)
-		}
+	if err := access.ApplyRole(ctx, namespace); err != nil {
+		return err
 	}
-
-	desiredRules := workspaceobj.AccessRoleRules()
-	existingRole := new(rbacv1.Role)
-
-	err = kubeClient.Get(ctx, key, existingRole)
-
-	applyRole := false
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get Workspace Role: %w", err)
-		}
-
-		applyRole = true
-	} else if !apiequality.Semantic.DeepEqual(existingRole.Rules, desiredRules) {
-		applyRole = true
-	}
-
-	if applyRole {
-		ruleConfigs := make([]*rbacv1ac.PolicyRuleApplyConfiguration, 0, len(desiredRules))
-		for _, rule := range desiredRules {
-			ruleConfigs = append(ruleConfigs, rbacv1ac.PolicyRule().
-				WithAPIGroups(rule.APIGroups...).
-				WithResources(rule.Resources...).
-				WithVerbs(rule.Verbs...))
-		}
-
-		role := rbacv1ac.Role(workspaceobj.DefaultWorkspaceServiceAccount, namespace).WithRules(ruleConfigs...)
-
-		err = kubeClient.Apply(ctx, role, applyOpts...)
-		if err != nil {
-			return fmt.Errorf("ensure Workspace Role: %w", err)
-		}
-	}
-
-	desiredRoleRef := rbacv1.RoleRef{
-		APIGroup: rbacv1.GroupName,
-		Kind:     "Role",
-		Name:     workspaceobj.DefaultWorkspaceServiceAccount,
-	}
-	desiredSubjects := []rbacv1.Subject{
-		{
-			Kind:      "ServiceAccount",
-			Name:      workspaceobj.DefaultWorkspaceServiceAccount,
-			Namespace: namespace,
-		},
-	}
-
-	existingRB := new(rbacv1.RoleBinding)
-
-	err = kubeClient.Get(ctx, key, existingRB)
-
-	applyRB := false
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get Workspace RoleBinding: %w", err)
-		}
-
-		applyRB = true
-	} else if existingRB.RoleRef != desiredRoleRef || !apiequality.Semantic.DeepEqual(existingRB.Subjects, desiredSubjects) {
-		applyRB = true
-	}
-
-	if !applyRB {
-		return nil
-	}
-
-	roleBinding := rbacv1ac.RoleBinding(workspaceobj.DefaultWorkspaceServiceAccount, namespace).
-		WithRoleRef(
-			rbacv1ac.RoleRef().
-				WithAPIGroup(desiredRoleRef.APIGroup).
-				WithKind(desiredRoleRef.Kind).
-				WithName(desiredRoleRef.Name),
-		).
-		WithSubjects(
-			rbacv1ac.Subject().
-				WithKind(desiredSubjects[0].Kind).
-				WithName(desiredSubjects[0].Name).
-				WithNamespace(desiredSubjects[0].Namespace),
-		)
-
-	err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
-	if err == nil {
-		return nil
-	}
-
+	err := access.ApplyRoleBinding(ctx, namespace)
 	if errors.IsInvalid(err) {
-		// RoleBinding.roleRef is immutable; recreate if an existing binding points elsewhere.
-		existing := &rbacv1.RoleBinding{
-			Name:      workspaceobj.DefaultWorkspaceServiceAccount,
-			Namespace: namespace,
+		// RoleBinding.roleRef is immutable. Recreate a binding that points elsewhere.
+		if err := access.DeleteRoleBinding(ctx, namespace); err != nil {
+			return err
 		}
-
-		delErr := kubeClient.Delete(ctx, existing)
-		if delErr != nil && !errors.IsNotFound(delErr) {
-			return fmt.Errorf("delete drifted Workspace RoleBinding: %w", delErr)
-		}
-
-		err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
+		return access.CreateRoleBinding(ctx, namespace)
 	}
-
-	if err != nil {
-		return fmt.Errorf("ensure Workspace RoleBinding: %w", err)
-	}
-
-	return nil
+	return err
 }
 
 func (r *WorkspaceReconciler) setWorkspaceStatus(

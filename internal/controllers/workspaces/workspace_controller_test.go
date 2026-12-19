@@ -213,7 +213,6 @@ func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T)
 		},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
 	workspace := &workspacesv1alpha1.Workspace{
 		Name: "explicit-worktree", Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -221,7 +220,11 @@ func TestWorkspaceMountsExplicitWorktreeMetadataAtStableVolumeRoot(t *testing.T)
 		}}},
 	}
 
-	resolved, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &workspaceobj.ResolvedWorkspace{})
+	resolved, err := (workspacemodel.MountQuery{
+		Reader:     kubeClient,
+		LiveReader: kubeClient,
+		Namespace:  workspace.Namespace,
+	}).ResolvePodMounts(ctx, &workspace.Spec)
 	requirements.NoError(err)
 	requirements.Len(resolved.VolumeMounts, 2)
 	assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.VolumeMounts[0])

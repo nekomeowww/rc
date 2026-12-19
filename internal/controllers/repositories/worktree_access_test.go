@@ -154,13 +154,18 @@ func TestWorktreeExecJobLoss(t *testing.T) {
 		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)}
 		_, err := r.Reconcile(ctx, req)
 		require.NoError(t, err)
+		require.NoError(t, live.Get(ctx, req.NamespacedName, job))
 		require.NoError(t, live.Delete(ctx, job))
 		pod := &corev1.Pod{
-			Name:       "remaining",
-			Namespace:  exec.Namespace,
-			Labels:     map[string]string{"job-name": job.Name},
-			Finalizers: []string{foreignFinalizer},
+			Name:        "remaining",
+			Spec:        job.Spec.Template.Spec,
+			Annotations: job.Spec.Template.Annotations,
+			Namespace:   exec.Namespace,
+			Labels:      map[string]string{"job-name": job.Name},
+			Finalizers:  []string{foreignFinalizer},
 		}
+		job.UID = "lost-job"
+		require.NoError(t, controllerutil.SetControllerReference(job, pod, scheme))
 		require.NoError(t, live.Create(ctx, pod))
 
 		for range 2 {
@@ -190,5 +195,90 @@ func TestWorktreeExecJobLoss(t *testing.T) {
 		jobs := new(batchv1.JobList)
 		require.NoError(t, live.List(ctx, jobs))
 		assert.Empty(t, jobs.Items)
+	})
+}
+
+// ROOT CAUSE:
+//
+// Job names can be reused. The controller used a matching label as
+// permission to delete another Pod, and a replacement Job as proof that
+// the old writer was gone. Check execution identity and live mounts.
+func TestWorktreeExecJobIdentity(t *testing.T) {
+	t.Parallel()
+	t.Run("does not delete unrelated Pods with the same Job label", func(t *testing.T) {
+		t.Parallel()
+		check := require.New(t)
+		ctx := t.Context()
+		scheme := ownershipScheme(t)
+		_, tree, _ := ownershipStorage(t)
+		exec, _ := runningWorktreeExec(t, scheme)
+		foreign := &corev1.Pod{
+			Name:      "unrelated",
+			Namespace: exec.Namespace,
+			Labels:    map[string]string{"job-name": exec.Name},
+		}
+		live := indexedFake(scheme).WithStatusSubresource(exec, tree).WithObjects(tree, exec, foreign).Build()
+		r := WorktreeExecReconciler{Client: live, APIReader: live, Scheme: scheme, RunnerImage: ownershipRunnerImage}
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)}
+		result, err := r.Reconcile(ctx, req)
+		check.NoError(err)
+		check.NoError(live.Get(ctx, client.ObjectKeyFromObject(foreign), foreign))
+		check.True(foreign.DeletionTimestamp.IsZero())
+		check.Zero(result)
+		check.NoError(live.Get(ctx, req.NamespacedName, exec))
+		check.NotNil(exec.Status.CompletedAt)
+	})
+
+	t.Run("a replacement Job does not release the previous writer", func(t *testing.T) {
+		t.Parallel()
+		check := require.New(t)
+		ctx := t.Context()
+		scheme := ownershipScheme(t)
+		_, tree, _ := ownershipStorage(t)
+		exec, job := runningWorktreeExec(t, scheme)
+		exec.Status = repositoriesv1alpha1.WorktreeExecStatus{}
+		live := indexedFake(scheme).WithStatusSubresource(exec, tree).WithObjects(tree, exec).Build()
+		r := WorktreeExecReconciler{Client: live, APIReader: live, Scheme: scheme, RunnerImage: ownershipRunnerImage}
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)}
+		_, err := r.Reconcile(ctx, req)
+		check.NoError(err)
+		check.NoError(live.Get(ctx, req.NamespacedName, job))
+		// Simulate a legacy Pod with no execution UID, still using the claim.
+		pod := &corev1.Pod{
+			Name:      "old-writer",
+			Namespace: exec.Namespace,
+			Labels:    map[string]string{batchv1.JobNameLabel: job.Name},
+			Spec:      job.Spec.Template.Spec,
+		}
+		check.NoError(live.Create(ctx, pod))
+		check.NoError(live.Delete(ctx, job))
+		replacement := &batchv1.Job{Name: job.Name, Namespace: job.Namespace, UID: "new-job"}
+		check.NoError(live.Create(ctx, replacement))
+
+		for range 2 {
+			result, err := r.Reconcile(ctx, req)
+			check.NoError(err)
+			check.Positive(result.RequeueAfter)
+			check.NoError(live.Get(ctx, req.NamespacedName, exec))
+			check.Nil(exec.Status.CompletedAt)
+			check.Equal(job.Name, exec.Status.JobName)
+			check.NoError(live.Get(ctx, client.ObjectKeyFromObject(tree), tree))
+			state, err := worktrees.Decode(tree)
+			check.NoError(err)
+			check.Len(state.Holders, 1)
+		}
+
+		check.NoError(live.Delete(ctx, pod))
+		result, err := r.Reconcile(ctx, req)
+		check.NoError(err)
+		check.Zero(result)
+		check.NoError(live.Get(ctx, req.NamespacedName, exec))
+		check.NotNil(exec.Status.CompletedAt)
+		check.NoError(live.Get(ctx, req.NamespacedName, replacement))
+		check.Equal("new-job", string(replacement.UID))
+		check.NoError(live.Get(ctx, client.ObjectKeyFromObject(tree), tree))
+		state, err := worktrees.Decode(tree)
+		check.NoError(err)
+		check.Empty(state.Holders)
 	})
 }

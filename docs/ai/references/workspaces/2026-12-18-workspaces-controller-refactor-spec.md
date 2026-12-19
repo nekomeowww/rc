@@ -1,5 +1,7 @@
 # 规范：将 Workspace 控制器重构为分层领域模型、可插拔特性与 `reconcilex` 管道
 
+> **局部修订**　Workspace 主流程的值对象划分、特性编排和 Status 提交时机以 [Workspace Reconcile 重构规范](2026-12-19-workspace-reconcile-spec.md) 为准。下文保留原设计背景。
+
 ## 问题陈述
 
 维护 `rc` Workspace 控制平面的运维人员与开发者，当前面对的是一个超过 40,000 行的单体包。该包将 5 个独立 Reconciler（`Workspace`、`Workspace Environment`、`WorkspaceExec`、`WorkspaceWarmPool`，以及 `Workspace` / `Workspace Environment` 保留期清理）、9 个可选平台特性（Docker DinD、GPU/DRA、Storage Archive、WarmPool、DataPlane、LXCFS、Hot Mount、Needy Executor、Pod-level Resources）、原始 Kubernetes 查询样板代码以及多层配置合并全部混杂在同一紧密耦合的命名空间中。

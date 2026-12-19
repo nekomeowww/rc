@@ -1224,12 +1224,19 @@ func TestWarmHomeMode(t *testing.T) {
 func TestWarmAdoption(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		losePod bool
-		losePVC bool
-		legacy  bool
+		name       string
+		losePod    bool
+		losePVC    bool
+		legacy     bool
+		removePool bool
 	}{
 		{name: "lost Pod update", losePod: true},
+		// ROOT CAUSE:
+		//
+		// Rechecking eligibility before looking up an adopted Pod let an edit
+		// to warmPoolRef start a second runtime after a lost update response.
+		// Recover ownership first and check eligibility only for new claims.
+		{name: "lost Pod update followed by removal of the pool reference", losePod: true, removePool: true},
 		{name: "lost Home update", losePVC: true},
 		{name: "lost Workspace status"},
 		{name: "legacy Pod adoption", losePod: true, legacy: true},
@@ -1278,6 +1285,11 @@ func TestWarmAdoption(t *testing.T) {
 			check.Len(pods.Items, 1)
 			first := pods.Items[0].DeepCopy()
 			check.NotEmpty(first.UID)
+			if tc.removePool {
+				check.NoError(f.kube.Get(ctx, req.NamespacedName, f.ws))
+				f.ws.Spec.WarmPoolRef = nil
+				check.NoError(f.kube.Update(ctx, f.ws))
+			}
 			if tc.legacy {
 				delete(first.Annotations, warmPodUIDAnnotation)
 				delete(first.Annotations, warmHomeUIDAnnotation)

@@ -391,7 +391,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 	}
 
 	poolName := workspaceobj.WorkspaceWarmPoolName(workspace, cfg.DefaultWarmPool())
-	if workspaceobj.WorkspaceEligibleForWarmPool(workspace, resolved, poolName) {
+	if workspace.Status.RuntimePodName == "" && workspace.Status.HomeVolumeClaimName == "" {
 
 		warmPoolStore := workspacemodel.NewWarmPoolStore(r.kube())
 
@@ -404,7 +404,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		}
 
 		var home *corev1.PersistentVolumeClaim
-		if candidate == nil && resolved.RuntimeDef != nil {
+		if candidate == nil && resolved.RuntimeDef != nil && workspaceobj.WorkspaceEligibleForWarmPool(workspace, resolved, poolName) {
 
 			runtimeHash, err := cfg.WarmRuntimeHash(resolved.RuntimeDef)
 			if err != nil {

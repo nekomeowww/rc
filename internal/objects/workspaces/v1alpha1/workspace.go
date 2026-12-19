@@ -693,3 +693,51 @@ func setOrRemoveWorkspaceCondition(conditions *[]metav1.Condition, conditionType
 func (resolved *ResolvedWorkspace) ImageChangePending() bool {
 	return resolved.DesiredImage != "" && resolved.DesiredImage != resolved.Image
 }
+
+// ImageDriftCondition reports drift that can be established before observing
+// the runtime Pod. A nil result leaves any previous observation intact.
+func (resolved *ResolvedWorkspace) ImageDriftCondition() *metav1.Condition {
+	if resolved == nil {
+		return nil
+	}
+	condition := &metav1.Condition{
+		Type:   workspacesv1alpha1.WorkspaceConditionOutdated,
+		Status: metav1.ConditionTrue,
+	}
+	switch {
+	case resolved.Outdated:
+		condition.Reason = "EnvironmentAdvanced"
+		condition.Message = "Workspace uses an older Environment revision or image"
+	case resolved.ImageChangePending():
+		condition.Reason = workspacesv1alpha1.WorkspaceReasonImageChangePending
+		condition.Message = fmt.Sprintf("Workspace moves to image %s at its next start", resolved.DesiredImage)
+	default:
+		return nil
+	}
+	return condition
+}
+
+// RuntimeDriftCondition includes the manager comparison for a running Pod.
+// A Workspace without a runtime only needs the image comparison.
+func (resolved *ResolvedWorkspace) RuntimeDriftCondition() *metav1.Condition {
+	if resolved == nil {
+		return nil
+	}
+	if image := resolved.ImageDriftCondition(); image != nil {
+		return image
+	}
+	condition := &metav1.Condition{
+		Type:    workspacesv1alpha1.WorkspaceConditionOutdated,
+		Status:  metav1.ConditionFalse,
+		Reason:  "Current",
+		Message: "Workspace matches its source Environment revision",
+	}
+	if resolved.ManagerConfigOutdated {
+		condition.Status = metav1.ConditionTrue
+		condition.Reason = "ManagerConfigChanged"
+		condition.Message = "Manager runtime defaults changed; updated settings apply at the next start"
+	} else if resolved.Environment == "" {
+		condition.Message = "Workspace uses its desired image"
+	}
+	return condition
+}

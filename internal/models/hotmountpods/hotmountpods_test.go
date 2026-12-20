@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,7 +44,7 @@ func TestHotMountPods(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	ws := &workspacesv1alpha1.Workspace{Name: "ws-1", Namespace: testNamespace}
+	ws := &workspacesv1alpha1.Workspace{Name: "ws-1", Namespace: testNamespace, UID: "ws-1-uid"}
 	helper := &corev1.Pod{
 		Name:      "ws-1-helper",
 		Namespace: testNamespace,
@@ -91,7 +92,17 @@ func TestHotMountPods(t *testing.T) {
 			},
 		}).
 		Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
+	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+	cachedHelpers, err := hotmountpods.FindManyHelpersOf(session, ws)
+	require.NoError(t, err)
+	require.Len(t, cachedHelpers, 1)
+	assert.Equal(t, helper.Name, cachedHelpers[0].Name)
+
+	cachedCleanups, err := hotmountpods.FindManyCleanupsOf(session, ws)
+	require.NoError(t, err)
+	require.Len(t, cachedCleanups, 1)
+	assert.Equal(t, cleanup.Name, cachedCleanups[0].Name)
 
 	helpers, err := hotmountpods.FindManyHelpersLiveOf(session, ws)
 	require.NoError(t, err)
@@ -102,6 +113,26 @@ func TestHotMountPods(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cleanups, 1)
 	assert.Equal(t, cleanup.Name, cleanups[0].Name)
+
+	gotCleanup, err := hotmountpods.FindOneCleanupLive(session, testNamespace, cleanup.Name)
+	require.NoError(t, err)
+	require.NotNil(t, gotCleanup)
+	assert.Equal(t, cleanup.UID, gotCleanup.UID)
+
+	missingCleanup, err := hotmountpods.FindOneCleanupLive(session, testNamespace, "missing-clean")
+	require.NoError(t, err)
+	assert.Nil(t, missingCleanup)
+
+	created := &corev1.Pod{
+		Name:      "ws-1-helper-new",
+		Namespace: testNamespace,
+		Labels: map[string]string{
+			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
+			hotmountpods.HelperLabel:                   hotmountpods.LabelValue,
+		},
+	}
+	require.NoError(t, hotmountpods.Create(session, ws, created))
+	assert.True(t, metav1.IsControlledBy(created, ws))
 
 	require.NoError(t, hotmountpods.Delete(session, helper))
 	assert.Equal(t, helper.UID, seenUID)

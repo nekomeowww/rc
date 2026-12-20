@@ -111,6 +111,20 @@ func TestFindOneLiveOf(t *testing.T) {
 		assert.Equal(t, testHomeClaim1, name)
 		require.NotNil(t, claim)
 		assert.Equal(t, types.UID("pvc-uid-1"), claim.UID)
+
+		// Cached reader still sees nil until cache catches up.
+		cachedName, cachedClaim, err := homeclaims.FindOneOf(s, recorded)
+		require.NoError(t, err)
+		assert.Equal(t, testHomeClaim1, cachedName)
+		assert.Nil(t, cachedClaim)
+
+		// When present in cache, FindOneOf returns it without hitting live reader.
+		sCached := newSession(scheme, live, cached)
+		cachedName, cachedClaim, err = homeclaims.FindOneOf(sCached, recorded)
+		require.NoError(t, err)
+		assert.Equal(t, testHomeClaim1, cachedName)
+		require.NotNil(t, cachedClaim)
+		assert.Equal(t, types.UID("pvc-uid-1"), cachedClaim.UID)
 	})
 
 	t.Run("reports conflict when existing claim has a different owner", func(t *testing.T) {

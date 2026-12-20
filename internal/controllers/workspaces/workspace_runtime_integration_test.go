@@ -21,6 +21,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -244,9 +245,18 @@ var _ = Describe("Workspace watch-driven convergence", func() {
 			}
 		}
 
+		namespace := &corev1.Namespace{GenerateName: "watch-converge-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
 		mgr, err := ctrl.NewManager(mgrCfg, ctrl.Options{
-			Scheme:     mgrScheme,
-			Metrics:    metricsserver.Options{BindAddress: "0"},
+			Scheme:  mgrScheme,
+			Metrics: metricsserver.Options{BindAddress: "0"},
+			Cache: cache.Options{
+				DefaultNamespaces: map[string]cache.Config{
+					namespace.Name: {},
+				},
+			},
 			Controller: config.Controller{SkipNameValidation: new(true)},
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -270,10 +280,6 @@ var _ = Describe("Workspace watch-driven convergence", func() {
 			stopMgr()
 			Eventually(mgrDone, 10*time.Second).Should(Receive(BeNil()))
 		})
-
-		namespace := &corev1.Namespace{GenerateName: "watch-converge-"}
-		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
-		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "watch-ws",

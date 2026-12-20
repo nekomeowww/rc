@@ -32,6 +32,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/archiveartifacts"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -95,27 +96,27 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	return r.reconcileArchiveJob(ctx, workspace, resolved, now)
 }
 
-func (r *WorkspaceReconciler) cleanupDisabledArchiveArtifacts(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
+func (r *WorkspaceReconciler) cleanupDisabledArchiveArtifacts(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace) error {
 	if workspace.Status.StorageArchive == nil {
 		return nil
 	}
 
-	_, err := r.deleteArchiveHoldPod(ctx, workspace)
+	_, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod), "archive hold Pod")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchivePushJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job), "archive push Job")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job), "archive restore Job")
 	if err != nil {
 		return err
 	}
 
-	return r.deleteArchiveCredsSecret(ctx, workspace)
+	return archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 }
 
 // Delete only the PVC observed before archiving or cancelling a restore.
@@ -143,18 +144,17 @@ func (r *WorkspaceReconciler) reconcileArchivedCleanup(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
 ) error {
-	err := r.deleteArchiveCredsSecret(ctx, workspace)
+	err := archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 	if err != nil {
 		return err
 	}
 
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
-	_, err = r.deleteArchiveObject(ctx, workspace, key, new(batchv1.Job), "archive push Job")
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job), "archive push Job")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job), "archive restore Job")
 	if err != nil {
 		return err
 	}
@@ -180,22 +180,22 @@ func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
 ) error {
-	_, err := r.deleteArchiveHoldPod(ctx, workspace)
+	_, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod), "archive hold Pod")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchivePushJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job), "archive push Job")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job), "archive restore Job")
 	if err != nil {
 		return err
 	}
 
-	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	err = archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 	if err != nil {
 		return err
 	}
@@ -311,7 +311,7 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 		}
 	}
 
-	removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
+	removedHold, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod), "archive hold Pod")
 	if err != nil {
 		return err
 	}
@@ -323,16 +323,16 @@ func (r *WorkspaceReconciler) reconcileArchiveJob(
 	job := new(batchv1.Job)
 	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
 
-	err = r.APIReader.Get(ctx, jobKey, job)
+	found, err := archiveartifacts.FindOneLive(ctx, jobKey, job)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return r.startArchivePushJob(ctx, workspace, resolved, target, repoPass)
-		}
-
 		return fmt.Errorf("get Workspace archive Job: %w", err)
 	}
 
-	err = checkArchiveOwner(workspace, job)
+	if !found {
+		return r.startArchivePushJob(ctx, workspace, resolved, target, repoPass)
+	}
+
+	err = archiveartifacts.CheckOwner(workspace, job)
 	if err != nil {
 		return err
 	}
@@ -405,17 +405,17 @@ func (r *WorkspaceReconciler) completeArchiveJob(
 		return err
 	}
 
-	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	err = archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteObservedArchiveObject(ctx, workspace, job, "archive push Job")
+	_, err = archiveartifacts.DeleteObservedOwned(ctx, workspace, job, "archive push Job")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job), "archive restore Job")
 	if err != nil {
 		return err
 	}
@@ -459,17 +459,17 @@ func (r *WorkspaceReconciler) failArchiveJob(
 		return err
 	}
 
-	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	err = archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
 	}
 
-	_, err = r.deleteObservedArchiveObject(ctx, workspace, job, "archive push Job")
+	_, err = archiveartifacts.DeleteObservedOwned(ctx, workspace, job, "archive push Job")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.deleteArchiveRestoreJob(ctx, workspace)
+	_, err = archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job), "archive restore Job")
 	if err != nil {
 		return err
 	}
@@ -487,122 +487,23 @@ func (r *WorkspaceReconciler) ensureArchiveHoldPod(ctx context.Context, workspac
 		return nil
 	}
 
+	session := reconcilex.NewSession(ctx, r.kube())
 	pod := new(corev1.Pod)
 	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}
 
-	err := r.APIReader.Get(ctx, key, pod)
+	found, err := archiveartifacts.FindOneLive(session, key, pod)
 	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("get archive hold Pod: %w", err)
-		}
-	} else {
-		return checkArchiveOwner(workspace, pod)
+		return fmt.Errorf("get archive hold Pod: %w", err)
+	}
+
+	if found {
+		return archiveartifacts.CheckOwner(workspace, pod)
 	}
 
 	mgrCfg := resolved.ManagerConfig
 	hold := storagearchive.BuildHoldPod(workspace, resolved.HomeClaimName, resolved.HomeBlockVolume, mgrCfg.StorageArchive, mgrCfg.ArchivePlacement(workspace, resolved))
 
-	err = controllerutil.SetControllerReference(workspace, hold, r.Scheme)
-	if err != nil {
-		return fmt.Errorf("set Workspace owner on archive hold Pod: %w", err)
-	}
-
-	err = r.Create(ctx, hold)
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create archive hold Pod: %w", err)
-	}
-
-	return nil
-}
-
-// Archive names can be reused across Workspace incarnations. A successful
-// push only authorizes removing Home if the Job belongs to this Workspace.
-func checkArchiveOwner(workspace *workspacesv1alpha1.Workspace, obj client.Object) error {
-	if !metav1.IsControlledBy(obj, workspace) {
-		return fmt.Errorf("archive object %s is not controlled by Workspace %s", obj.GetName(), workspace.Name)
-	}
-
-	return nil
-}
-
-func (r *WorkspaceReconciler) deleteArchiveObject(
-	ctx context.Context,
-	workspace *workspacesv1alpha1.Workspace,
-	key client.ObjectKey,
-	obj client.Object,
-	kind string,
-) (bool, error) {
-	err := r.APIReader.Get(ctx, key, obj)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
-
-		return false, fmt.Errorf("get %s: %w", kind, err)
-	}
-
-	return r.deleteObservedArchiveObject(ctx, workspace, obj, kind)
-}
-
-// Use the UID read with the Job result, even across a Workspace status write.
-func (r *WorkspaceReconciler) deleteObservedArchiveObject(ctx context.Context, workspace *workspacesv1alpha1.Workspace, obj client.Object, kind string) (bool, error) {
-	err := checkArchiveOwner(workspace, obj)
-	if err != nil {
-		if !workspace.DeletionTimestamp.IsZero() {
-			// An unrelated object must not block removal of the Workspace finalizer.
-			return true, nil
-		}
-
-		return false, err
-	}
-
-	if !obj.GetDeletionTimestamp().IsZero() {
-		return false, nil
-	}
-
-	uid := obj.GetUID()
-	opts := []client.DeleteOption{client.Preconditions{UID: &uid}}
-	if _, isJob := obj.(*batchv1.Job); isJob {
-		opts = append(opts, client.PropagationPolicy(metav1.DeletePropagationBackground))
-	}
-
-	err = r.Delete(ctx, obj, opts...)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return false, fmt.Errorf("delete %s: %w", kind, err)
-	}
-
-	return false, nil
-}
-
-func (r *WorkspaceReconciler) deleteArchiveHoldPod(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}
-
-	return r.deleteArchiveObject(ctx, workspace, key, new(corev1.Pod), "archive hold Pod")
-}
-
-// deleteArchivePushJob cancels and removes any in-flight or leftover archive
-// Job so waking during Archiving cannot orphan the Job or cause a subsequent
-// suspend to treat a stale Complete Job as a fresh archive.
-func (r *WorkspaceReconciler) deleteArchivePushJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}
-
-	removed, err := r.deleteArchiveObject(ctx, workspace, key, new(batchv1.Job), "archive push Job")
-	if err != nil || removed {
-		return removed, err
-	}
-
-	err = r.deleteArchiveCredsSecret(ctx, workspace)
-	if err != nil {
-		return false, err
-	}
-
-	return false, nil
-}
-
-func (r *WorkspaceReconciler) deleteArchiveRestoreJob(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	key := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
-
-	return r.deleteArchiveObject(ctx, workspace, key, new(batchv1.Job), "archive restore Job")
+	return archiveartifacts.CreateOwned(session, workspace, hold, "archive hold Pod")
 }
 
 func (r *WorkspaceReconciler) ensureArchiveCredsSecret(
@@ -787,19 +688,6 @@ func (r *WorkspaceReconciler) refreshArchiveRestoreCredsSecret(
 	return workspaceDependencyRequeue, nil
 }
 
-func (r *WorkspaceReconciler) deleteArchiveCredsSecret(ctx context.Context, workspace *workspacesv1alpha1.Workspace) error {
-	secret := new(corev1.Secret)
-	secret.Name = storagearchive.CredsSecretName(workspace)
-	secret.Namespace = workspace.Namespace
-
-	err := r.Delete(ctx, secret)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete archive creds Secret: %w", err)
-	}
-
-	return nil
-}
-
 // reconcileArchiveRestoreJob manages a standalone native runc restore Job
 // (<workspace>-archive-restore) when storageArchive.restoreMode is "job" (or
 // when a previously started restore Job is still in flight). Returning
@@ -813,18 +701,20 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 		return nil
 	}
 
+	restoreJobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
+
 	if !storagearchive.Enabled(workspace) {
 		if workspace.Status.StorageArchive == nil {
 			return nil
 		}
 
-		removed, err := r.deleteArchiveRestoreJob(ctx, workspace)
+		removed, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, restoreJobKey, new(batchv1.Job), "archive restore Job")
 		if err != nil {
 			return err
 		}
 
 		if !removed {
-			err = r.deleteArchiveCredsSecret(ctx, workspace)
+			err = archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 			if err != nil {
 				return err
 			}
@@ -839,7 +729,7 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 		(workspace.Status.StorageArchive.State != workspacesv1alpha1.WorkspaceStorageArchiveStateArchived &&
 			workspace.Status.StorageArchive.State != workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring) {
 		if workspace.Status.StorageArchive != nil {
-			removed, err := r.deleteArchiveRestoreJob(ctx, workspace)
+			removed, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, restoreJobKey, new(batchv1.Job), "archive restore Job")
 			if err != nil {
 				return err
 			}
@@ -857,22 +747,21 @@ func (r *WorkspaceReconciler) reconcileArchiveRestoreJob(
 	useBlockRestore := storagearchive.UseExt4BlockRestore(workspace.Status.StorageArchive.SnapshotID, resolved.HomeBlockVolume)
 
 	job := new(batchv1.Job)
-	jobKey := client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}
 
-	err := r.APIReader.Get(ctx, jobKey, job)
+	found, err := archiveartifacts.FindOneLive(ctx, restoreJobKey, job)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			if !archiveCfg.UseRestoreJob() && !useBlockRestore {
-				return nil
-			}
-
-			return r.startArchiveRestoreJob(ctx, workspace, resolved)
-		}
-
 		return fmt.Errorf("get Workspace archive restore Job: %w", err)
 	}
 
-	err = checkArchiveOwner(workspace, job)
+	if !found {
+		if !archiveCfg.UseRestoreJob() && !useBlockRestore {
+			return nil
+		}
+
+		return r.startArchiveRestoreJob(ctx, workspace, resolved)
+	}
+
+	err = archiveartifacts.CheckOwner(workspace, job)
 	if err != nil {
 		return err
 	}
@@ -976,12 +865,12 @@ func (r *WorkspaceReconciler) completeArchiveRestoreJob(
 		return err
 	}
 
-	removed, err := r.deleteObservedArchiveObject(ctx, workspace, job, "archive restore Job")
+	removed, err := archiveartifacts.DeleteObservedOwned(ctx, workspace, job, "archive restore Job")
 	if err != nil {
 		return err
 	}
 
-	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	err = archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 	if err != nil {
 		return err
 	}
@@ -1017,7 +906,7 @@ func (r *WorkspaceReconciler) failArchiveRestoreJob(
 		return err
 	}
 
-	_, err = r.deleteObservedArchiveObject(ctx, workspace, job, "archive restore Job")
+	_, err = archiveartifacts.DeleteObservedOwned(ctx, workspace, job, "archive restore Job")
 	if err != nil {
 		return err
 	}
@@ -1086,7 +975,7 @@ func (r *WorkspaceReconciler) prepareArchiveRestore(
 }
 
 func (r *WorkspaceReconciler) cleanupWorkspaceArchive(
-	ctx context.Context,
+	session reconcilex.Session,
 	workspace *workspacesv1alpha1.Workspace,
 	archiveCfg storagearchive.Config,
 ) (bool, error) {
@@ -1094,22 +983,22 @@ func (r *WorkspaceReconciler) cleanupWorkspaceArchive(
 		return true, nil
 	}
 
-	removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
+	removedHold, err := archiveartifacts.DeleteOwnedLive(session, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod), "archive hold Pod")
 	if err != nil {
 		return false, err
 	}
 
-	removedPush, err := r.deleteArchivePushJob(ctx, workspace)
+	removedPush, err := archiveartifacts.DeleteOwnedLive(session, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job), "archive push Job")
 	if err != nil {
 		return false, err
 	}
 
-	removedRestore, err := r.deleteArchiveRestoreJob(ctx, workspace)
+	removedRestore, err := archiveartifacts.DeleteOwnedLive(session, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.RestoreJobName(workspace)}, new(batchv1.Job), "archive restore Job")
 	if err != nil {
 		return false, err
 	}
 
-	err = r.deleteArchiveCredsSecret(ctx, workspace)
+	err = archiveartifacts.DeleteSecret(session, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 	if err != nil {
 		return false, err
 	}
@@ -1121,7 +1010,7 @@ func (r *WorkspaceReconciler) cleanupWorkspaceArchive(
 	if storagearchive.Enabled(workspace) && r.StorageArchiveClient != nil {
 		target := archiveCfg.ResolveTarget(workspace)
 		if target.Bucket != "" {
-			err = r.StorageArchiveClient.DeletePrefix(ctx, target.Bucket, target.Region, target.Prefix)
+			err = r.StorageArchiveClient.DeletePrefix(session, target.Bucket, target.Region, target.Prefix)
 			if err != nil {
 				return false, fmt.Errorf("delete Workspace S3 archive prefix: %w", err)
 			}
@@ -1131,35 +1020,8 @@ func (r *WorkspaceReconciler) cleanupWorkspaceArchive(
 	return true, nil
 }
 
-func (r *WorkspaceReconciler) findArchiveJobTerminatedStatus(
-	ctx context.Context,
-	job *batchv1.Job,
-	match func(*corev1.ContainerStateTerminated) bool,
-) *corev1.ContainerStateTerminated {
-	pods := new(corev1.PodList)
-
-	err := r.APIReader.List(ctx, pods,
-		client.InNamespace(job.Namespace),
-		client.MatchingLabels{"job-name": job.Name},
-	)
-	if err != nil {
-		return nil
-	}
-
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.State.Terminated != nil && match(cs.State.Terminated) {
-				return cs.State.Terminated
-			}
-		}
-	}
-
-	return nil
-}
-
-func (r *WorkspaceReconciler) readArchiveJobSnapshotID(ctx context.Context, job *batchv1.Job) string {
-	term := r.findArchiveJobTerminatedStatus(ctx, job, func(t *corev1.ContainerStateTerminated) bool {
+func (r *WorkspaceReconciler) readArchiveJobSnapshotID(ctx *workspaceContext, job *batchv1.Job) string {
+	term := archiveartifacts.FindJobTerminatedStatusLive(ctx, job, func(t *corev1.ContainerStateTerminated) bool {
 		return t.ExitCode == 0 && strings.TrimSpace(t.Message) != ""
 	})
 	if term == nil {
@@ -1177,16 +1039,16 @@ func (r *WorkspaceReconciler) readArchiveJobSnapshotID(ctx context.Context, job 
 // readArchiveJobFailureReason reports only the exit code and container Reason
 // (never raw termination message text) so credential material from the Job
 // container cannot be echoed into Workspace.Status.
-func (r *WorkspaceReconciler) readArchiveJobFailureReason(ctx context.Context, job *batchv1.Job) string {
+func (r *WorkspaceReconciler) readArchiveJobFailureReason(ctx *workspaceContext, job *batchv1.Job) string {
 	return r.formatArchiveJobFailureReason(ctx, job, "archive Job", "keeping local PVC intact for retry")
 }
 
-func (r *WorkspaceReconciler) readArchiveRestoreJobFailureReason(ctx context.Context, job *batchv1.Job) string {
+func (r *WorkspaceReconciler) readArchiveRestoreJobFailureReason(ctx *workspaceContext, job *batchv1.Job) string {
 	return r.formatArchiveJobFailureReason(ctx, job, "archive restore Job", "will retry")
 }
 
-func (r *WorkspaceReconciler) formatArchiveJobFailureReason(ctx context.Context, job *batchv1.Job, subject, tail string) string {
-	term := r.findArchiveJobTerminatedStatus(ctx, job, func(t *corev1.ContainerStateTerminated) bool {
+func (r *WorkspaceReconciler) formatArchiveJobFailureReason(ctx *workspaceContext, job *batchv1.Job, subject, tail string) string {
+	term := archiveartifacts.FindJobTerminatedStatusLive(ctx, job, func(t *corev1.ContainerStateTerminated) bool {
 		return t.ExitCode != 0
 	})
 	if term == nil {

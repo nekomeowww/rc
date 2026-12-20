@@ -54,7 +54,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
-	err = r.releaseClaims(ctx, workspace, runnerImage)
+	_, err = r.releaseClaims(ctx, workspace, runnerImage)
 	if err != nil {
 		return err
 	}

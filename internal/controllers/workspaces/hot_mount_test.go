@@ -25,6 +25,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
@@ -493,5 +494,67 @@ func TestHotMount(t *testing.T) {
 			assert.Equal(t, 1, createAttempts, "immediate retry during backoff must not re-attempt helper Pod creation")
 			assert.Positive(t, res2.RequeueAfter)
 		})
+	})
+
+	// ROOT CAUSE:
+	//
+	// hotMountsGone only listed hot-mount helper Pods (ListManyHelpersOf) and
+	// ignored orphan cleanup Pods (ListManyCleanupsOf). In addition,
+	// releaseClaims returned nil when removeHotMounts reported removed=false,
+	// allowing finalizeWorkspace to skip releasing Worktree/Repository holders
+	// and remove the Workspace finalizer while a cleanup Pod still existed.
+	//
+	// Check both helper and cleanup Pods in hotMountsGone, and make
+	// releaseClaims report whether claim release completed so finalizeWorkspace
+	// keeps the finalizer and requeues until cleanup Pods are gone.
+	t.Run("blocks finalization when a hot-mount cleanup pod remains", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+
+		cleanupPod := &corev1.Pod{
+			Name:       "orphan-helper-clean",
+			Namespace:  fixture.workspace.Namespace,
+			UID:        "orphan-cleanup-uid",
+			Finalizers: []string{"example.com/keep-cleanup"},
+			Labels: map[string]string{
+				workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name,
+				workspacemodel.HotMountCleanupLabel:  workspacemodel.HotMountLabelValue,
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       fixture.workspace.Name,
+					UID:        fixture.workspace.UID,
+					Controller: new(true),
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, cleanupPod))
+
+		gone, err := fixture.reconciler.hotMountsGone(fixture.ctx, fixture.workspace)
+		require.NoError(t, err)
+		assert.False(t, gone, "hotMountsGone must return false while a hot-mount cleanup Pod still exists")
+
+		// Verify finalizeWorkspace keeps the finalizer and reports WaitingForHotMounts.
+		fixture.workspace.Finalizers = []string{workspaceFinalizer}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
+
+		req := reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(fixture.workspace),
+		}
+		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Positive(t, res.RequeueAfter)
+
+		persisted := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, persisted))
+		assert.Contains(t, persisted.Finalizers, workspaceFinalizer)
+		blocked := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
+		require.NotNil(t, blocked)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, blocked.Reason)
 	})
 }

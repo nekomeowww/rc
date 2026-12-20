@@ -563,7 +563,7 @@ func (r *WorkspaceEnvironmentReconciler) promoteEnvironmentBuild(
 
 	current.Status.ObservedGeneration = current.Generation
 	current.Status.CurrentRevision = revision
-	current.Status.CurrentImage = r.environmentConfig(ctx, current).RunnerImage().ToValue()
+	current.Status.CurrentImage = cmp.Or(entry.Image, r.environmentConfig(ctx, current).RunnerImage().ToValue())
 	current.Status.CurrentVolumeClaimName = entry.VolumeClaimName
 	workspaceobj.RecordEnvironmentRevision(&current.Status, entry)
 	current.Status.Activation = entry.Activation.DeepCopy()

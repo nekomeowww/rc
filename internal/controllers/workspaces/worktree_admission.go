@@ -211,12 +211,23 @@ func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *
 
 // hotMountsGone verifies teardown outside the cache before releasing admission.
 func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
+	store := workspacemodel.NewHotMountPodStore(r.kube())
+
+	helpers, err := store.ListManyHelpersOf(ctx, workspace)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}
 
-	return len(helpers) == 0, nil
+	if len(helpers) > 0 {
+		return false, nil
+	}
+
+	cleanups, err := store.ListManyCleanupsOf(ctx, workspace)
+	if err != nil {
+		return false, fmt.Errorf("list: %w", err)
+	}
+
+	return len(cleanups) == 0, nil
 }
 
 // releaseWorktreeMounts discovers cleanup candidates only during topology change

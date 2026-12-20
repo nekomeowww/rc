@@ -638,6 +638,73 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 		require.ErrorIs(t, errScope.RefreshLive(t.Context(), func() *corev1.Pod { return new(corev1.Pod) }), liveErr)
 	})
 
+	// ROOT CAUSE:
+	//
+	// Scope.RecordEvent and Scope.RecordRelatedEvent buffer events until Flush
+	// succeeds, so a 409 Conflict on optimistic-locked status patches drops
+	// queued events. Holding back decision events is intended, but side-effect
+	// fact events (for example a child Pod already deleted) were lost.
+	//
+	// EmitEvent and EmitRelatedEvent emit fact events immediately so they
+	// survive a 409 Conflict on Flush, while RecordEvent/RecordRelatedEvent
+	// remain gated on status commit.
+	t.Run("emits fact events immediately even when Flush hits a 409 conflict", func(t *testing.T) {
+		t.Parallel()
+
+		pod := &corev1.Pod{
+			Name:            "conflict-pod",
+			Namespace:       testNamespace,
+			UID:             types.UID("conflict-pod-uid"),
+			ResourceVersion: "1",
+		}
+		child := &corev1.ConfigMap{
+			Name:      "deleted-child",
+			Namespace: testNamespace,
+		}
+		conflictErr := apierrors.NewConflict(
+			schema.GroupResource{Resource: testPodsResource},
+			pod.Name,
+			errors.New("optimistic lock failed"),
+		)
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(pod).
+			WithObjects(pod).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+					return conflictErr
+				},
+			}).
+			Build()
+
+		recorder := events.NewFakeRecorder(10)
+		scope, err := reconcilex.NewScope(
+			pod,
+			reconcilex.NewKube(kubeClient),
+			reconcilex.WithScopeEventRecorder[*corev1.Pod](recorder),
+			reconcilex.WithScopeOptimisticLock[*corev1.Pod](),
+		)
+		require.NoError(t, err)
+
+		scope.EmitEvent(corev1.EventTypeNormal, "PodReplaced", "Replace", "Replaced runtime Pod")
+		scope.EmitRelatedEvent(child, corev1.EventTypeNormal, "ChildDeleted", "Delete", "Deleted child %s", child.Name)
+		scope.RecordEvent(corev1.EventTypeNormal, "DecisionPending", "Update", "Decision should stay gated")
+		scope.Object().Status.Message = "replacing"
+
+		err = scope.Flush(t.Context())
+		require.ErrorIs(t, err, conflictErr)
+
+		var got []string
+		for len(recorder.Events) > 0 {
+			got = append(got, <-recorder.Events)
+		}
+
+		require.Len(t, got, 2)
+		assert.Contains(t, got[0], "PodReplaced")
+		assert.Contains(t, got[1], "ChildDeleted")
+		assert.Contains(t, got[1], "Deleted child deleted-child")
+	})
+
 	t.Run("handles object and status patch errors and NotFound differences between Flush and Checkpoint", func(t *testing.T) {
 		t.Parallel()
 

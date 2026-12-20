@@ -194,8 +194,10 @@ func (s *Scope[T]) Adopt[Child client.Object](
 	return s.kube.AdoptInto(ctx, s.obj, target, mutate)
 }
 
-// RecordEvent queues a Kubernetes Event to be emitted once the next Checkpoint
-// or end-of-reconcile Flush succeeds.
+// RecordEvent queues a decision Kubernetes Event to be emitted once the next
+// Checkpoint or end-of-reconcile Flush succeeds. If the status patch fails
+// (for example on a 409 Conflict), queued events are not emitted. For
+// already-completed side effects (fact events), use EmitEvent instead.
 func (s *Scope[T]) RecordEvent(eventType, reason, action, msgFmt string, args ...any) {
 	s.pendingEvents = append(s.pendingEvents, pendingEvent{
 		eventType: eventType,
@@ -205,8 +207,10 @@ func (s *Scope[T]) RecordEvent(eventType, reason, action, msgFmt string, args ..
 	})
 }
 
-// RecordRelatedEvent queues a Kubernetes Event referencing both the reconciled
-// object and a related object.
+// RecordRelatedEvent queues a decision Kubernetes Event referencing both the
+// reconciled object and a related object to be emitted once the next
+// Checkpoint or Flush succeeds. For already-completed side effects, use
+// EmitRelatedEvent instead.
 func (s *Scope[T]) RecordRelatedEvent(related client.Object, eventType, reason, action, msgFmt string, args ...any) {
 	s.pendingEvents = append(s.pendingEvents, pendingEvent{
 		related:   related,
@@ -215,6 +219,27 @@ func (s *Scope[T]) RecordRelatedEvent(related client.Object, eventType, reason, 
 		action:    action,
 		message:   fmt.Sprintf(msgFmt, args...),
 	})
+}
+
+// EmitEvent immediately emits a fact Kubernetes Event for an already-completed
+// side effect without waiting for Checkpoint or Flush, so it is not dropped if
+// a subsequent status patch fails with a 409 Conflict.
+func (s *Scope[T]) EmitEvent(eventType, reason, action, msgFmt string, args ...any) {
+	if s.recorder == nil {
+		return
+	}
+
+	s.recorder.Eventf(s.obj, nil, eventType, reason, action, msgFmt, args...)
+}
+
+// EmitRelatedEvent immediately emits a fact Kubernetes Event referencing both
+// the reconciled object and related for an already-completed side effect.
+func (s *Scope[T]) EmitRelatedEvent(related client.Object, eventType, reason, action, msgFmt string, args ...any) {
+	if s.recorder == nil {
+		return
+	}
+
+	s.recorder.Eventf(s.obj, related, eventType, reason, action, msgFmt, args...)
 }
 
 // RefreshLive re-reads the reconciled object from the uncached APIReader and

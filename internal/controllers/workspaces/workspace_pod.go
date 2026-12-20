@@ -49,12 +49,12 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 	}
 
 	if !removed {
-		return r.setNotReady(ctx, key, resolved, "Unmounting", "Previous Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return r.setNotReadyWithRuntimePod(ctx, key, resolved, "Unmounting", "Previous Workspace Worktree mounts are stopping", "", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	// The Pod can disappear after the initial cleanup check. Release its old
 	// claims before acquiring the current mounts for a replacement Pod.
-	err = r.releaseClaims(ctx, workspace, resolved.ManagerConfig.HotMountImage)
+	_, err = r.releaseClaims(ctx, workspace, resolved.ManagerConfig.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 	}
 
 	if reason != "" {
-		return r.setNotReady(ctx, key, resolved, reason, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return r.setNotReadyWithRuntimePod(ctx, key, resolved, reason, message, "", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	err = r.reconcileArchiveWakeAndRestore(ctx, workspace, resolved)
@@ -97,18 +97,18 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 		// Nothing was created from the holders admitted above. Release them
 		// so a rejected Workspace does not block other writers or Repository
 		// updates while it waits for the cause to clear.
-		releaseErr := r.releaseClaims(ctx, workspace, resolved.ManagerConfig.HotMountImage)
+		_, releaseErr := r.releaseClaims(ctx, workspace, resolved.ManagerConfig.HotMountImage)
 		if releaseErr != nil {
 			return releaseErr
 		}
 
-		return r.setNotReady(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
+		return r.setNotReadyWithRuntimePod(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, "", reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
 	}
 
 	r.admissionRetries.clear(retryKey)
 	log.Info("Created Workspace runtime Pod", "name", pod.Name)
 
-	return r.setNotReady(ctx, key, resolved, workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", reconcilex.Stop())
+	return r.setNotReadyWithRuntimePod(ctx, key, resolved, workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", pod.Name, reconcilex.Stop())
 }
 
 func (r *WorkspaceReconciler) createRuntimePod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (*corev1.Pod, error) {

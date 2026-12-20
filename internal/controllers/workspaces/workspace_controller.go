@@ -258,7 +258,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 
 	// Release claims before dependency checks. A missing dependency must not keep
 	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	err := r.releaseClaims(ctx, workspace, cfg.HotMountImage)
+	_, err := r.releaseClaims(ctx, workspace, cfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -805,6 +805,28 @@ func (r *WorkspaceReconciler) reconcileRunningHotMounts(
 	return r.releaseOldWorktreeMounts(ctx, workspace, pod, workspaceobj.WorktreeModes(resolved))
 }
 
+func (r *WorkspaceReconciler) setNotReadyWithRuntimePod(
+	ctx context.Context,
+	key types.NamespacedName,
+	resolved *workspaceobj.ResolvedWorkspace,
+	reason string,
+	message string,
+	runtimePodName string,
+	next error,
+) error {
+	var generation int64
+	if resolved != nil {
+		generation = resolved.ObservedGeneration
+	}
+
+	err := r.setWorkspaceStatusAtGenerationWithPod(ctx, key, generation, resolved, metav1.ConditionFalse, reason, message, &runtimePodName)
+	if err != nil {
+		return err
+	}
+
+	return next
+}
+
 func (r *WorkspaceReconciler) setNotReady(
 	ctx context.Context,
 	key types.NamespacedName,
@@ -937,9 +959,14 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, scope *reco
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	err = r.releaseClaims(ctx, workspace, mgrCfg.HotMountImage)
+	released, err := r.releaseClaims(ctx, workspace, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
+	}
+
+	if !released {
+		setDeletionBlockedCondition(workspace, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
+		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
 	archiveDone, err := r.cleanupWorkspaceArchive(ctx, workspace, mgrCfg.StorageArchive)
@@ -978,31 +1005,41 @@ func setDeletionBlockedCondition(workspace *workspacesv1alpha1.Workspace, reason
 }
 
 // releaseClaims keeps reservations while a runtime Pod exists. Once it and all
-// hot-mount helpers are absent, the Workspace releases parent mounts and every
-// Worktree holder. Helper cleanup is checked before relinquishing a writer.
-func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) error {
+// hot-mount helpers and cleanup Pods are absent, the Workspace releases parent
+// mounts and every Worktree holder. It returns false when the runtime Pod is
+// absent but hot-mount teardown is still in progress.
+func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) (bool, error) {
 	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
 	if err != nil {
 		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get: %w", err)
+			return false, fmt.Errorf("get: %w", err)
 		}
 	} else {
-		return nil
+		return true, nil
 	}
 
 	// removeHotMounts verifies helper and cleanup Pod absence through the API
 	// reader; cached absence must not release another writer into an old mount.
 	removed, err := r.removeHotMounts(ctx, workspace, runnerImage)
-	if err != nil || !removed {
-		return err
+	if err != nil {
+		return false, err
+	}
+
+	if !removed {
+		return false, nil
 	}
 
 	err = r.releaseWorktreeMounts(ctx, workspace, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	return r.releaseRepositoryMounts(ctx, workspace)
+	err = r.releaseRepositoryMounts(ctx, workspace)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // releaseRepositoryMounts drops this Workspace's mount reservations from every
@@ -1578,6 +1615,19 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 	reason string,
 	message string,
 ) error {
+	return r.setWorkspaceStatusAtGenerationWithPod(ctx, key, observedGeneration, resolved, readyStatus, reason, message, nil)
+}
+
+func (r *WorkspaceReconciler) setWorkspaceStatusAtGenerationWithPod(
+	ctx context.Context,
+	key types.NamespacedName,
+	observedGeneration int64,
+	resolved *workspaceobj.ResolvedWorkspace,
+	readyStatus metav1.ConditionStatus,
+	reason string,
+	message string,
+	runtimePodName *string,
+) error {
 	current := new(workspacesv1alpha1.Workspace)
 
 	err := r.Get(ctx, key, current)
@@ -1622,8 +1672,17 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGeneration(
 		current.Status.Environments = resolved.PinEnvironments(current)
 
 		switch {
-		case reason == workspaceobj.ReasonSuspended || reason == workspacesv1alpha1.WorkspaceReasonRuntimeMissing || reason == "Replacing":
+		case runtimePodName != nil:
+			current.Status.RuntimePodName = *runtimePodName
+			if *runtimePodName == "" {
+				current.Status.AllocatedResources = nil
+				meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
+			}
+		case reason == workspaceobj.ReasonSuspended || reason == workspacesv1alpha1.WorkspaceReasonRuntimeMissing:
 			current.Status.RuntimePodName = ""
+			current.Status.AllocatedResources = nil
+			meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
+		case reason == "Replacing":
 			current.Status.AllocatedResources = nil
 			meta.RemoveStatusCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing)
 		case readyStatus == metav1.ConditionTrue || slices.Contains([]string{

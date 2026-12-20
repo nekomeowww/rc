@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/enva/pkg/builder"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -787,5 +790,124 @@ func TestResolveCommitContent(t *testing.T) {
 		rev2 := workspaceobj.FindEnvironmentRevision(updated.Status, 2)
 		require.NotNil(t, rev2)
 		assert.Equal(t, captured, rev2.Image, "capturedImage must survive crash recovery from existing revision ConfigMap")
+		assert.Equal(t, captured, updated.Status.CurrentImage, "Status.CurrentImage must reflect the captured image of the promoted revision")
+	})
+
+	// ROOT CAUSE:
+	//
+	// Both commit promotion (workspaceenvironment_controller.go) and EnvSpec
+	// build promotion (environment_build.go) unconditionally assigned
+	// current.Status.CurrentImage = r.environmentConfig(...).RunnerImage().ToValue()
+	// even when the promoted revision recorded a captured image on entry.Image.
+	// As a result, Status.CurrentImage contradicted the API doc ("the exact image
+	// string associated with currentRevision") and rcctl env inspect showed the
+	// base runner image instead of the captured image.
+	//
+	// Prefer entry.Image when non-empty, falling back to RunnerImage().
+	t.Run("records captured image in Status.CurrentImage on build promotion", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		const (
+			baseRunner = "registry.example.com/rc/runner:base"
+			captured   = "registry.example.com/envs/built@sha256:def456"
+		)
+
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "built-captured",
+			Namespace:  testNamespace,
+			UID:        "built-captured-uid",
+			Generation: 2,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: baseRunner,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("10Gi"),
+				},
+				Distribution: &workspacesv1alpha1.EnvironmentDistribution{
+					Image: &workspacesv1alpha1.EnvironmentImageDistribution{
+						Repository: "registry.example.com/envs/built",
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        1,
+				CurrentImage:           baseRunner,
+				CurrentVolumeClaimName: "built-captured-current-1",
+			},
+		}
+
+		published, err := json.Marshal(report.BuildResult{
+			Outcome:     report.OutcomeSucceeded,
+			ResolvedEnv: &envspec.ResolvedEnv{Image: captured},
+		})
+		require.NoError(t, err)
+		applied, err := json.Marshal(builder.ApplyResult{})
+		require.NoError(t, err)
+
+		buildPod := &corev1.Pod{
+			Name:      workspaceobj.EnvironmentBuildName(env.Name),
+			Namespace: env.Namespace,
+			Annotations: map[string]string{
+				environmentBuildClaimAnnotation: "built-captured-current-2",
+			},
+			Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{
+					{Name: rcplatform.BuildPublishContainerName},
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodSucceeded,
+				InitContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name: rcplatform.BuildPublishContainerName,
+						State: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{Message: string(published)},
+						},
+					},
+				},
+				ContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name: rcplatform.BuildApplyContainerName,
+						State: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{Message: string(applied)},
+						},
+					},
+				},
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+			WithStatusSubresource(env, buildPod).
+			WithObjects(env, buildPod).
+			Build()
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+		}
+
+		err = reconciler.promoteEnvironmentBuild(
+			ctx,
+			env,
+			buildPod,
+			workspaceobj.EnvironmentRevisionContent{},
+			&workspacesv1alpha1.EnvironmentBuildStatus{
+				Phase: workspacesv1alpha1.EnvironmentBuildPhaseSucceeded,
+			},
+		)
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(env), updated))
+		assert.Equal(t, int64(2), updated.Status.CurrentRevision)
+		assert.Equal(t, captured, updated.Status.CurrentImage, "Status.CurrentImage must reflect the captured image of the built revision")
 	})
 }

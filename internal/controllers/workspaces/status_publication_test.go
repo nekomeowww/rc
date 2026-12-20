@@ -313,4 +313,107 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
 		assert.Empty(t, updated.Status.RuntimePodName, "RuntimePodName must stay empty until a runtime Pod exists")
 	})
+
+	// ROOT CAUSE:
+	//
+	// In WorkspaceReconciler.setWorkspaceStatusAtGeneration, reason == "Replacing"
+	// unconditionally cleared current.Status.RuntimePodName to "". When the
+	// replaced runtime Pod was an adopted WarmPool Pod whose name differs from
+	// workspace.Name and it remained Terminating (holding a finalizer / RWO PVC),
+	// the next reconcile looked up workspace.Name instead of the adopted Pod name,
+	// got NotFound, and created a second runtime Pod concurrently on the same PVC.
+	//
+	// Preserve Status.RuntimePodName while Replacing (like Stopping), and update
+	// or clear it only after the old Pod is actually absent in
+	// reconcileRuntimePodCreate.
+	t.Run("keeps adopted warm pool runtime pod name while replacing until pod is gone", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+
+		adoptedPodName := "warm-pool-pod-replace"
+		adoptedPod := &corev1.Pod{
+			Name:       adoptedPodName,
+			Namespace:  fixture.workspace.Namespace,
+			UID:        "adopted-replace-uid",
+			Finalizers: []string{"example.com/hold-terminating"},
+			Annotations: map[string]string{
+				workspaceobj.WorkspaceTopologyAnnotation: "stale-topology",
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       fixture.workspace.Name,
+					UID:        fixture.workspace.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{
+						Name:  workspaceobj.RuntimeContainerName,
+						Image: testRuntimeImage,
+					},
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					{
+						Type:   corev1.PodReady,
+						Status: corev1.ConditionTrue,
+					},
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, adoptedPod))
+
+		fixture.workspace.Status.RuntimePodName = adoptedPodName
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
+
+		req := reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(fixture.workspace),
+		}
+
+		// First reconcile detects topology drift, deletes the adopted Pod, and publishes Replacing.
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+
+		ws := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, ws))
+		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, "Replacing", ready.Reason)
+		assert.Equal(t, adoptedPodName, ws.Status.RuntimePodName, "must keep tracking the adopted Pod while it is terminating")
+
+		// Second reconcile while the adopted Pod is still Terminating must report Stopping
+		// and must NOT create a second Pod named workspace.Name.
+		_, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, ws))
+		ready = meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, "Stopping", ready.Reason)
+		assert.Equal(t, adoptedPodName, ws.Status.RuntimePodName)
+
+		err = fixture.client.Get(fixture.ctx, client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Name}, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "must not create a replacement Pod while the adopted Pod is still terminating")
+
+		// Once the adopted Pod finishes terminating, the next reconcile creates the
+		// replacement Pod named workspace.Name and updates Status.RuntimePodName.
+		terminating := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: adoptedPodName}, terminating))
+		terminating.Finalizers = nil
+		require.NoError(t, fixture.client.Update(fixture.ctx, terminating))
+
+		_, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, ws))
+		assert.Equal(t, fixture.workspace.Name, ws.Status.RuntimePodName, "must stamp the new replacement Pod name once created")
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Name}, new(corev1.Pod)))
+	})
 }

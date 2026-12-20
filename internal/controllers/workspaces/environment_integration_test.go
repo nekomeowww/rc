@@ -20,9 +20,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -1341,6 +1343,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.reconcile(environment)
 
 		Expect(committed.Status.CurrentRevision).To(Equal(int64(2)))
+		Expect(committed.Status.CurrentImage).To(Equal("registry.example.com/envs/captured@sha256:abc"))
 		entry := workspaceobj.FindEnvironmentRevision(committed.Status, 2)
 		Expect(entry.Image).To(Equal("registry.example.com/envs/captured@sha256:abc"))
 		Expect(entry.VolumeClaimName).To(Equal(draft))
@@ -1495,5 +1498,29 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		stored, err := fixture.configMap("stale-rev-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stored.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]).To(Equal(testUserSpaceEnvSpec))
+	})
+
+	// ROOT CAUSE:
+	//
+	// WorkspaceEnvironmentReconciler.SetupWithManager omitted assigning
+	// r.APIReader = mgr.GetAPIReader() (unlike the other five reconcilers in this
+	// package). Any caller that registered the reconciler without manually
+	// injecting APIReader silently fell back to the informer cache in
+	// r.apiReader(), defeating live reads in resolveCommitContent.
+	//
+	// Default r.APIReader to mgr.GetAPIReader() in SetupWithManager when nil.
+	It("sets APIReader from the manager during SetupWithManager", func() {
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme:  k8sClient.Scheme(),
+			Metrics: metricsserver.Options{BindAddress: "0"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client: mgr.GetClient(),
+			Scheme: mgr.GetScheme(),
+		}
+		Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
+		Expect(reconciler.APIReader).To(Equal(mgr.GetAPIReader()))
 	})
 })

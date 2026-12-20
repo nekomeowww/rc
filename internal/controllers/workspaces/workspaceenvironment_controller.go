@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	"cmp"
 	"context"
 	stderrors "errors"
 	"fmt"
@@ -111,6 +112,10 @@ func (logs clientsetPodLogs) OpenContainerLog(ctx context.Context, namespace, po
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+
 	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)
 	if err != nil {
 		return fmt.Errorf("index field: %w", err)
@@ -712,7 +717,7 @@ func (r *WorkspaceEnvironmentReconciler) stepCommit(ctx *environmentContext) err
 
 	current.Status.ObservedGeneration = current.Generation
 	current.Status.CurrentRevision = revision
-	current.Status.CurrentImage = r.environmentConfig(ctx, current).RunnerImage().ToValue()
+	current.Status.CurrentImage = cmp.Or(entry.Image, r.environmentConfig(ctx, current).RunnerImage().ToValue())
 	current.Status.CurrentVolumeClaimName = draft.Name
 	current.Status.DraftVolumeClaimName = ""
 	current.Status.EditorPodName = ""

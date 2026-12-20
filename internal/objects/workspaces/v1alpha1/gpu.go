@@ -28,6 +28,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
@@ -93,7 +94,7 @@ type PlannedWorkspaceGPU struct {
 func PlanGPU(
 	workspace *workspacesv1alpha1.Workspace,
 	gpu managerconfig.GPUConfig,
-) (PlannedWorkspaceGPU, *PlanRejection) {
+) (PlannedWorkspaceGPU, error) {
 	var (
 		desiredTemplate *resourcev1.ResourceClaimTemplate
 		synthesized     *corev1.PodResourceClaim
@@ -102,9 +103,9 @@ func PlanGPU(
 
 	if gpu.Mode == managerconfig.GPUModeDRA {
 		if workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0 {
-			tmpl, rej := buildWorkspaceGPUTemplate(workspace, gpu.ResolveDRA(workspace.Spec.GPU.DeviceClassName))
-			if rej != nil {
-				return PlannedWorkspaceGPU{}, rej
+			tmpl, err := buildWorkspaceGPUTemplate(workspace, gpu.ResolveDRA(workspace.Spec.GPU.DeviceClassName))
+			if err != nil {
+				return PlannedWorkspaceGPU{}, err
 			}
 
 			desiredTemplate = tmpl
@@ -124,7 +125,7 @@ func PlanGPU(
 		UserClaims:        workspace.Spec.ResourceClaims,
 	})
 	if err != nil {
-		return PlannedWorkspaceGPU{}, PermanentRejection(ReasonDRAPlanInvalid, err.Error())
+		return PlannedWorkspaceGPU{}, reconcilex.PermanentRejection(ReasonDRAPlanInvalid, err.Error())
 	}
 
 	return PlannedWorkspaceGPU{
@@ -136,9 +137,9 @@ func PlanGPU(
 func buildWorkspaceGPUTemplate(
 	workspace *workspacesv1alpha1.Workspace,
 	draCfg managerconfig.GPUDRAConfig,
-) (*resourcev1.ResourceClaimTemplate, *PlanRejection) {
+) (*resourcev1.ResourceClaimTemplate, error) {
 	if draCfg.DeviceClassName == "" {
-		return nil, PermanentRejection(
+		return nil, reconcilex.PermanentRejection(
 			ReasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
 		)
@@ -168,7 +169,7 @@ func buildWorkspaceGPUTemplate(
 		},
 	})
 	if err != nil {
-		return nil, PermanentRejection(ReasonDRAPlanInvalid, err.Error())
+		return nil, reconcilex.PermanentRejection(ReasonDRAPlanInvalid, err.Error())
 	}
 
 	return tmpl, nil
@@ -177,18 +178,19 @@ func buildWorkspaceGPUTemplate(
 func CheckGPUTemplateOwnership(
 	existing *resourcev1.ResourceClaimTemplate,
 	workspace *workspacesv1alpha1.Workspace,
-) *PlanRejection {
+) error {
 	if !metav1.IsControlledBy(existing, workspace) {
-		return PermanentRejection(
+		return reconcilex.PermanentRejection(
 			ReasonDRATemplateFailed,
 			fmt.Sprintf("ResourceClaimTemplate %s exists but is not owned by Workspace %s", existing.Name, workspace.Name),
 		)
 	}
 
 	if !existing.DeletionTimestamp.IsZero() {
-		return RetryableRejection(
+		return reconcilex.RetryableRejection(
 			ReasonDRATemplateFailed,
 			fmt.Sprintf("ResourceClaimTemplate %s is terminating", existing.Name),
+			DefaultDependencyRequeue,
 		)
 	}
 

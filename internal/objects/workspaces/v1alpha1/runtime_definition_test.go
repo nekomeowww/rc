@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,8 +27,18 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/cfval"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
+
+func requireConditionError(t *testing.T, err error) *reconcilex.ConditionError {
+	t.Helper()
+
+	condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+	require.True(t, ok, "expected *reconcilex.ConditionError, got %T (%v)", err, err)
+
+	return condErr
+}
 
 const (
 	blockOnlyClass         = "custom-block-only"
@@ -43,7 +54,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 	t.Run("plans sysbox unprivileged DinD with hostUsers=false and Filesystem Docker fallback", func(t *testing.T) {
 		t.Parallel()
 
-		plan, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:          corev1.Linux,
 			EvalContext: managerconfig.EvalContext{RuntimeClass: "sysbox-runc"},
 			Docker: &DockerConfig{
@@ -51,7 +62,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 				StorageVolumeMode: DockerStorageVolumeModeBlock,
 			},
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		assert.Equal(t, "sysbox-runc", plan.RuntimeClassName)
 		require.NotNil(t, plan.HostUsers)
 		assert.False(t, *plan.HostUsers)
@@ -63,13 +74,13 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 	t.Run("rejects sysbox when actual home PVC is Block", func(t *testing.T) {
 		t.Parallel()
 
-		plan, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:          corev1.Linux,
 			EvalContext: managerconfig.EvalContext{RuntimeClass: "sysbox-runc"},
 			HomeVolume:  homeVolumeInput{Existing: cfval.Of(corev1.PersistentVolumeBlock, cfval.SourceObserved)},
 		})
 		assert.Nil(t, plan)
-		require.NotNil(t, rej)
+		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "volumeMode=Block")
 	})
@@ -91,24 +102,24 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			},
 		}
 
-		plan, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceDefault)},
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		require.NotNil(t, plan)
 		assert.Equal(t, corev1.PersistentVolumeBlock, plan.HomeVolume.Effective)
 		assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.HomeVolume.Requested.ToValue())
 
-		_, rej = PlanRuntimeDefinition(runtimeDefinitionInput{
+		_, err = PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceExplicit)},
 			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
 		})
-		require.NotNil(t, rej)
+		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "volumeMode=Filesystem")
 		assert.Contains(t, rej.Message, "use Block")
@@ -125,21 +136,21 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			},
 		}
 
-		_, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		_, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:          corev1.Linux,
 			EvalContext: managerconfig.EvalContext{RuntimeClass: sandboxClass},
 			Docker:      new(DockerConfig),
 			GPU:         gpu,
 		})
-		require.NotNil(t, rej)
+		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 
-		plan, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:          corev1.Linux,
 			EvalContext: managerconfig.EvalContext{RuntimeClass: sandboxClass, HasGPU: true},
 			GPU:         gpu,
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		assert.NotNil(t, plan.Definition.Capabilities.Resources.GPU.NVProxy)
 	})
 
@@ -154,12 +165,12 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			},
 		}
 
-		_, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		_, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:          corev1.Linux,
 			EvalContext: managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass, HasGPU: true},
 			GPU:         gpu,
 		})
-		require.NotNil(t, rej)
+		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "VFIO")
 	})
@@ -167,20 +178,20 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 	t.Run("rejects unsafe default runtime DinD unless explicitly allowed", func(t *testing.T) {
 		t.Parallel()
 
-		_, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		_, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:     corev1.Linux,
 			Docker: new(DockerConfig),
 		})
-		require.NotNil(t, rej)
+		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 
-		_, rej = PlanRuntimeDefinition(runtimeDefinitionInput{
+		_, err = PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS: corev1.Linux,
 			Docker: &DockerConfig{
 				AllowUnsafeDefaultRuntime: true,
 			},
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 	})
 
 	t.Run("applies CEL when rule and Pod affinity overlay on matching GPU workspace", func(t *testing.T) {
@@ -230,21 +241,21 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			},
 		}
 
-		withGPU, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		withGPU, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass, HasGPU: true},
 			RuntimeDefinitions: runtimeDefs,
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		assert.Equal(t, affinity, withGPU.Placement.Affinity)
 		assert.True(t, withGPU.Definition.SupportsInPlaceResize())
 
-		withoutGPU, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		withoutGPU, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
 			RuntimeDefinitions: runtimeDefs,
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		assert.Nil(t, withoutGPU.Placement.Affinity)
 		assert.False(t, withoutGPU.Definition.SupportsInPlaceResize())
 	})
@@ -265,7 +276,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			},
 		}
 
-		plan, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
 			RuntimeDefinitions: defs,
@@ -274,7 +285,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 				Tolerations:  []corev1.Toleration{{Key: "dind", Operator: corev1.TolerationOpExists}},
 			},
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		assert.Equal(t, map[string]string{"sysbox-runtime": "running"}, plan.Placement.NodeSelector)
 		require.Len(t, plan.Placement.Tolerations, 1)
 		assert.Equal(t, "dind", plan.Placement.Tolerations[0].Key)
@@ -283,12 +294,12 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 	t.Run("rejects DataPlane on Kata without podCertificateSigner", func(t *testing.T) {
 		t.Parallel()
 
-		_, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		_, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:               corev1.Linux,
 			EvalContext:      managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass},
 			DataPlaneEnabled: true,
 		})
-		require.NotNil(t, rej)
+		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "podCertificateSigner")
 	})
@@ -320,12 +331,12 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 	t.Run("non-Linux workspace does not inherit HostUsers from Linux RuntimeDefinition", func(t *testing.T) {
 		t.Parallel()
 
-		plan, rej := PlanRuntimeDefinition(runtimeDefinitionInput{
+		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:           corev1.Windows,
 			NodeSelector: map[string]string{"node-pool": "win"},
 			Tolerations:  []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual}},
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		require.NotNil(t, plan)
 		assert.Nil(t, plan.HostUsers)
 		assert.Empty(t, plan.RuntimeClassName)
@@ -344,14 +355,14 @@ func TestPlanHomeVolume(t *testing.T) {
 			Storage: &runtimedef.StorageCapability{Volume: volume},
 		},
 	}
-	plan, rejection := planHomeVolume(homeVolumeInput{}, "block-only", def)
-	require.Nil(t, rejection)
+	plan, err := planHomeVolume(homeVolumeInput{}, "block-only", def)
+	require.NoError(t, err)
 	assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.Requested.ToValue())
 	assert.Equal(t, corev1.PersistentVolumeBlock, plan.Effective)
 
 	volume.Modes = nil
-	_, rejection = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
-	require.NotNil(t, rejection)
+	_, err = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
+	rejection := requireConditionError(t, err)
 	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rejection.Reason)
 }
 

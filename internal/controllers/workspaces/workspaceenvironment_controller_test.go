@@ -47,6 +47,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -1112,8 +1113,16 @@ func TestResolveCommitContent(t *testing.T) {
 			Config:    newTestManagerConfigStore(t),
 		}
 
+		scope, scopeErr := reconcilex.NewScope(env, reconciler.kube())
+		require.NoError(t, scopeErr)
+
+		envCtx := &environmentContext{
+			Context: ctx,
+			Scope:   scope,
+		}
+
 		err = reconciler.promoteEnvironmentBuild(
-			ctx,
+			envCtx,
 			env,
 			buildPod,
 			workspaceobj.EnvironmentRevisionContent{},
@@ -1122,6 +1131,7 @@ func TestResolveCommitContent(t *testing.T) {
 			},
 		)
 		require.NoError(t, err)
+		require.NoError(t, envCtx.Flush(ctx))
 
 		updated := new(workspacesv1alpha1.WorkspaceEnvironment)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(env), updated))

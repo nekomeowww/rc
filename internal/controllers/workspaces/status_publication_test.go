@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,7 +24,9 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // countStatusWrites wraps base and counts status subresource writes.
@@ -250,11 +253,10 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		adoptedPodName := "warm-pool-pod-abc12"
 
 		fixture.workspace.Status.RuntimePodName = adoptedPodName
-		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
 
-		err := fixture.reconciler.setWorkspaceStatus(
-			fixture.ctx,
-			client.ObjectKeyFromObject(fixture.workspace),
+		applyWorkspaceStatus(
+			fixture.workspace,
+			fixture.workspace.Generation,
 			&workspaceobj.ResolvedWorkspace{
 				Image:         testRuntimeImage,
 				HomeClaimName: fixture.workspace.Status.HomeVolumeClaimName,
@@ -262,12 +264,10 @@ func TestSetWorkspaceStatus(t *testing.T) {
 			metav1.ConditionFalse,
 			workspaceobj.ReasonStarting,
 			"Workspace runtime Pod is starting",
+			nil,
 		)
-		require.NoError(t, err)
 
-		updated := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
-		assert.Equal(t, adoptedPodName, updated.Status.RuntimePodName)
+		assert.Equal(t, adoptedPodName, fixture.workspace.Status.RuntimePodName)
 	})
 
 	t.Run("does not stamp runtime pod name while waiting for warm-suspend hold pod to stop", func(t *testing.T) {
@@ -415,5 +415,174 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, ws))
 		assert.Equal(t, fixture.workspace.Name, ws.Status.RuntimePodName, "must stamp the new replacement Pod name once created")
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Name}, new(corev1.Pod)))
+	})
+}
+
+func newTestWorkspaceContext(
+	t *testing.T,
+	ctx context.Context,
+	r *WorkspaceReconciler,
+	ws *workspacesv1alpha1.Workspace,
+) *workspaceContext {
+	t.Helper()
+
+	scope, err := reconcilex.NewScope(ws, r.kube(), reconcilex.WithScopeOptimisticLock[*workspacesv1alpha1.Workspace]())
+	require.NoError(t, err)
+
+	return &workspaceContext{
+		Context: ctx,
+		Scope:   scope,
+	}
+}
+
+func TestWorkspaceCallBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("steady-state running workspace emits zero writes and zero requeue", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		counter := k8stest.NewCallCounter()
+		wrapped := counter.Wrap(fixture.client)
+		fixture.reconciler.Client = wrapped
+		fixture.reconciler.APIReader = wrapped
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
+		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter)
+
+		snap := counter.Snapshot()
+		assert.Zero(t, snap.ObjectWrites(), "steady-state running pass must not write objects")
+		assert.Zero(t, snap.StatusWrites(), "steady-state running pass must skip no-op status writes")
+	})
+
+	t.Run("steady-state suspended workspace emits zero writes and zero requeue", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
+		// First pass deletes the Pod; second pass converges to Suspended.
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		_, err = fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+
+		counter := k8stest.NewCallCounter()
+		wrapped := counter.Wrap(fixture.client)
+		fixture.reconciler.Client = wrapped
+		fixture.reconciler.APIReader = wrapped
+
+		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter)
+
+		snap := counter.Snapshot()
+		assert.Zero(t, snap.ObjectWrites(), "steady-state suspended pass must not write objects")
+		assert.Zero(t, snap.StatusWrites(), "steady-state suspended pass must skip no-op status writes")
+	})
+
+	t.Run("domain rejection via ConditionError flushes status once via Patch without Status Update", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.workspace.Spec.OS = "plan9"
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+
+		counter := k8stest.NewCallCounter()
+		wrapped := counter.Wrap(fixture.client)
+		fixture.reconciler.Client = wrapped
+		fixture.reconciler.APIReader = wrapped
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
+		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter)
+
+		snap := counter.Snapshot()
+		assert.Equal(t, int64(1), snap.StatusPatches, "domain rejection must flush status once via Scope.Flush Patch")
+		assert.Zero(t, snap.StatusUpdates, "WorkspaceReconciler must not issue out-of-band Status().Update")
+		assert.Zero(t, snap.ObjectWrites())
+
+		got := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, got))
+		ready := meta.FindStatusCondition(got.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, "UnsupportedOS", ready.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// failArchiveJob previously deleted the failed push Job before writing
+	// ArchiveFailed and LastError to Workspace status. A status conflict or crash
+	// between Delete(Job) and status write lost LastError and skipped the 30s
+	// retry backoff on the next pass.
+	//
+	// Checkpoint ArchiveFailed and LastError through reconcilex.Scope before
+	// deleting the failed push Job.
+	t.Run("failArchiveJob checkpoints LastError before deleting failed push Job", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "archive-fail-order",
+			Namespace: testNamespace,
+			UID:       "archive-fail-order-uid",
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+				},
+			},
+		}
+		job := &batchv1.Job{
+			Name:      storagearchive.PushJobName(ws),
+			Namespace: testNamespace,
+			UID:       "archive-fail-job-uid",
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind(testArchiveKind)),
+			},
+		}
+
+		base := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, job).
+			WithObjects(ws, job).
+			Build()
+
+		var sawPersistedFailureBeforeDelete bool
+
+		intercepted := interceptor.NewClient(base, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if deletedJob, ok := obj.(*batchv1.Job); ok && deletedJob.Name == job.Name {
+					persisted := new(workspacesv1alpha1.Workspace)
+					require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(ws), persisted))
+					ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+					require.NotNil(t, ready)
+					assert.Equal(t, "ArchiveFailed", ready.Reason)
+					require.NotNil(t, persisted.Status.StorageArchive)
+					assert.NotEmpty(t, persisted.Status.StorageArchive.LastError)
+
+					sawPersistedFailureBeforeDelete = true
+				}
+
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		reconciler := &WorkspaceReconciler{
+			Client:    intercepted,
+			APIReader: intercepted,
+			Scheme:    scheme,
+		}
+
+		wsCtx := newTestWorkspaceContext(t, ctx, reconciler, ws)
+		err := reconciler.failArchiveJob(wsCtx, ws, &workspaceobj.ResolvedWorkspace{}, job)
+		require.Equal(t, reconcilex.RequeueAfter(30*time.Second), err)
+		assert.True(t, sawPersistedFailureBeforeDelete, "ArchiveFailed status must be checkpointed before Delete(Job)")
 	})
 }

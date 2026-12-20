@@ -584,10 +584,7 @@ func TestDockerDefaults(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, r, t.Context(), ws),
 			}
 
-			reason, msg, err := r.reconcileWorkspaceDocker(t.Context(), ws, resolved)
-			require.NoError(t, err)
-			assert.Empty(t, reason)
-			assert.Empty(t, msg)
+			require.NoError(t, r.reconcileWorkspaceDocker(t.Context(), ws, resolved))
 			assert.Nil(t, resolved.Docker)
 		})
 	})

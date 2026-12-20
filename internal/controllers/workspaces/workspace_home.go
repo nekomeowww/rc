@@ -23,7 +23,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -57,12 +56,11 @@ func (r *WorkspaceReconciler) observeHome(ctx context.Context, workspace *worksp
 	}, nil
 }
 
-func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home workspaceHome) error {
+func (r *WorkspaceReconciler) reconcileHome(ctx *workspaceContext, pass *workspacePassState, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home workspaceHome) error {
 	if resolved.Runtime.OS() == rcplatform.Darwin {
 		return nil
 	}
 
-	key := client.ObjectKeyFromObject(workspace)
 	resolved.HomeClaimName = home.name
 
 	if home.claim == nil {
@@ -84,7 +82,7 @@ func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *work
 		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", home.name)
 		resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
-		return r.setNotReady(ctx, key, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message, reconcilex.Stop())
+		return setNotReady(ctx, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message, reconcilex.Stop())
 	}
 
 	claim := home.claim
@@ -95,8 +93,10 @@ func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *work
 
 	// A home holds the Home environment it was created from, so another
 	// Home environment cannot take it over.
-	if rej, ok := workspaceobj.AsPlanRejection(workspaceobj.PlanHomeEnvironmentMatch(claim, resolved)); ok {
-		return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, nil, rej)
+	err := workspaceobj.PlanHomeEnvironmentMatch(claim, resolved)
+	if err != nil {
+		pass.resolved = nil
+		return err
 	}
 
 	resolved.RestoreImageFromHome(workspace, claim)
@@ -119,9 +119,8 @@ func (r *WorkspaceReconciler) reconcileHome(ctx context.Context, workspace *work
 	return nil
 }
 
-func (r *WorkspaceReconciler) provisionHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
+func (r *WorkspaceReconciler) provisionHome(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
 	log := logf.FromContext(ctx)
-	key := client.ObjectKeyFromObject(workspace)
 
 	retryKey := admissionRetryKey(workspace, admissionObjectHome)
 	if retryAfter, pending := r.admissionRetries.pending(retryKey); pending {
@@ -143,7 +142,7 @@ func (r *WorkspaceReconciler) provisionHome(ctx context.Context, workspace *work
 		// home is reported as lost. Record it only once the PVC exists.
 		resolved.HomeClaimName = ""
 
-		return r.setNotReady(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
+		return setNotReady(ctx, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
 	}
 
 	r.admissionRetries.clear(retryKey)
@@ -173,9 +172,7 @@ func (r *WorkspaceReconciler) createHomeStorageClaim(ctx context.Context, worksp
 	return home, nil
 }
 
-func (r *WorkspaceReconciler) reconcileUnboundHomeStorage(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home *corev1.PersistentVolumeClaim) error {
-	key := client.ObjectKeyFromObject(workspace)
-
+func (r *WorkspaceReconciler) reconcileUnboundHomeStorage(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home *corev1.PersistentVolumeClaim) error {
 	failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, home)
 	if failureErr != nil {
 		return failureErr
@@ -183,7 +180,7 @@ func (r *WorkspaceReconciler) reconcileUnboundHomeStorage(ctx context.Context, w
 
 	if failureReason != "" {
 		resolved.SetStorage(metav1.ConditionFalse, failureReason, failureMessage)
-		return r.setNotReady(ctx, key, resolved, failureReason, failureMessage, reconcilex.Stop())
+		return setNotReady(ctx, resolved, failureReason, failureMessage, reconcilex.Stop())
 	}
 
 	waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, home)

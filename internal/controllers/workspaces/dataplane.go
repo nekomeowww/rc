@@ -32,6 +32,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -85,8 +86,10 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 		err := r.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: ref.Name}, secret)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				return "", workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+				return "", reconcilex.RetryableRejection(
+					workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
 					fmt.Sprintf("Data Plane access token Secret %s not found", ref.Name),
+					workspaceDependencyRequeue,
 				)
 			}
 
@@ -100,14 +103,18 @@ func (r *WorkspaceReconciler) ensureDataPlaneAccessToken(ctx context.Context, wo
 
 		token, exists := secret.Data[key]
 		if !exists {
-			return "", workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
+			return "", reconcilex.RetryableRejection(
+				workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
 				fmt.Sprintf("Data Plane access token Secret %s is missing key %q", ref.Name, key),
+				workspaceDependencyRequeue,
 			)
 		}
 
 		if len(token) < minDataPlaneAccessTokenSize {
-			return "", workspaceobj.RetryableRejection(workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
+			return "", reconcilex.RetryableRejection(
+				workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
 				fmt.Sprintf("Data Plane access token in Secret %s/%s must be at least %d bytes", ref.Name, key, minDataPlaneAccessTokenSize),
+				workspaceDependencyRequeue,
 			)
 		}
 

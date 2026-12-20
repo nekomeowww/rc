@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestReconcileWorkspaceDocker(t *testing.T) {
@@ -83,10 +85,11 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		resolved := newBaseResolved(t, r, ws)
 		resolved.RuntimeDef = new(workspaceobj.PlannedRuntimeDefinition)
 
-		reason, msg, err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
-		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, reason)
-		assert.Contains(t, msg, "--docker-runtime-class")
+		err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, rej.Reason)
+		assert.Contains(t, rej.Message, "--docker-runtime-class")
 	})
 
 	t.Run("rejects incompatible spec.runtimeClassName", func(t *testing.T) {
@@ -112,7 +115,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		resolved := newBaseResolved(t, r, ws)
 		err := resolved.ResolveRuntime(ws, nil, nil)
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 	})
@@ -156,9 +159,10 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		resolved := newBaseResolved(t, r, ws)
 		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
-		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
-		require.NoError(t, err)
-		assert.Equal(t, reasonDockerVolumeProvisioning, reason)
+		err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
 		assert.Empty(t, resolved.LXCFSDir, "skips LXCFS on Kata/KVM nodes")
 
 		// Bind the PVC and reconcile again.
@@ -170,9 +174,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		resolved = newBaseResolved(t, r, ws)
 		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
-		reason, _, err = r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
-		require.NoError(t, err)
-		assert.Empty(t, reason)
+		require.NoError(t, r.reconcileWorkspaceDocker(context.Background(), ws, resolved))
 		require.NotNil(t, resolved.Docker)
 		assert.Equal(t, "ws-3-docker", resolved.Docker.DataClaimName)
 		assert.Equal(t, "ws-3-docker", resolved.DockerClaimName)
@@ -366,10 +368,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				RuntimeDef:    new(workspaceobj.PlannedRuntimeDefinition),
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
-			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
-			require.NoError(t, err)
-			assert.Empty(t, reason)
-			assert.Empty(t, msg)
+			require.NoError(t, reconciler.reconcileWorkspaceDocker(ctx, ws, resolved))
 			require.NotNil(t, resolved.Docker)
 			assert.Equal(t, warmDockerPVC.Name, resolved.Docker.DataClaimName, "warm wake must reuse adopted warm docker PVC by label")
 		})
@@ -477,10 +476,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 
-			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
-			require.NoError(t, err)
-			assert.Empty(t, reason)
-			assert.Empty(t, msg)
+			require.NoError(t, reconciler.reconcileWorkspaceDocker(ctx, ws, resolved))
 			require.NotNil(t, resolved.Docker)
 			assert.False(t, resolved.Docker.BlockVolume, "must match existing Filesystem PVC instead of desired Block mode")
 		})
@@ -553,10 +549,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 
-			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
-			require.NoError(t, err)
-			assert.Empty(t, reason)
-			assert.Empty(t, msg)
+			require.NoError(t, reconciler.reconcileWorkspaceDocker(ctx, ws, resolved))
 			require.NotNil(t, resolved.Docker)
 			assert.True(t, resolved.Docker.BlockVolume, "must match existing Block PVC instead of desired Filesystem mode")
 		})
@@ -602,11 +595,13 @@ func TestDockerVolumeClaim(t *testing.T) {
 			Scheme:    scheme,
 		}
 
-		claimName, reason, message, err := reconciler.reconcileDockerPVC(ctx, ws, *ws.Spec.Docker.Volume, workspaceobj.DockerConfig{})
-		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.WorkspaceDockerClaimName(ws.Name), claimName)
-		assert.NotEmpty(t, reason)
-		assert.NotEmpty(t, message)
+		_, err := reconciler.reconcileDockerPVC(ctx, ws, *ws.Spec.Docker.Volume, workspaceobj.DockerConfig{})
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
+		assert.NotEmpty(t, rej.Message)
+
+		claimName := workspaceobj.WorkspaceDockerClaimName(ws.Name)
 
 		require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
 

@@ -216,8 +216,8 @@ func TestWarmPoolClaim(t *testing.T) {
 							Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"storage": "ssd"}},
 						},
 					}
-					plan, rej := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
-					require.Nil(t, rej)
+					plan, err := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
+					require.NoError(t, err)
 					require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])
 
 					f.resolved.ManagerConfig = cfg
@@ -276,7 +276,8 @@ func TestWarmPoolClaim(t *testing.T) {
 				tc.change(t, &f)
 
 				pod := &f.pods[0]
-				claimed, err := f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+				r := f.reconciler(f.kube)
+				claimed, err := r.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, r, f.ws), f.ws, f.resolved)
 				check.NoError(err)
 				verify.False(claimed)
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
@@ -315,7 +316,7 @@ func TestWarmPoolClaim(t *testing.T) {
 
 						return c.Update(ctx, obj, opts...)
 					},
-					SubResourceUpdate: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+					SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 						check.False(tc.failHomeUpdate, "status must wait for home adoption")
 
 						const statusSubresource = "status"
@@ -326,7 +327,8 @@ func TestWarmPoolClaim(t *testing.T) {
 						return failure
 					},
 				})
-				claimed, err := f.reconciler(writer).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+				rWriter := f.reconciler(writer)
+				claimed, err := rWriter.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, rWriter, f.ws), f.ws, f.resolved)
 				check.ErrorIs(err, failure)
 				verify.False(claimed)
 
@@ -355,7 +357,8 @@ func TestWarmPoolClaim(t *testing.T) {
 				// A fresh reconciler has only the persisted ownership to recover from.
 				// A new default must not disqualify a Pod already adopted on the first pass.
 				f.resolved.Storage.StorageClassName = "new-default"
-				claimed, err = f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+				rFresh := f.reconciler(f.kube)
+				claimed, err = rFresh.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, rFresh, f.ws), f.ws, f.resolved)
 				check.NoError(err)
 				check.True(claimed)
 				check.NoError(f.kube.Get(ctx, key, f.ws))
@@ -442,7 +445,7 @@ func TestWarmPoolClaim(t *testing.T) {
 					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 						if pod, ok := obj.(*corev1.Pod); ok && contested == "" {
 							contested = pod.Name
-							claimed, err := other.tryClaimWarmPoolPod(ctx, winner, f.resolved)
+							claimed, err := other.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, other, winner), winner, f.resolved)
 							check.NoError(err)
 							check.True(claimed)
 
@@ -454,7 +457,8 @@ func TestWarmPoolClaim(t *testing.T) {
 						return c.Update(ctx, obj, opts...)
 					},
 				})
-				claimed, err := f.reconciler(writer).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+				rWriter := f.reconciler(writer)
+				claimed, err := rWriter.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, rWriter, f.ws), f.ws, f.resolved)
 				check.NoError(err)
 				check.True(apierrors.IsConflict(staleWrite), "both workspaces must have selected the same pod")
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(f.ws), f.ws))
@@ -633,7 +637,7 @@ defaults:
 				},
 			})
 
-			claimed, err := r.tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+			claimed, err := r.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, r, f.ws), f.ws, f.resolved)
 			check.NoError(err)
 			check.True(claimed)
 			assert.Equal(t, []string{workspaceobj.PodHomeClaimName(first), home.Name}, homeReads)
@@ -669,7 +673,8 @@ defaults:
 
 				check.NoError(f.kube.Delete(ctx, home))
 
-				claimed, err := f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+				r := f.reconciler(f.kube)
+				claimed, err := r.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, r, f.ws), f.ws, f.resolved)
 				check.NoError(err)
 				assert.False(t, claimed)
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
@@ -696,7 +701,7 @@ defaults:
 				},
 			})
 
-			claimed, err := r.tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+			claimed, err := r.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, r, f.ws), f.ws, f.resolved)
 			check.ErrorIs(err, failure)
 			assert.False(t, claimed)
 			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
@@ -732,11 +737,13 @@ defaults:
 					return c.Update(ctx, obj, opts...)
 				},
 			})
-			claimed, err := f.reconciler(writer).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+			rWriter := f.reconciler(writer)
+			claimed, err := rWriter.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, rWriter, f.ws), f.ws, f.resolved)
 			check.True(apierrors.IsConflict(err), "expected a PVC conflict, got %v", err)
 			check.False(claimed)
 
-			claimed, err = f.reconciler(f.kube).tryClaimWarmPoolPod(ctx, f.ws, f.resolved)
+			rFresh := f.reconciler(f.kube)
+			claimed, err = rFresh.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, rFresh, f.ws), f.ws, f.resolved)
 			check.NoError(err)
 			check.True(claimed)
 			check.NoError(f.kube.Get(ctx, key, home))
@@ -759,7 +766,8 @@ defaults:
 		home.Spec.VolumeMode = new(corev1.PersistentVolumeBlock)
 		require.NoError(t, f.kube.Update(t.Context(), home))
 
-		claimed, err := f.reconciler(f.kube).tryClaimWarmPoolPod(t.Context(), f.ws, f.resolved)
+		r := f.reconciler(f.kube)
+		claimed, err := r.tryClaimWarmPoolPod(newTestWorkspaceContext(t, t.Context(), r, f.ws), f.ws, f.resolved)
 		require.NoError(t, err)
 		assert.False(t, claimed)
 		require.NoError(t, f.kube.Get(t.Context(), client.ObjectKeyFromObject(pod), pod))
@@ -780,8 +788,8 @@ func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platfo
 	}
 
 	res.HomeVolume.Requested = cfg.HomeVolumeMode()
-	plan, rejection := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
-	require.Nil(t, rejection)
+	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
+	require.NoError(t, err)
 
 	res.RuntimeDef = plan
 

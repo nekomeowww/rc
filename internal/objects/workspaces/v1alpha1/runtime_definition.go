@@ -31,6 +31,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/cfval"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -105,12 +106,12 @@ func (p *PlannedRuntimeDefinition) AllowsDockerWithoutFlag() bool {
 // runtimedef.Definition, validates every capability constraint (DinD, Block
 // volumes, GPU/DRA driver compatibility, SPIFFE transport), and merges
 // placement overlays in a single pure pass.
-func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, *PlanRejection) {
+func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	rcName := in.EvalContext.RuntimeClass
 	if in.OS != "" && in.OS != corev1.Linux {
-		home, rej := planHomeVolume(in.HomeVolume, rcName, nil)
-		if rej != nil {
-			return nil, rej
+		home, err := planHomeVolume(in.HomeVolume, rcName, nil)
+		if err != nil {
+			return nil, err
 		}
 
 		return &PlannedRuntimeDefinition{
@@ -123,28 +124,28 @@ func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition
 	def := managerconfig.ResolveRuntimeDefinition(in.EvalContext, in.RuntimeDefinitions)
 
 	if in.Docker != nil {
-		rej := validateDinDCapability(rcName, def, *in.Docker)
-		if rej != nil {
-			return nil, rej
+		err := validateDinDCapability(rcName, def, *in.Docker)
+		if err != nil {
+			return nil, err
 		}
 	}
 
-	home, rej := planHomeVolume(in.HomeVolume, rcName, &def)
-	if rej != nil {
-		return nil, rej
+	home, err := planHomeVolume(in.HomeVolume, rcName, &def)
+	if err != nil {
+		return nil, err
 	}
 
 	if in.EvalContext.HasGPU {
-		rej := validateGPUCapability(rcName, def, in.GPU)
-		if rej != nil {
-			return nil, rej
+		err := validateGPUCapability(rcName, def, in.GPU)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	if in.DataPlaneEnabled &&
 		!def.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI) &&
 		strings.TrimSpace(in.PodCertificateSigner) == "" {
-		return nil, PermanentRejection(
+		return nil, reconcilex.PermanentRejection(
 			ReasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q requires dataPlane.podCertificateSigner for SPIFFE Data Plane mTLS", rcName),
 		)
@@ -168,16 +169,16 @@ func validateDinDCapability(
 	rcName string,
 	def runtimedef.Definition,
 	dockerCfg DockerConfig,
-) *PlanRejection {
+) error {
 	switch def.DockerMode() {
 	case runtimedef.DockerModeUnset, runtimedef.DockerModeDisabled:
-		return PermanentRejection(
+		return reconcilex.PermanentRejection(
 			ReasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q does not support Docker-in-Docker", rcName),
 		)
 	case runtimedef.DockerModeUnsafePrivileged:
 		if !dockerCfg.AllowUnsafeDefaultRuntime {
-			return PermanentRejection(
+			return reconcilex.PermanentRejection(
 				ReasonIncompatibleRuntimeCapabilities,
 				fmt.Sprintf("RuntimeClass %q requires docker.allowUnsafeDefaultRuntime=true for Docker-in-Docker", rcName),
 			)
@@ -192,10 +193,10 @@ func validateGPUCapability(
 	rcName string,
 	def runtimedef.Definition,
 	cfg managerconfig.GPUConfig,
-) *PlanRejection {
+) error {
 	gpuMode := def.GPUMode()
 	if gpuMode == runtimedef.GPUModeUnset || gpuMode == runtimedef.GPUModeDisabled {
-		return PermanentRejection(
+		return reconcilex.PermanentRejection(
 			ReasonIncompatibleRuntimeCapabilities,
 			fmt.Sprintf("RuntimeClass %q does not support GPU workloads", rcName),
 		)
@@ -210,14 +211,14 @@ func validateGPUCapability(
 	switch gpuMode {
 	case runtimedef.GPUModeVFIO:
 		if driverType != managerconfig.DRADriverTypeVFIO {
-			return PermanentRejection(
+			return reconcilex.PermanentRejection(
 				ReasonIncompatibleRuntimeCapabilities,
 				fmt.Sprintf("RuntimeClass %q requires VFIO GPU passthrough, incompatible with %s DRA driver", rcName, driverType),
 			)
 		}
 	case runtimedef.GPUModeHostDevice, runtimedef.GPUModeNVProxy:
 		if driverType == managerconfig.DRADriverTypeVFIO {
-			return PermanentRejection(
+			return reconcilex.PermanentRejection(
 				ReasonIncompatibleRuntimeCapabilities,
 				fmt.Sprintf("RuntimeClass %q requires host-device GPU access, incompatible with VFIO DRA driver", rcName),
 			)
@@ -331,9 +332,9 @@ func (resolved *ResolvedWorkspace) ResolveRuntime(
 		resolved.HomeVolume.Existing = cfval.Observed(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 	}
 
-	rtPlan, rej := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, runtimeDefs)
-	if rej != nil {
-		return rej
+	rtPlan, err := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, runtimeDefs)
+	if err != nil {
+		return err
 	}
 
 	resolved.Storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
@@ -341,14 +342,14 @@ func (resolved *ResolvedWorkspace) ResolveRuntime(
 		resolved.Storage.StorageClassName = mgrCfg.HomeStorageClass().ToValue()
 	}
 
-	err := resolved.ApplyRuntimeDefinition(rtPlan)
+	err = resolved.ApplyRuntimeDefinition(rtPlan)
 	if err != nil {
 		return err
 	}
 
-	gpuPlan, gpuRej := PlanGPU(workspace, mgrCfg.Effective.GPU)
-	if gpuRej != nil {
-		return gpuRej
+	gpuPlan, err := PlanGPU(workspace, mgrCfg.Effective.GPU)
+	if err != nil {
+		return err
 	}
 
 	resolved.GPUPlan = gpuPlan
@@ -360,7 +361,7 @@ func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *ResolvedWorkspace,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
-) (*PlannedRuntimeDefinition, *PlanRejection) {
+) (*PlannedRuntimeDefinition, error) {
 	in := cfg.RuntimeInput(runtimeDefs)
 	in.OS = resolved.Runtime.OS()
 	in.NodeSelector = workspace.Spec.NodeSelector
@@ -385,21 +386,21 @@ type homeVolumePlan struct {
 
 // Only new homes with adjustable defaults can change mode. Non-Linux
 // platforms have no RuntimeDefinition, but still honor PVC constraints.
-func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition) (homeVolumePlan, *PlanRejection) {
+func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition) (homeVolumePlan, error) {
 	requested := in.Requested.Or(cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin))
 	constraint := in.Existing.Or(in.CloneFrom)
 	if constraint.IsSet() && requested.IsExplicit() && constraint.ToValue() != requested.ToValue() {
-		return homeVolumePlan{}, PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
+		return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
 	}
 
 	mode := constraint.Or(requested).ToValue()
 	if def != nil && !def.SupportsVolumeMode(mode) {
 		fallback, ok := def.SelectFallbackVolumeMode()
 		if !ok {
-			return homeVolumePlan{}, PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", class, mode))
+			return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", class, mode))
 		}
 		if constraint.IsSet() || !requested.IsDefault() {
-			return homeVolumePlan{}, PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", class, mode, fallback))
+			return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", class, mode, fallback))
 		}
 
 		mode = fallback

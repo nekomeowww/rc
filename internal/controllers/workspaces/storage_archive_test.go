@@ -1208,8 +1208,10 @@ rollouts:
 				Scheme:    scheme,
 			}
 
-			err := reconciler.setArchiveConfigInvalid(ctx, ws, &workspaceobj.ResolvedWorkspace{}, "missing bucket")
+			wsCtx := newTestWorkspaceContext(t, ctx, reconciler, ws)
+			err := reconciler.setArchiveConfigInvalid(wsCtx, ws, &workspaceobj.ResolvedWorkspace{}, "missing bucket")
 			require.Equal(t, reconcilex.Stop(), err)
+			require.NoError(t, wsCtx.Flush(ctx))
 
 			updated := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(ws), updated))
@@ -1260,8 +1262,10 @@ rollouts:
 				Scheme:    scheme,
 			}
 
-			err := reconciler.failArchiveJob(ctx, ws, &workspaceobj.ResolvedWorkspace{}, job)
+			wsCtx := newTestWorkspaceContext(t, ctx, reconciler, ws)
+			err := reconciler.failArchiveJob(wsCtx, ws, &workspaceobj.ResolvedWorkspace{}, job)
 			require.Equal(t, reconcilex.RequeueAfter(30*time.Second), err)
+			require.NoError(t, wsCtx.Flush(ctx))
 
 			updated := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(ws), updated))
@@ -3693,7 +3697,8 @@ func TestStorageArchiveConfig(t *testing.T) {
 
 			// 2. Push Job
 			target := archiveCfg.ResolveTarget(ws)
-			err := reconciler.startArchivePushJob(ctx, ws, resolved, target, "repo-pass")
+			wsCtx := newTestWorkspaceContext(t, ctx, reconciler, ws)
+			err := reconciler.startArchivePushJob(wsCtx, ws, resolved, target, "repo-pass")
 			require.Equal(t, reconcilex.RequeueAfter(workspaceDependencyRequeue), err)
 
 			pushJob := new(batchv1.Job)
@@ -3703,7 +3708,7 @@ func TestStorageArchiveConfig(t *testing.T) {
 			assert.Contains(t, pushJob.Spec.Template.Spec.Tolerations, taintTol)
 
 			// 3. Restore Job
-			err = reconciler.startArchiveRestoreJob(ctx, ws, resolved)
+			err = reconciler.startArchiveRestoreJob(wsCtx, ws, resolved)
 			require.Equal(t, reconcilex.RequeueAfter(workspaceDependencyRequeue), err)
 
 			restoreJob := new(batchv1.Job)

@@ -17,13 +17,10 @@ limitations under the License.
 package workspaces
 
 import (
-	"context"
 	"fmt"
 
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
@@ -65,14 +62,18 @@ func (r *WorkspaceReconciler) recoverRuntime(ctx *workspaceContext, hotMountImag
 
 	plan := workspaceobj.PlanTerminalRuntime(pod, bound)
 
-	err = r.persistTerminalRuntimePlan(ctx, workspace, observedGeneration, plan)
-	if err != nil {
-		return err
-	}
+	applyTerminalRuntimePlan(workspace, observedGeneration, plan)
 
 	if !plan.Replace {
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
+
+	// Persist the real exit diagnosis before cleanup deletes the Pod.
+	err = ctx.Checkpoint()
+	if err != nil {
+		return err
+	}
+
 	// Do not release write reservations until the old runtime AND every helper
 	// have disappeared. Failed helpers require their existing node cleanup Pods.
 	removed, err := r.removeHotMounts(ctx, workspace, hotMountImage)
@@ -82,11 +83,7 @@ func (r *WorkspaceReconciler) recoverRuntime(ctx *workspaceContext, hotMountImag
 
 	if !removed {
 		plan.Message += "; waiting for old Worktree mounts to unmount"
-
-		err = r.persistTerminalRuntimePlan(ctx, workspace, observedGeneration, plan)
-		if err != nil {
-			return err
-		}
+		applyTerminalRuntimePlan(workspace, observedGeneration, plan)
 
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
@@ -101,55 +98,24 @@ func (r *WorkspaceReconciler) recoverRuntime(ctx *workspaceContext, hotMountImag
 	return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 }
 
-// persistTerminalRuntimePlan records the real exit diagnosis before cleanup.
-// No retry history is needed: the Pod and executions are re-observed on restart.
-func (r *WorkspaceReconciler) persistTerminalRuntimePlan(ctx context.Context, workspace *workspacesv1alpha1.Workspace, observedGeneration int64, plan *workspaceobj.TerminalRuntimePlan) error {
-	current := new(workspacesv1alpha1.Workspace)
-
-	err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current)
-	if err != nil {
-		return fmt.Errorf("get: %w", err)
-	}
-
-	previous := current.DeepCopy()
-	before := captureWorkspaceStatusSnapshot(current)
-
+// applyTerminalRuntimePlan records the real exit diagnosis on workspace.Status
+// in memory. No retry history is needed: the Pod and executions are re-observed
+// on restart.
+func applyTerminalRuntimePlan(workspace *workspacesv1alpha1.Workspace, observedGeneration int64, plan *workspaceobj.TerminalRuntimePlan) {
 	generation := observedGeneration
 	if generation <= 0 {
-		generation = current.Generation
+		generation = workspace.Generation
 	}
 
-	current.Status.ObservedGeneration = generation
+	workspace.Status.ObservedGeneration = generation
 	// Ready carries the stable RuntimeTerminal reason; Degraded tells whether
 	// the runtime completed or failed.
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
+	meta.SetStatusCondition(&workspace.Status.Conditions, metav1.Condition{
 		Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse,
 		ObservedGeneration: generation, Reason: workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, Message: plan.Message,
 	})
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
+	meta.SetStatusCondition(&workspace.Status.Conditions, metav1.Condition{
 		Type: workspacesv1alpha1.WorkspaceConditionDegraded, Status: metav1.ConditionTrue,
 		ObservedGeneration: generation, Reason: plan.Reason, Message: plan.Message,
 	})
-
-	if apiequality.Semantic.DeepEqual(previous.Status, current.Status) {
-		return nil
-	}
-
-	err = r.Status().Update(ctx, current)
-	if err != nil {
-		return fmt.Errorf("update: %w", err)
-	}
-
-	r.recordWorkspaceTransition(
-		ctx,
-		client.ObjectKeyFromObject(workspace),
-		before,
-		current,
-		metav1.ConditionFalse,
-		workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
-		generation,
-		r.clock().Now(),
-	)
-
-	return nil
 }

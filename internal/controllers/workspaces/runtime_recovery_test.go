@@ -280,7 +280,7 @@ func TestRuntimeRecovery(t *testing.T) {
 
 				faults := interceptor.Funcs{}
 				if stage == "status" {
-					faults.SubResourceUpdate = func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+					faults.SubResourcePatch = func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 						return interrupted
 					}
 				} else {
@@ -375,7 +375,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					resolved := &workspaceobj.ResolvedWorkspace{
 						WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
 					}
-					err = fixture.reconciler.reconcileRunningWriteClaims(ctx, ws, resolved, pod, pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
+					err = fixture.reconciler.reconcileRunningWriteClaims(newTestWorkspaceContext(t, ctx, fixture.reconciler, ws), ws, resolved, pod, pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
 				} else {
 					_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				}

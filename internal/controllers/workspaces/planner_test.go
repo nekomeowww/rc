@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -76,10 +78,10 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		}
 
 		_, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "UnsupportedOS", rej.Reason)
-		assert.False(t, rej.Retryable)
+		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	t.Run("rejects OS placement conflict", func(t *testing.T) {
@@ -95,10 +97,10 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		}
 
 		_, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "OSPlacementConflict", rej.Reason)
-		assert.False(t, rej.Retryable)
+		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	darwinCases := []struct {
@@ -191,10 +193,10 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 			cfg := newTestWorkspaceManagerConfig(t, ws, baseMutate, tc.policyOverride)
 			_, err := workspaceobj.PlanPlatform(ws, cfg)
-			rej, ok := workspaceobj.AsPlanRejection(err)
+			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
-			assert.False(t, rej.Retryable)
+			assert.Zero(t, rej.RequeueAfter)
 		})
 	}
 
@@ -231,10 +233,10 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		resolved := &workspaceobj.ResolvedWorkspace{}
 
 		err := workspaceobj.PlanBlankWorkspace(ws, resolved)
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "StorageRequired", rej.Reason)
-		assert.False(t, rej.Retryable)
+		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	t.Run("preserves existing runtime image alongside the desired image", func(t *testing.T) {

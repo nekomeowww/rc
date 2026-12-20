@@ -32,6 +32,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -47,31 +48,31 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
-) (string, string, error) {
+) error {
 	mgrCfg := resolved.ManagerConfig
 
 	dockerCfg := mgrCfg.Docker
 	if !mgrCfg.DockerEnabled().ToValue() {
-		return "", "", nil
+		return nil
 	}
 
 	// Non-Linux Workspaces silently ignore the cluster-wide DefaultEnabled
 	// flag unless the user explicitly requested spec.docker.enabled=true.
 	if workspace.Spec.Docker == nil && resolved.Runtime.OS() != corev1.Linux {
-		return "", "", nil
+		return nil
 	}
 
 	rtPlan := resolved.RuntimeDef
 	if rtPlan == nil {
-		return "", "", stderrors.New("workspace runtime definition is not resolved")
+		return stderrors.New("workspace runtime definition is not resolved")
 	}
 
 	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.AllowsDockerWithoutFlag() {
-		return workspaceobj.ReasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
+		return reconcilex.PermanentRejection(workspaceobj.ReasonDockerUnavailable, "Docker is disabled on this controller: "+reason)
 	}
 
 	if resolved.Runtime.OS() != corev1.Linux {
-		return workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces", nil
+		return reconcilex.PermanentRejection(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}
 
 	useBlockVolume := rtPlan.UseBlockDocker
@@ -84,13 +85,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 
 	switch {
 	case workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil:
-		claimName, reason, message, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume, dockerCfg)
+		claimName, err := r.reconcileDockerPVC(ctx, workspace, *workspace.Spec.Docker.Volume, dockerCfg)
 		if err != nil {
-			return "", "", err
-		}
-
-		if reason != "" {
-			return reason, message, nil
+			return err
 		}
 
 		podCfg.DataClaimName = claimName
@@ -112,13 +109,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		// WarmSuspended so warm wakes reuse it without reprovisioning, and is
 		// deleted once archiving completes (or immediately on suspend when
 		// archiving is disabled).
-		claimName, actualBlock, reason, message, err := r.reconcileEphemeralDockerPVC(ctx, workspace, useBlockVolume, dockerCfg)
+		claimName, actualBlock, err := r.reconcileEphemeralDockerPVC(ctx, workspace, useBlockVolume, dockerCfg)
 		if err != nil {
-			return "", "", err
-		}
-
-		if reason != "" {
-			return reason, message, nil
+			return err
 		}
 
 		podCfg.DataClaimName = claimName
@@ -130,7 +123,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 
 	resolved.Docker = podCfg
 
-	return "", "", nil
+	return nil
 }
 
 func (r *WorkspaceReconciler) reconcileDockerPVC(
@@ -138,7 +131,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	workspace *workspacesv1alpha1.Workspace,
 	spec workspacesv1alpha1.PersistentStorageSpec,
 	dockerCfg workspaceobj.DockerConfig,
-) (string, string, string, error) {
+) (string, error) {
 	claimName := workspace.Status.DockerVolumeClaimName
 	if claimName == "" {
 		claimName = workspaceobj.WorkspaceDockerClaimName(workspace.Name)
@@ -157,7 +150,7 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
 	if err != nil {
 		if !errors.IsNotFound(err) {
-			return "", "", "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
+			return "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
 		}
 
 		accessModes := spec.AccessModes
@@ -190,48 +183,48 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 
 		err := controllerutil.SetControllerReference(workspace, claim, r.Scheme)
 		if err != nil {
-			return "", "", "", fmt.Errorf("set Workspace owner on Docker PVC: %w", err)
+			return "", fmt.Errorf("set Workspace owner on Docker PVC: %w", err)
 		}
 
 		err = r.Create(ctx, claim)
 		if err != nil {
-			return "", "", "", fmt.Errorf("create Workspace Docker PVC %s: %w", claimName, err)
+			return "", fmt.Errorf("create Workspace Docker PVC %s: %w", claimName, err)
 		}
 
 		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
 
-		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil
+		return "", reconcilex.RetryableRejection(reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), workspaceDependencyRequeue)
 	}
 
 	if !metav1.IsControlledBy(claim, workspace) {
-		return "", reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name), nil
+		return "", reconcilex.PermanentRejection(reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name))
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
 		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
 		if failureErr != nil {
-			return "", "", "", failureErr
+			return "", failureErr
 		} else if failureReason != "" {
-			return "", failureReason, failureMessage, nil
+			return "", reconcilex.PermanentRejection(failureReason, failureMessage)
 		}
 
 		waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, claim)
 		if err != nil {
-			return "", "", "", err
+			return "", err
 		} else if waitForConsumer {
 			// WaitForFirstConsumer claims bind once the Workspace Pod is scheduled.
-			return claimName, "", "", nil
+			return claimName, nil
 		}
 
-		return claimName, reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), nil
+		return "", reconcilex.RetryableRejection(reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName), workspaceDependencyRequeue)
 	}
 
 	_, _, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, claim, spec.Size)
 	if resizeErr != nil {
-		return "", "", "", resizeErr
+		return "", resizeErr
 	}
 
-	return claimName, "", "", nil
+	return claimName, nil
 }
 
 func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
@@ -239,14 +232,14 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 	workspace *workspacesv1alpha1.Workspace,
 	useBlockVolume bool,
 	dockerCfg workspaceobj.DockerConfig,
-) (string, bool, string, string, error) {
+) (string, bool, error) {
 	claimName := workspaceobj.WorkspaceDockerEphemeralClaimName(workspace.Name)
 	claim := new(corev1.PersistentVolumeClaim)
 
 	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: workspace.Namespace, Name: claimName}, claim)
 	if err != nil {
 		if !errors.IsNotFound(err) {
-			return "", false, "", "", fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
+			return "", false, fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
 		}
 
 		sc := dockerCfg.StorageClass
@@ -278,53 +271,53 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 
 		err := controllerutil.SetControllerReference(workspace, claim, r.Scheme)
 		if err != nil {
-			return "", false, "", "", fmt.Errorf("set Workspace owner on ephemeral Docker PVC: %w", err)
+			return "", false, fmt.Errorf("set Workspace owner on ephemeral Docker PVC: %w", err)
 		}
 
 		err = r.Create(ctx, claim)
 		if err != nil {
-			return "", false, "", "", fmt.Errorf("create ephemeral Docker PVC %s: %w", claimName, err)
+			return "", false, fmt.Errorf("create ephemeral Docker PVC %s: %w", claimName, err)
 		}
 
 		logf.FromContext(ctx).Info("Created ephemeral Workspace Docker PVC", "name", claimName)
 
 		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.Client, claim)
 		if bindErr != nil {
-			return "", false, "", "", bindErr
+			return "", false, bindErr
 		} else if waitForConsumer {
-			return claimName, workspaceobj.ClaimIsBlockVolume(claim), "", "", nil
+			return claimName, workspaceobj.ClaimIsBlockVolume(claim), nil
 		}
 
-		return claimName, workspaceobj.ClaimIsBlockVolume(claim), reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName), nil
+		return "", false, reconcilex.RetryableRejection(reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName), workspaceDependencyRequeue)
 	}
 
 	if !metav1.IsControlledBy(claim, workspace) {
-		return "", false, reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name), nil
+		return "", false, reconcilex.PermanentRejection(reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name))
 	}
 
 	if !claim.DeletionTimestamp.IsZero() {
-		return "", false, reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claimName), nil
+		return "", false, reconcilex.RetryableRejection(reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claimName), workspaceDependencyRequeue)
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
 		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
 		if failureErr != nil {
-			return "", false, "", "", failureErr
+			return "", false, failureErr
 		} else if failureReason != "" {
-			return "", false, failureReason, failureMessage, nil
+			return "", false, reconcilex.PermanentRejection(failureReason, failureMessage)
 		}
 
 		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.Client, claim)
 		if bindErr != nil {
-			return "", false, "", "", bindErr
+			return "", false, bindErr
 		} else if waitForConsumer {
-			return claimName, workspaceobj.ClaimIsBlockVolume(claim), "", "", nil
+			return claimName, workspaceobj.ClaimIsBlockVolume(claim), nil
 		}
 
-		return "", false, reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName), nil
+		return "", false, reconcilex.RetryableRejection(reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName), workspaceDependencyRequeue)
 	}
 
-	return claimName, workspaceobj.ClaimIsBlockVolume(claim), "", "", nil
+	return claimName, workspaceobj.ClaimIsBlockVolume(claim), nil
 }
 
 func (r *WorkspaceReconciler) adoptedWarmDockerClaimName(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (string, bool) {

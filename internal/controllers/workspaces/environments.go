@@ -117,9 +117,7 @@ func (r *WorkspaceReconciler) checkSystemReplay(ctx context.Context, workspace *
 			return reason, message, err
 		}
 
-		changesSystem = spec.System != nil &&
-			(len(spec.System.Packages) > 0 || len(spec.System.Layers) > 0) &&
-			spec.System.PackageManager.OS() == envspec.OSLinux
+		changesSystem = workspaceobj.NeedsCapturedSystemImage(environment, &revision, spec)
 	case revision.Revision == environment.Status.CurrentRevision:
 		changesSystem = meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionSystemChangesNeedImage)
 	}

@@ -689,10 +689,7 @@ func (r *WorkspaceEnvironmentReconciler) applySystemImageCondition(ctx context.C
 		Reason:             "NoUncapturedSystemChanges",
 		Message:            "Workspaces can use the current revision: it changes no system files that an image would have to carry",
 	}
-	linux := environment.Spec.OS == "" || environment.Spec.OS == corev1.Linux
-
-	home := environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix
-	if linux && home && workspaceobj.ChangesSystem(spec) && entry.Image == "" {
+	if workspaceobj.NeedsCapturedSystemImage(environment, entry, spec) {
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = "SystemNotCaptured"
 		condition.Message = "The current revision changes the system (system packages or layers) but has no captured image, and Workspaces cannot use system changes without one, so they refuse this revision; " +

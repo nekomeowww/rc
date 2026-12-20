@@ -241,3 +241,84 @@ func TestDecodeEnvironmentBuildResult(t *testing.T) {
 		assert.Equal(t, "download denied for [REDACTED]", result.ErrorMessage())
 	})
 }
+
+func TestNeedsCapturedSystemImage(t *testing.T) {
+	t.Parallel()
+
+	sysSpec := &envspec.EnvSpec{
+		System: &envspec.SystemSpec{
+			Packages: []string{"curl"},
+		},
+	}
+	layerSpec := &envspec.EnvSpec{
+		System: &envspec.SystemSpec{
+			Layers: []envspec.SystemLayer{{Name: "layer"}},
+		},
+	}
+
+	tests := []struct {
+		name     string
+		env      *workspacesv1alpha1.WorkspaceEnvironment
+		revision *workspacesv1alpha1.EnvironmentRevision
+		spec     *envspec.EnvSpec
+		want     bool
+	}{
+		{
+			name:     "linux home revision with system packages and no captured image",
+			env:      &workspacesv1alpha1.WorkspaceEnvironment{},
+			revision: &workspacesv1alpha1.EnvironmentRevision{Revision: 1},
+			spec:     sysSpec,
+			want:     true,
+		},
+		{
+			name:     "linux home revision with system layers and no captured image",
+			env:      &workspacesv1alpha1.WorkspaceEnvironment{},
+			revision: &workspacesv1alpha1.EnvironmentRevision{Revision: 1},
+			spec:     layerSpec,
+			want:     true,
+		},
+		{
+			name:     "linux home revision with a captured image",
+			env:      &workspacesv1alpha1.WorkspaceEnvironment{},
+			revision: &workspacesv1alpha1.EnvironmentRevision{Revision: 1, Image: "example.com/captured@sha256:abc"},
+			spec:     sysSpec,
+			want:     false,
+		},
+		{
+			name: "prefix environment does not require captured system image",
+			env: &workspacesv1alpha1.WorkspaceEnvironment{
+				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+					Scope: workspacesv1alpha1.EnvironmentScopePrefix,
+				},
+			},
+			revision: &workspacesv1alpha1.EnvironmentRevision{Revision: 1},
+			spec:     sysSpec,
+			want:     false,
+		},
+		{
+			name: "windows home environment does not require captured system image",
+			env: &workspacesv1alpha1.WorkspaceEnvironment{
+				Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+					OS: corev1.Windows,
+				},
+			},
+			revision: &workspacesv1alpha1.EnvironmentRevision{Revision: 1},
+			spec:     sysSpec,
+			want:     false,
+		},
+		{
+			name:     "nil spec changes no system files",
+			env:      &workspacesv1alpha1.WorkspaceEnvironment{},
+			revision: nil,
+			spec:     nil,
+			want:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, NeedsCapturedSystemImage(tt.env, tt.revision, tt.spec))
+		})
+	}
+}

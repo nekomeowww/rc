@@ -67,17 +67,16 @@ import (
 )
 
 const (
-	reasonWorktreeDeleting               = "WorktreeDeleting"
-	workspaceAccessFieldOwner            = "rc-workspaces-controller"
-	workspaceRootMountPath               = "/workspace"
-	workspaceDependencyRequeue           = 2 * time.Second
-	workspaceFinalizer                   = worktrees.WorkspaceCleanupFinalizer
-	legacyWorkspaceWriteClaimsAnnotation = "workspaces.rc.ayaka.io/write-claims"
-	repositoryRootMountPath              = "/repository"
-	reasonTargetNotReady                 = "TargetNotReady"
-	reasonNotReady                       = "NotReady"
-	reasonUnmounting                     = "Unmounting"
-	defaultCredentialName                = "default"
+	reasonWorktreeDeleting     = "WorktreeDeleting"
+	workspaceAccessFieldOwner  = "rc-workspaces-controller"
+	workspaceRootMountPath     = "/workspace"
+	workspaceDependencyRequeue = 2 * time.Second
+	workspaceFinalizer         = worktrees.WorkspaceCleanupFinalizer
+	repositoryRootMountPath    = "/repository"
+	reasonTargetNotReady       = "TargetNotReady"
+	reasonNotReady             = "NotReady"
+	reasonUnmounting           = "Unmounting"
+	defaultCredentialName      = "default"
 )
 
 // WorkspaceReconciler reconciles persistent Workspace storage and runtime Pods.
@@ -268,7 +267,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		return err
 	}
 
-	resolved, err := r.resolveWorkspaceBase(ctx, workspace, cfg)
+	resolved, err := workspaceobj.PlanPlatform(workspace, cfg)
 	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
 		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), nil, rej)
 	}
@@ -286,6 +285,14 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 		}
 
 		return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+	}
+
+	err = r.resolveWorkspaceEnvironments(ctx, workspace, resolved, home.claim)
+	if rej, ok := workspaceobj.AsPlanRejection(err); ok {
+		return r.publishPlanRejection(ctx, ctx.Key(), ctx.Generation(), nil, rej)
+	}
+	if err != nil {
+		return err
 	}
 
 	// Plan RuntimeClass capabilities and placement before claiming a WarmPool
@@ -642,7 +649,7 @@ func (r *WorkspaceReconciler) reconcileRunningWriteClaims(
 	if pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology {
 		var err error
 
-		currentClaims, err = r.workspacePodWriteClaims(ctx, pod)
+		currentClaims, err = workspacePodWriteClaims(pod)
 		if err != nil {
 			return err
 		}
@@ -1090,27 +1097,27 @@ func (r *WorkspaceReconciler) publishPlanRejection(
 	return reconcilex.Stop()
 }
 
-func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspace *workspacesv1alpha1.Workspace, mgrCfg workspaceobj.ReconciledManagerConfig) (*workspaceobj.ResolvedWorkspace, error) {
-	resolved, err := workspaceobj.PlanPlatform(workspace, mgrCfg)
-	if err != nil {
-		return resolved, err
-	}
-
+func (r *WorkspaceReconciler) resolveWorkspaceEnvironments(
+	ctx context.Context,
+	workspace *workspacesv1alpha1.Workspace,
+	resolved *workspaceobj.ResolvedWorkspace,
+	homeClaim *corev1.PersistentVolumeClaim,
+) error {
 	if resolved.Runtime.OS() == rcplatform.Darwin {
-		return resolved, nil
+		return nil
 	}
 
 	environments, err := r.fetchEnvironments(ctx, workspace)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return resolved, workspaceobj.RetryableRejection("EnvironmentNotFound", "Referenced WorkspaceEnvironment does not exist")
+			return workspaceobj.RetryableRejection("EnvironmentNotFound", "Referenced WorkspaceEnvironment does not exist")
 		}
 
-		return nil, fmt.Errorf("get WorkspaceEnvironment: %w", err)
+		return fmt.Errorf("get WorkspaceEnvironment: %w", err)
 	}
 
 	if reason, message := workspaceobj.ValidateEnvironments(workspace, resolved.Runtime.OS(), environments); reason != "" {
-		return resolved, workspaceobj.PermanentRejection(reason, message)
+		return workspaceobj.PermanentRejection(reason, message)
 	}
 
 	resolved.Environments = environments
@@ -1118,42 +1125,42 @@ func (r *WorkspaceReconciler) resolveWorkspaceBase(ctx context.Context, workspac
 		return environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix
 	}); ok {
 		if reason, message := workspaceobj.ResolveHomeEnvironment(workspace, resolved, &home); reason != "" {
-			return resolved, workspaceobj.RetryableRejection(reason, message)
+			return workspaceobj.RetryableRejection(reason, message)
 		}
 
 		reason, message, err := r.checkSystemReplay(ctx, workspace, resolved, &home)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		if reason != "" {
-			return resolved, workspaceobj.PermanentRejection(reason, message)
+			return workspaceobj.PermanentRejection(reason, message)
 		}
 	} else {
-		err := r.resolveWithoutEnvironment(ctx, workspace, resolved)
+		err := resolveWithoutEnvironment(workspace, resolved, homeClaim)
 		if err != nil {
-			return resolved, err
+			return err
 		}
 	}
 
 	if resolved.Image == "" {
-		return resolved, workspaceobj.PermanentRejection(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
+		return workspaceobj.PermanentRejection(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
 	}
 
 	reason, message, err := r.resolvePrefixEnvironments(ctx, workspace, resolved, environments)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if reason != "" {
 		if reason == workspaceobj.ReasonEnvironmentNotReady {
-			return resolved, workspaceobj.RetryableRejection(reason, message)
+			return workspaceobj.RetryableRejection(reason, message)
 		}
 
-		return resolved, workspaceobj.PermanentRejection(reason, message)
+		return workspaceobj.PermanentRejection(reason, message)
 	}
 
-	return resolved, nil
+	return nil
 }
 
 //nolint:gocyclo // Each mount and projection has a distinct failure state reported to the Workspace.
@@ -1764,58 +1771,28 @@ func workspaceForProcess(_ context.Context, object client.Object) []reconcile.Re
 }
 
 // resolveWithoutEnvironment resolves a Workspace without a Home environment:
-// a blank Workspace, or one cloned through the removed spec.environmentRef.
-func (r *WorkspaceReconciler) resolveWithoutEnvironment(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
-	home, revision, err := r.fetchLegacyClonedHome(ctx, workspace)
-	if err != nil {
-		return err
-	}
+// a blank Workspace, or one cloned through the removed spec.environmentRef,
+// reusing the Home PVC already observed by observeHome.
+func resolveWithoutEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home *corev1.PersistentVolumeClaim) error {
+	if workspace.Status.HomeVolumeClaimName != "" && home != nil && home.Name == workspace.Status.HomeVolumeClaimName && metav1.IsControlledBy(home, workspace) {
+		revision, err := strconv.ParseInt(home.Annotations[workspaceobj.WorkspaceRevisionAnnotation], 10, 64)
+		if err == nil && revision != 0 {
+			// NOTICE: a Workspace cloned through the removed spec.environmentRef
+			// keeps its home and the image captured at creation. The home does
+			// not record the Environment's name, so the clone stays unpinned.
+			// Remove this path once no Workspace created before
+			// spec.environments, whose home lacks workspaceEnvironmentAnnotation,
+			// remains.
+			resolved.Revision = revision
+			if resolved.Image == "" {
+				resolved.Image = home.Annotations[workspaceobj.WorkspaceImageAnnotation]
+			}
 
-	if home != nil {
-		// NOTICE: a Workspace cloned through the removed spec.environmentRef
-		// keeps its home and the image captured at creation. The home does
-		// not record the Environment's name, so the clone stays unpinned.
-		// Remove this path once no Workspace created before
-		// spec.environments, whose home lacks workspaceEnvironmentAnnotation,
-		// remains.
-		resolved.Revision = revision
-		if resolved.Image == "" {
-			resolved.Image = home.Annotations[workspaceobj.WorkspaceImageAnnotation]
+			return nil
 		}
-
-		return nil
 	}
 
 	return workspaceobj.PlanBlankWorkspace(workspace, resolved)
-}
-
-// fetchLegacyClonedHome returns the Workspace's recorded home and the
-// Environment revision it was cloned from, or nil when the Workspace has no
-// recorded home or the home did not come from an Environment.
-func (r *WorkspaceReconciler) fetchLegacyClonedHome(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, int64, error) {
-	if workspace.Status.HomeVolumeClaimName == "" {
-		return nil, 0, nil
-	}
-
-	home := new(corev1.PersistentVolumeClaim)
-
-	key := types.NamespacedName{Name: workspace.Status.HomeVolumeClaimName, Namespace: workspace.Namespace}
-
-	err := r.APIReader.Get(ctx, key, home)
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil, 0, nil
-		}
-
-		return nil, 0, fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
-	}
-
-	revision, err := strconv.ParseInt(home.Annotations[workspaceobj.WorkspaceRevisionAnnotation], 10, 64)
-	if err != nil || revision == 0 || !metav1.IsControlledBy(home, workspace) {
-		return nil, 0, nil //nolint:nilerr // unowned or unannotated home PVC is treated as absent
-	}
-
-	return home, revision, nil
 }
 
 func (r *WorkspaceReconciler) workspacesForEnvironment(ctx context.Context, object client.Object) []reconcile.Request {

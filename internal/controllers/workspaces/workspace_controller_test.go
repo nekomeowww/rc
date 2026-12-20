@@ -786,6 +786,21 @@ const (
 	testEnvironmentReadyReason = "EnvironmentReady"
 )
 
+func resolveWorkspaceBase(
+	ctx context.Context,
+	reconciler *WorkspaceReconciler,
+	workspace *workspacesv1alpha1.Workspace,
+) (*workspaceobj.ResolvedWorkspace, error) {
+	resolved, err := workspaceobj.PlanPlatform(workspace, reconciler.resolveManagerConfig(ctx, workspace))
+	if err != nil {
+		return resolved, err
+	}
+
+	err = reconciler.resolveWorkspaceEnvironments(ctx, workspace, resolved, nil)
+
+	return resolved, err
+}
+
 func worktreeHoldersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha1.Worktree) []holdset.Holder {
 	t.Helper()
 

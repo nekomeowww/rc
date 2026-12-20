@@ -348,15 +348,20 @@ func TestRuntimeRecovery(t *testing.T) {
 					tree := &repositoriesv1alpha1.Worktree{
 						Name:      mountedTree,
 						Namespace: ws.Namespace,
+						UID:       "mounted-tree-uid",
 					}
 					tree.Status.VolumeClaimName = "mounted-volume"
 					require.NoError(t, c.Create(ctx, tree))
-					lease := &coordinationv1.Lease{
-						Name:      worktrees.LegacyWriteLeaseName(tree),
+
+					other := &workspacesv1alpha1.Workspace{
+						Name:      "other-writer",
 						Namespace: ws.Namespace,
+						UID:       "other-writer-uid",
 					}
-					lease.Spec.HolderIdentity = new("other-writer")
-					require.NoError(t, c.Create(ctx, lease))
+					require.NoError(t, c.Create(ctx, other))
+					res, admitErr := fixture.reconciler.worktreeAccess().Admit(ctx, tree, other, worktrees.WorkspaceHolder(other, worktrees.Write))
+					require.NoError(t, admitErr)
+					require.True(t, res.Admitted)
 
 					pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
 						Name:                  mountedTree,

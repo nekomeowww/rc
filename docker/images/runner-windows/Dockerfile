@@ -61,7 +61,7 @@ FROM runner AS codex
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.179.0
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.29.0
+ARG PNPM_VERSION=12.30.1
 # renovate: datasource=npm depName=bun
 ARG BUN_VERSION=1.4.5
 

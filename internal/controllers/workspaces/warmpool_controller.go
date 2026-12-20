@@ -27,8 +27,10 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,10 +45,10 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -164,9 +166,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		}
 	}
 
-	warmPoolStore := workspacemodel.NewWarmPoolStore(kube)
-
-	availablePods, err := warmPoolStore.ListManyAvailableIn(ctx, pool)
+	availablePods, err := warmpods.FindManyAvailableLiveIn(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("list warm pool Pods: %w", err)
 	}
@@ -183,7 +183,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		// Recycle terminal or stale-template idle Pods without touching claimed Pods.
 		// When planning fails, keep healthy idle Pods unless scale-down removes them.
 		if conditions.IsPodTerminal(&pod) || (rej == nil && pod.Annotations[warmPoolTemplateHashAnnotation] != templateHash) {
-			err = warmPoolStore.DeleteOneWithPVCs(ctx, pool, &pod)
+			err = r.deleteWarmPodAndClaims(ctx, pool, &pod)
 			if err != nil {
 				return err
 			}
@@ -230,7 +230,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		for i := range excess {
 			pod := activePods[i]
 
-			err = warmPoolStore.DeleteOneWithPVCs(ctx, pool, &pod)
+			err = r.deleteWarmPodAndClaims(ctx, pool, &pod)
 			if err != nil {
 				return err
 			}
@@ -416,6 +416,53 @@ func (r *WorkspaceWarmPoolReconciler) createWarmPod(
 	}
 
 	logf.FromContext(ctx).Info("Created warm pool Pod", "pool", pool.Name, "pod", podName, "homePVC", homeClaimName)
+
+	return nil
+}
+
+func (r *WorkspaceWarmPoolReconciler) deleteWarmPodAndClaims(
+	ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceWarmPool],
+	pool *workspacesv1alpha1.WorkspaceWarmPool,
+	pod *corev1.Pod,
+) error {
+	deleted, err := warmpods.DeleteWithRV(ctx, pod)
+	if err != nil || !deleted {
+		return err
+	}
+
+	// TODO: replace direct PVC teardown with homeclaims.DeleteWithRV /
+	// dockerclaims.DeleteWithRV once those model packages land.
+	for _, claimName := range []string{
+		warmpods.HomeClaimName(pod),
+		warmpods.DockerClaimName(pod),
+	} {
+		if claimName == "" {
+			continue
+		}
+
+		pvc, err := ctx.Kube().GetOne[*corev1.PersistentVolumeClaim](ctx, types.NamespacedName{
+			Namespace: pod.Namespace,
+			Name:      claimName,
+		})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+
+			return fmt.Errorf("get warm PVC %s before delete: %w", claimName, err)
+		}
+
+		if !metav1.IsControlledBy(pvc, pool) {
+			continue
+		}
+
+		pvcRV := pvc.ResourceVersion
+
+		_, err = ctx.Kube().DeleteOne(ctx, pvc, client.Preconditions{ResourceVersion: &pvcRV})
+		if err != nil && !apierrors.IsConflict(err) {
+			return fmt.Errorf("delete warm PVC %s: %w", claimName, err)
+		}
+	}
 
 	return nil
 }

@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // moveToDesiredImage moves a blank Workspace that has no runtime Pod to its
@@ -28,11 +27,12 @@ func (r *WorkspaceReconciler) moveToDesiredImage(ctx context.Context, workspace 
 		return nil
 	}
 
-	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
-	if err == nil {
-		return nil
-	} else if !errors.IsNotFound(err) {
+	pod, err := runtimepods.FindOneLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
+	if err != nil {
 		return fmt.Errorf("get Workspace runtime Pod before an image change: %w", err)
+	}
+	if pod != nil {
+		return nil
 	}
 
 	current := new(workspacesv1alpha1.Workspace)

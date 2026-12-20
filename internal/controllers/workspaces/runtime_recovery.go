@@ -21,14 +21,14 @@ import (
 	"fmt"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -47,26 +47,21 @@ func (r *WorkspaceReconciler) recoverRuntime(ctx *workspaceContext, hotMountImag
 		return nil
 	}
 
-	kube := ctx.Kube()
-	podStore := workspacemodel.NewRuntimePodStore(kube)
-
-	pod, err := podStore.GetOneOf(ctx, workspace)
+	pod, err := runtimepods.FindOneLiveOf(ctx, workspace)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-
 		return fmt.Errorf("get: %w", err)
 	}
 
-	if !metav1.IsControlledBy(pod, workspace) || !conditions.IsPodTerminal(pod) {
+	if pod == nil || !runtimepods.IsOwnedBy(pod, workspace) || !conditions.IsPodTerminal(pod) {
 		return nil
 	}
 
-	bound, err := workspacemodel.NewExecStore(kube).HasActiveOnPod(ctx, workspace, pod)
+	execs, err := workspaceexecs.FindManyLiveInWorkspace(ctx, workspace)
 	if err != nil {
 		return fmt.Errorf("list: %w", err)
 	}
+
+	bound := workspaceexecs.HasActiveOnPod(execs, pod)
 
 	plan := workspaceobj.PlanTerminalRuntime(pod, bound)
 
@@ -97,7 +92,7 @@ func (r *WorkspaceReconciler) recoverRuntime(ctx *workspaceContext, hotMountImag
 	}
 
 	if pod.DeletionTimestamp.IsZero() {
-		err = podStore.DeleteOneWithUID(ctx, pod)
+		err = runtimepods.Delete(ctx, pod)
 		if err != nil {
 			return fmt.Errorf("delete terminal Workspace runtime Pod: %w", err)
 		}

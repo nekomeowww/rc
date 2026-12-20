@@ -55,11 +55,12 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -368,13 +369,12 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *
 		return r.publishPlanRejection(ctx, key, resolved.ObservedGeneration, resolved, draRej)
 	}
 
-	pod, err := ctx.GetOne[*corev1.Pod](workspacemodel.RuntimePodKeyOf(workspace))
+	pod, err := runtimepods.FindOneLiveOf(ctx, workspace)
 	if err != nil {
-		if errors.IsNotFound(err) {
-			return r.reconcileRuntimePodCreate(ctx, workspace, resolved)
-		}
-
 		return fmt.Errorf("get Workspace runtime Pod: %w", err)
+	}
+	if pod == nil {
+		return r.reconcileRuntimePodCreate(ctx, workspace, resolved)
 	}
 
 	return r.reconcileRuntimePodRunning(ctx, workspace, resolved, pod, active)
@@ -633,7 +633,7 @@ func (r *WorkspaceReconciler) reconcileRunningWriteClaims(
 	}
 
 	if pod.DeletionTimestamp == nil {
-		err := workspacemodel.NewRuntimePodStore(r.kube()).DeleteOneWithUID(ctx, pod)
+		err := runtimepods.Delete(reconcilex.NewSession(ctx, r.kube()), pod)
 		if err != nil {
 			return fmt.Errorf("stop Workspace runtime after losing its Worktree writer: %w", err)
 		}
@@ -849,7 +849,9 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, scope *reco
 		return err
 	}
 
-	processes, err := workspacemodel.NewExecStore(kube).ListCachedManyInWorkspace(ctx, workspace)
+	session := reconcilex.NewSession(ctx, kube)
+
+	processes, err := workspaceexecs.FindManyInWorkspace(session, workspace)
 	if err != nil {
 		return fmt.Errorf("list processes while finalizing Workspace: %w", err)
 	}
@@ -892,14 +894,13 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, scope *reco
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	podStore := workspacemodel.NewRuntimePodStore(kube)
-	pod, err := podStore.GetOneOf(ctx, workspace)
+	pod, err := runtimepods.FindOneLiveOf(session, workspace)
 	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get runtime Pod while finalizing Workspace: %w", err)
-		}
-	} else if metav1.IsControlledBy(pod, workspace) {
-		err := podStore.DeleteOneWithUID(ctx, pod)
+		return fmt.Errorf("get runtime Pod while finalizing Workspace: %w", err)
+	}
+
+	if runtimepods.IsOwnedBy(pod, workspace) {
+		err := runtimepods.Delete(session, pod)
 		if err != nil {
 			return fmt.Errorf("delete runtime Pod while finalizing Workspace: %w", err)
 		}
@@ -969,12 +970,11 @@ func setDeletionBlockedCondition(workspace *workspacesv1alpha1.Workspace, reason
 // mounts and every Worktree holder. It returns false when the runtime Pod is
 // absent but hot-mount teardown is still in progress.
 func (r *WorkspaceReconciler) releaseClaims(ctx context.Context, workspace *workspacesv1alpha1.Workspace, runnerImage string) (bool, error) {
-	err := r.APIReader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
+	pod, err := runtimepods.FindOneLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
 	if err != nil {
-		if !errors.IsNotFound(err) {
-			return false, fmt.Errorf("get: %w", err)
-		}
-	} else {
+		return false, fmt.Errorf("get: %w", err)
+	}
+	if pod != nil {
 		return true, nil
 	}
 
@@ -1399,7 +1399,10 @@ func workspaceProcessState(ctx context.Context, kubeClient client.Reader, worksp
 func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, workspace *workspacesv1alpha1.Workspace) (workspaceobj.WorkspaceProcesses, error) {
 	// The target index is a cache index and a CRD selectable field, so both the
 	// cache and an uncached reader avoid transferring the whole namespace.
-	processes, err := workspacemodel.NewExecStore(reconcilex.NewKube(nil, reconcilex.WithLiveReader(kubeClient))).ListManyInWorkspace(ctx, workspace)
+	processes, err := workspaceexecs.FindManyLiveInWorkspace(
+		reconcilex.NewSession(ctx, reconcilex.NewKube(nil, reconcilex.WithLiveReader(kubeClient))),
+		workspace,
+	)
 	if err != nil {
 		return workspaceobj.WorkspaceProcesses{}, fmt.Errorf("list Workspace processes: %w", err)
 	}

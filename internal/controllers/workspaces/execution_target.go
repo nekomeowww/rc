@@ -26,11 +26,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 )
 
 const (
-	executionTargetIndex = workspacemodel.ExecutionTargetIndex
+	executionTargetIndex = workspaceexecs.TargetIndex
 	executionPodIndex    = "status.runtimePodName"
 )
 

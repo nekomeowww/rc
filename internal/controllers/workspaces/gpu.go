@@ -29,8 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 )
 
 // reconcileWorkspaceDRA performs the Layer 3 K8s I/O for a plannedWorkspaceGPU:
@@ -78,7 +78,7 @@ func (r *WorkspaceReconciler) runtimePodAbsent(ctx context.Context, workspace *w
 		return workspace.Status.RuntimePodName == "", nil
 	}
 
-	err := reader.Get(ctx, workspacemodel.RuntimePodKeyOf(workspace), new(corev1.Pod))
+	err := reader.Get(ctx, runtimepods.KeyOf(workspace), new(corev1.Pod))
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return true, nil

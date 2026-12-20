@@ -43,9 +43,9 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -451,12 +451,12 @@ func (r *WorkspaceEnvironmentReconciler) stepFinalizeBound(ctx *environmentConte
 func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext) error {
 	environment := ctx.Object()
 
-	active, err := workspacemodel.NewExecStore(ctx.Kube()).HasActiveInEnvironment(ctx, environment.Namespace, environment.Name)
+	execs, err := workspaceexecs.FindManyInEnvironment(ctx, environment.Namespace, environment.Name)
 	if err != nil {
 		return fmt.Errorf("list Environment draft processes: %w", err)
 	}
 
-	if !active {
+	if !workspaceexecs.HasActive(execs) {
 		return nil
 	}
 
@@ -673,7 +673,7 @@ func (r *WorkspaceEnvironmentReconciler) stepEditorLifecycle(ctx *environmentCon
 		return nil
 	}
 
-	processes, err := workspacemodel.NewExecStore(ctx.Kube()).ListCachedManyInEnvironment(ctx, environment.Namespace, environment.Name)
+	processes, err := workspaceexecs.FindManyInEnvironment(ctx, environment.Namespace, environment.Name)
 	if err != nil {
 		return fmt.Errorf("list Environment editor processes: %w", err)
 	}
@@ -726,12 +726,12 @@ func (r *WorkspaceEnvironmentReconciler) reconcileEditorPodReplacement(
 		return false, nil
 	}
 
-	active, err := workspacemodel.NewExecStore(r.kube()).HasActiveInEnvironment(ctx, environment.Namespace, environment.Name)
+	execs, err := workspaceexecs.FindManyInEnvironment(reconcilex.NewSession(ctx, r.kube()), environment.Namespace, environment.Name)
 	if err != nil {
 		return false, err
 	}
 
-	if active {
+	if workspaceexecs.HasActive(execs) {
 		blockedMessage := "Environment editor runtime changed while processes are active"
 		if replaceForResources {
 			blockedMessage = "Environment editor resources changed while processes are active"
@@ -778,12 +778,12 @@ func (r *WorkspaceEnvironmentReconciler) stepCommit(ctx *environmentContext) err
 		return reconcilex.Stop()
 	}
 
-	active, err := workspacemodel.NewExecStore(ctx.Kube()).HasActiveInEnvironment(ctx, environment.Namespace, environment.Name)
+	execs, err := workspaceexecs.FindManyInEnvironment(ctx, environment.Namespace, environment.Name)
 	if err != nil {
 		return fmt.Errorf("list Environment draft processes: %w", err)
 	}
 
-	if active {
+	if workspaceexecs.HasActive(execs) {
 		workspaceobj.ApplyEnvironmentDraftCondition(environment, workspacesv1alpha1.EnvironmentReasonActiveProcesses, "Environment draft cannot commit while processes are active")
 		return reconcilex.Stop()
 	}

@@ -26,8 +26,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -152,15 +154,17 @@ func TestUpsertGenerated(t *testing.T) {
 		assert.Equal(t, firstToken, string(stored2.Data[dataplanesecrets.DefaultTokenKey]))
 	})
 
-	t.Run("regenerates token when existing secret has a short token", func(t *testing.T) {
+	t.Run("regenerates token when owned existing secret has a short token", func(t *testing.T) {
 		t.Parallel()
 
 		ws := ws.DeepCopy()
 		scheme := newTestScheme(t)
+		ownerRef := *metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))
 		existing := &corev1.Secret{
-			Name:      dataplanesecrets.Name(ws.Name),
-			Namespace: testNamespace,
-			Data:      map[string][]byte{dataplanesecrets.DefaultTokenKey: []byte("tiny")},
+			Name:            dataplanesecrets.Name(ws.Name),
+			Namespace:       testNamespace,
+			OwnerReferences: []metav1.OwnerReference{ownerRef},
+			Data:            map[string][]byte{dataplanesecrets.DefaultTokenKey: []byte("tiny")},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, existing).Build()
 		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
@@ -173,5 +177,55 @@ func TestUpsertGenerated(t *testing.T) {
 		require.NotNil(t, stored)
 		assert.GreaterOrEqual(t, len(stored.Data[dataplanesecrets.DefaultTokenKey]), dataplanesecrets.MinTokenSize)
 		assert.True(t, metav1.IsControlledBy(stored, ws))
+	})
+
+	// ROOT CAUSE:
+	// Token length and AlreadyExists could both bypass ownership checks.
+	// Validate the controller on both cached and live reads before reuse.
+	t.Run("rejects foreign-owned secrets on cached read and AlreadyExists race", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		scheme := newTestScheme(t)
+		foreign := &corev1.Secret{
+			Name:      dataplanesecrets.Name(ws.Name),
+			Namespace: testNamespace,
+			Data: map[string][]byte{
+				dataplanesecrets.DefaultTokenKey: []byte(strings.Repeat("x", dataplanesecrets.MinTokenSize)),
+			},
+		}
+
+		// Cached read rejects unowned/foreign secret even with valid-length token.
+		clCached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign).Build()
+		sCached := reconcilex.NewSession(context.Background(), reconcilex.NewKube(clCached, reconcilex.WithLiveReader(clCached), reconcilex.WithScheme(scheme)))
+
+		_, err := dataplanesecrets.UpsertGenerated(sCached, ws)
+		ce, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonInvalidAccessToken, ce.Reason)
+		assert.Zero(t, ce.RequeueAfter)
+
+		short := foreign.DeepCopy()
+		short.Data[dataplanesecrets.DefaultTokenKey] = []byte("tiny")
+		shortClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(short).Build()
+		shortSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(shortClient, reconcilex.WithScheme(scheme)))
+		_, err = dataplanesecrets.UpsertGenerated(shortSession, ws)
+		require.ErrorAs(t, err, &ce)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonInvalidAccessToken, ce.Reason)
+
+		// AlreadyExists with stale cache re-fetches live and rejects foreign secret.
+		emptyCache := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign.DeepCopy()).Build()
+		clRace := interceptor.NewClient(emptyCache, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "secrets"}, obj.GetName())
+			},
+		})
+		sRace := reconcilex.NewSession(context.Background(), reconcilex.NewKube(clRace, reconcilex.WithLiveReader(live), reconcilex.WithScheme(scheme)))
+
+		_, err = dataplanesecrets.UpsertGenerated(sRace, ws)
+		ce, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonInvalidAccessToken, ce.Reason)
 	})
 }

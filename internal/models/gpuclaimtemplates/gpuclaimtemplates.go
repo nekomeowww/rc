@@ -55,6 +55,24 @@ func FindOne(s reconcilex.Session, namespace, name string) (*resourcev1.Resource
 	return tmpl, nil
 }
 
+// FindOneLive reads a ResourceClaimTemplate directly from the live APIReader.
+// It returns (nil, nil) when the template does not exist.
+func FindOneLive(s reconcilex.Session, namespace, name string) (*resourcev1.ResourceClaimTemplate, error) {
+	tmpl, err := s.Kube().GetOne[*resourcev1.ResourceClaimTemplate](s, client.ObjectKey{
+		Namespace: namespace,
+		Name:      name,
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	return tmpl, nil
+}
+
 // CheckOwnership verifies that existing is controlled by ws and is not
 // terminating. It returns a *reconcilex.ConditionError when either check fails.
 func CheckOwnership(
@@ -107,13 +125,17 @@ func Upsert(
 		return fmt.Errorf("create ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
-	existing, err = FindOne(session, desired.Namespace, desired.Name)
+	existing, err = FindOneLive(session, desired.Namespace, desired.Name)
 	if err != nil {
 		return fmt.Errorf("re-fetch ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
 	if existing == nil {
-		return nil
+		return reconcilex.RetryableRejection(
+			ReasonConflict,
+			fmt.Sprintf("ResourceClaimTemplate %s disappeared after conflict", desired.Name),
+			retryAfter,
+		)
 	}
 
 	return CheckOwnership(existing, ws, retryAfter)

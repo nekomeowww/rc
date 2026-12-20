@@ -673,7 +673,9 @@ func TestStorageArchive(t *testing.T) {
 			credsSecret := &corev1.Secret{
 				Name:      storagearchive.CredsSecretName(wsObj),
 				Namespace: testNamespace,
+				UID:       "bound-creds-uid",
 			}
+			require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -772,7 +774,9 @@ func TestStorageArchive(t *testing.T) {
 			credsSecret := &corev1.Secret{
 				Name:      storagearchive.CredsSecretName(wsObj),
 				Namespace: testNamespace,
+				UID:       "missing-pvc-creds-uid",
 			}
+			require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -1695,7 +1699,9 @@ func TestStorageArchiveWake(t *testing.T) {
 		credsSecret := &corev1.Secret{
 			Name:      storagearchive.CredsSecretName(wsObj),
 			Namespace: testNamespace,
+			UID:       "in-flight-creds-uid",
 		}
+		require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -1850,6 +1856,29 @@ func TestStorageArchiveWake(t *testing.T) {
 
 			return clk, wsObj, archiveClient, kubeClient, reconciler
 		}
+
+		// ROOT CAUSE:
+		// Restore updated any Secret at the credentials name. Checking the
+		// Workspace controller UID before updating preserves unrelated data.
+		t.Run("rejects a foreign credentials Secret without overwriting it", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			_, ws, _, cl, reconciler := newRestoreFixture(t, time.Now())
+			secret := &corev1.Secret{
+				Name:      storagearchive.CredsSecretName(ws),
+				Namespace: ws.Namespace,
+				Data:      map[string][]byte{"unrelated": []byte("preserve")},
+			}
+			require.NoError(t, cl.Create(ctx, secret))
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.ErrorContains(t, err, "not controlled by Workspace")
+
+			stored := new(corev1.Secret)
+			require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(secret), stored))
+			assert.Equal(t, secret.Data, stored.Data)
+		})
 
 		t.Run("RefreshesWhenExpiringWithinMarginAndOnCrashLoopBackOff", func(t *testing.T) {
 			t.Parallel()
@@ -3019,12 +3048,19 @@ rollouts:
 				}
 				require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
+				credsSecret := &corev1.Secret{
+					Name:      storagearchive.CredsSecretName(ws),
+					Namespace: testNamespace,
+					UID:       "warm-creds-uid",
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, credsSecret, scheme))
+
 				secretDeletes := 0
 				baseClient := fake.NewClientBuilder().
 					WithScheme(scheme).
 					WithStatusSubresource(ws, homePVC).
 					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-					WithObjects(ws, homePVC).
+					WithObjects(ws, homePVC, credsSecret).
 					WithInterceptorFuncs(interceptor.Funcs{
 						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 							if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == storagearchive.CredsSecretName(ws) {

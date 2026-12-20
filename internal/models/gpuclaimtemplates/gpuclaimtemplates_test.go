@@ -25,8 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -125,6 +127,63 @@ func TestUpsert(t *testing.T) {
 			Namespace: testNamespace,
 		}, 2*time.Second)
 		ce, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
+		assert.Equal(t, 2*time.Second, ce.RequeueAfter)
+	})
+
+	// ROOT CAUSE:
+	// A second cache miss after AlreadyExists hid conflicting templates.
+	// A live read distinguishes foreign ownership from a vanished template.
+	t.Run("verifies ownership via live reader when Create hits AlreadyExists with stale cache", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		scheme := newTestScheme(t)
+		foreign := &resourcev1.ResourceClaimTemplate{
+			Name:      "ws-gpu-race",
+			Namespace: testNamespace,
+		}
+		// Cache does not yet have foreign, while live APIReader does.
+		cachedBase := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign).Build()
+		cl := interceptor.NewClient(cachedBase, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				return apierrors.NewAlreadyExists(schema.GroupResource{Group: "resource.k8s.io", Resource: "resourceclaimtemplates"}, obj.GetName())
+			},
+		})
+		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(live), reconcilex.WithScheme(scheme)))
+
+		err := gpuclaimtemplates.Upsert(s, ws, &resourcev1.ResourceClaimTemplate{
+			Name:            foreign.Name,
+			Namespace:       testNamespace,
+			OwnerReferences: []metav1.OwnerReference{ownerRef},
+		}, 2*time.Second)
+		ce, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
+		assert.Zero(t, ce.RequeueAfter)
+	})
+
+	t.Run("requeues when template disappears between AlreadyExists and live re-fetch", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		scheme := newTestScheme(t)
+		empty := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+		cl := interceptor.NewClient(empty, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				return apierrors.NewAlreadyExists(schema.GroupResource{Group: "resource.k8s.io", Resource: "resourceclaimtemplates"}, obj.GetName())
+			},
+		})
+		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(empty), reconcilex.WithScheme(scheme)))
+
+		err := gpuclaimtemplates.Upsert(s, ws, &resourcev1.ResourceClaimTemplate{
+			Name:            "ws-gpu-vanished",
+			Namespace:       testNamespace,
+			OwnerReferences: []metav1.OwnerReference{ownerRef},
+		}, 2*time.Second)
+		ce, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
 		assert.Equal(t, 2*time.Second, ce.RequeueAfter)

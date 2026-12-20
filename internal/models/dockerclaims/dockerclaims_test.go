@@ -18,6 +18,7 @@ package dockerclaims_test
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
@@ -166,6 +168,32 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		require.NotNil(t, stored)
 		assert.True(t, dockerclaims.IsOwnedBy(stored, ws))
 		assert.False(t, dockerclaims.IsBound(stored))
+	})
+
+	// ROOT CAUSE:
+	// A failed live List looked like an absent warm PVC. Returning the
+	// error lets reconciliation retry the lookup.
+	t.Run("propagates live List error instead of returning nil", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-err",
+			Namespace: testNamespace,
+			UID:       "ws-docker-err-uid",
+		}
+		scheme := newTestScheme(t)
+		listErr := stderrors.New("apiserver unavailable")
+		base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+		live := interceptor.NewClient(base, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				return listErr
+			},
+		})
+		s := newSession(scheme, base, live)
+
+		found, err := dockerclaims.FindAdoptedWarmLiveOf(s, ws)
+		assert.Nil(t, found)
+		require.ErrorIs(t, err, listErr)
 	})
 }
 

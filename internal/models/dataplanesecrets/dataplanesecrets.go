@@ -25,6 +25,7 @@ import (
 	"github.com/nekomeowww/xo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -51,6 +52,24 @@ func Name(workspaceName string) string {
 // the Secret does not exist.
 func FindOne(s reconcilex.Session, namespace, name string) (*corev1.Secret, error) {
 	secret, err := s.Kube().GetCachedOne[*corev1.Secret](s, client.ObjectKey{
+		Namespace: namespace,
+		Name:      name,
+	})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	return secret, nil
+}
+
+// FindOneLive reads a Secret directly from the live APIReader. It returns
+// (nil, nil) when the Secret does not exist.
+func FindOneLive(s reconcilex.Session, namespace, name string) (*corev1.Secret, error) {
+	secret, err := s.Kube().GetOne[*corev1.Secret](s, client.ObjectKey{
 		Namespace: namespace,
 		Name:      name,
 	})
@@ -101,9 +120,24 @@ func ValidateExternal(secret *corev1.Secret, name, key string, retryAfter time.D
 	return nil
 }
 
-// UpsertGenerated ensures ws's auto-generated access token Secret exists with a
-// token of at least MinTokenSize bytes. On a converged steady-state pass it
-// performs a single cached GET and zero writes.
+func checkOwned(existing *corev1.Secret, ws *workspacesv1alpha1.Workspace) error {
+	if !metav1.IsControlledBy(existing, ws) {
+		return reconcilex.PermanentRejection(
+			workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
+			fmt.Sprintf("Data Plane access token Secret %s exists but is not owned by Workspace %s", existing.Name, ws.Name),
+		)
+	}
+
+	if !existing.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("data plane token Secret %s is terminating", existing.Name)
+	}
+
+	return nil
+}
+
+// UpsertGenerated ensures ws's auto-generated access token Secret exists, is
+// controlled by ws, and contains a token of at least MinTokenSize bytes. On a
+// converged steady-state pass it performs a single cached GET and zero writes.
 func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (string, error) {
 	secretName := Name(ws.Name)
 
@@ -112,13 +146,8 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 		return "", fmt.Errorf("get Data Plane token Secret %s: %w", secretName, err)
 	}
 
-	if existing != nil && len(existing.Data[DefaultTokenKey]) >= MinTokenSize {
-		return secretName, nil
-	}
-
-	rawToken := xo.RandomHashString(MinTokenSize)
-	data := map[string][]byte{
-		DefaultTokenKey: []byte(rawToken),
+	newTokenData := func() map[string][]byte {
+		return map[string][]byte{DefaultTokenKey: []byte(xo.RandomHashString(MinTokenSize))}
 	}
 
 	if existing == nil {
@@ -126,7 +155,7 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 			Name:      secretName,
 			Namespace: ws.Namespace,
 			Type:      corev1.SecretTypeOpaque,
-			Data:      data,
+			Data:      newTokenData(),
 		}
 
 		err = controllerutil.SetControllerReference(ws, secret, session.Kube().Scheme())
@@ -135,20 +164,34 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 		}
 
 		err = session.Kube().Client().Create(session, secret)
-		if err != nil && !apierrors.IsAlreadyExists(err) {
+		if err == nil {
+			return secretName, nil
+		}
+
+		if !apierrors.IsAlreadyExists(err) {
 			return "", fmt.Errorf("create Data Plane token Secret %s: %w", secretName, err)
 		}
 
+		existing, err = FindOneLive(session, ws.Namespace, secretName)
+		if err != nil {
+			return "", fmt.Errorf("re-fetch Data Plane token Secret %s: %w", secretName, err)
+		}
+
+		if existing == nil {
+			return "", fmt.Errorf("data plane token Secret %s disappeared after conflict", secretName)
+		}
+	}
+
+	err = checkOwned(existing, ws)
+	if err != nil {
+		return "", err
+	}
+
+	if len(existing.Data[DefaultTokenKey]) >= MinTokenSize {
 		return secretName, nil
 	}
 
-	existing.Data = data
-
-	err = controllerutil.SetControllerReference(ws, existing, session.Kube().Scheme())
-	if err != nil {
-		return "", fmt.Errorf("set controller reference on Data Plane token Secret: %w", err)
-	}
-
+	existing.Data = newTokenData()
 	err = session.Kube().Client().Update(session, existing)
 	if err != nil {
 		return "", fmt.Errorf("update Data Plane token Secret %s: %w", secretName, err)

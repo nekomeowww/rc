@@ -135,20 +135,15 @@ func DeleteOwnedLive[T client.Object](
 	return DeleteObservedOwned(session, owner, obj, description)
 }
 
-// DeleteSecret deletes the named archive credential Secret in namespace,
-// ignoring NotFound errors.
-func DeleteSecret(session reconcilex.Session, namespace, name string) error {
-	secret := &corev1.Secret{
-		Namespace: namespace,
+// DeleteSecret deletes the Workspace's archive credential Secret after a live
+// ownership check, using a UID precondition to protect replacements.
+func DeleteSecret(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, name string) error {
+	_, err := DeleteOwnedLive[*corev1.Secret](session, ws, client.ObjectKey{
+		Namespace: ws.Namespace,
 		Name:      name,
-	}
+	}, "archive creds Secret")
 
-	err := session.Kube().Client().Delete(session, secret)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete archive creds Secret: %w", err)
-	}
-
-	return nil
+	return err
 }
 
 // FindJobTerminatedStatusLive lists Pods belonging to job via the live

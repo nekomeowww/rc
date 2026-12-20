@@ -32,10 +32,11 @@ import (
 )
 
 const (
-	WarmPoolNameLabel        = "workspaces.rc.ayaka.io/warm-pool"
-	WarmPoolStateLabel       = "workspaces.rc.ayaka.io/warm-pool-state"
-	WarmPoolStateAvailable   = "available"
-	WarmTemplateDigestLength = 16
+	WarmPoolNameLabel              = "workspaces.rc.ayaka.io/warm-pool"
+	WarmPoolStateLabel             = "workspaces.rc.ayaka.io/warm-pool-state"
+	WarmPoolStateAvailable         = "available"
+	WarmPoolTemplateHashAnnotation = "workspaces.rc.ayaka.io/warm-pool-template-hash"
+	WarmTemplateDigestLength       = 16
 )
 
 func BuildWarmHomePVC(

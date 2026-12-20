@@ -39,7 +39,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/needypod"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -264,7 +263,7 @@ func (r *Reconciler) resolveNamespaceDemand(ctx context.Context, namespace strin
 		// A deleting Actor still needs the daemon to stop its run, and an
 		// ended one to revoke its runner's credential.
 		if !actor.Status.Phase.IsTerminal() || actor.DeletionTimestamp != nil ||
-			workspaceobj.NeedsCredentialRevocation(actor) {
+			needsCredentialRevocation(actor) {
 			demand.live = true
 			continue
 		}

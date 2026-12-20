@@ -16,7 +16,11 @@ limitations under the License.
 
 package reconcilex
 
-import "k8s.io/utils/clock"
+import (
+	"time"
+
+	"k8s.io/utils/clock"
+)
 
 // ClockOrReal returns clk when non-nil, or clock.RealClock{} otherwise.
 func ClockOrReal(clk clock.PassiveClock) clock.PassiveClock {
@@ -25,4 +29,33 @@ func ClockOrReal(clk clock.PassiveClock) clock.PassiveClock {
 	}
 
 	return clock.RealClock{}
+}
+
+type dynamicClock struct {
+	get func() clock.PassiveClock
+}
+
+func (c dynamicClock) Now() time.Time {
+	return c.active().Now()
+}
+
+func (c dynamicClock) Since(ts time.Time) time.Duration {
+	return c.active().Since(ts)
+}
+
+func (c dynamicClock) active() clock.PassiveClock {
+	if c.get == nil {
+		return clock.RealClock{}
+	}
+
+	return ClockOrReal(c.get())
+}
+
+// NewDynamicClock returns a PassiveClock that resolves its underlying clock on
+// every call via get, falling back to clock.RealClock{} when get or its
+// return value is nil.
+func NewDynamicClock(get func() clock.PassiveClock) clock.PassiveClock {
+	return dynamicClock{
+		get: get,
+	}
 }

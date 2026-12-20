@@ -39,7 +39,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/needypod"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -278,7 +277,7 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas, "the credential is not revoked yet")
 
 	require.NoError(t, harness.get(testActorName, &actor))
-	actor.Annotations = map[string]string{workspaceobj.ActorCredentialRevokedAnnotation: testTrueValue}
+	actor.Annotations = map[string]string{actorCredentialRevokedAnnotation: testTrueValue}
 	require.NoError(t, harness.client.Update(context.Background(), &actor))
 	result := harness.reconcile()
 	require.NoError(t, harness.get(needypod.DaemonName, &deployment))

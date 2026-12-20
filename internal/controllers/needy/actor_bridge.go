@@ -31,7 +31,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -191,7 +190,7 @@ func (r *ActorReconciler) resolveExecutors(ctx *reconcilex.Context[*workspacesv1
 				return nil, r.fail(ctx, workspacesv1alpha1.ActorReasonExecutorNotReady, fmt.Sprintf("Bridge Pod %s of executor %s ended before the run started", pod.Name, binding.Name))
 			}
 
-			if !workspaceobj.IsBridgePodRunning(pod) {
+			if !isBridgePodRunning(pod) {
 				if waitReason == "" {
 					waitReason = workspacesv1alpha1.ActorReasonExecutorNotReady
 					waitMessage = fmt.Sprintf("Waiting for bridge Pod %s of executor %s to be running", pod.Name, binding.Name)

@@ -47,6 +47,18 @@ func (c *Context[T]) GetCachedOne[U client.Object](key client.ObjectKey) (U, err
 	return c.Kube().GetCachedOne[U](c, key)
 }
 
+// RequireCached fetches an object from the informer-backed client, returning a
+// *ConditionError (RetryableRejection when requeueAfter > 0, otherwise
+// PermanentRejection) when the object is missing.
+func (c *Context[T]) RequireCached[U client.Object](
+	key client.ObjectKey,
+	notFoundReason string,
+	notFoundMessage string,
+	requeueAfter time.Duration,
+) (U, error) {
+	return c.Kube().RequireCached[U](c, key, notFoundReason, notFoundMessage, requeueAfter)
+}
+
 // ListMany lists matching objects using the configured live reader.
 func (c *Context[T]) ListMany[L client.ObjectList](opts ...client.ListOption) (L, error) {
 	return c.Kube().ListMany[L](c, opts...)

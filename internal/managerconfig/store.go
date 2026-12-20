@@ -17,12 +17,14 @@ limitations under the License.
 package managerconfig
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
 
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
@@ -90,6 +92,42 @@ func (s *Store) Current() *Snapshot {
 	}
 
 	return s.current.Load()
+}
+
+// ResolveForWorkspace resolves defaults and rollouts for ws against the active
+// Snapshot and records rollout evaluation metrics when metrics is non-nil.
+func (s *Store) ResolveForWorkspace(
+	ctx context.Context,
+	ws *workspacesv1alpha1.Workspace,
+	metrics *RolloutMetrics,
+) (*ResolvedHomeConfig, error) {
+	snap := s.Current()
+	if snap == nil {
+		return nil, errors.New("manager config store is not configured")
+	}
+
+	target := snap.Resolved().ForWorkspace(ws)
+	target.Rollouts.RecordMetrics(ctx, metrics)
+
+	return target, nil
+}
+
+// ResolveForWarmPool resolves defaults and rollouts for pool against the active
+// Snapshot and records rollout evaluation metrics when metrics is non-nil.
+func (s *Store) ResolveForWarmPool(
+	ctx context.Context,
+	pool *workspacesv1alpha1.WorkspaceWarmPool,
+	metrics *RolloutMetrics,
+) (*ResolvedHomeConfig, error) {
+	snap := s.Current()
+	if snap == nil {
+		return nil, errors.New("manager config store is not configured")
+	}
+
+	target := snap.Resolved().ForWarmPool(pool)
+	target.Rollouts.RecordMetrics(ctx, metrics)
+
+	return target, nil
 }
 
 // ReloadFromYAML decodes the document, applies the startup inputs,

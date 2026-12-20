@@ -40,7 +40,6 @@ import (
 	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/needypod"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -237,7 +236,7 @@ func (r *ActorReconciler) fail(ctx *reconcilex.Context[*workspacesv1alpha1.Actor
 	actor.Status.ObservedGeneration = ctx.Generation()
 	now := metav1.NewTime(r.now())
 	actor.Status.CompletedAt = &now
-	workspaceobj.SetActorReady(actor, metav1.ConditionFalse, reason, message)
+	setActorReady(actor, metav1.ConditionFalse, reason, message)
 
 	return reconcilex.RequeueAfter(time.Second)
 }

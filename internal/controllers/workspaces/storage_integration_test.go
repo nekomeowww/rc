@@ -1,9 +1,10 @@
 //go:build integration
 
-package workspaces
+package workspaces_test
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,17 +28,23 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repositorycontrollers "github.com/nekomeowww/rc/internal/controllers/repositories"
+	environmentcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
-	isolationRepository   = "Repository"
-	isolationWorktree     = "Worktree"
-	isolationWorkspace    = "Workspace"
-	isolationEnvironment  = "Environment"
-	isolationStorageClass = "test"
-	isolationSourceClaim  = "source-volume"
+	isolationRepository      = "Repository"
+	isolationWorktree        = "Worktree"
+	isolationWorkspace       = "Workspace"
+	isolationEnvironment     = "Environment"
+	isolationStorageClass    = "test"
+	isolationSourceClaim     = "source-volume"
+	testResizeRunnerImageRef = "resize-runner:latest"
 )
 
 // The real API assigns different UIDs across kinds. Fake-client-only tests
@@ -160,10 +167,16 @@ var _ = Describe("PVC isolation", func() {
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 
-		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
-		_, reason, _, err := execController.resolveEnvironmentProcessTarget(ctx, process)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reason).To(Equal(reasonTargetNotReady))
+		execSession := reconcilex.NewSession(
+			ctx,
+			reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())),
+		)
+
+		var condErr *reconcilex.ConditionError
+
+		_, err := execcontroller.ResolveTarget(execSession, process)
+		Expect(errors.As(err, &condErr)).To(BeTrue())
+		Expect(condErr.Reason).To(Equal(execcontroller.ReasonTargetNotReady))
 
 		Eventually(func(g Gomega) {
 			g.Expect(reconcileEnvironment()).To(Succeed())
@@ -171,9 +184,10 @@ var _ = Describe("PVC isolation", func() {
 			g.Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
 		}).Should(Succeed())
 
-		_, reason, _, err = execController.resolveEnvironmentProcessTarget(ctx, process)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reason).To(Equal(reasonTargetNotReady))
+		condErr = nil
+		_, err = execcontroller.ResolveTarget(execSession, process)
+		Expect(errors.As(err, &condErr)).To(BeTrue())
+		Expect(condErr.Reason).To(Equal(execcontroller.ReasonTargetNotReady))
 
 		draft := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: environment.Status.DraftVolumeClaimName}, draft)).To(Succeed())
@@ -211,13 +225,13 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 		controller = &repositorycontrollers.WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
 	case isolationWorkspace:
 		object = &workspacesv1alpha1.Workspace{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, Storage: &storage}}
-		controller = &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		controller = &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 	default:
 		object = &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage, Storage: storage}}
 		informers, err := cache.New(cfg, cache.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(informers.IndexField(ctx, &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)).To(Succeed())
-		Expect(informers.IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)).To(Succeed())
+		Expect(environmentcontroller.WorkspaceReferenceIndex.RegisterIndexer(ctx, informers)).To(Succeed())
+		Expect(informers.IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)).To(Succeed())
 
 		cacheContext, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
@@ -240,7 +254,7 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		controller = &WorkspaceEnvironmentReconciler{
+		controller = &environmentcontroller.WorkspaceEnvironmentReconciler{
 			Client:    reader,
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
@@ -385,7 +399,7 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		liveClient, err := client.New(cfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 
-		reconciler := &WorkspaceReconciler{
+		reconciler := &workspacecontroller.WorkspaceReconciler{
 			Client:    liveClient,
 			APIReader: liveClient,
 			Scheme:    scheme,

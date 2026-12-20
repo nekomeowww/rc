@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package workspaces_test
 
 import (
 	"context"
@@ -27,7 +27,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,8 +36,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	// +kubebuilder:scaffold:imports
+)
+
+const (
+	testRunnerImage            = workspacetest.DefaultRunnerImage
+	testRCKubeImage            = "ghcr.io/example/rc/rc-kube:test"
+	testRuntimeImage           = "workspace:test"
+	testTrueValue              = "true"
+	testHomeEnvironment        = "ubuntu-dev"
+	testEnvironmentReadyReason = "EnvironmentReady"
+	testShellHookName          = "aliases"
 )
 
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
@@ -126,8 +140,61 @@ func getFirstFoundEnvTestBinaryDir() string {
 }
 
 func mustTestManagerConfigStore(mutate ...func(*managerconfig.ManagerConfig)) *managerconfig.Store {
-	store, err := buildTestManagerConfigStore(mutate...)
-	Expect(err).NotTo(HaveOccurred())
+	return workspacetest.MustManagerConfigStore(mutate...)
+}
 
-	return store
+func environmentVolumeClaim(
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	name string,
+	source string,
+) *corev1.PersistentVolumeClaim {
+	return environmentclaims.New(environment, environmentclaims.Inputs{
+		Name:             name,
+		SourceClaimName:  source,
+		VolumeMode:       environment.Spec.Storage.VolumeModeOrDefault(),
+		StorageClassName: environment.Spec.Storage.StorageClassName,
+	})
+}
+
+func environmentEditorPod(
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	draftClaimName string,
+) (*corev1.Pod, error) {
+	return workspaceobj.NewEditorPod(environment, draftClaimName, environment.EditorImage(), testRCKubeImage)
+}
+
+type recordingProcessRuntime struct {
+	startedTarget  processruntime.Target
+	startedRequest processruntime.StartRequest
+	stoppedTarget  processruntime.Target
+	stoppedID      string
+	startState     processruntime.State
+	inspectState   processruntime.State
+	stopState      processruntime.State
+}
+
+func (r *recordingProcessRuntime) Start(
+	_ context.Context,
+	target processruntime.Target,
+	request processruntime.StartRequest,
+) (processruntime.State, error) {
+	r.startedTarget = target
+	r.startedRequest = request
+
+	return r.startState, nil
+}
+
+func (r *recordingProcessRuntime) Inspect(context.Context, processruntime.Target, string) (processruntime.State, error) {
+	return r.inspectState, nil
+}
+
+func (r *recordingProcessRuntime) Stop(
+	_ context.Context,
+	target processruntime.Target,
+	id string,
+) (processruntime.State, error) {
+	r.stoppedTarget = target
+	r.stoppedID = id
+
+	return r.stopState, nil
 }

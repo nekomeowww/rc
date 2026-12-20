@@ -1,6 +1,6 @@
 //go:build integration
 
-package workspaces
+package workspaces_test
 
 import (
 	"context"
@@ -30,10 +30,14 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
+
+const testUpgradedImage = "ghcr.io/example/rc/runner:upgraded"
 
 var _ = Describe("Workspace image upgrades", func() {
 	It("starts a suspended Workspace on a changed image and keeps a running Pod", func() {
@@ -52,7 +56,7 @@ var _ = Describe("Workspace image upgrades", func() {
 		}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		key := client.ObjectKeyFromObject(workspace)
-		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		reconciler := &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		reconcileWorkspace := func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -140,12 +144,15 @@ const testNoOpScript = "true"
 
 var _ = Describe("Injected rc-kube", func() {
 	It("builds Linux runtime and editor Pods that the API server accepts", func() {
+		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+
 		namespace := &corev1.Namespace{GenerateName: "rc-kube-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
 
 		workspace := &workspacesv1alpha1.Workspace{
-			Name: "injected", Namespace: namespace.Name, UID: "injected-uid",
+			Name:      "injected",
+			Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				Lifecycle: &workspacesv1alpha1.WorkspaceLifecycle{
@@ -162,26 +169,35 @@ var _ = Describe("Injected rc-kube", func() {
 				},
 			},
 		}
-		reconciler := &WorkspaceReconciler{
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
+
+		key := client.ObjectKeyFromObject(workspace)
+		reconciler := &workspacecontroller.WorkspaceReconciler{
 			Client:    k8sClient,
 			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
 			Config: mustTestManagerConfigStore(func(cfg *managerconfig.ManagerConfig) {
 				cfg.Runtime.RCKubeImage = testRCKubeImage
 			}),
 		}
-		resolved, err := resolveWorkspaceBase(ctx, reconciler, workspace)
-		Expect(err).NotTo(HaveOccurred())
-		resolved, err = reconciler.resolveWorkspaceDependencies(ctx, workspace, resolved)
-		Expect(err).NotTo(HaveOccurred())
 
-		resolved.HomeClaimName = workspace.Name
-
-		pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+		// Install finalizer and create home PVC, then bind it so the controller creates the runtime Pod.
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed(), "the API server accepts the ImageVolume and its mounts")
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, workspace)).To(Succeed())
+
+		home := new(corev1.PersistentVolumeClaim)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspace.Status.HomeVolumeClaimName, Namespace: namespace.Name}, home)).To(Succeed())
+		home.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, home)).To(Succeed())
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
 
 		stored := new(corev1.Pod)
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), stored)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, stored)).To(Succeed(), "the API server accepts the ImageVolume and its mounts")
 
 		for _, ic := range stored.Spec.InitContainers {
 			Expect(ic.Name).NotTo(Equal("rc-kube-install"))
@@ -260,9 +276,9 @@ var _ = Describe("Workspace watch-driven convergence", func() {
 			Controller: config.Controller{SkipNameValidation: new(true)},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(mgr.GetFieldIndexer().IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)).To(Succeed())
+		Expect(mgr.GetFieldIndexer().IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)).To(Succeed())
 
-		reconciler := &WorkspaceReconciler{
+		reconciler := &workspacecontroller.WorkspaceReconciler{
 			Client: mgr.GetClient(),
 			Scheme: mgr.GetScheme(),
 			Config: mustTestManagerConfigStore(),

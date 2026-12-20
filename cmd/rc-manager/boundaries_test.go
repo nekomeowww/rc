@@ -89,12 +89,15 @@ func TestPackageImportBoundaries(t *testing.T) {
 		)
 	})
 
-	t.Run("object packages do not import controllers or Kubernetes clients", func(t *testing.T) {
+	t.Run("object packages do not import controllers or manager wiring", func(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,
 			listPackages(t, "./internal/objects/...", `{{range .Imports}}{{println .}}{{end}}`),
 			"github.com/nekomeowww/rc/internal/controllers",
-			"sigs.k8s.io/controller-runtime/pkg/client",
+			"sigs.k8s.io/controller-runtime/pkg/manager",
+			"sigs.k8s.io/controller-runtime/pkg/builder",
+			"sigs.k8s.io/controller-runtime/pkg/source",
+			"sigs.k8s.io/controller-runtime/pkg/predicate",
 		)
 	})
 

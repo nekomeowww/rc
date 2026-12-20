@@ -106,8 +106,8 @@ func (config DockerConfig) WithDefaults() DockerConfig {
 
 const (
 	ReasonDockerUnavailable            = "DockerUnavailable"
-	WorkspaceVolumeRoleLabel           = "workspaces.rc.ayaka.io/volume-role"
-	WorkspaceVolumeRoleEphemeralDocker = "ephemeral-docker"
+	WorkspaceVolumeRoleLabel           = workspacesv1alpha1.WorkspaceVolumeRoleLabel
+	WorkspaceVolumeRoleEphemeralDocker = workspacesv1alpha1.WorkspaceVolumeRoleEphemeralDocker
 )
 
 func WorkspaceDockerClaimName(workspaceName string) string {

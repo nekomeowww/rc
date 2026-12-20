@@ -61,7 +61,3 @@ func (credentials *PodCredentials) AppendSecretFile(volumeName string, ref confi
 	}
 	credentials.Mounts = append(credentials.Mounts, mount)
 }
-
-func DataPlaneTokenSecretName(workspaceName string) string {
-	return workspaceName + "-data-plane-token"
-}

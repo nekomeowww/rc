@@ -44,6 +44,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -548,7 +549,7 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 		return nil
 	}
 
-	err = ensureWorkspaceAccess(ctx, r.Client, environment.Namespace)
+	err = workspaceaccess.Upsert(ctx, environment.Namespace)
 	if err != nil {
 		return err
 	}

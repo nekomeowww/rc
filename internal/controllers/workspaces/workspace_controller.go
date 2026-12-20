@@ -28,16 +28,12 @@ import (
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -57,6 +53,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
@@ -71,7 +68,6 @@ import (
 
 const (
 	reasonWorktreeDeleting     = "WorktreeDeleting"
-	workspaceAccessFieldOwner  = "rc-workspaces-controller"
 	workspaceRootMountPath     = "/workspace"
 	workspaceDependencyRequeue = 2 * time.Second
 	workspaceFinalizer         = worktrees.WorkspaceCleanupFinalizer
@@ -502,8 +498,8 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *
 		return reconcilex.PermanentRejection(reason, message)
 	}
 
-	if resolved.AutomountSAToken && resolved.ServiceAccount == workspaceobj.DefaultWorkspaceServiceAccount {
-		err := ensureWorkspaceAccess(ctx, r.Client, workspace.Namespace)
+	if resolved.AutomountSAToken && resolved.ServiceAccount == workspaceaccess.ServiceAccountName {
+		err := workspaceaccess.Upsert(ctx, workspace.Namespace)
 		if err != nil {
 			return err
 		}
@@ -646,13 +642,24 @@ func (r *WorkspaceReconciler) reconcileRuntimePodRunning(
 		return err
 	}
 
-	err = r.stampAdoptedWarmPodTopology(ctx, pod, expectedTopology)
-	if err != nil {
-		return err
+	if pod.Annotations[warmPoolAdoptedTopologyPendingAnnotation] == warmPoolTopologyPendingValue {
+		before := pod.DeepCopy()
+		if pod.Annotations == nil {
+			pod.Annotations = map[string]string{}
+		}
+
+		pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
+		delete(pod.Annotations, warmPoolAdoptedTopologyPendingAnnotation)
+
+		err = runtimepods.Patch(ctx, before, pod)
+		if err != nil {
+			return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
+		}
 	}
 
 	if !pod.DeletionTimestamp.IsZero() {
-		return setNotReady(ctx, resolved, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		// Owns(&corev1.Pod{}) wakes the Workspace when the Pod finishes terminating.
+		return setNotReady(ctx, resolved, "Stopping", "Workspace runtime Pod is stopping", reconcilex.Stop())
 	}
 
 	err = r.reconcileRunningWriteClaims(ctx, workspace, resolved, pod, expectedTopology)
@@ -662,9 +669,14 @@ func (r *WorkspaceReconciler) reconcileRuntimePodRunning(
 
 	// Labels and annotations are mutable, so they reach the running Pod even
 	// while a topology change waits for active executions.
-	err = r.reconcileRuntimePodMetadata(ctx, workspace, pod)
-	if err != nil {
-		return err
+	beforeMeta := pod.DeepCopy()
+	if workspaceobj.ApplyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata) {
+		err = runtimepods.PatchWithOptimisticLock(ctx, beforeMeta, pod)
+		if err != nil {
+			return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
+		}
+
+		logf.FromContext(ctx).Info("Updated Workspace runtime Pod metadata", "name", pod.Name)
 	}
 
 	desiredResources := resolved.GPUPlan.Resources
@@ -714,27 +726,6 @@ func (r *WorkspaceReconciler) reconcileRuntimePodRunning(
 	}
 
 	applyWorkspaceStatus(ctx.Object(), ctx.Generation(), resolved, metav1.ConditionTrue, "WorkspaceReady", "Workspace runtime is ready", nil)
-
-	return nil
-}
-
-func (r *WorkspaceReconciler) stampAdoptedWarmPodTopology(ctx context.Context, pod *corev1.Pod, expectedTopology string) error {
-	if pod.Annotations[warmPoolAdoptedTopologyPendingAnnotation] != warmPoolTopologyPendingValue {
-		return nil
-	}
-
-	before := pod.DeepCopy()
-	if pod.Annotations == nil {
-		pod.Annotations = map[string]string{}
-	}
-
-	pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
-	delete(pod.Annotations, warmPoolAdoptedTopologyPendingAnnotation)
-
-	err := r.Patch(ctx, pod, client.MergeFrom(before))
-	if err != nil {
-		return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
-	}
 
 	return nil
 }
@@ -1523,135 +1514,6 @@ func listWorkspaceProcesses(ctx context.Context, kubeClient client.Reader, works
 	}
 
 	return summary, nil
-}
-
-func ensureWorkspaceAccess(ctx context.Context, kubeClient client.Client, namespace string) error {
-	applyOpts := []client.ApplyOption{
-		client.FieldOwner(workspaceAccessFieldOwner),
-		client.ForceOwnership,
-	}
-	key := client.ObjectKey{Namespace: namespace, Name: workspaceobj.DefaultWorkspaceServiceAccount}
-
-	existingSA := new(corev1.ServiceAccount)
-
-	err := kubeClient.Get(ctx, key, existingSA)
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get Workspace ServiceAccount: %w", err)
-		}
-
-		serviceAccount := corev1ac.ServiceAccount(workspaceobj.DefaultWorkspaceServiceAccount, namespace)
-
-		err = kubeClient.Apply(ctx, serviceAccount, applyOpts...)
-		if err != nil {
-			return fmt.Errorf("ensure Workspace ServiceAccount: %w", err)
-		}
-	}
-
-	desiredRules := workspaceobj.AccessRoleRules()
-	existingRole := new(rbacv1.Role)
-
-	err = kubeClient.Get(ctx, key, existingRole)
-
-	applyRole := false
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get Workspace Role: %w", err)
-		}
-
-		applyRole = true
-	} else if !apiequality.Semantic.DeepEqual(existingRole.Rules, desiredRules) {
-		applyRole = true
-	}
-
-	if applyRole {
-		ruleConfigs := make([]*rbacv1ac.PolicyRuleApplyConfiguration, 0, len(desiredRules))
-		for _, rule := range desiredRules {
-			ruleConfigs = append(ruleConfigs, rbacv1ac.PolicyRule().
-				WithAPIGroups(rule.APIGroups...).
-				WithResources(rule.Resources...).
-				WithVerbs(rule.Verbs...))
-		}
-
-		role := rbacv1ac.Role(workspaceobj.DefaultWorkspaceServiceAccount, namespace).WithRules(ruleConfigs...)
-
-		err = kubeClient.Apply(ctx, role, applyOpts...)
-		if err != nil {
-			return fmt.Errorf("ensure Workspace Role: %w", err)
-		}
-	}
-
-	desiredRoleRef := rbacv1.RoleRef{
-		APIGroup: rbacv1.GroupName,
-		Kind:     "Role",
-		Name:     workspaceobj.DefaultWorkspaceServiceAccount,
-	}
-	desiredSubjects := []rbacv1.Subject{
-		{
-			Kind:      "ServiceAccount",
-			Name:      workspaceobj.DefaultWorkspaceServiceAccount,
-			Namespace: namespace,
-		},
-	}
-
-	existingRB := new(rbacv1.RoleBinding)
-
-	err = kubeClient.Get(ctx, key, existingRB)
-
-	applyRB := false
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return fmt.Errorf("get Workspace RoleBinding: %w", err)
-		}
-
-		applyRB = true
-	} else if existingRB.RoleRef != desiredRoleRef || !apiequality.Semantic.DeepEqual(existingRB.Subjects, desiredSubjects) {
-		applyRB = true
-	}
-
-	if !applyRB {
-		return nil
-	}
-
-	roleBinding := rbacv1ac.RoleBinding(workspaceobj.DefaultWorkspaceServiceAccount, namespace).
-		WithRoleRef(
-			rbacv1ac.RoleRef().
-				WithAPIGroup(desiredRoleRef.APIGroup).
-				WithKind(desiredRoleRef.Kind).
-				WithName(desiredRoleRef.Name),
-		).
-		WithSubjects(
-			rbacv1ac.Subject().
-				WithKind(desiredSubjects[0].Kind).
-				WithName(desiredSubjects[0].Name).
-				WithNamespace(desiredSubjects[0].Namespace),
-		)
-
-	err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
-	if err == nil {
-		return nil
-	}
-
-	if errors.IsInvalid(err) {
-		// RoleBinding.roleRef is immutable; recreate if an existing binding points elsewhere.
-		existing := &rbacv1.RoleBinding{
-			Name:      workspaceobj.DefaultWorkspaceServiceAccount,
-			Namespace: namespace,
-		}
-
-		delErr := kubeClient.Delete(ctx, existing)
-		if delErr != nil && !errors.IsNotFound(delErr) {
-			return fmt.Errorf("delete drifted Workspace RoleBinding: %w", delErr)
-		}
-
-		err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
-	}
-
-	if err != nil {
-		return fmt.Errorf("ensure Workspace RoleBinding: %w", err)
-	}
-
-	return nil
 }
 
 // applyWorkspaceStatus mutates current.Status in memory so reconcilex.Scope

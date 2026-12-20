@@ -28,7 +28,6 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,7 +43,7 @@ import (
 )
 
 const (
-	DefaultWorkspaceServiceAccount = "rc-workspace"
+	DefaultWorkspaceServiceAccount = workspacesv1alpha1.DefaultWorkspaceServiceAccount
 	WorkspaceTopologyAnnotation    = workspacesv1alpha1.WorkspaceTopologyAnnotation
 	WorkspaceManagedByLabel        = workspacesv1alpha1.WorkspaceManagedByLabel
 	WorkspaceImageAnnotation       = workspacesv1alpha1.WorkspaceImageAnnotation
@@ -65,13 +64,6 @@ const (
 	ReasonInitializationFailed        = "InitializationFailed"
 	ReasonSuspended                   = "Suspended"
 	AgentTypeCodex                    = "codex"
-	verbCreate                        = "create"
-	verbDelete                        = "delete"
-	VerbGet                           = "get"
-	verbList                          = "list"
-	verbPatch                         = "patch"
-	verbUpdate                        = "update"
-	verbWatch                         = "watch"
 )
 
 type ResolvedWorkspace struct {
@@ -539,42 +531,6 @@ type WorkspaceProcesses struct {
 	Any bool
 	// LastCompletion is the latest completion, including collected history.
 	LastCompletion *metav1.Time
-}
-
-func AccessRoleRules() []rbacv1.PolicyRule {
-	return []rbacv1.PolicyRule{
-		// Nested rcctl creation pre-flights PVC ownership without changing storage.
-		{
-			APIGroups: []string{""},
-			Resources: []string{"persistentvolumeclaims"},
-			Verbs:     []string{VerbGet},
-		},
-		{
-			APIGroups: []string{"workspaces.rc.ayaka.io"},
-			Resources: []string{"workspaceenvironments", "workspaces", "workspaceexecs", "workspaceexecs/status"},
-			Verbs:     []string{VerbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete},
-		},
-		{
-			APIGroups: []string{"repositories.rc.ayaka.io"},
-			Resources: []string{"repositories", "repositoryexecs", "repositorysyncs", "worktrees"},
-			Verbs:     []string{VerbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete},
-		},
-		{
-			APIGroups: []string{"configs.rc.ayaka.io"},
-			Resources: []string{"credentials", "agentcredentials"},
-			Verbs:     []string{VerbGet, verbList},
-		},
-		{
-			APIGroups: []string{""},
-			Resources: []string{"secrets"},
-			Verbs:     []string{verbCreate},
-		},
-		{
-			APIGroups: []string{""},
-			Resources: []string{"configmaps", "pods", "pods/log", "pods/exec", "pods/portforward"},
-			Verbs:     []string{VerbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, verbDelete},
-		},
-	}
 }
 
 func StorageClassNamePointer(name string) *string {

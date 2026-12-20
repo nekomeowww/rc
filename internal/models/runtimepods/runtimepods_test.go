@@ -165,4 +165,32 @@ func TestRuntimePods(t *testing.T) {
 		assert.Equal(t, pod.UID, seenUID)
 		require.NoError(t, runtimepods.Delete(session, pod))
 	})
+
+	t.Run("Patch and PatchWithOptimisticLock persist Pod mutations", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := newTestScheme(t)
+		pod := &corev1.Pod{
+			Name:      "ws-patch",
+			Namespace: testNamespace,
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
+
+		stored := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), stored))
+
+		before := stored.DeepCopy()
+		stored.Annotations = map[string]string{workspacesv1alpha1.WorkspaceTopologyAnnotation: "topo-1"}
+		require.NoError(t, runtimepods.Patch(session, before, stored))
+
+		beforeMeta := stored.DeepCopy()
+		stored.Labels = map[string]string{"app": "workspace"}
+		require.NoError(t, runtimepods.PatchWithOptimisticLock(session, beforeMeta, stored))
+
+		reloaded := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), reloaded))
+		assert.Equal(t, "topo-1", runtimepods.Topology(reloaded))
+		assert.Equal(t, "workspace", reloaded.Labels["app"])
+	})
 }

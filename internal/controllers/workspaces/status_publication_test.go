@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -22,6 +24,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -637,5 +640,118 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		second := counter.Snapshot()
 		assert.Zero(t, second.ObjectWrites(), "re-checking Pending Home PVC must not write objects")
 		assert.Zero(t, second.StatusWrites(), "re-checking Pending Home PVC must skip no-op status write")
+	})
+
+	t.Run("steady-state running workspace with RBAC, DataPlane, and DRA emits zero writes and zero requeue", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := newArchiveTestScheme(t)
+		require.NoError(t, rbacv1.AddToScheme(scheme))
+		require.NoError(t, resourcev1.AddToScheme(scheme))
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "full-budget-ws",
+			Namespace:  testNamespace,
+			UID:        "full-budget-ws-uid",
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image: testRuntimeImage,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("1Gi"),
+				},
+				AutomountServiceAccountToken: new(true),
+				DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{
+					Enabled: true,
+				},
+				GPU: &workspacesv1alpha1.WorkspaceGPU{
+					Count: 1,
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-full-budget-ws-home",
+			},
+		}
+		home := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-full-budget-ws-home",
+			Namespace: testNamespace,
+			UID:       "home-pvc-uid",
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind("Workspace")),
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		base := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, home, &corev1.Pod{}).
+			WithObjects(ws, home).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		cfgStore := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.DataPlane.GatewaySPIFFEID = "spiffe://cluster.example.com/ns/rc-system/sa/gateway"
+			cfg.GPU.Mode = managerconfig.GPUModeDRA
+			cfg.GPU.DRA = &managerconfig.GPUDRAConfig{
+				DeviceClassName: "gpu.example.com",
+			}
+		})
+		reconciler := &WorkspaceReconciler{
+			Client:    base,
+			APIReader: base,
+			Scheme:    scheme,
+			Config:    cfgStore,
+		}
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
+
+		// Pass 1 creates RBAC, DataPlane Secret, DRA ResourceClaimTemplate, and runtime Pod.
+		_, err := reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, base.Get(t.Context(), req.NamespacedName, pod))
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		require.NoError(t, base.Status().Update(t.Context(), pod))
+
+		// Pass 2 converges Ready=True.
+		_, err = reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+
+		// Pass 3 (steady-state) must emit zero object writes, zero status writes, and zero requeue.
+		counter := k8stest.NewCallCounter()
+		wrapped := counter.Wrap(base)
+		reconciler.Client = wrapped
+		reconciler.APIReader = wrapped
+
+		res, err := reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter)
+
+		snap := counter.Snapshot()
+		assert.Zero(t, snap.ObjectWrites(), "steady-state pass with RBAC, DataPlane, and DRA must not write objects")
+		assert.Zero(t, snap.StatusWrites(), "steady-state pass must skip no-op status writes")
+	})
+
+	t.Run("terminating runtime pod waits on Owned Pod watch without polling", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.pod.Finalizers = []string{"example.com/hold"}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
+		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter, "terminating runtime Pod must wait on Owned Pod watch without polling")
+
+		got := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, got))
+		ready := meta.FindStatusCondition(got.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, "Stopping", ready.Reason)
 	})
 }

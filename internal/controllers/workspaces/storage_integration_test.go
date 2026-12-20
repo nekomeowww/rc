@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -145,17 +146,33 @@ var _ = Describe("PVC isolation", func() {
 		Expect(pods.Items).To(HaveLen(1))
 		Expect(pods.Items[0].Spec.Volumes).To(ContainElement(HaveField(workspaceobj.PersistentVolumeClaimKind, HaveField("ClaimName", Equal(legacy.Name)))))
 
-		process := &workspacesv1alpha1.WorkspaceExec{Namespace: namespace.Name, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}}}
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "edit-shared",
+			Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: environment.Name,
+				},
+				Command: []string{"/bin/true"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 
 		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme()}
-		for range 2 {
-			_, reason, _, err := execController.resolveEnvironmentProcessTarget(ctx, process)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(reason).To(Equal(reasonTargetNotReady))
-		}
+		_, reason, _, err := execController.resolveEnvironmentProcessTarget(ctx, process)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reason).To(Equal(reasonTargetNotReady))
 
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(environment), environment)).To(Succeed())
-		Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
+		Eventually(func(g Gomega) {
+			g.Expect(reconcileEnvironment()).To(Succeed())
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(environment), environment)).To(Succeed())
+			g.Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
+		}).Should(Succeed())
+
+		_, reason, _, err = execController.resolveEnvironmentProcessTarget(ctx, process)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reason).To(Equal(reasonTargetNotReady))
 
 		draft := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: environment.Status.DraftVolumeClaimName}, draft)).To(Succeed())
@@ -196,7 +213,37 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 		controller = &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
 	default:
 		object = &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage, Storage: storage}}
-		controller = &WorkspaceEnvironmentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		informers, err := cache.New(cfg, cache.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(informers.IndexField(ctx, &workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames)).To(Succeed())
+		Expect(informers.IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)).To(Succeed())
+
+		cacheContext, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+
+		go func() { _ = informers.Start(cacheContext) }()
+
+		Expect(informers.WaitForCacheSync(cacheContext)).To(BeTrue())
+
+		reader, err := client.New(cfg, client.Options{
+			Scheme: k8sClient.Scheme(),
+			Cache: &client.CacheOptions{
+				Reader: informers,
+				DisableFor: []client.Object{
+					&workspacesv1alpha1.WorkspaceEnvironment{},
+					&corev1.ConfigMap{},
+					&corev1.PersistentVolumeClaim{},
+					&corev1.Pod{},
+				},
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		controller = &WorkspaceEnvironmentReconciler{
+			Client:    reader,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
+		}
 	}
 
 	Expect(k8sClient.Create(ctx, object)).To(Succeed())

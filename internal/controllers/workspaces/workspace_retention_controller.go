@@ -328,7 +328,8 @@ func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alp
 
 	workspaceobj.RecordRun(workspace, ready)
 
-	if workspace.Status.SuspendedAt != nil && (workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active) {
+	if workspace.Status.SuspendedAt != nil && (workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active ||
+		(ready != nil && (ready.Status == metav1.ConditionTrue || ready.Reason == "Stopping"))) {
 		workspace.Status.SuspendedAt = nil
 		activity = now
 	}
@@ -341,10 +342,12 @@ func (r *WorkspaceRetentionReconciler) recordActivity(workspace *workspacesv1alp
 		stamp := metav1.NewTime(activity)
 		workspace.Status.LastActivityTime = &stamp
 	}
-	// Legacy Suspended objects have no trustworthy timestamp: Ready=False may
-	// have started at Stopping or a failure. Grant the complete recovery window.
-	if !active && !workspace.Spec.IsTemporary() && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended &&
-		workspace.Status.SuspendedAt == nil && workspaceobj.SuspendedDeletionEnabled(workspace) {
+
+	// Stamp SuspendedAt once the runtime controller confirms suspension at the
+	// current generation. Ready=False transition times are shared with Stopping
+	// and failures, so confirmed suspension keeps its own durable clock.
+	if !active && !workspace.Spec.IsTemporary() &&
+		workspace.Status.SuspendedAt == nil && workspaceobj.IsSuspendedConfirmed(workspace) {
 		stamp := metav1.NewTime(now)
 		workspace.Status.SuspendedAt = &stamp
 	}

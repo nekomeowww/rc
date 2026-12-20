@@ -637,9 +637,10 @@ func TestReconcileWorkspace(t *testing.T) {
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &now},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, process, home).WithObjects(workspace, home, process).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		retention := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
 		// Lifecycle decisions run independently; the runtime reconciler applies
 		// the resulting desired state and confirms the compute has stopped.
-		_, retentionErr := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(retentionErr)
 
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
@@ -649,7 +650,12 @@ func TestReconcileWorkspace(t *testing.T) {
 		persisted := new(workspacesv1alpha1.Workspace)
 		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get idle Workspace")
 		requirements.Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "release runtime compute after the idle timeout")
-		requirements.NotNil(persisted.Status.SuspendedAt, "persist confirmed suspension separately from Ready=False")
+		requirements.Nil(persisted.Status.SuspendedAt, "WorkspaceReconciler does not write retention timestamps")
+
+		_, retentionErr = retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		requirements.NoError(retentionErr)
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get suspended Workspace")
+		requirements.NotNil(persisted.Status.SuspendedAt, "WorkspaceRetentionReconciler persists confirmed suspension separately from Ready=False")
 	})
 
 	// ROOT CAUSE: hasProcesses excluded never-used Workspaces from idle suspension.
@@ -677,9 +683,10 @@ func TestReconcileWorkspace(t *testing.T) {
 		}
 		home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, home).WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		retention := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
 		// Lifecycle decisions run independently; the runtime reconciler applies
 		// the resulting desired state and confirms the compute has stopped.
-		_, retentionErr := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(retentionErr)
 
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
@@ -689,7 +696,12 @@ func TestReconcileWorkspace(t *testing.T) {
 		persisted := new(workspacesv1alpha1.Workspace)
 		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get idle Workspace")
 		requirements.Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "release runtime compute after the idle timeout")
-		requirements.NotNil(persisted.Status.SuspendedAt, "persist confirmed suspension separately from Ready=False")
+		requirements.Nil(persisted.Status.SuspendedAt, "WorkspaceReconciler does not write retention timestamps")
+
+		_, retentionErr = retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		requirements.NoError(retentionErr)
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get suspended Workspace")
+		requirements.NotNil(persisted.Status.SuspendedAt, "WorkspaceRetentionReconciler persists confirmed suspension separately from Ready=False")
 	})
 
 	t.Run("never mutates an unowned runtime Pod", func(t *testing.T) {

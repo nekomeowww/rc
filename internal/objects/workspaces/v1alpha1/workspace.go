@@ -25,7 +25,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -629,41 +628,6 @@ func StorageClassNamePointer(name string) *string {
 	}
 
 	return &name
-}
-
-func UpdateWorkspaceLifecycleTimestamps(
-	current *workspacesv1alpha1.Workspace,
-	previousReady *metav1.Condition,
-	readyStatus metav1.ConditionStatus,
-	reason string,
-	now time.Time,
-) {
-	if readyStatus == metav1.ConditionTrue && (previousReady == nil || previousReady.Status != metav1.ConditionTrue) {
-		stamp := metav1.NewTime(now)
-		current.Status.LastActivityTime = &stamp
-	}
-
-	if reason == ReasonSuspended {
-		wasAlreadySuspended := current.Status.SuspendedAt != nil &&
-			previousReady != nil &&
-			(previousReady.Reason == ReasonSuspended || IsSuspendedArchiveReason(previousReady.Reason)) &&
-			current.Status.ObservedGeneration == current.Generation
-		if !wasAlreadySuspended {
-			stamp := metav1.NewTime(now)
-			current.Status.SuspendedAt = &stamp
-		}
-
-		return
-	}
-
-	if current.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		if current.Status.SuspendedAt != nil {
-			stamp := metav1.NewTime(now)
-			current.Status.LastActivityTime = &stamp
-		}
-
-		current.Status.SuspendedAt = nil
-	}
 }
 
 func ApplyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace, generation int64) {

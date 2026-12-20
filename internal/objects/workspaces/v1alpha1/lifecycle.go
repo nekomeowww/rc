@@ -159,6 +159,21 @@ func workspaceStarting(workspace *workspacesv1alpha1.Workspace) bool {
 	return ready == nil || ready.Status != metav1.ConditionTrue
 }
 
+// IsSuspendedConfirmed reports whether the runtime controller has confirmed
+// suspension at the Workspace's current generation.
+func IsSuspendedConfirmed(workspace *workspacesv1alpha1.Workspace) bool {
+	if workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		return false
+	}
+
+	ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+
+	return ready != nil &&
+		ready.Status == metav1.ConditionFalse &&
+		(ready.Reason == ReasonSuspended || IsSuspendedArchiveReason(ready.Reason)) &&
+		ready.ObservedGeneration == workspace.Generation
+}
+
 // SuspendedDeletionEnabled requires the opt-in and a confirmed suspension at
 // the current generation. Stopping and failures share Ready=False.
 func SuspendedDeletionEnabled(workspace *workspacesv1alpha1.Workspace) bool {

@@ -363,10 +363,20 @@ func TestRetentionLifecycle(t *testing.T) {
 	t.Run("gives a confirmed suspension its own clock", func(t *testing.T) {
 		t.Parallel()
 
-		now := time.Now().UTC().Truncate(time.Second)
+		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
-		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: "Stopping", LastTransitionTime: metav1.NewTime(now.Add(-24 * time.Hour))}}
+		// Verify SuspendedAt is stamped even when DeleteAfterSuspended is not set
+		// (for example, storage archiving and suspend duration metrics still need it).
+		workspace.Spec.DeleteAfterSuspended = nil
+		workspace.Status.Conditions = []metav1.Condition{
+			{
+				Type:               workspacesv1alpha1.WorkspaceConditionReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             "Stopping",
+				LastTransitionTime: metav1.NewTime(now.Add(-24 * time.Hour)),
+			},
+		}
 		kubeClient := lifecycleClient(t, workspace)
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 		key := client.ObjectKeyFromObject(workspace)
@@ -374,14 +384,28 @@ func TestRetentionLifecycle(t *testing.T) {
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
-		require.NotNil(t, persisted.Status.SuspendedAt)
-		assert.False(t, persisted.Status.SuspendedAt.Before(&metav1.Time{Time: now}))
+		assert.Nil(t, persisted.Status.SuspendedAt, "WorkspaceReconciler does not stamp SuspendedAt")
 		assert.True(t, workspace.Status.Conditions[0].LastTransitionTime.Equal(&persisted.Status.Conditions[0].LastTransitionTime), "Ready=False does not transition when its reason changes")
+
+		persisted, _ = reconcileLifecycle(t, kubeClient, now)
+		require.NotNil(t, persisted.Status.SuspendedAt)
+		assert.True(t, persisted.Status.SuspendedAt.Time.Equal(now), "WorkspaceRetentionReconciler stamps confirmed suspension with its own clock")
 		firstSuspension := persisted.Status.SuspendedAt.DeepCopy()
 
 		require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
-		require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
+		persisted, _ = reconcileLifecycle(t, kubeClient, now.Add(10*time.Minute))
 		assert.Equal(t, firstSuspension, persisted.Status.SuspendedAt, "reconciliation does not restart the clock")
+
+		// Resuming clears SuspendedAt and advances LastActivityTime; a rapid
+		// re-suspend (Stopping) clears any stale SuspendedAt before confirming again.
+		persisted.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		require.NoError(t, kubeClient.Update(context.Background(), persisted))
+
+		resumedAt := now.Add(20 * time.Minute)
+		persisted, _ = reconcileLifecycle(t, kubeClient, resumedAt)
+		assert.Nil(t, persisted.Status.SuspendedAt)
+		require.NotNil(t, persisted.Status.LastActivityTime)
+		assert.True(t, persisted.Status.LastActivityTime.Time.Equal(resumedAt))
 	})
 
 	// ROOT CAUSE: Suspension stopped compute but had no storage-retention stage.

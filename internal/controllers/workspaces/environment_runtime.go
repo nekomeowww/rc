@@ -26,20 +26,20 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (*workspaceobj.ResolvedProcessTarget, string, string, error) {
 	environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 
-	key := types.NamespacedName{Name: process.Spec.TargetRef.Name, Namespace: process.Namespace}
+	key := types.NamespacedName{
+		Name:      process.Spec.TargetRef.Name,
+		Namespace: process.Namespace,
+	}
 
 	err := r.Get(ctx, key, environment)
 	if err != nil {
@@ -50,86 +50,57 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 		return nil, "", "", fmt.Errorf("get target WorkspaceEnvironment: %w", err)
 	}
 
-	if !conditions.ReadyAtGeneration(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady, environment.Generation, environment.Status.ObservedGeneration) || environment.Status.CurrentVolumeClaimName == "" {
+	if !conditions.ReadyAtGeneration(
+		environment.Status.Conditions,
+		workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+		environment.Generation,
+		environment.Status.ObservedGeneration,
+	) || environment.Status.CurrentVolumeClaimName == "" {
 		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment current revision is not ready", nil
 	}
 
-	_, platformErr := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{
-		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
-	}})
-	if platformErr != nil {
-		reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
-		return nil, reason, message, nil
+	if !conditions.ReadyAtGeneration(
+		environment.Status.Conditions,
+		workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady,
+		environment.Generation,
+		environment.Status.ObservedGeneration,
+	) || environment.Status.EditorPodName == "" {
+		draftCondition := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		if draftCondition != nil && draftCondition.ObservedGeneration == environment.Generation && draftCondition.Status == metav1.ConditionFalse && draftCondition.Message != "" {
+			return nil, reasonTargetNotReady, draftCondition.Message, nil
+		}
+
+		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment draft editor is not ready", nil
 	}
 
-	draftName, draft, err := volumeclaim.Resolve(ctx, r.Client, environment, volumeclaim.EnvironmentDraft, environment.Status.CurrentRevision+1, environment.Status.DraftVolumeClaimName)
-	if volumeclaim.IsConflict(err) {
-		return nil, "VolumeClaimConflict", err.Error(), nil
+	editor := new(corev1.Pod)
+
+	editorKey := types.NamespacedName{
+		Name:      environment.Status.EditorPodName,
+		Namespace: environment.Namespace,
 	}
 
+	err = r.Get(ctx, editorKey, editor)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
-	}
-
-	cfg := environmentConfig(r.Config, managerconfig.RuntimeConfig{RCKubeImage: r.RCKubeImage}, environment)
-	if draft == nil {
-		source := environment.Status.CurrentVolumeClaimName
-		mode, sourceErr := cloneSourceMode(ctx, r.kube().LiveReader(), environment, source)
-		if rej, ok := workspaceobj.AsPlanRejection(sourceErr); ok {
-			if rej.Retryable {
-				return nil, reasonTargetNotReady, rej.Message, nil
-			}
-
-			return nil, rej.Reason, rej.Message, nil
-		}
-		if sourceErr != nil {
-			return nil, "", "", sourceErr
+		if apierrors.IsNotFound(err) {
+			return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor Pod does not exist", nil
 		}
 
-		draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
-
-		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("set WorkspaceEnvironment owner on draft PersistentVolumeClaim: %w", err)
-		}
-
-		err = r.Create(ctx, draft)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("create WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
-		}
-
-		err = r.setEnvironmentDraftStatus(ctx, key, draft.Name, "", metav1.ConditionFalse, "Provisioning", "Environment draft volume is provisioning")
-		if err != nil {
-			return nil, "", "", err
-		}
-
-		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning", nil
+		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment editor Pod: %w", err)
 	}
 
-	if !workspaceobj.EnvironmentClaimMatches(draft, environment.Spec.Storage, environment.Status.CurrentVolumeClaimName) {
-		return nil, "DraftVolumeMismatch", "Environment draft volume does not clone current", nil
+	if !metav1.IsControlledBy(editor, environment) {
+		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor Pod is not owned by the Environment", nil
 	}
 
-	if draft.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, draft)
-		if failureErr != nil {
-			return nil, "", "", failureErr
-		} else if failureReason != "" {
-			return nil, failureReason, failureMessage, nil
-		}
-
-		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment draft is provisioning", nil
+	if conditions.IsPodTerminal(editor) || !editor.DeletionTimestamp.IsZero() {
+		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor Pod has stopped", nil
 	}
 
-	err = ensureWorkspaceAccess(ctx, r.Client, environment.Namespace)
-	if err != nil {
-		return nil, "", "", err
+	if !conditions.IsPodReady(editor) {
+		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor Pod is not ready", nil
 	}
 
-	editor, reason, message, err := r.ensureEnvironmentEditor(ctx, environment, draft, cfg)
-	if err != nil || reason != "" {
-		return nil, reason, message, err
-	}
 	// An editor Pod created before rc-kube was injected runs the rc-kube of
 	// its image, so the process target comes from the Pod itself.
 	platform, platformErr := rcplatform.FromPod(editor)
@@ -154,84 +125,18 @@ func (r *WorkspaceExecReconciler) resolveEnvironmentProcessTarget(ctx context.Co
 	}
 
 	return &workspaceobj.ResolvedProcessTarget{
-		Platform: platform, Runtime: platform.ProcessTarget(environment.Namespace, editor.Name, workspaceobj.RuntimeContainerName),
-		PodUID: string(editor.UID), WorkingDir: process.Spec.WorkingDirectory, DefaultDirectory: rcplatform.HomeDirectory, Environment: environmentVariables,
-		AgentProfile: agentProfile, Credentials: credentialFiles, Mounts: credentialProjection.Mounts, CredentialEnvironment: credentialProjection.Environment,
-		SSHConfigFragments: credentialProjection.SSHConfigFragments,
+		Platform:              platform,
+		Runtime:               platform.ProcessTarget(environment.Namespace, editor.Name, workspaceobj.RuntimeContainerName),
+		PodUID:                string(editor.UID),
+		WorkingDir:            process.Spec.WorkingDirectory,
+		DefaultDirectory:      rcplatform.HomeDirectory,
+		Environment:           environmentVariables,
+		AgentProfile:          agentProfile,
+		Credentials:           credentialFiles,
+		Mounts:                credentialProjection.Mounts,
+		CredentialEnvironment: credentialProjection.Environment,
+		SSHConfigFragments:    credentialProjection.SSHConfigFragments,
 	}, "", "", nil
-}
-
-func (r *WorkspaceExecReconciler) ensureEnvironmentEditor(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, draft *corev1.PersistentVolumeClaim, cfg managerconfig.ResolvedEnvironmentConfig) (*corev1.Pod, string, string, error) {
-	editorName := environment.Name + "-editor"
-	editor := new(corev1.Pod)
-	key := types.NamespacedName{Name: editorName, Namespace: environment.Namespace}
-
-	err := r.Get(ctx, key, editor)
-	if apierrors.IsNotFound(err) {
-		editor, err = workspaceobj.NewEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
-		if err != nil {
-			return nil, "", "", fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
-		}
-
-		err := controllerutil.SetControllerReference(environment, editor, r.Scheme)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("set WorkspaceEnvironment owner on editor Pod: %w", err)
-		}
-
-		err = r.Create(ctx, editor)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("create WorkspaceEnvironment editor Pod: %w", err)
-		}
-
-		environmentKey := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
-
-		err = r.setEnvironmentDraftStatus(ctx, environmentKey, draft.Name, editor.Name, metav1.ConditionFalse, "Starting", "Environment editor Pod is starting")
-		if err != nil {
-			return nil, "", "", err
-		}
-
-		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor is starting", nil
-	}
-
-	if err != nil {
-		return nil, "", "", fmt.Errorf("get WorkspaceEnvironment editor Pod: %w", err)
-	}
-
-	if !conditions.IsPodReady(editor) {
-		return nil, reasonTargetNotReady, "Target WorkspaceEnvironment editor is starting", nil
-	}
-
-	environmentKey := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
-
-	err = r.setEnvironmentDraftStatus(ctx, environmentKey, draft.Name, editor.Name, metav1.ConditionTrue, "DraftReady", "Environment draft editor is ready")
-	if err != nil {
-		return nil, "", "", err
-	}
-
-	return editor, "", "", nil
-}
-
-func (r *WorkspaceExecReconciler) setEnvironmentDraftStatus(ctx context.Context, key types.NamespacedName, draftName string, editorName string, status metav1.ConditionStatus, reason string, message string) error {
-	current := new(workspacesv1alpha1.WorkspaceEnvironment)
-
-	err := r.Get(ctx, key, current)
-	if err != nil {
-		return fmt.Errorf("re-fetch WorkspaceEnvironment before draft status update: %w", err)
-	}
-
-	current.Status.DraftVolumeClaimName = draftName
-	current.Status.EditorPodName = editorName
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-		Type: workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady, Status: status,
-		ObservedGeneration: current.Generation, Reason: reason, Message: message,
-	})
-
-	err = r.Status().Update(ctx, current)
-	if err != nil {
-		return fmt.Errorf("update WorkspaceEnvironment draft status: %w", err)
-	}
-
-	return nil
 }
 
 func (r *WorkspaceExecReconciler) resolveProcessOnlyEnvironment(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec) (map[string]string, error) {

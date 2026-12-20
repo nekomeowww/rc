@@ -1643,11 +1643,6 @@ func (r *WorkspaceReconciler) setWorkspaceStatusAtGenerationWithPod(
 	}
 
 	before := captureWorkspaceStatusSnapshot(current)
-	now := r.clock().Now()
-	// Ready=False transition times are shared by Stopping and Suspended. Track
-	// confirmed suspension separately; reset on resume or a new spec generation.
-	previousReady := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-	workspaceobj.UpdateWorkspaceLifecycleTimestamps(current, previousReady, readyStatus, reason, now)
 
 	generation := observedGeneration
 	if generation <= 0 {

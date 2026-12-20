@@ -46,7 +46,8 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, workspace 
 			logf.FromContext(ctx).Info("Deleted Workspace runtime Pod", "name", pod.Name)
 		}
 
-		return setNotReady(ctx, resolved, "Stopping", "Workspace runtime Pod is stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		// Owns(&corev1.Pod{}) wakes the Workspace when the Pod finishes terminating.
+		return setNotReady(ctx, resolved, "Stopping", "Workspace runtime Pod is stopping", reconcilex.Stop())
 	}
 
 	_, err = r.releaseClaims(ctx, workspace, runnerImage)

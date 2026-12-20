@@ -47,6 +47,17 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDRA(
 		activeTemplateName = gpuPlan.DesiredTemplate.Name
 	}
 
+	// Skip live Pod check while the runtime Pod is present in the informer
+	// cache; superseded templates are only GC'd once no Pod references them.
+	cachedPod, err := runtimepods.FindOneOf(session, workspace)
+	if err != nil {
+		return fmt.Errorf("check cached runtime Pod before ResourceClaimTemplate GC: %w", err)
+	}
+
+	if cachedPod != nil {
+		return nil
+	}
+
 	pod, err := runtimepods.FindOneLiveOf(session, workspace)
 	if err != nil {
 		return fmt.Errorf("check runtime Pod absence before ResourceClaimTemplate GC: %w", err)

@@ -9,11 +9,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
@@ -89,27 +86,20 @@ func (r *WorkspaceReconciler) cleanFailedHotMount(
 	helper *corev1.Pod,
 	runnerImage string,
 ) (bool, string, error) {
-	cleaner := new(corev1.Pod)
+	session := reconcilex.NewSession(ctx, r.kube())
 
-	key := client.ObjectKey{Name: helper.Name + "-clean", Namespace: workspace.Namespace}
-
-	err := r.APIReader.Get(ctx, key, cleaner)
+	cleaner, err := hotmountpods.FindOneCleanupLive(session, workspace.Namespace, helper.Name+"-clean")
 	if err != nil {
-		if !errors.IsNotFound(err) {
-			return false, "", fmt.Errorf("get hot Worktree cleanup Pod: %w", err)
-		}
+		return false, "", err
+	}
 
+	if cleaner == nil {
 		cleaner, err = workspaceobj.HotMountCleanupPod(workspace, helper, runnerImage)
 		if err != nil {
 			return false, "", err
 		}
 
-		err := controllerutil.SetControllerReference(workspace, cleaner, r.Scheme)
-		if err != nil {
-			return false, "", fmt.Errorf("set Workspace owner on hot Worktree cleanup Pod: %w", err)
-		}
-
-		err = r.Create(ctx, cleaner)
+		err = hotmountpods.Create(session, workspace, cleaner)
 		if err != nil {
 			return false, "", fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
 		}
@@ -161,8 +151,8 @@ func (r *WorkspaceReconciler) settleExitedHotMount(
 	// block this because nothing is mounted any more. Repeated exits without
 	// becoming Ready enter per-mount exponential backoff.
 	if helper.DeletionTimestamp.IsZero() {
-		err := r.Delete(ctx, helper, client.Preconditions{UID: &helper.UID})
-		if err != nil && !errors.IsNotFound(err) {
+		err := hotmountpods.Delete(reconcilex.NewSession(ctx, r.kube()), helper)
+		if err != nil {
 			return "", "", fmt.Errorf("delete exited hot Worktree mount Pod: %w", err)
 		}
 	}
@@ -176,8 +166,18 @@ func (r *WorkspaceReconciler) settleExitedHotMount(
 	return "HotMountFailed", fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.Name), nil
 }
 
-func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers []corev1.Pod) (bool, string, error) {
-	cleanupPods, err := hotmountpods.FindManyCleanupsLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
+func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers []corev1.Pod, live bool) (bool, string, error) {
+	session := reconcilex.NewSession(ctx, r.kube())
+
+	var (
+		cleanupPods []corev1.Pod
+		err         error
+	)
+	if live {
+		cleanupPods, err = hotmountpods.FindManyCleanupsLiveOf(session, workspace)
+	} else {
+		cleanupPods, err = hotmountpods.FindManyCleanupsOf(session, workspace)
+	}
 	if err != nil {
 		return false, "", fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
@@ -200,8 +200,8 @@ func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, 
 
 		if !found {
 			if cleaner.DeletionTimestamp.IsZero() {
-				err := r.Delete(ctx, cleaner)
-				if err != nil && !errors.IsNotFound(err) {
+				err := hotmountpods.Delete(session, cleaner)
+				if err != nil {
 					return false, "", fmt.Errorf("delete hot Worktree cleanup Pod: %w", err)
 				}
 			}
@@ -221,12 +221,26 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 	active bool,
 	runnerImage string,
 ) (hotMountReconcileResult, error) {
-	listed, err := hotmountpods.FindManyHelpersLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
+	session := reconcilex.NewSession(ctx, r.kube())
+	// Teardown paths (runtime == nil) verify absence via the live APIReader so
+	// stale cache misses never release Worktree write holders early. Running
+	// steady-state paths read the informer cache kept current by Owns(Pod).
+	live := runtime == nil
+
+	var (
+		listed []corev1.Pod
+		err    error
+	)
+	if live {
+		listed, err = hotmountpods.FindManyHelpersLiveOf(session, workspace)
+	} else {
+		listed, err = hotmountpods.FindManyHelpersOf(session, workspace)
+	}
 	if err != nil {
 		return hotMountReconcileResult{}, fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}
 
-	clean, message, err := r.removeOrphanHotMountCleanups(ctx, workspace, listed)
+	clean, message, err := r.removeOrphanHotMountCleanups(ctx, workspace, listed, live)
 	if err != nil {
 		return hotMountReconcileResult{}, err
 	}
@@ -272,8 +286,8 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 			}
 
 			if pod.DeletionTimestamp.IsZero() {
-				err := r.Delete(ctx, pod)
-				if err != nil && !errors.IsNotFound(err) {
+				err := hotmountpods.Delete(session, pod)
+				if err != nil {
 					return hotMountReconcileResult{}, fmt.Errorf("delete hot Worktree mount Pod: %w", err)
 				}
 			}
@@ -312,12 +326,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 				return hotMountReconcileResult{}, err
 			}
 
-			err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
-			if err != nil {
-				return hotMountReconcileResult{}, fmt.Errorf("set Workspace owner on hot Worktree mount Pod: %w", err)
-			}
-
-			err = r.Create(ctx, pod)
+			err = hotmountpods.Create(session, workspace, pod)
 			if err != nil {
 				if admissionRejected(err) {
 					return hotMountReconcileResult{

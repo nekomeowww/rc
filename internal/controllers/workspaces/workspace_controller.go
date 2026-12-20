@@ -50,6 +50,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/models/archiveartifacts"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
@@ -234,16 +235,28 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 		return err
 	}
 
-	// Release claims before dependency checks. A missing dependency must not keep
-	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	_, err = r.releaseClaims(ctx, workspace, cfg.HotMountImage)
+	cachedPod, err := runtimepods.FindOneOf(ctx, workspace)
 	if err != nil {
-		return err
+		return fmt.Errorf("get Workspace runtime Pod: %w", err)
 	}
 
-	err = r.recoverRuntime(ctx, cfg.HotMountImage)
-	if err != nil {
-		return err
+	// Release claims before dependency checks only when the cached runtime Pod
+	// is absent. releaseClaims verifies live absence through APIReader before
+	// dropping any Worktree or Repository holders.
+	if cachedPod == nil {
+		_, err = r.releaseClaims(ctx, workspace, cfg.HotMountImage)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Run terminal recovery only when the cached Pod is terminal or missing
+	// from cache (avoiding a live Pod GET on every steady-state pass).
+	if cachedPod == nil || k8sconditions.IsPodTerminal(cachedPod) {
+		err = r.recoverRuntime(ctx, cfg.HotMountImage)
+		if err != nil {
+			return err
+		}
 	}
 
 	resolved, err := workspaceobj.PlanPlatform(workspace, cfg)
@@ -258,7 +271,12 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 		homeClaim *corev1.PersistentVolumeClaim
 	)
 	if resolved.Runtime.OS() != rcplatform.Darwin {
-		homeName, homeClaim, err = homeclaims.FindOneLiveOf(ctx, workspace)
+		homeName, homeClaim, err = homeclaims.FindOneOf(ctx, workspace)
+		if err == nil && homeClaim == nil {
+			// Verify absence against the live API server before provisioning a
+			// new Home PVC or reporting VolumeClaimLost.
+			homeName, homeClaim, err = homeclaims.FindOneLiveOf(ctx, workspace)
+		}
 		if err != nil {
 			if volumeclaim.IsConflict(err) {
 				resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
@@ -486,10 +504,10 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 		return r.suspendWorkspace(ctx, workspace, resolved, active)
 	}
 
-	return r.reconcileRunning(ctx, resolved, active)
+	return r.reconcileRunning(ctx, resolved, cachedPod, active)
 }
 
-func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *workspaceobj.ResolvedWorkspace, active bool) error {
+func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *workspaceobj.ResolvedWorkspace, cachedPod *corev1.Pod, active bool) error {
 	workspace := ctx.Object()
 
 	// The CRD rejects reserved keys; this also covers an older CRD and the label
@@ -523,9 +541,14 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *
 		return err
 	}
 
-	pod, err := runtimepods.FindOneLiveOf(ctx, workspace)
-	if err != nil {
-		return fmt.Errorf("get Workspace runtime Pod: %w", err)
+	pod := cachedPod
+	if pod == nil {
+		// Verify absence against the live API server before creating a new
+		// runtime Pod so RWO volumes are never double-mounted on a stale cache.
+		pod, err = runtimepods.FindOneLiveOf(ctx, workspace)
+		if err != nil {
+			return fmt.Errorf("get Workspace runtime Pod: %w", err)
+		}
 	}
 	if pod == nil {
 		return r.reconcileRuntimePodCreate(ctx, workspace, resolved)
@@ -535,7 +558,7 @@ func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *
 }
 
 func (r *WorkspaceReconciler) reconcileArchiveWakeAndRestore(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
-	removedHold, err := r.deleteArchiveHoldPod(ctx, workspace)
+	removedHold, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.HoldPodName(workspace)}, new(corev1.Pod), "archive hold Pod")
 	if err != nil {
 		return err
 	}
@@ -545,12 +568,17 @@ func (r *WorkspaceReconciler) reconcileArchiveWakeAndRestore(ctx *workspaceConte
 	}
 
 	if storagearchive.Enabled(workspace) {
-		removedJob, err := r.deleteArchivePushJob(ctx, workspace)
+		removedJob, err := archiveartifacts.DeleteOwnedLive(ctx, workspace, client.ObjectKey{Namespace: workspace.Namespace, Name: storagearchive.PushJobName(workspace)}, new(batchv1.Job), "archive push Job")
 		if err != nil {
 			return err
 		}
 
 		if !removedJob {
+			err = archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
+			if err != nil {
+				return err
+			}
+
 			return setNotReady(ctx, resolved, reasonProvisioning, "Cancelling in-flight archive Job before wake", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 		}
 	}
@@ -836,14 +864,14 @@ func (r *WorkspaceReconciler) reconcileRunningPodReadiness(
 	return setNotReady(ctx, resolved, workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", next)
 }
 
-func (r *WorkspaceReconciler) reconcileRunningArchiveActive(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
+func (r *WorkspaceReconciler) reconcileRunningArchiveActive(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
 	if !storagearchive.Enabled(workspace) {
 		return nil
 	}
 
 	if storagearchive.IsRestoring(workspace) ||
 		(workspace.Status.StorageArchive != nil && workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving) {
-		err := r.deleteArchiveCredsSecret(ctx, workspace)
+		err := archiveartifacts.DeleteSecret(ctx, workspace.Namespace, storagearchive.CredsSecretName(workspace))
 		if err != nil {
 			return err
 		}
@@ -1041,7 +1069,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, scope *reco
 		return reconcilex.RequeueAfter(workspaceDependencyRequeue)
 	}
 
-	archiveDone, err := r.cleanupWorkspaceArchive(ctx, workspace, mgrCfg.StorageArchive)
+	archiveDone, err := r.cleanupWorkspaceArchive(session, workspace, mgrCfg.StorageArchive)
 	if err != nil {
 		return err
 	}

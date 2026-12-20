@@ -15,6 +15,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -222,7 +223,7 @@ func (r *WorkspaceReconciler) releaseOldWorktreeMounts(ctx context.Context, work
 
 	pod.Annotations[annotation] = generation
 
-	wrapErr := r.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	wrapErr := runtimepods.PatchWithOptimisticLock(reconcilex.NewSession(ctx, r.kube()), before, pod)
 	if wrapErr != nil {
 		return fmt.Errorf("patch: %w", wrapErr)
 	}

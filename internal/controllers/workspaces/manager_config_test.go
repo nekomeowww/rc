@@ -29,6 +29,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -198,7 +199,11 @@ rollouts:
 			}
 			resolved.Storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
-			claim := workspaceobj.BuildHomeVolumeClaim(ws, resolved)
+			claim := homeclaims.New(ws, homeclaims.Inputs{
+				Name:    resolved.HomeClaimName,
+				Storage: resolved.Storage,
+				Image:   resolved.Image,
+			})
 			require.NotNil(t, claim.Spec.VolumeMode)
 			assert.Equal(t, corev1.PersistentVolumeBlock, *claim.Spec.VolumeMode)
 
@@ -238,7 +243,11 @@ rollouts:
 			}
 			resolved.Storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
-			claim := workspaceobj.BuildHomeVolumeClaim(ws, resolved)
+			claim := homeclaims.New(ws, homeclaims.Inputs{
+				Name:    resolved.HomeClaimName,
+				Storage: resolved.Storage,
+				Image:   resolved.Image,
+			})
 			require.NotNil(t, claim.Spec.VolumeMode)
 			assert.Equal(t, corev1.PersistentVolumeFilesystem, *claim.Spec.VolumeMode, "explicit spec.storage.volumeMode must override rollout")
 		})

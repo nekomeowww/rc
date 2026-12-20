@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +54,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -62,6 +63,7 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/cfval"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -227,6 +229,7 @@ type workspacePassState struct {
 	resolved *workspaceobj.ResolvedWorkspace
 }
 
+//nolint:gocyclo // Straight-line top-level Workspace lifecycle flow; each branch is an explicit state outcome.
 func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *workspacePassState) error {
 	workspace := ctx.Object()
 
@@ -254,17 +257,23 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 
 	resolved.ObservedGeneration = ctx.Generation()
 
-	home, err := r.observeHome(ctx, workspace, resolved)
-	if err != nil {
-		if volumeclaim.IsConflict(err) {
-			resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
-			return setNotReady(ctx, resolved, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(), reconcilex.Stop())
-		}
+	var (
+		homeName  string
+		homeClaim *corev1.PersistentVolumeClaim
+	)
+	if resolved.Runtime.OS() != rcplatform.Darwin {
+		homeName, homeClaim, err = homeclaims.FindOneLiveOf(ctx, workspace)
+		if err != nil {
+			if volumeclaim.IsConflict(err) {
+				resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
+				return setNotReady(ctx, resolved, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(), reconcilex.Stop())
+			}
 
-		return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+			return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
+		}
 	}
 
-	err = r.resolveWorkspaceEnvironments(ctx, workspace, resolved, home.claim)
+	err = r.resolveWorkspaceEnvironments(ctx, workspace, resolved, homeClaim)
 	if err != nil {
 		return err
 	}
@@ -275,7 +284,33 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 	// Pod or creating the home PVC so incompatible requests fail fast with no
 	// side effects. Existing home PVCs validate against their actual volumeMode
 	// rather than hot-reloaded defaults for newly created homes.
-	err = r.resolveRuntime(ctx, workspace, resolved, home)
+	// Only a new clone needs its source. A recorded missing Home must reach the
+	// lost-volume or archived-volume handling below.
+	if homeClaim == nil && resolved.SourceClaimName != "" && homeclaims.NeedsProvisioning(workspace) {
+		sourceClaim, err := environmentclaims.FindOneLive(ctx, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
+		if err != nil {
+			return fmt.Errorf("get source PVC %s: %w", resolved.SourceClaimName, err)
+		}
+
+		mode, err := environmentclaims.ValidateCloneSource(
+			resolved.SourceEnvironment,
+			resolved.SourceClaimName,
+			sourceClaim,
+			workspaceDependencyRequeue,
+		)
+		if err != nil {
+			return err
+		}
+
+		resolved.HomeVolume.CloneFrom = cfval.Inherited(mode)
+	}
+
+	runtimeDefs, err := listRuntimeDefinitions(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+
+	err = resolved.ResolveRuntime(workspace, homeClaim, runtimeDefs)
 	if err != nil {
 		return err
 	}
@@ -293,9 +328,145 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 		return reconcilex.NextLoop()
 	}
 
-	err = r.reconcileHome(ctx, pass, workspace, resolved, home)
-	if err != nil {
-		return err
+	if resolved.Runtime.OS() != rcplatform.Darwin {
+		resolved.HomeClaimName = homeName
+	}
+
+	if homeClaim != nil {
+		resolved.HomeClaimUID = homeClaim.UID
+		resolved.HomeClaimUnbound = !homeclaims.IsBound(homeClaim)
+		resolved.HomeBlockVolume = resolved.RuntimeDef.HomeVolume.Effective == corev1.PersistentVolumeBlock
+		resolved.HomeReadWriteOncePod = homeclaims.IsReadWriteOncePod(homeClaim)
+
+		// A home holds the Home environment it was created from, so another
+		// Home environment cannot take it over.
+		err = workspaceobj.PlanHomeEnvironmentMatch(homeClaim, resolved)
+		if err != nil {
+			pass.resolved = nil
+			return err
+		}
+
+		resolved.RestoreImageFromHome(workspace, homeClaim)
+	}
+
+	switch {
+	case resolved.Runtime.OS() == rcplatform.Darwin:
+		// Darwin workspaces do not use a Home PVC.
+
+	case homeClaim == nil && homeclaims.NeedsProvisioning(workspace):
+		retryKey := admissionRetryKey(workspace, admissionObjectHome)
+		if retryAfter, pending := r.admissionRetries.pending(retryKey); pending {
+			return reconcilex.RequeueAfter(retryAfter)
+		}
+
+		resolved.SetStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
+
+		home := homeclaims.New(workspace, homeclaims.Inputs{
+			Name:            resolved.HomeClaimName,
+			Storage:         resolved.Storage,
+			Image:           resolved.Image,
+			Revision:        resolved.Revision,
+			Environment:     resolved.Environment,
+			SourceClaimName: resolved.SourceClaimName,
+		})
+
+		err = homeclaims.Create(ctx, workspace, home)
+		if err != nil {
+			if !admissionRejected(err) {
+				return fmt.Errorf("create Workspace home PersistentVolumeClaim: %w", err)
+			}
+
+			message := admissionRejectionMessage("Workspace home PersistentVolumeClaim", err)
+			logf.FromContext(ctx).Info("API server rejected Workspace home PersistentVolumeClaim", "name", resolved.HomeClaimName, "message", err.Error())
+			resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message)
+			// A recorded home name is creation evidence; a missing recorded
+			// home is reported as lost. Record it only once the PVC exists.
+			resolved.HomeClaimName = ""
+
+			return setNotReady(ctx, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
+		}
+
+		r.admissionRetries.clear(retryKey)
+		logf.FromContext(ctx).Info("Created Workspace home PersistentVolumeClaim", "name", home.Name)
+
+		// Record pins first so prefix environment PVCs follow the recorded
+		// pins and provision in parallel with the home PVC.
+		applyWorkspaceStatus(workspace, ctx.Generation(), resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning", nil)
+
+		err = ctx.Checkpoint()
+		if err != nil {
+			return err
+		}
+
+		err = r.createEnvironmentClaims(ctx, workspace, resolved)
+		if err != nil {
+			return err
+		}
+
+		return reconcilex.Stop()
+
+	case homeClaim == nil && homeclaims.RecoverableFromArchive(workspace):
+		// Home PVC was intentionally deleted after verified S3 archiving,
+		// or an incomplete restore PVC disappeared while a durable S3
+		// snapshot is still available to revert to Archived.
+		resolved.HomeClaimMissing = true
+		resolved.SetStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+
+	case homeClaim == nil:
+		// A recorded home is durable creation evidence. Recreating it would
+		// silently replace home state and transcripts with an empty or newer clone.
+		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", homeName)
+		resolved.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
+
+		return setNotReady(ctx, resolved, workspacesv1alpha1.ReasonVolumeClaimLost, message, reconcilex.Stop())
+
+	case !homeclaims.IsBound(homeClaim):
+		failureReason, failureMessage, failureErr := volumeclaim.FailureReason(ctx, r.Client, homeClaim)
+		if failureErr != nil {
+			return failureErr
+		}
+		if failureReason != "" {
+			resolved.SetStorage(metav1.ConditionFalse, failureReason, failureMessage)
+			return setNotReady(ctx, resolved, failureReason, failureMessage, reconcilex.Stop())
+		}
+
+		waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(ctx, r.Client, homeClaim)
+		if err != nil {
+			return err
+		}
+		if !waitForConsumer {
+			resolved.SetStorage(metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning")
+			applyWorkspaceStatus(workspace, ctx.Generation(), resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning", nil)
+
+			err = ctx.Checkpoint()
+			if err != nil {
+				return err
+			}
+
+			err = r.createEnvironmentClaims(ctx, workspace, resolved)
+			if err != nil {
+				return err
+			}
+
+			return reconcilex.Stop()
+		}
+
+		// WaitForFirstConsumer StorageClasses (such as TopoLVM or local-path)
+		// bind only once a Pod mounts the claim; proceed so the runtime Pod
+		// can be created and trigger binding.
+		resolved.SetStorage(metav1.ConditionFalse, "WaitingForFirstConsumer", fmt.Sprintf("Workspace home PVC %s is waiting for a consumer Pod to bind", homeClaim.Name))
+
+	default:
+		resolved.SetStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", homeClaim.Name))
+
+		capacity, resizeCond, resizeErr := reconcilePersistentVolumeClaimSize(ctx, r.Client, homeClaim, resolved.Storage.Size)
+		if resizeErr != nil {
+			return resizeErr
+		}
+
+		resolved.HomeStorageCapacity = capacity
+		resolved.StorageResizing = resizeCond
+		resolved.StorageResizingEvaluated = true
 	}
 
 	suspend := workspaceobj.PlanDesiredState(workspace.Spec) == workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -320,26 +491,6 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 	}
 
 	return r.reconcileRunning(ctx, resolved, active)
-}
-
-func (r *WorkspaceReconciler) resolveRuntime(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home workspaceHome) error {
-	// Only a new clone needs its source. A recorded missing Home must
-	// reach the lost-volume or archived-volume handling below.
-	if home.claim == nil && resolved.SourceClaimName != "" && workspaceobj.NeedsHomeProvisioning(workspace) {
-		mode, err := cloneSourceMode(ctx, r.APIReader, resolved.SourceEnvironment, resolved.SourceClaimName)
-		if err != nil {
-			return err
-		}
-
-		resolved.HomeVolume.CloneFrom = mode
-	}
-
-	runtimeDefs, err := listRuntimeDefinitions(ctx, r.Client)
-	if err != nil {
-		return err
-	}
-
-	return resolved.ResolveRuntime(workspace, home.claim, runtimeDefs)
 }
 
 func (r *WorkspaceReconciler) reconcileRunning(ctx *workspaceContext, resolved *workspaceobj.ResolvedWorkspace, active bool) error {
@@ -799,21 +950,6 @@ func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context
 			NamespacedName: client.ObjectKeyFromObject(&ws),
 		}, true
 	})
-}
-
-// reportHomeProvisioning reports that the home volume is provisioning and
-// creates the environment volumes meanwhile: the status records the pins
-// first, so the volumes follow the recorded pins, and they provision in
-// parallel with the home instead of after it.
-func (r *WorkspaceReconciler) reportHomeProvisioning(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
-	applyWorkspaceStatus(ctx.Object(), ctx.Generation(), resolved, metav1.ConditionFalse, "Provisioning", "Workspace home volume is provisioning", nil)
-
-	err := ctx.Checkpoint()
-	if err != nil {
-		return err
-	}
-
-	return r.createEnvironmentClaims(ctx, workspace, resolved)
 }
 
 func (r *WorkspaceReconciler) kube() *reconcilex.Kube {
@@ -1644,11 +1780,11 @@ func workspaceForProcess(_ context.Context, object client.Object) []reconcile.Re
 
 // resolveWithoutEnvironment resolves a Workspace without a Home environment:
 // a blank Workspace, or one cloned through the removed spec.environmentRef,
-// reusing the Home PVC already observed by observeHome.
+// reusing the Home PVC already observed from homeclaims.FindOneLiveOf.
 func resolveWithoutEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace, home *corev1.PersistentVolumeClaim) error {
 	if workspace.Status.HomeVolumeClaimName != "" && home != nil && home.Name == workspace.Status.HomeVolumeClaimName && metav1.IsControlledBy(home, workspace) {
-		revision, err := strconv.ParseInt(home.Annotations[workspaceobj.WorkspaceRevisionAnnotation], 10, 64)
-		if err == nil && revision != 0 {
+		revision, ok := homeclaims.Revision(home)
+		if ok && revision != 0 {
 			// NOTICE: a Workspace cloned through the removed spec.environmentRef
 			// keeps its home and the image captured at creation. The home does
 			// not record the Environment's name, so the clone stays unpinned.
@@ -1657,7 +1793,7 @@ func resolveWithoutEnvironment(workspace *workspacesv1alpha1.Workspace, resolved
 			// remains.
 			resolved.Revision = revision
 			if resolved.Image == "" {
-				resolved.Image = home.Annotations[workspaceobj.WorkspaceImageAnnotation]
+				resolved.Image = homeclaims.Image(home)
 			}
 
 			return nil

@@ -47,11 +47,11 @@ const (
 	DefaultWorkspaceServiceAccount = "rc-workspace"
 	WorkspaceTopologyAnnotation    = workspacesv1alpha1.WorkspaceTopologyAnnotation
 	WorkspaceManagedByLabel        = workspacesv1alpha1.WorkspaceManagedByLabel
-	WorkspaceImageAnnotation       = "workspaces.rc.ayaka.io/runtime-image"
-	WorkspaceRevisionAnnotation    = "workspaces.rc.ayaka.io/source-revision"
+	WorkspaceImageAnnotation       = workspacesv1alpha1.WorkspaceImageAnnotation
+	WorkspaceRevisionAnnotation    = workspacesv1alpha1.WorkspaceRevisionAnnotation
 	// workspaceEnvironmentAnnotation records, on a home, the Home
 	// environment it was created from.
-	workspaceEnvironmentAnnotation = "workspaces.rc.ayaka.io/source-environment"
+	workspaceEnvironmentAnnotation = workspacesv1alpha1.WorkspaceEnvironmentAnnotation
 	// ReasonHomeEnvironmentChanged reports a Home environment other than the
 	// one the home was created from.
 	ReasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
@@ -194,18 +194,6 @@ type HotWorktreeMount struct {
 	ReadOnly  bool
 }
 
-func HomeRecoverableFromArchive(workspace *workspacesv1alpha1.Workspace) bool {
-	return storagearchive.IsArchived(workspace) || (storagearchive.IsRestoring(workspace) && workspace.Status.StorageArchive.SnapshotID != "")
-}
-
-func NeedsHomeProvisioning(workspace *workspacesv1alpha1.Workspace) bool {
-	if HomeRecoverableFromArchive(workspace) {
-		return workspace.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended
-	}
-
-	return workspace.Status.HomeVolumeClaimName == ""
-}
-
 // RestoreImageFromHome restores the original image and revision
 // from the home PVC annotations when status has not recorded them yet,
 // including a home cloned before status.environments existed.
@@ -288,37 +276,6 @@ func resolveLifecycleAction(action workspacesv1alpha1.WorkspaceLifecycleAction) 
 		Script:           action.Script,
 		WorkingDirectory: action.WorkingDirectory,
 	}, nil
-}
-
-func BuildHomeVolumeClaim(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) *corev1.PersistentVolumeClaim {
-	volumeMode := resolved.Storage.VolumeModeOrDefault()
-
-	claim := &corev1.PersistentVolumeClaim{
-		Name:      resolved.HomeClaimName,
-		Namespace: workspace.Namespace,
-		Labels:    map[string]string{WorkspaceManagedByLabel: workspace.Name},
-		Annotations: map[string]string{
-			WorkspaceImageAnnotation:    resolved.Image,
-			WorkspaceRevisionAnnotation: strconv.FormatInt(resolved.Revision, 10),
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      resolved.Storage.AccessModesOrDefault(),
-			StorageClassName: StorageClassNamePointer(resolved.Storage.StorageClassName),
-			VolumeMode:       &volumeMode,
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: resolved.Storage.Size},
-			},
-		},
-	}
-	if resolved.SourceClaimName != "" {
-		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{Kind: PersistentVolumeClaimKind, Name: resolved.SourceClaimName}
-	}
-
-	if resolved.Environment != "" {
-		claim.Annotations[workspaceEnvironmentAnnotation] = resolved.Environment
-	}
-
-	return claim
 }
 
 func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (*corev1.Pod, error) {

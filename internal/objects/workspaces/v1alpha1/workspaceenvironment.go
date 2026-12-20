@@ -52,30 +52,6 @@ func ApplyEnvironmentDraftCondition(environment *workspacesv1alpha1.WorkspaceEnv
 	})
 }
 
-func NewEnvironmentClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name, source string, volumeMode corev1.PersistentVolumeMode, storageClassName string) *corev1.PersistentVolumeClaim {
-	storage := environment.Spec.Storage
-	claim := &corev1.PersistentVolumeClaim{
-		Name:      name,
-		Namespace: environment.Namespace,
-		Labels: map[string]string{
-			EnvironmentManagedByLabel: environment.Name,
-		},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      storage.AccessModesOrDefault(),
-			StorageClassName: StorageClassNamePointer(storageClassName),
-			VolumeMode:       &volumeMode,
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: storage.Size},
-			},
-		},
-	}
-	if source != "" {
-		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{Kind: PersistentVolumeClaimKind, Name: source}
-	}
-
-	return claim
-}
-
 func EnvironmentClaimMatches(claim *corev1.PersistentVolumeClaim, storage workspacesv1alpha1.PersistentStorageSpec, source string) bool {
 	if !environmentStorageMatches(claim, storage) {
 		return false

@@ -43,6 +43,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -266,14 +267,13 @@ func (r *WorkspaceEnvironmentReconciler) stepCurrentVolume(ctx *environmentConte
 
 	if claim == nil {
 		cfg := r.environmentConfig(ctx, environment)
-		claim = workspaceobj.NewEnvironmentClaim(environment, claimName, "", cfg.VolumeMode().ToValue(), cfg.StorageClass().ToValue())
+		claim = environmentclaims.New(environment, environmentclaims.Inputs{
+			Name:             claimName,
+			VolumeMode:       cfg.VolumeMode().ToValue(),
+			StorageClassName: cfg.StorageClass().ToValue(),
+		})
 
-		err := controllerutil.SetControllerReference(environment, claim, r.Scheme)
-		if err != nil {
-			return fmt.Errorf("set WorkspaceEnvironment owner on PersistentVolumeClaim: %w", err)
-		}
-
-		err = r.Create(ctx, claim)
+		err := environmentclaims.Create(ctx, environment, claim)
 		if err != nil {
 			return fmt.Errorf("create WorkspaceEnvironment current PersistentVolumeClaim: %w", err)
 		}
@@ -309,8 +309,8 @@ func (r *WorkspaceEnvironmentReconciler) stepCurrentVolume(ctx *environmentConte
 		return reconcilex.Stop()
 	}
 
-	if claim.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
+	if !environmentclaims.IsBound(claim) {
+		failureReason, failureMessage, failureErr := volumeclaim.FailureReason(ctx, r.Client, claim)
 		if failureErr != nil {
 			return failureErr
 		}
@@ -481,7 +481,12 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 	if draft == nil {
 		source := environment.Status.CurrentVolumeClaimName
 
-		mode, sourceErr := cloneSourceMode(ctx, ctx.Kube().LiveReader(), environment, source)
+		sourceClaim, err := environmentclaims.FindOneLive(ctx, environment.Namespace, source)
+		if err != nil {
+			return fmt.Errorf("get source PVC %s: %w", source, err)
+		}
+
+		mode, sourceErr := environmentclaims.ValidateCloneSource(environment, source, sourceClaim, workspaceDependencyRequeue)
 		if condErr, ok := stderrors.AsType[*reconcilex.ConditionError](sourceErr); ok {
 			if condErr.RequeueAfter > 0 {
 				workspaceobj.ApplyEnvironmentDraftCondition(environment, "Provisioning", condErr.Message)
@@ -499,14 +504,14 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 			return sourceErr
 		}
 
-		draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
+		draft = environmentclaims.New(environment, environmentclaims.Inputs{
+			Name:             draftName,
+			SourceClaimName:  source,
+			VolumeMode:       mode,
+			StorageClassName: cfg.StorageClass().ToValue(),
+		})
 
-		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
-		if err != nil {
-			return fmt.Errorf("set WorkspaceEnvironment owner on draft PersistentVolumeClaim: %w", err)
-		}
-
-		err = r.Create(ctx, draft)
+		err = environmentclaims.Create(ctx, environment, draft)
 		if err != nil {
 			return fmt.Errorf("create WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
 		}
@@ -527,8 +532,8 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 		return nil
 	}
 
-	if draft.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, draft)
+	if !environmentclaims.IsBound(draft) {
+		failureReason, failureMessage, failureErr := volumeclaim.FailureReason(ctx, r.Client, draft)
 		if failureErr != nil {
 			return failureErr
 		}

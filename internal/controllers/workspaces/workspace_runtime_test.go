@@ -82,7 +82,7 @@ func TestLXCFS(t *testing.T) {
 						Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 					},
 				}
-				resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+				resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
 				requirements.NoError(err)
 
 				pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
@@ -327,19 +327,19 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage, WindowsRunnerImage: "example/windows"}
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
-	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
 	requirements.NoError(err)
 	assert.Equal(t, "example/windows", resolved.Image)
 
 	workspace.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
-	_, err = reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	_, err = resolveWorkspaceBase(context.Background(), reconciler, workspace)
 	rej, ok := workspaceobj.AsPlanRejection(err)
 	requirements.True(ok)
 	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 
 	workspace.Spec.NodeSelector = nil
 	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
-	_, err = reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	_, err = resolveWorkspaceBase(context.Background(), reconciler, workspace)
 	requirements.NoError(err, "Windows mounts are resolved against their source PVCs")
 }
 
@@ -355,7 +355,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 		Name: "xcode", Namespace: "development",
 		Spec: workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
 	}
-	resolved, err := reconciler.resolveWorkspaceBase(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
 	require.NoError(t, err)
 	assert.Equal(t, "example/macos:26.3", resolved.Image)
 	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", resolved.HomeHostPath)

@@ -86,6 +86,20 @@ func ChangesSystem(spec *envspec.EnvSpec) bool {
 	return spec != nil && spec.System != nil && (len(spec.System.Packages) > 0 || len(spec.System.Layers) > 0)
 }
 
+// NeedsCapturedSystemImage reports whether revision of environment changes the
+// Linux system root filesystem without a captured image carrying those changes.
+func NeedsCapturedSystemImage(
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	revision *workspacesv1alpha1.EnvironmentRevision,
+	spec *envspec.EnvSpec,
+) bool {
+	linux := environment.Spec.OS == "" || environment.Spec.OS == corev1.Linux
+	home := environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix
+	hasImage := revision != nil && revision.Image != ""
+
+	return linux && home && !hasImage && ChangesSystem(spec)
+}
+
 // CheckEnvSpec returns the reason and message that reject spec for
 // environment before it is built or committed, or "" when everything spec
 // sets is honored: fields nothing applies, a runtime activation cannot

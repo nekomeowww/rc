@@ -38,13 +38,6 @@ func (r *WorkspaceReconciler) admitWorktreeMounts(ctx context.Context, workspace
 			mode = worktrees.Read
 		}
 
-		if mode == worktrees.Write {
-			reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree)
-			if err != nil || reason != "" {
-				return reason, message, err
-			}
-		}
-
 		result, err := r.worktreeAccess().Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, mode))
 		if err != nil {
 			return "", "", err
@@ -57,17 +50,6 @@ func (r *WorkspaceReconciler) admitWorktreeMounts(ctx context.Context, workspace
 	}
 
 	return "", "", nil
-}
-
-// legacyWriterConflict reports a write Lease that an older controller or CLI
-// created for another holder. It blocks until garbage collection removes it.
-func (r *WorkspaceReconciler) legacyWriterConflict(ctx context.Context, workspace *workspacesv1alpha1.Workspace, worktree *repositoriesv1alpha1.Worktree) (string, string, error) {
-	legacy, err := worktrees.LegacyWriterOf(ctx, r.APIReader, worktree)
-	if err != nil || legacy == nil || legacy.Holder == workspace.UID {
-		return "", "", err
-	}
-
-	return workspaceobj.ReasonWorktreeInUse, fmt.Sprintf("Worktree %s is held by legacy writer %q (Lease %s)", worktree.Name, legacy.Name, legacy.Lease.Name), nil
 }
 
 // refusal explains why admission refused a holder.
@@ -108,23 +90,16 @@ func (r *WorkspaceReconciler) verifyWriteClaims(ctx context.Context, workspace *
 			return false, "", "", fmt.Errorf("get: %w", err)
 		}
 
-		reason, message, err := r.legacyWriterConflict(ctx, workspace, worktree)
+		result, err := r.worktreeAccess().Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Write))
 		if err != nil {
 			return false, "", "", err
 		}
 
-		if reason == "" {
-			result, err := r.worktreeAccess().Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Write))
-			if err != nil {
-				return false, "", "", err
-			}
-
-			if result.Admitted || result.Held {
-				continue
-			}
-
-			reason, message = refusal(worktree, result)
+		if result.Admitted || result.Held {
+			continue
 		}
+
+		reason, message := refusal(worktree, result)
 
 		inUse, err := r.workspaceUsesClaim(ctx, workspace, pod, worktree.Status.VolumeClaimName)
 		if err != nil {
@@ -161,49 +136,23 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 }
 
 // workspacePodWriteClaims returns the Worktrees a running Pod was admitted to
-// write. Pods created before the hold set list legacy write Lease names.
-func (r *WorkspaceReconciler) workspacePodWriteClaims(ctx context.Context, pod *corev1.Pod) ([]workspaceobj.WorkspaceWriteClaim, error) {
-	if encoded := pod.Annotations[workspaceobj.WorkspaceWriteWorktreesAnnotation]; encoded != "" {
-		names := make([]string, 0)
-
-		err := json.Unmarshal([]byte(encoded), &names)
-		if err != nil {
-			return nil, fmt.Errorf("decode Workspace runtime Pod write Worktrees: %w", err)
-		}
-
-		claims := make([]workspaceobj.WorkspaceWriteClaim, 0, len(names))
-		for _, name := range names {
-			claims = append(claims, workspaceobj.WorkspaceWriteClaim{Worktree: name})
-		}
-
-		return claims, nil
-	}
-
-	encoded := pod.Annotations[legacyWorkspaceWriteClaimsAnnotation]
+// write.
+func workspacePodWriteClaims(pod *corev1.Pod) ([]workspaceobj.WorkspaceWriteClaim, error) {
+	encoded := pod.Annotations[workspaceobj.WorkspaceWriteWorktreesAnnotation]
 	if encoded == "" {
 		return nil, nil
 	}
 
-	leaseNames := make([]string, 0)
+	names := make([]string, 0)
 
-	err := json.Unmarshal([]byte(encoded), &leaseNames)
+	err := json.Unmarshal([]byte(encoded), &names)
 	if err != nil {
-		return nil, fmt.Errorf("decode Workspace runtime Pod write claims: %w", err)
+		return nil, fmt.Errorf("decode Workspace runtime Pod write Worktrees: %w", err)
 	}
 
-	list := new(repositoriesv1alpha1.WorktreeList)
-
-	err = r.APIReader.List(ctx, list, client.InNamespace(pod.Namespace))
-	if err != nil {
-		return nil, fmt.Errorf("list: %w", err)
-	}
-
-	claims := make([]workspaceobj.WorkspaceWriteClaim, 0, len(leaseNames))
-
-	for index := range list.Items {
-		if slices.Contains(leaseNames, worktrees.LegacyWriteLeaseName(&list.Items[index])) {
-			claims = append(claims, workspaceobj.WorkspaceWriteClaim{Worktree: list.Items[index].Name})
-		}
+	claims := make([]workspaceobj.WorkspaceWriteClaim, 0, len(names))
+	for _, name := range names {
+		claims = append(claims, workspaceobj.WorkspaceWriteClaim{Worktree: name})
 	}
 
 	return claims, nil
@@ -234,7 +183,7 @@ func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *work
 // or runtime teardown. Include old mounts and ambiguous admission successes even
 // when they no longer appear in Workspace spec; Retain rechecks their UIDs.
 // keep maps names still used by the current topology to their mode; nil
-// releases all, including legacy write Leases created by older controllers.
+// releases all holders owned by workspace.
 func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspace *workspacesv1alpha1.Workspace, keep map[string]holdset.Mode) error {
 	candidates := new(repositoriesv1alpha1.WorktreeList)
 
@@ -243,20 +192,7 @@ func (r *WorkspaceReconciler) releaseWorktreeMounts(ctx context.Context, workspa
 		return fmt.Errorf("list: %w", err)
 	}
 
-	err = r.worktreeAccess().Retain(ctx, workspace, candidates.Items, keep)
-	if err != nil {
-		return err
-	}
-
-	keepLeases := make(map[string]bool)
-
-	for index := range candidates.Items {
-		if keep[candidates.Items[index].Name] == worktrees.Write {
-			keepLeases[worktrees.LegacyWriteLeaseName(&candidates.Items[index])] = true
-		}
-	}
-
-	return worktrees.ReleaseLegacyWriteLeases(ctx, r.Client, r.APIReader, workspace.Namespace, workspace.Name, workspace.UID, keepLeases)
+	return r.worktreeAccess().Retain(ctx, workspace, candidates.Items, keep)
 }
 
 // releaseOldWorktreeMounts checkpoints the successfully reconciled mount

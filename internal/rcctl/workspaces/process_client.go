@@ -39,8 +39,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 )
 
 const WorkspaceHomePath = "/home/agent"
@@ -476,7 +476,7 @@ func (processes *ProcessClient) processOwner(ctx context.Context, namespace stri
 			return nil, fmt.Errorf("get WorkspaceExec Workspace owner: %w", err)
 		}
 
-		err = workspaceadmission.Check(workspace)
+		err = workspacesmodel.CheckAdmission(workspace)
 		if err != nil {
 			return nil, err
 		}

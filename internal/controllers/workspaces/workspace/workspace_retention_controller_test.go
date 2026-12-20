@@ -39,6 +39,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 )
 
 func TestRetentionTemporaryWorkspace(t *testing.T) {
@@ -273,7 +274,7 @@ func TestRetentionLifecycle(t *testing.T) {
 		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		authoritative := lifecycleClient(t, workspace, lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseRunning)).(client.WithWatch)
+		authoritative := lifecycleClient(t, workspace, lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseRunning))
 		// The cache shares the server but has not yet observed the running execution.
 		cache := interceptor.NewClient(authoritative, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, ok := list.(*workspacesv1alpha1.WorkspaceExecList); ok {
@@ -560,7 +561,7 @@ func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 	}
 }
 
-func lifecycleClient(t *testing.T, objects ...client.Object) client.Client {
+func lifecycleClient(t *testing.T, objects ...client.Object) client.WithWatch {
 	t.Helper()
 
 	scheme := newTestScheme(t)
@@ -1154,7 +1155,7 @@ func TestRetentionStatus(t *testing.T) {
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour + 500*time.Millisecond}
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(ready)}}
-		base := lifecycleClient(t, workspace).(client.WithWatch)
+		base := lifecycleClient(t, workspace)
 		persisted, delay := reconcileLifecycle(t, base, now)
 		require.NotNil(t, persisted.Status.Lifecycle)
 		assert.Equal(t, 50*time.Minute+500*time.Millisecond, delay, "RequeueAfter and status share one deadline")
@@ -1184,5 +1185,51 @@ func TestRetentionStatus(t *testing.T) {
 		require.NotNil(t, persisted.Status.SuspendedAt, "stamp a legacy suspension in the same patch")
 		assert.Equal(t, now.Add(time.Hour), persisted.Status.Lifecycle.DeleteAt.UTC())
 		assert.Equal(t, time.Hour, delay)
+	})
+
+	t.Run("skips redundant live admission reopen GET on normal pass and reopens on crash recovery", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+		ready := now.Add(-10 * time.Minute)
+		workspace := lifecycleWorkspace(now)
+		workspace.Status.Conditions = []metav1.Condition{{
+			Type:               workspacesv1alpha1.WorkspaceConditionReady,
+			Status:             metav1.ConditionTrue,
+			LastTransitionTime: metav1.NewTime(ready),
+		}}
+		base := lifecycleClient(t, workspace)
+
+		// Pass 1 converges lifecycle status.
+		_, _ = reconcileLifecycle(t, base, now)
+
+		cachedCounter := k8stest.NewCallCounter()
+		liveCounter := k8stest.NewCallCounter()
+		rec := &WorkspaceRetentionReconciler{
+			Client:    cachedCounter.Wrap(base),
+			APIReader: liveCounter.Wrap(base),
+			Clock:     clocktesting.NewFakeClock(now.Add(time.Minute)),
+		}
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
+		_, err := rec.Reconcile(context.Background(), req)
+		require.NoError(t, err)
+
+		// Only the Runner's WithLiveFetch GET should hit APIReader (no redundant defer reopen GET).
+		assert.Equal(t, int64(1), liveCounter.Snapshot().Gets, "normal retention pass must not issue extra live reopen GET")
+		assert.Zero(t, cachedCounter.Snapshot().StatusWrites(), "converged retention pass must emit zero status writes")
+
+		// Simulate crash recovery where ExecutionAdmissionClosed was left persisted as true.
+		current := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, base.Get(context.Background(), req.NamespacedName, current))
+		current.Status.ExecutionAdmissionClosed = true
+		require.NoError(t, base.Status().Update(context.Background(), current))
+
+		_, err = rec.Reconcile(context.Background(), req)
+		require.NoError(t, err)
+
+		reloaded := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, base.Get(context.Background(), req.NamespacedName, reloaded))
+		assert.False(t, reloaded.Status.ExecutionAdmissionClosed, "persisted closed fence must still be reopened on recovery")
 	})
 }

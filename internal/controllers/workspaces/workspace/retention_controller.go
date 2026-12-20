@@ -36,12 +36,11 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -84,6 +83,8 @@ type WorkspaceRetentionReconciler struct { //nolint:revive // Preserves exported
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs,verbs=get;list;watch;update;patch
 
+type retentionReopenKey struct{}
+
 // Reconcile advances the idle -> suspended -> deleted policy and history
 // retention on the running supervisor.
 // It reads process state independently of runtime dependencies, and persists
@@ -91,11 +92,27 @@ type WorkspaceRetentionReconciler struct { //nolint:revive // Preserves exported
 //
 //nolint:nonamedreturns // returnedErr is joined with deferred admission reopen.
 func (r *WorkspaceRetentionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, returnedErr error) {
-	// A crash leaves the fence closed. Re-evaluate policy on restart, and
-	// reopen on cancellation/failure. Once DELETE succeeds, Reopen is a no-op.
+	var admissionMayBeClosed bool
+
+	ctx = context.WithValue(ctx, retentionReopenKey{}, &admissionMayBeClosed)
+
+	// A crash leaves the fence closed. Run after Scope.Flush so reopening never
+	// conflicts with status publication, and skip the live GET on normal passes.
 	defer func() {
-		gate := workspaceadmission.Gate{Client: r.Client, Reader: r.kube().LiveReader()}
-		returnedErr = errors.Join(returnedErr, reopenAdmissionIfClosed(ctx, gate, req.NamespacedName))
+		if !admissionMayBeClosed {
+			return
+		}
+
+		session := reconcilex.NewSession(ctx, r.kube())
+		current := new(workspacesv1alpha1.Workspace)
+
+		err := session.Kube().LiveReader().Get(ctx, req.NamespacedName, current)
+		if err != nil {
+			returnedErr = errors.Join(returnedErr, client.IgnoreNotFound(err))
+			return
+		}
+
+		returnedErr = errors.Join(returnedErr, workspacesmodel.ReopenAdmission(session, current))
 	}()
 
 	return r.ensureRunner().Reconcile(ctx, req)
@@ -135,22 +152,17 @@ func (r *WorkspaceRetentionReconciler) ensureRunner() *reconcilex.Runner[*worksp
 	return r.runner
 }
 
-func reopenAdmissionIfClosed(ctx context.Context, gate workspaceadmission.Gate, key client.ObjectKey) error {
-	current := new(workspacesv1alpha1.Workspace)
-
-	err := gate.Reader.Get(ctx, key, current)
-	if err != nil {
-		return client.IgnoreNotFound(err)
+func markRetentionAdmissionMayBeClosed(ctx context.Context) {
+	if flag, ok := ctx.Value(retentionReopenKey{}).(*bool); ok && flag != nil {
+		*flag = true
 	}
-	if !current.DeletionTimestamp.IsZero() || !current.Status.ExecutionAdmissionClosed {
-		return nil
-	}
-
-	return gate.Reopen(ctx, current)
 }
 
 func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Context[*workspacesv1alpha1.Workspace]) error {
 	ws := ctx.Object()
+	if ws.Status.ExecutionAdmissionClosed {
+		markRetentionAdmissionMayBeClosed(ctx)
+	}
 
 	// Planning reads the cache; deleteExpired closes admission and rechecks
 	// through the live APIReader before any destructive request.
@@ -167,17 +179,17 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 
 	now := ctx.Now()
 
-	leaseExpiry, err := executorlease.Sweep(ctx, r.Client, ctx.Kube().LiveReader(), ws, now)
+	leaseExpiry, err := workspacesmodel.SweepExecutorLeases(ctx, ws, now)
 	if err != nil {
 		return err
 	}
 
-	if !leaseExpiry.IsZero() && executorlease.CanWake(ws) {
+	if !leaseExpiry.IsZero() && workspacesmodel.CanWakeExecutor(ws) {
 		// The lifecycle owner alone changes desiredState; optimistic patch serializes wake.
 		before := ws.DeepCopy()
 		candidate := ws.DeepCopy()
 		candidate.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
-		delete(candidate.Annotations, executorlease.IdleGenerationAnnotation)
+		delete(candidate.Annotations, workspacesmodel.IdleGenerationAnnotation)
 
 		err = r.Patch(ctx, candidate, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
@@ -209,6 +221,8 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 		if err != nil {
 			return err
 		}
+
+		markRetentionAdmissionMayBeClosed(ctx)
 
 		deleted, err := r.deleteExpired(ctx, ws.DeepCopy())
 		if err != nil {
@@ -418,10 +432,10 @@ func (r *WorkspaceRetentionReconciler) requestSuspension(ctx context.Context, ws
 		ws.Annotations = make(map[string]string)
 	}
 
-	delete(ws.Annotations, executorlease.IdleGenerationAnnotation)
+	delete(ws.Annotations, workspacesmodel.IdleGenerationAnnotation)
 	if reason == workspacesv1alpha1.WorkspaceAutomaticSuspendIdle {
 		// Commit wake permission in the same CAS as desiredState=Suspended.
-		ws.Annotations[executorlease.IdleGenerationAnnotation] = strconv.FormatInt(ws.Generation+1, 10)
+		ws.Annotations[workspacesmodel.IdleGenerationAnnotation] = strconv.FormatInt(ws.Generation+1, 10)
 	}
 
 	ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -473,9 +487,7 @@ func (r *WorkspaceRetentionReconciler) stopExecutions(ctx *reconcilex.Context[*w
 }
 
 func (r *WorkspaceRetentionReconciler) deleteExpired(ctx *reconcilex.Context[*workspacesv1alpha1.Workspace], ws *workspacesv1alpha1.Workspace) (bool, error) {
-	gate := workspaceadmission.Gate{Client: r.Client, Reader: ctx.Kube().LiveReader()}
-
-	err := gate.Close(ctx, ws)
+	err := workspacesmodel.CloseAdmission(ctx, ws)
 	if err != nil {
 		return false, err
 	}

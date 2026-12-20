@@ -37,7 +37,7 @@ dependencies:
     repository: https://topolvm.github.io/topolvm
     condition: topolvm.enabled
   - name: tns-csi-driver
-    version: 0.24.1
+    version: 0.24.2
     repository: oci://ghcr.io/fenio/charts
     condition: tns-csi-driver.enabled
   - name: csi-driver-nfs

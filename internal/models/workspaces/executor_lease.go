@@ -14,12 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package executorlease coordinates bounded Actor use of executor Workspaces.
-// Actors publish intent; the Workspace lifecycle controller alone wakes compute.
-package executorlease
+package workspaces
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,29 +31,34 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
-	leasePrefix = "workspaces.rc.ayaka.io/executor-use-"
+	executorLeasePrefix = "workspaces.rc.ayaka.io/executor-use-"
 	// IdleGenerationAnnotation records the generation suspended by idle policy.
 	// A later owner spec edit invalidates automatic wake permission.
 	IdleGenerationAnnotation = "workspaces.rc.ayaka.io/executor-idle-generation"
-	// Duration bounds capacity retention after controller or Actor loss.
-	Duration = time.Minute
+	// LeaseDuration bounds capacity retention after controller or Actor loss.
+	LeaseDuration = time.Minute
 )
 
-type options struct{ duration time.Duration }
-
-// Option records executor lease configuration.
-type Option func(*options)
-
-// WithDuration bounds a lease across a blocking daemon operation. Regular
-// reconciliation restores the short reasoning grace after the operation ends.
-func WithDuration(duration time.Duration) Option {
-	return func(settings *options) { settings.duration = duration }
+type leaseOptions struct {
+	duration time.Duration
 }
 
-type lease struct {
+// LeaseOption configures executor lease acquisition.
+type LeaseOption func(*leaseOptions)
+
+// WithLeaseDuration bounds a lease across a blocking daemon operation. Regular
+// reconciliation restores the short reasoning grace after the operation ends.
+func WithLeaseDuration(duration time.Duration) LeaseOption {
+	return func(settings *leaseOptions) {
+		settings.duration = duration
+	}
+}
+
+type executorLease struct {
 	ActorName    string      `json:"actorName"`
 	ActorUID     types.UID   `json:"actorUID"`
 	WorkspaceUID types.UID   `json:"workspaceUID"`
@@ -64,18 +66,29 @@ type lease struct {
 	Until        metav1.Time `json:"until"`
 }
 
-// CanWake permits only an idle suspension at the recorded generation. Manual
-// suspension, temporary Workspaces, and maximum-run suspension are never woken.
-func CanWake(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.DeletionTimestamp == nil && !workspace.Spec.IsTemporary() && workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended &&
+// CanWakeExecutor permits only an idle suspension at the recorded generation.
+// Manual suspension, temporary Workspaces, and maximum-run suspension are never
+// woken automatically.
+func CanWakeExecutor(workspace *workspacesv1alpha1.Workspace) bool {
+	return workspace.DeletionTimestamp == nil &&
+		!workspace.Spec.IsTemporary() &&
+		workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended &&
 		workspace.Annotations[IdleGenerationAnnotation] == strconv.FormatInt(workspace.Generation, 10)
 }
 
-// Acquire renews only this Actor/Workspace incarnation's lease using optimistic
-// concurrency. until is a fixed Actor deadline, not a sliding run limit.
-// The returned false means owner policy or deletion refused admission.
-func Acquire(ctx context.Context, kube client.Client, reader client.Reader, workspace *workspacesv1alpha1.Workspace, actor *workspacesv1alpha1.Actor, now, until time.Time, opts ...Option) (bool, error) {
-	settings := options{duration: Duration}
+// AcquireExecutorLease renews only this Actor/Workspace incarnation's lease
+// using optimistic concurrency. until is a fixed Actor deadline, not a sliding
+// run limit. The returned false means owner policy or deletion refused
+// admission.
+func AcquireExecutorLease(
+	session reconcilex.Session,
+	workspace *workspacesv1alpha1.Workspace,
+	actor *workspacesv1alpha1.Actor,
+	now time.Time,
+	until time.Time,
+	opts ...LeaseOption,
+) (bool, error) {
+	settings := leaseOptions{duration: LeaseDuration}
 	for _, opt := range opts {
 		opt(&settings)
 	}
@@ -84,11 +97,14 @@ func Acquire(ctx context.Context, kube client.Client, reader client.Reader, work
 		return false, errors.New("executor lease duration must be positive")
 	}
 
+	kube := session.Kube().Client()
+	reader := session.Kube().LiveReader()
 	admitted := false
+
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var current workspacesv1alpha1.Workspace
 
-		err := reader.Get(ctx, client.ObjectKeyFromObject(workspace), &current)
+		err := reader.Get(session, client.ObjectKeyFromObject(workspace), &current)
 		if err != nil {
 			return fmt.Errorf("read executor Workspace: %w", err)
 		}
@@ -96,7 +112,7 @@ func Acquire(ctx context.Context, kube client.Client, reader client.Reader, work
 		admitted = false
 
 		if current.UID != workspace.UID || current.DeletionTimestamp != nil || current.Spec.IsTemporary() ||
-			(current.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended && !CanWake(&current)) || !now.Before(until) {
+			(current.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended && !CanWakeExecutor(&current)) || !now.Before(until) {
 			return nil
 		}
 
@@ -108,9 +124,9 @@ func Acquire(ctx context.Context, kube client.Client, reader client.Reader, work
 		}
 
 		before := current.DeepCopy()
-		key := leasePrefix + string(actor.UID)
+		key := executorLeasePrefix + string(actor.UID)
 
-		var previous lease
+		var previous executorLease
 		if raw := current.Annotations[key]; raw != "" {
 			err := json.Unmarshal([]byte(raw), &previous)
 			if err != nil {
@@ -130,7 +146,7 @@ func Acquire(ctx context.Context, kube client.Client, reader client.Reader, work
 			}
 		}
 
-		value := lease{
+		value := executorLease{
 			ActorName:    actor.Name,
 			ActorUID:     actor.UID,
 			WorkspaceUID: current.UID,
@@ -149,7 +165,7 @@ func Acquire(ctx context.Context, kube client.Client, reader client.Reader, work
 
 		current.Annotations[key] = string(encoded)
 
-		err = kube.Patch(ctx, &current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		err = kube.Patch(session, &current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			return fmt.Errorf("acquire executor lease: %w", err)
 		}
@@ -162,18 +178,22 @@ func Acquire(ctx context.Context, kube client.Client, reader client.Reader, work
 	return admitted, err
 }
 
-// Release removes only this Actor's lease, preserving concurrent users. A
-// replacement Workspace never inherits or releases another incarnation's lease.
-func Release(ctx context.Context, kube client.Client, reader client.Reader, key client.ObjectKey, actorUID types.UID) error {
+// ReleaseExecutorLease removes only this Actor's lease, preserving concurrent
+// users. A replacement Workspace never inherits or releases another
+// incarnation's lease.
+func ReleaseExecutorLease(session reconcilex.Session, key client.ObjectKey, actorUID types.UID) error {
+	kube := session.Kube().Client()
+	reader := session.Kube().LiveReader()
+
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var workspace workspacesv1alpha1.Workspace
 
-		err := reader.Get(ctx, key, &workspace)
+		err := reader.Get(session, key, &workspace)
 		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
 
-		annotation := leasePrefix + string(actorUID)
+		annotation := executorLeasePrefix + string(actorUID)
 		if workspace.Annotations[annotation] == "" {
 			return nil
 		}
@@ -181,27 +201,29 @@ func Release(ctx context.Context, kube client.Client, reader client.Reader, key 
 		before := workspace.DeepCopy()
 		delete(workspace.Annotations, annotation)
 
-		return kube.Patch(ctx, &workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		return kube.Patch(session, &workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	})
 
 	return err
 }
 
-// Sweep removes expired, terminal, deleted, or replaced Actor leases and
-// returns the earliest valid expiry. API failures preserve the leases and fail
-// the lifecycle pass closed. The caller uses the same Workspace version when
-// applying idle policy, so a concurrent acquisition conflicts with suspension.
-func Sweep(ctx context.Context, kube client.Client, reader client.Reader, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Time, error) {
+// SweepExecutorLeases removes expired, terminal, deleted, or replaced Actor
+// leases and returns the earliest valid expiry. API failures preserve the
+// leases and fail the lifecycle pass closed. The caller uses the same Workspace
+// version when applying idle policy, so a concurrent acquisition conflicts with
+// suspension.
+func SweepExecutorLeases(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Time, error) {
 	before := workspace.DeepCopy()
+	reader := session.Kube().LiveReader()
 
 	var next time.Time
 
 	for key, raw := range workspace.Annotations {
-		if !strings.HasPrefix(key, leasePrefix) {
+		if !strings.HasPrefix(key, executorLeasePrefix) {
 			continue
 		}
 
-		var value lease
+		var value executorLease
 
 		err := json.Unmarshal([]byte(raw), &value)
 		if err != nil {
@@ -212,7 +234,7 @@ func Sweep(ctx context.Context, kube client.Client, reader client.Reader, worksp
 		if live {
 			var actor workspacesv1alpha1.Actor
 
-			err := reader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: value.ActorName}, &actor)
+			err := reader.Get(session, client.ObjectKey{Namespace: workspace.Namespace, Name: value.ActorName}, &actor)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return time.Time{}, fmt.Errorf("read executor lease owner: %w", err)
 			}
@@ -231,7 +253,7 @@ func Sweep(ctx context.Context, kube client.Client, reader client.Reader, worksp
 	}
 
 	if len(before.Annotations) != len(workspace.Annotations) {
-		err := kube.Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		err := session.Kube().Client().Patch(session, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			return time.Time{}, fmt.Errorf("sweep executor leases: %w", err)
 		}

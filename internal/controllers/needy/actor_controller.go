@@ -37,8 +37,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
@@ -265,7 +265,9 @@ func (r *ActorReconciler) waitingActors(ctx context.Context, object client.Objec
 
 // acquireExecutorLeases publishes intent before daemon/image preparation and
 // renews it during running polls, including LLM turns without executor traffic.
-func (r *ActorReconciler) acquireExecutorLeases(ctx context.Context, actor *workspacesv1alpha1.Actor, opts ...executorlease.Option) (string, string, error) {
+func (r *ActorReconciler) acquireExecutorLeases(ctx context.Context, actor *workspacesv1alpha1.Actor, opts ...workspacesmodel.LeaseOption) (string, string, error) {
+	session := reconcilex.NewSession(ctx, reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(r.executorReader())))
+
 	for _, binding := range actor.Spec.Executors {
 		if binding.WorkspaceRef == nil {
 			continue
@@ -309,7 +311,7 @@ func (r *ActorReconciler) acquireExecutorLeases(ctx context.Context, actor *work
 			until = actor.Status.StartedAt.Add(maxRun)
 		}
 
-		admitted, err := executorlease.Acquire(ctx, r.Client, r.executorReader(), &workspace, actor, now, until, opts...)
+		admitted, err := workspacesmodel.AcquireExecutorLease(session, &workspace, actor, now, until, opts...)
 		if err != nil {
 			return "", "", err
 		}
@@ -323,12 +325,14 @@ func (r *ActorReconciler) acquireExecutorLeases(ctx context.Context, actor *work
 }
 
 func (r *ActorReconciler) releaseExecutorLeases(ctx context.Context, actor *workspacesv1alpha1.Actor) error {
+	session := reconcilex.NewSession(ctx, reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(r.executorReader())))
+
 	for _, binding := range actor.Spec.Executors {
 		if binding.WorkspaceRef == nil {
 			continue
 		}
 
-		err := executorlease.Release(ctx, r.Client, r.executorReader(), client.ObjectKey{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, actor.UID)
+		err := workspacesmodel.ReleaseExecutorLease(session, client.ObjectKey{Namespace: actor.Namespace, Name: binding.WorkspaceRef.Name}, actor.UID)
 		if err != nil {
 			return err
 		}

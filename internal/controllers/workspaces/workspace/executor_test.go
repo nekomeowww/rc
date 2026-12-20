@@ -36,10 +36,11 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
-	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -77,8 +78,10 @@ func TestExecutorLeases(t *testing.T) {
 				require.NoError(t, kube.Get(ctx, key, workspace))
 			}
 
+			session := reconcilex.NewSession(ctx, reconcilex.NewKube(kube, reconcilex.WithLiveReader(kube)))
+
 			for _, actor := range actors {
-				admitted, err := executorlease.Acquire(ctx, kube, kube, workspace, actor, now, now.Add(time.Hour))
+				admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
 				require.NoError(t, err)
 				require.True(t, admitted)
 			}
@@ -87,15 +90,15 @@ func TestExecutorLeases(t *testing.T) {
 			assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, workspace.Spec.DesiredState)
 			assert.Nil(t, workspace.Status.Lifecycle.IdleSuspendAt)
 			assert.Zero(t, workspace.Status.Lifecycle.ActiveExecutions, "leases do not invent WorkspaceExecs")
-			require.NoError(t, executorlease.Release(ctx, kube, kube, key, actors[0].UID))
+			require.NoError(t, workspacesmodel.ReleaseExecutorLease(session, key, actors[0].UID))
 			reconcileWorkspace()
 			assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, workspace.Spec.DesiredState, "one Actor cannot release another Actor's use")
 
 			switch scenario {
 			case "release":
-				require.NoError(t, executorlease.Release(ctx, kube, kube, key, actors[1].UID))
+				require.NoError(t, workspacesmodel.ReleaseExecutorLease(session, key, actors[1].UID))
 			case "expiry":
-				rec.Clock = clocktesting.NewFakeClock(now.Add(executorlease.Duration + time.Second))
+				rec.Clock = clocktesting.NewFakeClock(now.Add(workspacesmodel.LeaseDuration + time.Second))
 			case "owner disappears":
 				require.NoError(t, kube.Delete(ctx, actors[1]))
 			case "owner completes":
@@ -156,14 +159,15 @@ func TestExecutorWake(t *testing.T) {
 			// The fake client does not implement generation updates.
 			workspace.Generation++
 			require.NoError(t, kube.Update(ctx, workspace))
-			require.True(t, executorlease.CanWake(workspace))
+			require.True(t, workspacesmodel.CanWakeExecutor(workspace))
 
 			if ownerEdited {
 				workspace.Generation++ // The fake client does not implement API generation.
 				require.NoError(t, kube.Update(ctx, workspace))
 			}
 
-			admitted, err := executorlease.Acquire(ctx, kube, kube, workspace, actor, now, now.Add(time.Hour))
+			session := reconcilex.NewSession(ctx, reconcilex.NewKube(kube, reconcilex.WithLiveReader(kube)))
+			admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
 			require.NoError(t, err)
 			assert.Equal(t, !ownerEdited, admitted)
 

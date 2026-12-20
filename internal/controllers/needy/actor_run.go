@@ -31,7 +31,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/executorlease"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
@@ -266,7 +266,7 @@ func (r *ActorReconciler) launchRun(
 
 	// CreateRun may build an image for longer than the regular reasoning
 	// grace. Bound this reservation by both the call and Actor deadlines.
-	reason, message, err := r.acquireExecutorLeases(ctx, actor, executorlease.WithDuration(daemon.CreateTimeout()+2*daemon.CallTimeout()))
+	reason, message, err := r.acquireExecutorLeases(ctx, actor, workspacesmodel.WithLeaseDuration(daemon.CreateTimeout()+2*daemon.CallTimeout()))
 	if err != nil {
 		return err
 	}

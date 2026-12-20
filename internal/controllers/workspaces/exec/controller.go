@@ -43,8 +43,8 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -361,11 +361,9 @@ func (r *WorkspaceExecReconciler) startProcess(ctx *reconcilex.Context[*workspac
 }
 
 func (r *WorkspaceExecReconciler) admitWorkspaceExecution(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec], workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (bool, error) {
-	gate := workspaceadmission.Gate{Client: r.Client, Reader: ctx.Kube().LiveReader()}
-
-	err := gate.Admit(ctx, workspace, current)
+	err := workspacesmodel.AdmitExecution(ctx, workspace, current)
 	if err != nil {
-		if errors.Is(err, workspaceadmission.ErrClosed) || errors.Is(err, workspaceadmission.ErrOwnerChanged) || apierrors.IsNotFound(err) {
+		if errors.Is(err, workspacesmodel.ErrAdmissionClosed) || errors.Is(err, workspacesmodel.ErrAdmissionOwnerChanged) || apierrors.IsNotFound(err) {
 			workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseFailed, nil, "WorkspaceAdmissionRejected", err.Error(), 0)
 			return false, nil
 		}

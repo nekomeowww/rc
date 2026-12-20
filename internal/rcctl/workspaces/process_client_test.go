@@ -21,7 +21,7 @@ import (
 	"strconv"
 	"testing"
 
-	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
+	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -72,7 +72,7 @@ func TestProcessClientRejectsDeletingOrFencedOwnerBeforeCreatingResources(t *tes
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 			processClient := &ProcessClient{Kube: kubeClient}
 			_, err := processClient.Start(ctx, ProcessStartRequest{Namespace: workspace.Namespace, Target: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}, Environment: map[string]string{"ADMISSION_TEST": "fixture"}})
-			require.ErrorIs(t, err, workspaceadmission.ErrClosed)
+			require.ErrorIs(t, err, workspacesmodel.ErrAdmissionClosed)
 
 			processes := new(workspacesv1alpha1.WorkspaceExecList)
 			require.NoError(t, kubeClient.List(ctx, processes))

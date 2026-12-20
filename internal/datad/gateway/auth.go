@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -144,6 +145,16 @@ func WithAuthCircuitBreaker(failureThreshold uint, openDelay time.Duration) GRPC
 	return func(a *GRPCDataPlaneAuthenticator) {
 		a.cbFailureThreshold = failureThreshold
 		a.cbOpenDelay = openDelay
+	}
+}
+
+// WithAuthClock overrides the wall-clock source used by the auth cache and
+// signed-URL expiration checks. Nil is ignored.
+func WithAuthClock(now func() time.Time) GRPCAuthOption {
+	return func(a *GRPCDataPlaneAuthenticator) {
+		if now != nil {
+			a.now = now
+		}
 	}
 }
 
@@ -409,6 +420,10 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
+	if req.Signature != "" && req.SignatureExpiration > 0 && a.now().Unix() > req.SignatureExpiration {
+		return AuthResult{}, sshproto.ErrUnauthorized
+	}
+
 	cacheKey := a.e2bCacheKey(req)
 	if cached, ok := a.lookupCache(cacheKey); ok {
 		return cached, nil
@@ -444,7 +459,18 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 		return AuthResult{}, err
 	}
 
-	a.storeCache(cacheKey, res)
+	var maxTTL time.Duration
+
+	if req.Signature != "" && req.SignatureExpiration > 0 {
+		remaining := time.Unix(req.SignatureExpiration+1, 0).Sub(a.now())
+		if remaining <= 0 {
+			return AuthResult{}, sshproto.ErrUnauthorized
+		}
+
+		maxTTL = remaining
+	}
+
+	a.storeCacheWithMaxTTL(cacheKey, res, maxTTL)
 
 	return res, nil
 }
@@ -500,6 +526,8 @@ func (a *GRPCDataPlaneAuthenticator) execdCacheKey(req ExecdAuthRequest) string 
 		req.Namespace,
 		req.Workspace,
 		req.AccessToken,
+		req.Method,
+		req.Path,
 	)
 }
 
@@ -514,6 +542,8 @@ func (a *GRPCDataPlaneAuthenticator) e2bCacheKey(req E2BAuthRequest) string {
 		req.Namespace,
 		req.Workspace,
 		req.AccessToken,
+		req.Method,
+		req.Path,
 		req.Signature,
 		strconv.FormatInt(req.SignatureExpiration, 10),
 		req.FilePath,
@@ -524,9 +554,13 @@ func (a *GRPCDataPlaneAuthenticator) e2bCacheKey(req E2BAuthRequest) string {
 
 func hashCacheParts(parts ...string) string {
 	h := sha256.New()
+
+	var lenBuf [8]byte
+
 	for _, p := range parts {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(p)))
+		_, _ = h.Write(lenBuf[:])
 		_, _ = h.Write([]byte(p))
-		_, _ = h.Write([]byte{0})
 	}
 
 	return hex.EncodeToString(h.Sum(nil))
@@ -541,9 +575,17 @@ func (a *GRPCDataPlaneAuthenticator) lookupCache(key string) (AuthResult, bool) 
 }
 
 func (a *GRPCDataPlaneAuthenticator) storeCache(key string, result AuthResult) {
+	a.storeCacheWithMaxTTL(key, result, 0)
+}
+
+func (a *GRPCDataPlaneAuthenticator) storeCacheWithMaxTTL(key string, result AuthResult, maxTTL time.Duration) {
 	if a.cache == nil || key == "" {
 		return
 	}
 
 	a.cache.Set(key, result)
+
+	if maxTTL > 0 && maxTTL < a.cacheTTL {
+		a.cache.SetExpiresAfter(key, maxTTL)
+	}
 }

@@ -32,12 +32,15 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
@@ -289,4 +292,139 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 
 	_ = wakeSess.Close()
 	_ = wakeClient.Close()
+}
+
+func TestUnifiedTLSSSHMaxConnectionsEnforced(t *testing.T) {
+	t.Parallel()
+
+	const subdomainHost = "cap-limit.example.com"
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	gm, err := metrics.NewGatewayMetrics(mp.Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(t, td)
+	edgeTLSKeyPair := ca.IssueEdgeTLSKeyPair(t, subdomainHost)
+
+	upstreamAddr := startFakeUpstreamSSH(t)
+	goodSigner, goodPubKey, _ := generateTestEd25519KeyPair(t)
+	gwHostKey, err := sshproto.GenerateEd25519Signer()
+	require.NoError(t, err)
+
+	resolver := &mapResolver{
+		targets: map[string]gateway.Target{
+			testSSHTargetKey: {
+				Namespace:         testSSHNamespace,
+				Name:              testSSHWorkspace,
+				Ready:             true,
+				State:             testSSHStateRunning,
+				SSHAddress:        upstreamAddr,
+				SSHEnabled:        true,
+				SSHAuthorizedKeys: []string{goodPubKey},
+				Insecure:          true,
+			},
+		},
+	}
+
+	sshGW, err := gateway.NewSSHServer(resolver, nil, gateway.SSHConfig{
+		HostKey:        gwHostKey,
+		MaxConnections: 1,
+		Metrics:        gm,
+	})
+	require.NoError(t, err)
+
+	unified := gateway.NewUnifiedTLSServer(http.NotFoundHandler(), sshGW)
+	unifiedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	unifiedErrCh := make(chan error, 1)
+
+	go func() {
+		unifiedErrCh <- unified.ServeListener(ctx, unifiedLn, &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{edgeTLSKeyPair},
+		})
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-unifiedErrCh)
+	})
+
+	caPool := x509.NewCertPool()
+	require.True(t, caPool.AppendCertsFromPEM(ca.CertPEM()))
+
+	dialUnifiedSSH := func() (*ssh.Client, error) {
+		tlsConn, dialErr := tls.Dial("tcp", unifiedLn.Addr().String(), &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			RootCAs:    caPool,
+			ServerName: subdomainHost,
+			NextProtos: []string{testSSHALPN},
+		})
+		if dialErr != nil {
+			return nil, dialErr
+		}
+
+		c, chans, reqs, sshErr := ssh.NewClientConn(tlsConn, subdomainHost, &ssh.ClientConfig{
+			User:            testSSHUserTarget,
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(goodSigner)},
+			HostKeyCallback: ssh.FixedHostKey(gwHostKey.PublicKey()),
+			Timeout:         2 * time.Second,
+		})
+		if sshErr != nil {
+			_ = tlsConn.Close()
+			return nil, sshErr
+		}
+
+		return ssh.NewClient(c, chans, reqs), nil
+	}
+
+	// 1. First SSH connection acquires the single allowed slot.
+	firstClient, err := dialUnifiedSSH()
+	require.NoError(t, err)
+
+	// 2. Second concurrent SSH connection must be rejected immediately while the first is active.
+	secondClient, secondErr := dialUnifiedSSH()
+	if secondClient != nil {
+		_ = secondClient.Close()
+	}
+
+	require.Error(t, secondErr, "2nd concurrent SSH connection behind UnifiedTLSServer must be rejected when MaxConnections=1")
+
+	collected := collectGatewayMetrics(t, reader)
+	connsM, hasConns := collected[metrics.MetricDatadConnections]
+	require.True(t, hasConns)
+
+	capDP, found := findGWInt64DP(
+		t,
+		connsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadOutcome.String(metrics.OutcomeCapacityExceeded),
+		metrics.AttrDatadAuthMethod.String(metrics.AuthMethodNone),
+	)
+	require.True(t, found, "capacity_exceeded metric must be recorded")
+	assert.Equal(t, int64(1), capDP.Value)
+
+	// 3. Closing the first connection releases the slot so a subsequent connection succeeds.
+	require.NoError(t, firstClient.Close())
+
+	require.Eventually(t, func() bool {
+		thirdClient, thirdErr := dialUnifiedSSH()
+		if thirdErr != nil {
+			return false
+		}
+
+		_ = thirdClient.Close()
+
+		return true
+	}, 3*time.Second, 20*time.Millisecond, "new SSH connection should succeed once active connection closes")
 }

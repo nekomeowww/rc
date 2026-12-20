@@ -130,3 +130,91 @@ func TestPollerCoalescesConcurrentWaiters(t *testing.T) {
 	)
 	require.ErrorIs(t, err, errNotFound)
 }
+
+func TestPollerCallerCancellationDoesNotAbortCoalescedWaiters(t *testing.T) {
+	t.Parallel()
+
+	type pollResult struct {
+		ready bool
+		err   error
+	}
+
+	var (
+		ready atomic.Bool
+		calls atomic.Int32
+		p     Poller[bool]
+	)
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+
+	resACh := make(chan pollResult, 1)
+
+	go func() {
+		got, err := p.PollUntil(
+			ctxA,
+			"ws-cancel-isolation",
+			15*time.Millisecond,
+			time.Second,
+			func(_ context.Context) (bool, error) {
+				calls.Add(1)
+				return ready.Load(), nil
+			},
+			func(v bool) bool { return v },
+			nil,
+		)
+		resACh <- pollResult{ready: got, err: err}
+	}()
+
+	// Wait until Caller A has started the singleflight poll loop (initial fetch + at least 1 ticker poll).
+	require.Eventually(t, func() bool {
+		return calls.Load() >= 2
+	}, time.Second, 5*time.Millisecond)
+
+	beforeB := calls.Load()
+	resBCh := make(chan pollResult, 1)
+
+	go func() {
+		got, err := p.PollUntil(
+			context.Background(),
+			"ws-cancel-isolation",
+			15*time.Millisecond,
+			time.Second,
+			func(_ context.Context) (bool, error) {
+				calls.Add(1)
+				return ready.Load(), nil
+			},
+			func(v bool) bool { return v },
+			nil,
+		)
+		resBCh <- pollResult{ready: got, err: err}
+	}()
+
+	// Wait until Caller B has completed its initial fetch and coalesced on the shared flight.
+	require.Eventually(t, func() bool {
+		return calls.Load() >= beforeB+2
+	}, time.Second, 5*time.Millisecond)
+
+	// Cancel Caller A after ~30ms; Caller A must unblock immediately without aborting Caller B.
+	cancelA()
+
+	select {
+	case resA := <-resACh:
+		require.NoError(t, resA.err)
+		assert.False(t, resA.ready)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled Caller A did not return promptly")
+	}
+
+	// Flip the resource to Ready ~90ms after Caller A cancelled.
+	time.Sleep(90 * time.Millisecond)
+	ready.Store(true)
+
+	select {
+	case resB := <-resBCh:
+		require.NoError(t, resB.err)
+		assert.True(t, resB.ready, "Caller B must succeed when resource becomes Ready despite Caller A cancelling")
+	case <-time.After(time.Second):
+		t.Fatal("Caller B did not receive Ready result")
+	}
+}

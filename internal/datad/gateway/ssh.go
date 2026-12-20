@@ -90,7 +90,7 @@ type SSHServer struct {
 	authenticator       SSHAuthenticator
 	defaultAuthority    string
 	hostKey             ssh.Signer
-	maxConnections      int
+	connSem             *syncx.Semaphore
 	maxChannelsPerConn  int
 	handshakeTimeout    time.Duration
 	upstreamDialTimeout time.Duration
@@ -144,7 +144,7 @@ func NewSSHServer(resolver Resolver, spiffeSource providerspiffe.X509Source, cfg
 		authenticator:       cfg.Authenticator,
 		defaultAuthority:    strings.TrimSpace(cfg.DefaultAuthority),
 		hostKey:             hostKey,
-		maxConnections:      maxConns,
+		connSem:             syncx.NewSemaphore(maxConns),
 		maxChannelsPerConn:  maxChans,
 		handshakeTimeout:    handshakeTimeout,
 		upstreamDialTimeout: upstreamDialTimeout,
@@ -197,8 +197,6 @@ func (s *SSHServer) Serve(ctx context.Context, addr string) error {
 
 // ServeListener serves SSH proxy connections on ln until ctx is cancelled.
 func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
-	sem := syncx.NewSemaphore(s.maxConnections)
-
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
 
@@ -221,19 +219,10 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 
-		if !sem.TryAcquire() {
-			s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeCapacityExceeded, metrics.AuthMethodNone)
-
-			_ = rawConn.Close()
-
-			continue
-		}
-
 		wg.Add(1)
 
 		go func(c net.Conn) {
 			defer wg.Done()
-			defer sem.Release()
 
 			s.HandleAuthenticatedTransportConn(ctx, c, s.defaultAuthority)
 		}(rawConn)
@@ -399,6 +388,18 @@ func (s *SSHServer) passwordCallback(ctx context.Context, cache *authResolveCach
 }
 
 func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Conn, authority string) {
+	if s.connSem != nil {
+		if !s.connSem.TryAcquire() {
+			s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeCapacityExceeded, metrics.AuthMethodNone)
+
+			_ = rawConn.Close()
+
+			return
+		}
+
+		defer s.connSem.Release()
+	}
+
 	defer func() { _ = rawConn.Close() }()
 
 	s.metrics.AddActiveConnection(ctx, metrics.ProtocolSSH, 1)

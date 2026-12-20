@@ -17,15 +17,13 @@ limitations under the License.
 package workspaces
 
 import (
-	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -85,12 +83,20 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx *workspaceContext, w
 		return err
 	}
 
-	pod, err := r.createRuntimePod(ctx, workspace, resolved)
+	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+	if err != nil {
+		return err
+	}
+
+	storagearchive.InjectRestoreInitContainer(pod, resolved.RestoreArchive)
+
+	err = runtimepods.Create(ctx, workspace, pod)
 	if err != nil {
 		if !admissionRejected(err) {
-			return err
+			return fmt.Errorf("create Workspace runtime Pod: %w", err)
 		}
 
+		log.Info("API server rejected Workspace runtime Pod", "name", pod.Name, "message", err.Error())
 		message := admissionRejectionMessage("Workspace runtime Pod", err)
 		// Nothing was created from the holders admitted above. Release them
 		// so a rejected Workspace does not block other writers or Repository
@@ -107,30 +113,4 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx *workspaceContext, w
 	log.Info("Created Workspace runtime Pod", "name", pod.Name)
 
 	return setNotReadyWithRuntimePod(ctx, resolved, workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", pod.Name, reconcilex.Stop())
-}
-
-func (r *WorkspaceReconciler) createRuntimePod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (*corev1.Pod, error) {
-	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
-	if err != nil {
-		return nil, err
-	}
-
-	storagearchive.InjectRestoreInitContainer(pod, resolved.RestoreArchive)
-
-	err = controllerutil.SetControllerReference(workspace, pod, r.Scheme)
-	if err != nil {
-		return nil, fmt.Errorf("set Workspace owner on runtime Pod: %w", err)
-	}
-
-	err = r.Create(ctx, pod)
-	if err != nil {
-		if admissionRejected(err) {
-			logf.FromContext(ctx).Info("API server rejected Workspace runtime Pod", "name", pod.Name, "message", err.Error())
-			return nil, err //nolint:wrapcheck // Preserve the API rejection message for Workspace status.
-		}
-
-		return nil, fmt.Errorf("create Workspace runtime Pod: %w", err)
-	}
-
-	return pod, nil
 }

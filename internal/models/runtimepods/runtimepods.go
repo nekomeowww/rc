@@ -84,8 +84,9 @@ func FindOneLiveByKey(s reconcilex.Session, key client.ObjectKey) (*corev1.Pod, 
 	return pod, nil
 }
 
-// Create sets ws as the controller owner of pod and creates it. AlreadyExists
-// and admission errors are returned directly to the caller.
+// Create sets ws as the controller owner of pod and creates it. The raw Create
+// error is returned verbatim so callers can classify API admission rejections
+// and AlreadyExists without wrapping noise.
 func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
 	err := controllerutil.SetControllerReference(ws, pod, s.Kube().Scheme())
 	if err != nil {
@@ -94,7 +95,28 @@ func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *corev1.
 
 	err = s.Kube().Client().Create(s, pod)
 	if err != nil {
-		return fmt.Errorf("create Workspace runtime Pod: %w", err)
+		return err //nolint:wrapcheck // Callers classify and report API admission rejections verbatim.
+	}
+
+	return nil
+}
+
+// Patch merges changes between before and pod onto the live Pod.
+func Patch(s reconcilex.Session, before, pod *corev1.Pod) error {
+	err := s.Kube().Client().Patch(s, pod, client.MergeFrom(before))
+	if err != nil {
+		return fmt.Errorf("patch Workspace runtime Pod %s: %w", pod.Name, err)
+	}
+
+	return nil
+}
+
+// PatchWithOptimisticLock merges changes between before and pod while guarding
+// against concurrent modifications using resourceVersion.
+func PatchWithOptimisticLock(s reconcilex.Session, before, pod *corev1.Pod) error {
+	err := s.Kube().Client().Patch(s, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return fmt.Errorf("patch Workspace runtime Pod %s: %w", pod.Name, err)
 	}
 
 	return nil

@@ -463,15 +463,5 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 
 		assert.Equal(t, int64(2), memQty.Value())
 		assert.Equal(t, int64(25), coresQty.Value())
-
-		nilReaderReconciler := &WorkspaceReconciler{}
-		absent, err := nilReaderReconciler.runtimePodAbsent(context.Background(), ws)
-		require.NoError(t, err)
-		assert.True(t, absent)
-
-		ws.Status.RuntimePodName = "running-pod"
-		absent, err = nilReaderReconciler.runtimePodAbsent(context.Background(), ws)
-		require.NoError(t, err)
-		assert.False(t, absent)
 	})
 }

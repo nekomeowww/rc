@@ -175,28 +175,6 @@ func buildWorkspaceGPUTemplate(
 	return tmpl, nil
 }
 
-func CheckGPUTemplateOwnership(
-	existing *resourcev1.ResourceClaimTemplate,
-	workspace *workspacesv1alpha1.Workspace,
-) error {
-	if !metav1.IsControlledBy(existing, workspace) {
-		return reconcilex.PermanentRejection(
-			ReasonDRATemplateFailed,
-			fmt.Sprintf("ResourceClaimTemplate %s exists but is not owned by Workspace %s", existing.Name, workspace.Name),
-		)
-	}
-
-	if !existing.DeletionTimestamp.IsZero() {
-		return reconcilex.RetryableRejection(
-			ReasonDRATemplateFailed,
-			fmt.Sprintf("ResourceClaimTemplate %s is terminating", existing.Name),
-			DefaultDependencyRequeue,
-		)
-	}
-
-	return nil
-}
-
 // ResolveResources returns spec.resources with spec.gpu added to both the
 // requests and the limits under names. Without spec.gpu it returns
 // spec.resources unchanged, so the runtime topology hash stays the same.

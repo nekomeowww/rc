@@ -37,4 +37,16 @@ const (
 	// WorkspaceEnvironmentAnnotation records the source Home
 	// WorkspaceEnvironment name on a Workspace home PVC.
 	WorkspaceEnvironmentAnnotation = "workspaces.rc.ayaka.io/source-environment"
+
+	// WorkspaceVolumeRoleLabel classifies auxiliary PVCs owned by a Workspace
+	// (such as ephemeral Docker storage).
+	WorkspaceVolumeRoleLabel = "workspaces.rc.ayaka.io/volume-role"
+
+	// WorkspaceVolumeRoleEphemeralDocker marks an ephemeral /var/lib/docker PVC
+	// owned by a Workspace or WarmPool Pod.
+	WorkspaceVolumeRoleEphemeralDocker = "ephemeral-docker"
+
+	// DefaultWorkspaceServiceAccount is the default ServiceAccount created in a
+	// Workspace's namespace when ServiceAccount token automount is enabled.
+	DefaultWorkspaceServiceAccount = "rc-workspace"
 )

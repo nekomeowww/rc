@@ -32,6 +32,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -46,7 +47,7 @@ func (r *WorkspaceReconciler) reconcileSuspendedArchive(
 	resolved *workspaceobj.ResolvedWorkspace,
 ) error {
 	if !storagearchive.Enabled(workspace) || resolved.Runtime.OS() != corev1.Linux {
-		err := r.deleteEphemeralDockerPVC(ctx, workspace)
+		err := dockerclaims.DeleteEphemeralOf(ctx, workspace)
 		if err != nil {
 			return err
 		}
@@ -163,7 +164,7 @@ func (r *WorkspaceReconciler) reconcileArchivedCleanup(
 		return err
 	}
 
-	err = r.deleteEphemeralDockerPVC(ctx, workspace)
+	err = dockerclaims.DeleteEphemeralOf(ctx, workspace)
 	if err != nil {
 		return err
 	}
@@ -199,7 +200,7 @@ func (r *WorkspaceReconciler) reconcileUnboundSuspendedArchive(
 		return err
 	}
 
-	err = r.deleteEphemeralDockerPVC(ctx, workspace)
+	err = dockerclaims.DeleteEphemeralOf(ctx, workspace)
 	if err != nil {
 		return err
 	}
@@ -424,7 +425,7 @@ func (r *WorkspaceReconciler) completeArchiveJob(
 		return err
 	}
 
-	err = r.deleteEphemeralDockerPVC(ctx, workspace)
+	err = dockerclaims.DeleteEphemeralOf(ctx, workspace)
 	if err != nil {
 		return err
 	}

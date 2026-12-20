@@ -31,6 +31,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -89,7 +90,7 @@ func TestReconcileDataPlane(t *testing.T) {
 		tokenSecret := &corev1.Secret{}
 		require.NoError(t, kubeClient.Get(ctx, types.NamespacedName{Namespace: wsNamespace, Name: "dev-abc-data-plane-token"}, tokenSecret))
 		firstToken := string(tokenSecret.Data[gateway.DefaultAccessTokenSecretKey])
-		require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
+		require.GreaterOrEqual(t, len(firstToken), dataplanesecrets.MinTokenSize)
 
 		// Re-running reconcileDataPlane must be idempotent and keep the same token.
 		_, err = reconciler.reconcileDataPlane(ctx, workspace, resolveTestWorkspaceConfig(t, reconciler, ctx, workspace))
@@ -210,7 +211,7 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 	secret := &corev1.Secret{
 		Name:      ref.Name,
 		Namespace: ws.Namespace,
-		Data:      map[string][]byte{ref.Key: make([]byte, minDataPlaneAccessTokenSize)},
+		Data:      map[string][]byte{ref.Key: make([]byte, dataplanesecrets.MinTokenSize)},
 	}
 	require.NoError(t, r.Create(ctx, secret))
 	plane, err = r.reconcileDataPlane(ctx, ws, cfg)

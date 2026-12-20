@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -515,7 +514,7 @@ func TestReconcileWorkspace(t *testing.T) {
 
 		role := new(rbacv1.Role)
 		requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, role), "get shared Role")
-		assertions.Contains(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{workspaceobj.VerbGet}}, "nested rcctl can preflight storage with read-only access")
+		assertions.Contains(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}}, "nested rcctl can preflight storage with read-only access")
 		assertions.Contains(role.Rules[1].Resources, "workspaceexecs", "nested rcctl can manage process resources")
 
 		holders := worktreeHoldersOf(t, kubeClient, worktree)
@@ -842,35 +841,4 @@ func revisionPVC(t *testing.T, scheme *runtime.Scheme, env *workspacesv1alpha1.W
 	require.NoError(t, controllerutil.SetControllerReference(env, claim, scheme))
 
 	return claim
-}
-
-func TestEnsureWorkspaceAccess(t *testing.T) {
-	t.Parallel()
-
-	t.Run("skips a redundant apply when unchanged", func(t *testing.T) {
-		t.Parallel()
-
-		scheme := newWarmWakeTestScheme(t)
-		applyCalls := 0
-
-		fc := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithInterceptorFuncs(interceptor.Funcs{
-				Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-					applyCalls++
-					return c.Apply(ctx, obj, opts...)
-				},
-			}).
-			Build()
-
-		// First call creates SA, Role, RoleBinding (3 SSA calls).
-		require.NoError(t, ensureWorkspaceAccess(context.Background(), fc, testNamespace))
-		assert.Equal(t, 3, applyCalls)
-
-		// Second call finds matching objects in cache and issues 0 SSA calls.
-		applyCalls = 0
-
-		require.NoError(t, ensureWorkspaceAccess(context.Background(), fc, testNamespace))
-		assert.Zero(t, applyCalls, "unchanged SA/Role/RoleBinding should not trigger SSA writes")
-	})
 }

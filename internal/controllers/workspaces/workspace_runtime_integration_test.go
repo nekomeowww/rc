@@ -3,17 +3,30 @@
 package workspaces
 
 import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -194,5 +207,140 @@ var _ = Describe("Injected rc-kube", func() {
 		editor, err := environmentEditorPod(environment, "injected-draft-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, editor)).To(Succeed(), "the API server accepts the editor Pod")
+	})
+})
+
+type countingWriteRoundTripper struct {
+	base   http.RoundTripper
+	writes *atomic.Int64
+}
+
+func (rt *countingWriteRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	switch req.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		rt.writes.Add(1)
+	default:
+	}
+
+	return rt.base.RoundTrip(req)
+}
+
+var _ = Describe("Workspace watch-driven convergence", func() {
+	It("converges Home PVC -> runtime Pod -> Ready purely via watches with zero steady-state writes", func() {
+		mgrScheme := runtime.NewScheme()
+		Expect(clientgoscheme.AddToScheme(mgrScheme)).To(Succeed())
+		Expect(resourcev1.AddToScheme(mgrScheme)).To(Succeed())
+		Expect(configsv1alpha1.AddToScheme(mgrScheme)).To(Succeed())
+		Expect(repositoriesv1alpha1.AddToScheme(mgrScheme)).To(Succeed())
+		Expect(workspacesv1alpha1.AddToScheme(mgrScheme)).To(Succeed())
+
+		var mgrWrites atomic.Int64
+
+		mgrCfg := rest.CopyConfig(cfg)
+		mgrCfg.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+			return &countingWriteRoundTripper{
+				base:   rt,
+				writes: &mgrWrites,
+			}
+		}
+
+		mgr, err := ctrl.NewManager(mgrCfg, ctrl.Options{
+			Scheme:     mgrScheme,
+			Metrics:    metricsserver.Options{BindAddress: "0"},
+			Controller: config.Controller{SkipNameValidation: new(true)},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(mgr.GetFieldIndexer().IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)).To(Succeed())
+
+		reconciler := &WorkspaceReconciler{
+			Client: mgr.GetClient(),
+			Scheme: mgr.GetScheme(),
+			Config: mustTestManagerConfigStore(),
+		}
+		Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
+
+		mgrCtx, stopMgr := context.WithCancel(ctx)
+		mgrDone := make(chan error, 1)
+
+		go func() {
+			mgrDone <- mgr.Start(mgrCtx)
+		}()
+
+		DeferCleanup(func() {
+			stopMgr()
+			Eventually(mgrDone, 10*time.Second).Should(Receive(BeNil()))
+		})
+
+		namespace := &corev1.Namespace{GenerateName: "watch-converge-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "watch-ws",
+			Namespace: namespace.Name,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image: testRuntimeImage,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("1Gi"),
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, ws)).To(Succeed())
+
+		wsKey := client.ObjectKeyFromObject(ws)
+
+		By("waiting for watch-driven Home PVC creation")
+		Eventually(func(g Gomega) {
+			current := new(workspacesv1alpha1.Workspace)
+			g.Expect(k8sClient.Get(ctx, wsKey, current)).To(Succeed())
+			g.Expect(current.Status.HomeVolumeClaimName).NotTo(BeEmpty())
+
+			ready := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Reason).To(Equal("Provisioning"))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("binding the Home PVC to trigger Owns(PVC) watch wakeup")
+		Expect(k8sClient.Get(ctx, wsKey, ws)).To(Succeed())
+
+		home := new(corev1.PersistentVolumeClaim)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace.Name, Name: ws.Status.HomeVolumeClaimName}, home)).To(Succeed())
+		home.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, home)).To(Succeed())
+
+		By("waiting for watch-driven runtime Pod creation")
+		Eventually(func(g Gomega) {
+			pod := new(corev1.Pod)
+			g.Expect(k8sClient.Get(ctx, wsKey, pod)).To(Succeed())
+
+			current := new(workspacesv1alpha1.Workspace)
+			g.Expect(k8sClient.Get(ctx, wsKey, current)).To(Succeed())
+			ready := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Reason).To(Equal(workspaceobj.ReasonStarting))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("marking the runtime Pod Ready to trigger Owns(Pod) watch wakeup")
+
+		pod := new(corev1.Pod)
+		Expect(k8sClient.Get(ctx, wsKey, pod)).To(Succeed())
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			current := new(workspacesv1alpha1.Workspace)
+			g.Expect(k8sClient.Get(ctx, wsKey, current)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)).To(BeTrue())
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("asserting zero mutating API requests during a steady-state quiet window")
+		// Wait briefly for the final watch echo from the Ready=True status patch to settle.
+		time.Sleep(250 * time.Millisecond)
+
+		writesAtSteadyState := mgrWrites.Load()
+		Consistently(func() int64 {
+			return mgrWrites.Load() - writesAtSteadyState
+		}, 1500*time.Millisecond, 100*time.Millisecond).Should(Equal(int64(0)), "steady-state Workspace must emit zero writes and zero polling")
 	})
 })

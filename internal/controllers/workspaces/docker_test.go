@@ -40,6 +40,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -298,7 +299,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Scheme:    scheme,
 			}
 
-			require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
+			require.NoError(t, dockerclaims.DeleteEphemeralOf(reconcilex.NewSession(ctx, reconciler.kube()), ws))
 
 			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
 			assert.True(t, apierrors.IsNotFound(err), "adopted warm docker PVC must be deleted even after RuntimePodName is cleared")
@@ -595,15 +596,18 @@ func TestDockerVolumeClaim(t *testing.T) {
 			Scheme:    scheme,
 		}
 
-		_, err := reconciler.reconcileDockerPVC(ctx, ws, *ws.Spec.Docker.Volume, workspaceobj.DockerConfig{})
+		session := reconcilex.NewSession(ctx, reconciler.kube())
+
+		_, err := reconciler.reconcileDockerPVC(session, ws, *ws.Spec.Docker.Volume, workspaceobj.DockerConfig{})
 		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
+		assert.Zero(t, rej.RequeueAfter, "provisioning Docker PVC waits on Owned PVC watch without polling")
 		assert.NotEmpty(t, rej.Message)
 
 		claimName := workspaceobj.WorkspaceDockerClaimName(ws.Name)
 
-		require.NoError(t, reconciler.deleteEphemeralDockerPVC(ctx, ws))
+		require.NoError(t, dockerclaims.DeleteEphemeralOf(session, ws))
 
 		claim := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{

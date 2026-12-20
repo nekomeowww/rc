@@ -25,4 +25,16 @@ const (
 	// WorkspaceTopologyAnnotation records the desired runtime topology hash on a
 	// Workspace runtime Pod.
 	WorkspaceTopologyAnnotation = "workspaces.rc.ayaka.io/topology"
+
+	// WorkspaceImageAnnotation records the pinned runtime image on a Workspace
+	// home PVC.
+	WorkspaceImageAnnotation = "workspaces.rc.ayaka.io/runtime-image"
+
+	// WorkspaceRevisionAnnotation records the source WorkspaceEnvironment
+	// revision on a Workspace home or prefix PVC.
+	WorkspaceRevisionAnnotation = "workspaces.rc.ayaka.io/source-revision"
+
+	// WorkspaceEnvironmentAnnotation records the source Home
+	// WorkspaceEnvironment name on a Workspace home PVC.
+	WorkspaceEnvironmentAnnotation = "workspaces.rc.ayaka.io/source-environment"
 )

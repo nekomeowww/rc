@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package volumeclaim
 
 import (
 	"context"
@@ -24,23 +24,32 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
 const (
-	defaultStorageClassAnnotation      = "storageclass.kubernetes.io/is-default-class"
+	defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
+	// NOTICE: Kubernetes clusters upgraded from older releases may still mark
+	// their default StorageClass using the legacy beta annotation. Keep reading
+	// both until clusters with only the beta annotation are no longer supported.
 	betaDefaultStorageClassAnnotation  = "storageclass.beta.kubernetes.io/is-default-class"
 	storageClassDefaultAnnotationValue = "true"
 )
 
-// bindsOnFirstConsumer reports a Pending claim whose effective StorageClass
+// IsWaitForFirstConsumer reports whether class binds volumes only after a
+// consumer Pod is scheduled.
+func IsWaitForFirstConsumer(class *storagev1.StorageClass) bool {
+	return class != nil &&
+		class.VolumeBindingMode != nil &&
+		*class.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer
+}
+
+// BindsOnFirstConsumer reports a Pending claim whose effective StorageClass
 // binds only after a Pod that uses it is scheduled (WaitForFirstConsumer), such
 // as TopoLVM or local-path. When the claim omits storageClassName, the cluster
-// default StorageClass is inspected so Workspaces on default-WFFC clusters do
-// not deadlock waiting for a volume before creating the consumer Pod.
-func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (bool, error) {
-	if claim.Status.Phase != corev1.ClaimPending {
+// default StorageClass is inspected so callers on default-WFFC clusters do not
+// deadlock waiting for a volume before creating the consumer Pod.
+func BindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (bool, error) {
+	if claim == nil || claim.Status.Phase != corev1.ClaimPending {
 		return false, nil
 	}
 
@@ -59,7 +68,7 @@ func bindsOnFirstConsumer(ctx context.Context, reader client.Reader, claim *core
 		return false, fmt.Errorf("get StorageClass %s: %w", *claim.Spec.StorageClassName, err)
 	}
 
-	return workspaceobj.IsWaitForFirstConsumer(class), nil
+	return IsWaitForFirstConsumer(class), nil
 }
 
 func defaultStorageClassBindsOnFirstConsumer(ctx context.Context, reader client.Reader) (bool, error) {
@@ -74,7 +83,7 @@ func defaultStorageClassBindsOnFirstConsumer(ctx context.Context, reader client.
 		sc := &classes.Items[i]
 		if sc.Annotations[defaultStorageClassAnnotation] == storageClassDefaultAnnotationValue ||
 			sc.Annotations[betaDefaultStorageClassAnnotation] == storageClassDefaultAnnotationValue {
-			return workspaceobj.IsWaitForFirstConsumer(sc), nil
+			return IsWaitForFirstConsumer(sc), nil
 		}
 	}
 

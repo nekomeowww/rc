@@ -585,4 +585,57 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		require.Equal(t, reconcilex.RequeueAfter(30*time.Second), err)
 		assert.True(t, sawPersistedFailureBeforeDelete, "ArchiveFailed status must be checkpointed before Delete(Job)")
 	})
+
+	t.Run("home provisioning checkpoints once and waits on watch without polling", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := newArchiveTestScheme(t)
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "home-budget-ws",
+			Namespace:  testNamespace,
+			UID:        "home-budget-ws-uid",
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image: testRuntimeImage,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("1Gi"),
+				},
+			},
+		}
+		base := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
+			WithObjects(ws).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		counter := k8stest.NewCallCounter()
+		wrapped := counter.Wrap(base)
+		reconciler := &WorkspaceReconciler{
+			Client:    wrapped,
+			APIReader: wrapped,
+			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
+		}
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
+		res, err := reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter, "provisioning Home PVC must wait on Owned PVC watch without polling")
+
+		first := counter.Snapshot()
+		assert.Equal(t, int64(1), first.Creates, "must create only the Home PVC")
+		assert.Equal(t, int64(1), first.StatusPatches, "must checkpoint Provisioning status once")
+		assert.Zero(t, first.StatusUpdates, "must not issue out-of-band Status().Update")
+
+		counter.Reset()
+
+		res, err = reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter, "pending Home PVC must continue waiting on watch")
+
+		second := counter.Snapshot()
+		assert.Zero(t, second.ObjectWrites(), "re-checking Pending Home PVC must not write objects")
+		assert.Zero(t, second.StatusWrites(), "re-checking Pending Home PVC must skip no-op status write")
+	})
 }

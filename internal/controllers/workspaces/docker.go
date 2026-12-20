@@ -33,6 +33,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
@@ -201,14 +202,14 @@ func (r *WorkspaceReconciler) reconcileDockerPVC(
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
+		failureReason, failureMessage, failureErr := volumeclaim.FailureReason(ctx, r.Client, claim)
 		if failureErr != nil {
 			return "", failureErr
 		} else if failureReason != "" {
 			return "", reconcilex.PermanentRejection(failureReason, failureMessage)
 		}
 
-		waitForConsumer, err := bindsOnFirstConsumer(ctx, r.Client, claim)
+		waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(ctx, r.Client, claim)
 		if err != nil {
 			return "", err
 		} else if waitForConsumer {
@@ -281,7 +282,7 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 
 		logf.FromContext(ctx).Info("Created ephemeral Workspace Docker PVC", "name", claimName)
 
-		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.Client, claim)
+		waitForConsumer, bindErr := volumeclaim.BindsOnFirstConsumer(ctx, r.Client, claim)
 		if bindErr != nil {
 			return "", false, bindErr
 		} else if waitForConsumer {
@@ -300,14 +301,14 @@ func (r *WorkspaceReconciler) reconcileEphemeralDockerPVC(
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
-		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, claim)
+		failureReason, failureMessage, failureErr := volumeclaim.FailureReason(ctx, r.Client, claim)
 		if failureErr != nil {
 			return "", false, failureErr
 		} else if failureReason != "" {
 			return "", false, reconcilex.PermanentRejection(failureReason, failureMessage)
 		}
 
-		waitForConsumer, bindErr := bindsOnFirstConsumer(ctx, r.Client, claim)
+		waitForConsumer, bindErr := volumeclaim.BindsOnFirstConsumer(ctx, r.Client, claim)
 		if bindErr != nil {
 			return "", false, bindErr
 		} else if waitForConsumer {

@@ -44,6 +44,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -836,7 +837,12 @@ func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, 
 }
 
 func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
-	return workspaceobj.NewEnvironmentClaim(environment, name, source, environment.Spec.Storage.VolumeModeOrDefault(), environment.Spec.Storage.StorageClassName)
+	return environmentclaims.New(environment, environmentclaims.Inputs{
+		Name:             name,
+		SourceClaimName:  source,
+		VolumeMode:       environment.Spec.Storage.VolumeModeOrDefault(),
+		StorageClassName: environment.Spec.Storage.StorageClassName,
+	})
 }
 
 // ROOT CAUSE:

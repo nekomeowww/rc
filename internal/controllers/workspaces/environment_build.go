@@ -41,8 +41,10 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
+	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -260,16 +262,20 @@ func (r *WorkspaceEnvironmentReconciler) startEnvironmentBuild(
 	}
 
 	cfg := r.environmentConfig(ctx, environment)
-	claim = workspaceobj.NewEnvironmentClaim(environment, claimName, "", cfg.VolumeMode().ToValue(), cfg.StorageClass().ToValue())
+	claim = environmentclaims.New(environment, environmentclaims.Inputs{
+		Name:             claimName,
+		VolumeMode:       cfg.VolumeMode().ToValue(),
+		StorageClassName: cfg.StorageClass().ToValue(),
+		Annotations:      map[string]string{environmentBuildDigestAnnotation: digest},
+	})
 
-	claim.Annotations = map[string]string{environmentBuildDigestAnnotation: digest}
+	session := reconcilex.NewSession(ctx, reconcilex.NewKube(
+		r.Client,
+		reconcilex.WithLiveReader(r.apiReader()),
+		reconcilex.WithScheme(r.Scheme),
+	))
 
-	err = controllerutil.SetControllerReference(environment, claim, r.Scheme)
-	if err != nil {
-		return fmt.Errorf("set WorkspaceEnvironment owner on build PersistentVolumeClaim: %w", err)
-	}
-
-	err = r.Create(ctx, claim)
+	err = environmentclaims.Create(session, environment, claim)
 	if err != nil {
 		return fmt.Errorf("create build PersistentVolumeClaim: %w", err)
 	}

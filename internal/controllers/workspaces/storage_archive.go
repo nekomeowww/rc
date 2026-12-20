@@ -32,6 +32,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -122,20 +123,15 @@ func (r *WorkspaceReconciler) deleteArchivedHome(ctx context.Context, workspace 
 	if resolved.HomeClaimMissing || resolved.HomeClaimName == "" {
 		return nil
 	}
-	if resolved.HomeClaimUID == "" {
-		return fmt.Errorf("delete archived home PVC %s: missing observed UID", resolved.HomeClaimName)
-	}
 
-	claim := &corev1.PersistentVolumeClaim{
-		Namespace: workspace.Namespace,
-		Name:      resolved.HomeClaimName,
-	}
-	deleted, err := r.kube().DeleteOne(ctx, claim, client.Preconditions{UID: &resolved.HomeClaimUID})
+	session := reconcilex.NewSession(ctx, r.kube())
+
+	deleted, err := homeclaims.DeleteWithUID(session, workspace.Namespace, resolved.HomeClaimName, resolved.HomeClaimUID)
 	if err != nil {
 		return fmt.Errorf("delete archived home PVC: %w", err)
 	}
 	if deleted {
-		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", claim.Name)
+		logf.FromContext(ctx).Info("Deleted archived Workspace home PVC", "pvc", resolved.HomeClaimName)
 	}
 
 	return nil

@@ -1,0 +1,228 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package homeclaims provides stateless Kubernetes data access, pure getters,
+// and PVC builders for Workspace home PersistentVolumeClaims.
+package homeclaims
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
+)
+
+const persistentVolumeClaimKind = "PersistentVolumeClaim"
+
+// Inputs holds the resolved fields required to build a Workspace home PVC.
+type Inputs struct {
+	Name            string
+	Storage         workspacesv1alpha1.PersistentStorageSpec
+	Image           string
+	Revision        int64
+	Environment     string
+	SourceClaimName string
+}
+
+// FindOneLiveOf resolves ws's home PVC name and reads the claim directly from
+// the live APIReader so creation-evidence and lost-PVC checks never act on
+// stale cache entries. A missing claim returns (resolvedName, nil, nil).
+func FindOneLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
+	return volumeclaim.Resolve(
+		s,
+		s.Kube().LiveReader(),
+		ws,
+		volumeclaim.WorkspaceHome,
+		0,
+		ws.Status.HomeVolumeClaimName,
+	)
+}
+
+// Create sets ws as the controller owner of claim and creates it. The raw
+// Create error is returned verbatim so callers can classify API admission
+// rejections without wrapping noise.
+func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, claim *corev1.PersistentVolumeClaim) error {
+	err := controllerutil.SetControllerReference(ws, claim, s.Kube().Scheme())
+	if err != nil {
+		return fmt.Errorf("set Workspace owner on home PersistentVolumeClaim: %w", err)
+	}
+
+	err = s.Kube().Client().Create(s, claim)
+	if err != nil {
+		return err //nolint:wrapcheck // Callers classify and report API admission rejections verbatim.
+	}
+
+	return nil
+}
+
+// DeleteWithUID deletes the home PVC matching namespace, name, and uid so a
+// newly created claim occupying the same name is never deleted by mistake.
+// NotFound errors are ignored and return (false, nil).
+func DeleteWithUID(s reconcilex.Session, namespace, name string, uid types.UID) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+
+	if uid == "" {
+		return false, fmt.Errorf("delete Workspace home PersistentVolumeClaim %s: missing observed UID", name)
+	}
+
+	claim := &corev1.PersistentVolumeClaim{
+		Namespace: namespace,
+		Name:      name,
+	}
+
+	deleted, err := s.Kube().DeleteOne(s, claim, client.Preconditions{UID: &uid})
+	if err != nil {
+		return false, fmt.Errorf("delete Workspace home PersistentVolumeClaim %s: %w", name, err)
+	}
+
+	return deleted, nil
+}
+
+// New constructs a Workspace home PersistentVolumeClaim from explicit inputs.
+func New(ws *workspacesv1alpha1.Workspace, in Inputs) *corev1.PersistentVolumeClaim {
+	volumeMode := in.Storage.VolumeModeOrDefault()
+
+	var storageClass *string
+	if in.Storage.StorageClassName != "" {
+		sc := in.Storage.StorageClassName
+		storageClass = &sc
+	}
+
+	annotations := map[string]string{
+		workspacesv1alpha1.WorkspaceImageAnnotation:    in.Image,
+		workspacesv1alpha1.WorkspaceRevisionAnnotation: strconv.FormatInt(in.Revision, 10),
+	}
+	if in.Environment != "" {
+		annotations[workspacesv1alpha1.WorkspaceEnvironmentAnnotation] = in.Environment
+	}
+
+	claim := &corev1.PersistentVolumeClaim{
+		Name:        in.Name,
+		Namespace:   ws.Namespace,
+		Labels:      map[string]string{workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name},
+		Annotations: annotations,
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      in.Storage.AccessModesOrDefault(),
+			StorageClassName: storageClass,
+			VolumeMode:       &volumeMode,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: in.Storage.Size,
+				},
+			},
+		},
+	}
+	if in.SourceClaimName != "" {
+		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{
+			Kind: persistentVolumeClaimKind,
+			Name: in.SourceClaimName,
+		}
+	}
+
+	return claim
+}
+
+// IsBound reports whether claim is in the Bound phase.
+func IsBound(claim *corev1.PersistentVolumeClaim) bool {
+	return claim != nil && claim.Status.Phase == corev1.ClaimBound
+}
+
+// IsBlockVolume reports whether claim uses Block volumeMode.
+func IsBlockVolume(claim *corev1.PersistentVolumeClaim) bool {
+	return claim != nil && ptr.Deref(claim.Spec.VolumeMode, corev1.PersistentVolumeFilesystem) == corev1.PersistentVolumeBlock
+}
+
+// IsReadWriteOncePod reports whether claim requests ReadWriteOncePod access.
+func IsReadWriteOncePod(claim *corev1.PersistentVolumeClaim) bool {
+	return claim != nil && slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteOncePod)
+}
+
+// Image returns the pinned runtime image recorded on claim's annotations.
+func Image(claim *corev1.PersistentVolumeClaim) string {
+	if claim == nil {
+		return ""
+	}
+
+	return claim.Annotations[workspacesv1alpha1.WorkspaceImageAnnotation]
+}
+
+// Revision parses the source WorkspaceEnvironment revision annotation on claim.
+func Revision(claim *corev1.PersistentVolumeClaim) (int64, bool) {
+	if claim == nil {
+		return 0, false
+	}
+
+	raw := claim.Annotations[workspacesv1alpha1.WorkspaceRevisionAnnotation]
+	if raw == "" {
+		return 0, false
+	}
+
+	rev, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+
+	return rev, true
+}
+
+// SourceEnvironment returns the source Home WorkspaceEnvironment recorded on
+// claim's annotations.
+func SourceEnvironment(claim *corev1.PersistentVolumeClaim) string {
+	if claim == nil {
+		return ""
+	}
+
+	return claim.Annotations[workspacesv1alpha1.WorkspaceEnvironmentAnnotation]
+}
+
+// RecoverableFromArchive reports whether ws's missing home PVC is backed by a
+// durable S3 archive snapshot (either Archived or Restoring with a SnapshotID).
+func RecoverableFromArchive(ws *workspacesv1alpha1.Workspace) bool {
+	if ws == nil || ws.Status.StorageArchive == nil {
+		return false
+	}
+
+	archive := ws.Status.StorageArchive
+
+	return archive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchived ||
+		(archive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring && archive.SnapshotID != "")
+}
+
+// NeedsProvisioning reports whether a missing home PVC should be freshly
+// provisioned (true for brand-new Workspaces and non-suspended Workspaces
+// waking from an S3 archive).
+func NeedsProvisioning(ws *workspacesv1alpha1.Workspace) bool {
+	if ws == nil {
+		return false
+	}
+
+	if RecoverableFromArchive(ws) {
+		return ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended
+	}
+
+	return ws.Status.HomeVolumeClaimName == ""
+}

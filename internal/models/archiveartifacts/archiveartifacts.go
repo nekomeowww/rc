@@ -117,23 +117,22 @@ func DeleteObservedOwned(
 
 // DeleteOwnedLive looks up key directly from the live APIReader and deletes it
 // via DeleteObservedOwned. It returns (true, nil) once the object is absent.
-func DeleteOwnedLive(
+func DeleteOwnedLive[T client.Object](
 	session reconcilex.Session,
-	ws *workspacesv1alpha1.Workspace,
+	owner *workspacesv1alpha1.Workspace,
 	key client.ObjectKey,
-	dst client.Object,
-	kind string,
+	description string,
 ) (bool, error) {
-	found, err := FindOneLive(session, key, dst)
+	obj, err := session.Kube().GetOne[T](session, key)
 	if err != nil {
-		return false, fmt.Errorf("get %s: %w", kind, err)
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+
+		return false, fmt.Errorf("get %s: %w", description, err)
 	}
 
-	if !found {
-		return true, nil
-	}
-
-	return DeleteObservedOwned(session, ws, dst, kind)
+	return DeleteObservedOwned(session, owner, obj, description)
 }
 
 // DeleteSecret deletes the named archive credential Secret in namespace,

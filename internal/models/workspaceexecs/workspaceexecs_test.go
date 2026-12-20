@@ -17,14 +17,20 @@ limitations under the License.
 package workspaceexecs_test
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
@@ -121,4 +127,306 @@ func TestWorkspaceExecs(t *testing.T) {
 	require.Len(t, envItems, 1)
 	assert.Equal(t, envExec.Name, envItems[0].Name)
 	assert.True(t, workspaceexecs.HasActive(envItems))
+}
+
+func TestIndexExtractors(t *testing.T) {
+	t.Parallel()
+
+	const testWorkspaceName = "ws-1"
+
+	assert.Equal(t, "status.runtimePodName", workspaceexecs.PodIndex)
+
+	exec := &workspacesv1alpha1.WorkspaceExec{
+		Namespace: "team-a",
+		Name:      "exec-1",
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{
+			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+				Name: testWorkspaceName,
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{
+			RuntimePodName: "ws-1-pod",
+		},
+	}
+
+	assert.Equal(t, []string{testWorkspaceName}, workspaceexecs.ExtractTargetNames(exec))
+	assert.Equal(t, []string{"ws-1-pod"}, workspaceexecs.ExtractPodNames(exec))
+
+	emptyExec := &workspacesv1alpha1.WorkspaceExec{}
+	assert.Nil(t, workspaceexecs.ExtractTargetNames(emptyExec))
+	assert.Nil(t, workspaceexecs.ExtractPodNames(emptyExec))
+	assert.Nil(t, workspaceexecs.ExtractTargetNames(&corev1.Pod{}))
+	assert.Nil(t, workspaceexecs.ExtractPodNames(&corev1.Pod{}))
+}
+
+func TestReadTarget(t *testing.T) {
+	t.Parallel()
+
+	const (
+		testNamespace     = "default"
+		testWorkspaceName = "ws-1"
+	)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      testWorkspaceName,
+		Namespace: testNamespace,
+		UID:       types.UID("ws-uid-1"),
+	}
+	env := &workspacesv1alpha1.WorkspaceEnvironment{
+		Name:      "env-1",
+		Namespace: testNamespace,
+		UID:       types.UID("env-uid-1"),
+	}
+
+	// Keep cached client empty to prove ReadTarget uses the live reader.
+	cachedClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, env).Build()
+	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
+
+	t.Run("returns Workspace when controller UID matches", func(t *testing.T) {
+		t.Parallel()
+
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Namespace: testNamespace,
+			Name:      "exec-ws",
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       string(workspacesv1alpha1.WorkspaceExecTargetWorkspace),
+					Name:       ws.Name,
+					UID:        ws.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: ws.Name,
+				},
+			},
+		}
+
+		target, err := workspaceexecs.ReadTarget(session, exec)
+		require.NoError(t, err)
+
+		gotWS, ok := target.(*workspacesv1alpha1.Workspace)
+		require.True(t, ok)
+		assert.Equal(t, ws.UID, gotWS.UID)
+	})
+
+	t.Run("returns WorkspaceEnvironment when controller UID matches", func(t *testing.T) {
+		t.Parallel()
+
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Namespace: testNamespace,
+			Name:      "exec-env",
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       string(workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment),
+					Name:       env.Name,
+					UID:        env.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: env.Name,
+				},
+			},
+		}
+
+		target, err := workspaceexecs.ReadTarget(session, exec)
+		require.NoError(t, err)
+
+		gotEnv, ok := target.(*workspacesv1alpha1.WorkspaceEnvironment)
+		require.True(t, ok)
+		assert.Equal(t, env.UID, gotEnv.UID)
+	})
+
+	t.Run("rejects replaced same-name target with mismatched UID or missing target", func(t *testing.T) {
+		t.Parallel()
+
+		mismatched := &workspacesv1alpha1.WorkspaceExec{
+			Namespace: testNamespace,
+			Name:      "exec-stale",
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       string(workspacesv1alpha1.WorkspaceExecTargetWorkspace),
+					Name:       ws.Name,
+					UID:        types.UID("old-ws-uid"),
+					Controller: new(true),
+				},
+			},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: ws.Name,
+				},
+			},
+		}
+
+		target, err := workspaceexecs.ReadTarget(session, mismatched)
+		require.NoError(t, err)
+		assert.Nil(t, target)
+
+		missing := mismatched.DeepCopy()
+		missing.Spec.TargetRef.Name = "does-not-exist"
+		target, err = workspaceexecs.ReadTarget(session, missing)
+		require.NoError(t, err)
+		assert.Nil(t, target)
+
+		unknownKind := mismatched.DeepCopy()
+		unknownKind.Spec.TargetRef.Kind = "Unknown"
+		target, err = workspaceexecs.ReadTarget(session, unknownKind)
+		require.NoError(t, err)
+		assert.Nil(t, target)
+	})
+
+	t.Run("propagates live API errors", func(t *testing.T) {
+		t.Parallel()
+
+		boom := errors.New("live get failed")
+		errReader := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+					return boom
+				},
+			}).
+			Build()
+		errSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(errReader)))
+
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Namespace: testNamespace,
+			Name:      "exec-err",
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: ws.Name,
+				},
+			},
+		}
+
+		target, err := workspaceexecs.ReadTarget(errSession, exec)
+		assert.Nil(t, target)
+		require.ErrorIs(t, err, boom)
+	})
+}
+
+func TestSummarizeForWorkspace(t *testing.T) {
+	t.Parallel()
+
+	const testNamespace = "default"
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	t0 := metav1.NewTime(time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+	t1 := metav1.NewTime(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+	t2 := metav1.NewTime(time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC))
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      "ws-sum",
+		Namespace: testNamespace,
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			LastExecutionCompletedAt: &t0,
+		},
+	}
+
+	cachedExec := &workspacesv1alpha1.WorkspaceExec{
+		Name:      "exec-cached-done",
+		Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{
+			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+				Name: ws.Name,
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{
+			Phase:       workspacesv1alpha1.WorkspaceExecPhaseSucceeded,
+			CompletedAt: &t1,
+		},
+	}
+
+	liveActive := &workspacesv1alpha1.WorkspaceExec{
+		Name:      "exec-live-active",
+		Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{
+			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+				Name: ws.Name,
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{
+			Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning,
+		},
+	}
+
+	liveNewerDone := &workspacesv1alpha1.WorkspaceExec{
+		Name:      "exec-live-done",
+		Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceExecSpec{
+			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+				Name: ws.Name,
+			},
+		},
+		Status: workspacesv1alpha1.WorkspaceExecStatus{
+			Phase:       workspacesv1alpha1.WorkspaceExecPhaseFailed,
+			CompletedAt: &t2,
+		},
+	}
+
+	cachedClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+		WithObjects(cachedExec).
+		Build()
+
+	liveClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+		WithObjects(cachedExec, liveActive, liveNewerDone).
+		Build()
+
+	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
+
+	// Cached summary reads only cachedClient (0 active, t1 completion).
+	cachedSummary, err := workspaceexecs.SummarizeForWorkspace(session, ws)
+	require.NoError(t, err)
+	assert.Equal(t, 0, cachedSummary.Active)
+	assert.True(t, cachedSummary.Any)
+	require.NotNil(t, cachedSummary.LastCompletion)
+	assert.True(t, cachedSummary.LastCompletion.Equal(&t1))
+
+	// Live summary reads liveClient (1 active, t2 completion).
+	liveSummary, err := workspaceexecs.SummarizeLiveForWorkspace(session, ws)
+	require.NoError(t, err)
+	assert.Equal(t, 1, liveSummary.Active)
+	assert.True(t, liveSummary.Any)
+	require.NotNil(t, liveSummary.LastCompletion)
+	assert.True(t, liveSummary.LastCompletion.Equal(&t2))
+
+	// Empty list still respects Workspace.Status.LastExecutionCompletedAt.
+	emptyWS := &workspacesv1alpha1.Workspace{
+		Name:      "ws-history-only",
+		Namespace: testNamespace,
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			LastExecutionCompletedAt: &t0,
+		},
+	}
+
+	historySummary, err := workspaceexecs.SummarizeForWorkspace(session, emptyWS)
+	require.NoError(t, err)
+	assert.Equal(t, 0, historySummary.Active)
+	assert.True(t, historySummary.Any)
+	require.NotNil(t, historySummary.LastCompletion)
+	assert.True(t, historySummary.LastCompletion.Equal(&t0))
 }

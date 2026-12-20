@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -228,6 +229,35 @@ func (k *Kube) GetCachedOne[T client.Object](ctx context.Context, key client.Obj
 	err := k.cached.Get(ctx, key, obj)
 	if err != nil {
 		return zero, fmt.Errorf("get cached %T %s: %w", obj, key, err)
+	}
+
+	return obj, nil
+}
+
+// RequireCached reads key from the informer-backed client cache into a freshly
+// allocated U. When the object is not found, it returns a *ConditionError
+// (RetryableRejection when requeueAfter is positive, or PermanentRejection
+// otherwise). Real API errors are returned directly.
+func (k *Kube) RequireCached[U client.Object](
+	ctx context.Context,
+	key client.ObjectKey,
+	notFoundReason string,
+	notFoundMessage string,
+	requeueAfter time.Duration,
+) (U, error) {
+	var zero U
+
+	obj, err := k.GetCachedOne[U](ctx, key)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			if requeueAfter > 0 {
+				return zero, RetryableRejection(notFoundReason, notFoundMessage, requeueAfter)
+			}
+
+			return zero, PermanentRejection(notFoundReason, notFoundMessage)
+		}
+
+		return zero, err
 	}
 
 	return obj, nil

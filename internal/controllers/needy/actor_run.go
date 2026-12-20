@@ -33,7 +33,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/executorlease"
 	"github.com/nekomeowww/rc/internal/needypod"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -213,7 +212,7 @@ func (r *ActorReconciler) provisionRunner(
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseStarting
 		actor.Status.PodName = pod.Name
 		actor.Status.ObservedGeneration = ctx.Generation()
-		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect")
+		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect")
 		// Publish Starting before CreateRun, so a retry after a crash looks
 		// for the run instead of creating a second one.
 		err = ctx.Checkpoint()
@@ -276,7 +275,7 @@ func (r *ActorReconciler) launchRun(
 		return r.fail(ctx, reason, message)
 	}
 
-	workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCreatingRun, "Creating the needy run")
+	setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCreatingRun, "Creating the needy run")
 
 	runName := needypod.ActorRunName(actor)
 
@@ -402,7 +401,7 @@ func (r *ActorReconciler) publishRun(actor *workspacesv1alpha1.Actor, run *needy
 
 	if !run.IsTerminal() {
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseRunning
-		workspaceobj.SetActorReady(actor, metav1.ConditionTrue, workspacesv1alpha1.ActorReasonRunning, "The needy run is live")
+		setActorReady(actor, metav1.ConditionTrue, workspacesv1alpha1.ActorReasonRunning, "The needy run is live")
 
 		return
 	}
@@ -410,16 +409,16 @@ func (r *ActorReconciler) publishRun(actor *workspacesv1alpha1.Actor, run *needy
 	switch {
 	case run.IsFailed():
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseFailed
-		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, run.Failure)
+		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, run.Failure)
 	case run.IsStopped() || actor.Status.StopReason != "":
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseStopped
-		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The needy run was stopped")
+		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The needy run was stopped")
 	case run.IsSucceeded():
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseSucceeded
-		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The driving program exited")
+		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonCompleted, "The driving program exited")
 	default:
 		actor.Status.Phase = workspacesv1alpha1.ActorPhaseFailed
-		workspaceobj.SetActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, "The driving program exited with an error")
+		setActorReady(actor, metav1.ConditionFalse, workspacesv1alpha1.ActorReasonRunFailed, "The driving program exited with an error")
 	}
 
 	if actor.Status.CompletedAt == nil {

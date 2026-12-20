@@ -24,12 +24,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	sdkmetricdata "go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/goleak"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
 func TestDecodeYAMLRejectsUnknownFields(t *testing.T) {
@@ -889,4 +893,114 @@ func TestManagerConfigCopy(t *testing.T) {
 	check.Equal("one", in.Docker.NodeSelector[labelKey])
 	check.NotNil(out.Docker.Tolerations)
 	check.Nil(out.Needy.KVMTolerations)
+}
+
+func TestStoreResolveForWorkspaceAndWarmPool(t *testing.T) {
+	t.Parallel()
+
+	const resolveNamespace = "resolve-ns"
+
+	t.Run("returns error when store or snapshot is nil", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-resolve",
+			Namespace: resolveNamespace,
+		}
+		pool := &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:      "pool-resolve",
+			Namespace: resolveNamespace,
+		}
+
+		var nilStore *Store
+
+		_, err := nilStore.ResolveForWorkspace(t.Context(), ws, nil)
+		require.EqualError(t, err, "manager config store is not configured")
+
+		_, err = nilStore.ResolveForWarmPool(t.Context(), pool, nil)
+		require.EqualError(t, err, "manager config store is not configured")
+
+		emptyStore := &Store{}
+
+		_, err = emptyStore.ResolveForWorkspace(t.Context(), ws, nil)
+		require.EqualError(t, err, "manager config store is not configured")
+
+		_, err = emptyStore.ResolveForWarmPool(t.Context(), pool, nil)
+		require.EqualError(t, err, "manager config store is not configured")
+	})
+
+	t.Run("resolves workspace and warm pool configs and records rollout metrics", func(t *testing.T) {
+		t.Parallel()
+
+		yamlCfg := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+runtime:
+  runnerImage: registry.example.com/rc/runner:default
+rollouts:
+  runnerImage:
+    rules:
+      - name: canary-runner
+        when: 'labels["canary"] == "enabled"'
+        value: registry.example.com/rc/runner:canary
+`)
+
+		store, err := NewStore(ManagerConfig{}, yamlCfg, "rv-1")
+		require.NoError(t, err)
+
+		reader := sdkmetric.NewManualReader()
+		provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		t.Cleanup(func() {
+			_ = provider.Shutdown(t.Context())
+		})
+
+		metrics, err := NewRolloutMetrics(provider.Meter("test"))
+		require.NoError(t, err)
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-canary",
+			Namespace: resolveNamespace,
+			Labels: map[string]string{
+				"canary": "enabled",
+			},
+		}
+
+		wsResolved, err := store.ResolveForWorkspace(t.Context(), ws, metrics)
+		require.NoError(t, err)
+		require.NotNil(t, wsResolved)
+		assert.Equal(t, "registry.example.com/rc/runner:canary", wsResolved.RunnerImage().ToValue())
+		assert.Equal(t, "canary-runner", wsResolved.Rollouts.RunnerImage.MatchedRule())
+
+		pool := &workspacesv1alpha1.WorkspaceWarmPool{
+			Name:      "pool-default",
+			Namespace: resolveNamespace,
+		}
+
+		poolResolved, err := store.ResolveForWarmPool(t.Context(), pool, metrics)
+		require.NoError(t, err)
+		require.NotNil(t, poolResolved)
+		assert.Equal(t, "registry.example.com/rc/runner:default", poolResolved.RunnerImage().ToValue())
+		assert.True(t, poolResolved.Rollouts.RunnerImage.IsDefault())
+
+		var collected sdkmetricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(t.Context(), &collected))
+
+		var total int64
+
+		for _, scope := range collected.ScopeMetrics {
+			for _, metricItem := range scope.Metrics {
+				if metricItem.Name != "rc.manager.rollout.evaluations" {
+					continue
+				}
+
+				sum, ok := metricItem.Data.(sdkmetricdata.Sum[int64])
+				require.True(t, ok)
+
+				for _, point := range sum.DataPoints {
+					total += point.Value
+				}
+			}
+		}
+
+		assert.Equal(t, int64(2), total, "expected one rollout evaluation metric per resolve call")
+	})
 }

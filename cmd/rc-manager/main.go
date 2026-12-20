@@ -55,7 +55,10 @@ import (
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
-	workspacescontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
+	environmentcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	warmpoolcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
+	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -237,7 +240,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	workspaceMetricsReg, err := workspacescontroller.RegisterWorkspaceMetricsObserver(mgr.GetClient(), workspaceMetrics)
+	workspaceMetricsReg, err := workspacecontroller.RegisterWorkspaceMetricsObserver(mgr.GetClient(), workspaceMetrics)
 	if err != nil {
 		setupLog.Error(err, "Failed to register Workspace metrics observer")
 		os.Exit(1)
@@ -386,17 +389,17 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-workspaceenvironment",
-			Setup: (&workspacescontroller.WorkspaceEnvironmentReconciler{
+			Setup: (&environmentcontroller.WorkspaceEnvironmentReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
-				PodLogs:   workspacescontroller.NewPodLogReader(deps.clientset),
+				PodLogs:   environmentcontroller.NewPodLogReader(deps.clientset),
 				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspace",
-			Setup: (&workspacescontroller.WorkspaceReconciler{
+			Setup: (&workspacecontroller.WorkspaceReconciler{
 				Client:               mgr.GetClient(),
 				Scheme:               mgr.GetScheme(),
 				StorageArchive:       deps.archiveConfig,
@@ -409,7 +412,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-warmpool",
-			Setup: (&workspacescontroller.WorkspaceWarmPoolReconciler{
+			Setup: (&warmpoolcontroller.WorkspaceWarmPoolReconciler{
 				Client:             mgr.GetClient(),
 				Scheme:             mgr.GetScheme(),
 				Config:             cfgRuntime.store,
@@ -447,7 +450,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-workspace-retention",
-			Setup: (&workspacescontroller.WorkspaceRetentionReconciler{
+			Setup: (&workspacecontroller.WorkspaceRetentionReconciler{
 				Client:   mgr.GetClient(),
 				History:  deps.processRuntime,
 				Activity: deps.processRuntime,
@@ -456,14 +459,14 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-environment-retention",
-			Setup: (&workspacescontroller.WorkspaceEnvironmentRetentionReconciler{
+			Setup: (&environmentcontroller.WorkspaceEnvironmentRetentionReconciler{
 				Client:  mgr.GetClient(),
 				History: deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspaceexec",
-			Setup: (&workspacescontroller.WorkspaceExecReconciler{
+			Setup: (&execcontroller.WorkspaceExecReconciler{
 				Client:  mgr.GetClient(),
 				Scheme:  mgr.GetScheme(),
 				Runtime: deps.processRuntime,

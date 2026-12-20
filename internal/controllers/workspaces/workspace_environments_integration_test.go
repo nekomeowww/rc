@@ -1,6 +1,6 @@
 //go:build integration
 
-package workspaces
+package workspaces_test
 
 import (
 	"encoding/json"
@@ -20,14 +20,65 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
+	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-// testCondaPrefix is a variable that a pixi environment activates.
-const testCondaPrefix = "CONDA_PREFIX"
+const (
+	// testCondaPrefix is a variable that a pixi environment activates.
+	testCondaPrefix = "CONDA_PREFIX"
+
+	testEnvironmentNode   = "node"
+	testEnvironmentTools  = "tools"
+	testEnvironmentFedora = "fedora-dev"
+	testEnvironmentVolume = "rc-env-0"
+	testPrefixEarlier     = "py-rev-2"
+	testHomeRevision      = "ubuntu-dev-rev-1"
+	testCapturedImage     = "registry.example.com/envs/node@sha256:0123"
+
+	reasonEnvironmentMountPathConflict = "EnvironmentMountPathConflict"
+	reasonSystemReplayUnavailable      = "SystemReplayUnavailable"
+
+	testAptEnvSpec = `schemaVersion: envspec/v1
+platform:
+  os: linux
+  arch: amd64
+base:
+  image: registry.example.com/base:v1
+system:
+  packageManager: apt
+  packages:
+    - libgl1
+`
+	testReplayEnvSpec = `schemaVersion: envspec/v1
+platform:
+  arch: amd64
+base:
+  image: registry.example.com/base:v1
+overlays:
+  - name: tools
+    kind: pixi
+    files:
+      pixi.toml: "[workspace]\n"
+`
+	// testEscapingEnvSpec mounts its overlay in the directory of the tools
+	// environment.
+	testEscapingEnvSpec = `schemaVersion: envspec/v1
+platform:
+  arch: amd64
+base:
+  image: registry.example.com/base:v1
+overlays:
+  - name: tools
+    kind: pixi
+    mountPath: /opt/rc/envs/tools
+    files:
+      pixi.toml: "[workspace]\n"
+`
+)
 
 var _ = Describe("Workspaces with several environments", func() {
 	var namespace string
@@ -91,7 +142,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		return client.ObjectKeyFromObject(workspace)
 	}
 	reconcileWorkspace := func(key types.NamespacedName) *workspacesv1alpha1.Workspace {
-		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		reconciler := &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -353,5 +404,3 @@ var _ = Describe("Workspaces with several environments", func() {
 		}),
 	)
 })
-
-const testShellHookName = "aliases"

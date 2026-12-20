@@ -109,13 +109,13 @@ func TestArchiveArtifacts(t *testing.T) {
 
 		key := client.ObjectKey{Namespace: testNamespace, Name: testPushJobName}
 
-		removed, err := archiveartifacts.DeleteOwnedLive(session, ws, key, new(batchv1.Job), "archive push Job")
+		removed, err := archiveartifacts.DeleteOwnedLive[*batchv1.Job](session, ws, key, "archive push Job")
 		require.NoError(t, err)
 		assert.False(t, removed)
 		assert.Equal(t, types.UID("job-uid-1"), gotUID)
 		assert.Equal(t, metav1.DeletePropagationBackground, gotPropagation)
 
-		removed, err = archiveartifacts.DeleteOwnedLive(session, ws, key, new(batchv1.Job), "archive push Job")
+		removed, err = archiveartifacts.DeleteOwnedLive[*batchv1.Job](session, ws, key, "archive push Job")
 		require.NoError(t, err)
 		assert.True(t, removed)
 	})
@@ -130,12 +130,12 @@ func TestArchiveArtifacts(t *testing.T) {
 		session := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl), reconcilex.WithScheme(scheme)))
 
 		key := client.ObjectKeyFromObject(foreign)
-		_, err := archiveartifacts.DeleteOwnedLive(session, ws, key, new(corev1.Pod), "archive hold Pod")
+		_, err := archiveartifacts.DeleteOwnedLive[*corev1.Pod](session, ws, key, "archive hold Pod")
 		require.Error(t, err)
 
 		now := metav1.Now()
 		ws.DeletionTimestamp = &now
-		removed, err := archiveartifacts.DeleteOwnedLive(session, ws, key, new(corev1.Pod), "archive hold Pod")
+		removed, err := archiveartifacts.DeleteOwnedLive[*corev1.Pod](session, ws, key, "archive hold Pod")
 		require.NoError(t, err)
 		assert.True(t, removed)
 	})

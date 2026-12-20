@@ -23,8 +23,10 @@ import (
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -157,5 +159,118 @@ func (f FieldIndex[T]) EnqueueMapper(
 		}
 
 		return requests
+	}
+}
+
+// EnqueueMatching returns a handler.MapFunc that lists objects of list type L
+// (scoped to the watched object's namespace when namespaced) and enqueues a
+// reconcile.Request for every item of type T where match returns true.
+func EnqueueMatching[L client.ObjectList, T client.Object](
+	reader client.Reader,
+	match func(T, client.Object) bool,
+) handler.MapFunc {
+	return func(ctx context.Context, trigger client.Object) []reconcile.Request {
+		if trigger == nil || reader == nil || match == nil {
+			return nil
+		}
+
+		var opts []client.ListOption
+		if ns := trigger.GetNamespace(); ns != "" {
+			opts = append(opts, client.InNamespace(ns))
+		}
+
+		list := newObject[L]()
+
+		err := reader.List(ctx, list, opts...)
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "Could not list objects for watch mapper", "listType", fmt.Sprintf("%T", list))
+			return nil
+		}
+
+		var requests []reconcile.Request
+
+		err = apimeta.EachListItem(list, func(item runtime.Object) error {
+			typed, ok := item.(T)
+			if !ok || !match(typed, trigger) {
+				return nil
+			}
+
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(typed),
+			})
+
+			return nil
+		})
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "Could not iterate objects for watch mapper", "listType", fmt.Sprintf("%T", list))
+			return nil
+		}
+
+		return requests
+	}
+}
+
+// NewWatchHandler creates an EventHandler for watches on objects of type T.
+// Create, Delete, and Generic events pass the matched object; Update events
+// pass both the old and new objects so matchers that narrow or widen still
+// reconcile previously matched targets. A nil mapFunc returns a no-op handler.
+func NewWatchHandler[T client.Object](
+	mapFunc func(context.Context, ...T) []reconcile.Request,
+) handler.EventHandler {
+	if mapFunc == nil {
+		return handler.Funcs{}
+	}
+
+	enqueueAll := func(
+		ctx context.Context,
+		queue workqueue.TypedRateLimitingInterface[reconcile.Request],
+		raws ...client.Object,
+	) {
+		var typed []T
+
+		for _, raw := range raws {
+			if obj, ok := raw.(T); ok {
+				typed = append(typed, obj)
+			}
+		}
+
+		if len(typed) == 0 {
+			return
+		}
+
+		for _, req := range mapFunc(ctx, typed...) {
+			queue.Add(req)
+		}
+	}
+
+	return handler.Funcs{
+		CreateFunc: func(
+			ctx context.Context,
+			evt event.CreateEvent,
+			queue workqueue.TypedRateLimitingInterface[reconcile.Request],
+		) {
+			enqueueAll(ctx, queue, evt.Object)
+		},
+		UpdateFunc: func(
+			ctx context.Context,
+			evt event.UpdateEvent,
+			queue workqueue.TypedRateLimitingInterface[reconcile.Request],
+		) {
+			enqueueAll(ctx, queue, evt.ObjectOld, evt.ObjectNew)
+		},
+		DeleteFunc: func(
+			ctx context.Context,
+			evt event.DeleteEvent,
+			queue workqueue.TypedRateLimitingInterface[reconcile.Request],
+		) {
+			enqueueAll(ctx, queue, evt.Object)
+		},
+		GenericFunc: func(
+			ctx context.Context,
+			evt event.GenericEvent,
+			queue workqueue.TypedRateLimitingInterface[reconcile.Request],
+		) {
+			enqueueAll(ctx, queue, evt.Object)
+		},
 	}
 }

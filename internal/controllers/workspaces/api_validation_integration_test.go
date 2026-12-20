@@ -16,17 +16,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package workspaces_test
 
 import (
 	"context"
 	"time"
 
-	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/executorlease"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -34,8 +29,33 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	testingclock "k8s.io/utils/clock/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/executorlease"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	workspaceadmission "github.com/nekomeowww/rc/internal/workspaceadmission"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+const (
+	testAPINamespace    = "default"
+	testServiceName     = "agent"
+	testServiceSecret   = "agent-token"
+	testServiceCommand  = "device-agent"
+	testServiceVariable = "TOKEN"
+	testServiceArgument = "--gateway"
+	testLeaseActorName  = "lease-owner"
+	testLinuxImage      = "example/linux"
+	testTenantA         = "team-a"
+	testForgedValue     = "forged"
 )
 
 var _ = Describe("WorkspaceExec API validation", func() {
@@ -137,7 +157,18 @@ var _ = Describe("Workspace lifecycle API", func() {
 
 		workspace := &workspacesv1alpha1.Workspace{Name: "admission", Namespace: namespace.Name}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
-		process := &workspacesv1alpha1.WorkspaceExec{Name: "command", Namespace: namespace.Name, Finalizers: []string{executionFinalizer}, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}}}
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:       "command",
+			Namespace:  namespace.Name,
+			Finalizers: []string{execcontroller.Finalizer},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: workspace.Name,
+				},
+				Command: []string{testTrueValue},
+			},
+		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 		gate := workspaceadmission.Gate{Client: k8sClient, Reader: k8sClient}
 		Expect(gate.Admit(ctx, workspace, process)).To(Succeed())
@@ -145,9 +176,11 @@ var _ = Describe("Workspace lifecycle API", func() {
 		// must still find the committed execution in its authoritative scan.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 		Expect(gate.Close(ctx, workspace)).To(Succeed())
-		active, _, _, stateErr := workspaceProcessState(ctx, k8sClient, workspace)
+
+		session := reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient)))
+		summary, stateErr := workspaceexecs.SummarizeLiveForWorkspace(session, workspace)
 		Expect(stateErr).NotTo(HaveOccurred())
-		Expect(active).To(BeTrue())
+		Expect(summary.Active).To(BeNumerically(">", 0))
 		Expect(gate.Reopen(ctx, workspace)).To(Succeed())
 
 		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
@@ -185,7 +218,10 @@ var _ = Describe("Workspace lifecycle API", func() {
 		workspace := &workspacesv1alpha1.Workspace{
 			Name:      "executor",
 			Namespace: namespace.Name,
-			Spec:      workspacesv1alpha1.WorkspaceSpec{Needy: &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				IdleTimeout: &metav1.Duration{Duration: time.Minute},
+				Needy:       &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}},
+			},
 		}
 		actor := &workspacesv1alpha1.Actor{
 			Name:      testLeaseActorName,
@@ -196,22 +232,58 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		Expect(k8sClient.Create(ctx, actor)).To(Succeed())
 
-		stale := workspace.DeepCopy()
 		now := time.Now()
-		admitted, err := executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(admitted).To(BeTrue())
+		workspace.Status.Conditions = []metav1.Condition{
+			{
+				Type:               workspacesv1alpha1.WorkspaceConditionReady,
+				Status:             metav1.ConditionTrue,
+				Reason:             "WorkspaceReady",
+				LastTransitionTime: metav1.NewTime(now),
+				ObservedGeneration: workspace.Generation,
+			},
+		}
+		Expect(k8sClient.Status().Update(ctx, workspace)).To(Succeed())
 
-		owner := &WorkspaceRetentionReconciler{Client: k8sClient, APIReader: k8sClient}
-		err = owner.requestSuspension(ctx, stale, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)
+		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(clientErr).NotTo(HaveOccurred())
+
+		acquireLeaseOnUpdate := true
+		intercepted := interceptor.NewClient(watchedClient, interceptor.Funcs{
+			Update: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+				if acquireLeaseOnUpdate {
+					if _, ok := object.(*workspacesv1alpha1.Workspace); ok {
+						acquireLeaseOnUpdate = false
+						current := new(workspacesv1alpha1.Workspace)
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
+
+						admitted, acquireErr := executorlease.Acquire(ctx, k8sClient, k8sClient, current, actor, now, now.Add(time.Hour))
+						Expect(acquireErr).NotTo(HaveOccurred())
+						Expect(admitted).To(BeTrue())
+					}
+				}
+
+				return kubeClient.Update(ctx, object, opts...)
+			},
+		})
+
+		owner := &workspacecontroller.WorkspaceRetentionReconciler{
+			Client:    intercepted,
+			APIReader: k8sClient,
+			Clock:     testingclock.NewFakePassiveClock(now.Add(2 * time.Minute)),
+		}
+		_, err := owner.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "a concurrent lease invalidates the idle decision")
 		Expect(executorlease.Release(ctx, k8sClient, k8sClient, client.ObjectKeyFromObject(workspace), actor.UID)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+
 		generation := workspace.Generation
-		Expect(owner.requestSuspension(ctx, workspace, workspacesv1alpha1.WorkspaceAutomaticSuspendIdle)).To(Succeed())
+		_, err = owner.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 		Expect(workspace.Generation).To(Equal(generation + 1))
 		Expect(executorlease.CanWake(workspace)).To(BeTrue())
-		admitted, err = executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
+
+		admitted, err := executorlease.Acquire(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(admitted).To(BeTrue())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())

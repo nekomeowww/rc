@@ -31,11 +31,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -49,6 +52,10 @@ const (
 	testIndexedNode    = "node-1"
 	testIndexedPodOne  = "pod-1"
 	testIndexedNSAlpha = "ns-a"
+	testIndexedNSBeta  = "ns-b"
+	testMatchPodName   = "pod-match"
+	testAppLabel       = "app"
+	testTargetApp      = "target"
 )
 
 func testCoreScheme(t *testing.T) *runtime.Scheme {
@@ -109,6 +116,253 @@ func TestClockOrReal(t *testing.T) {
 
 		clk := reconcilex.ClockOrReal(fakeClk)
 		assert.Equal(t, now, clk.Now())
+	})
+}
+
+func TestNewDynamicClock(t *testing.T) {
+	t.Parallel()
+
+	t.Run("falls back to real clock when getter or returned clock is nil", func(t *testing.T) {
+		t.Parallel()
+
+		nilGetterClk := reconcilex.NewDynamicClock(nil)
+		assert.False(t, nilGetterClk.Now().IsZero())
+
+		nilValueClk := reconcilex.NewDynamicClock(func() clock.PassiveClock {
+			return nil
+		})
+		assert.False(t, nilValueClk.Now().IsZero())
+		assert.GreaterOrEqual(t, nilValueClk.Since(nilValueClk.Now().Add(-time.Second)), time.Duration(0))
+	})
+
+	t.Run("tracks clock swapped after construction", func(t *testing.T) {
+		t.Parallel()
+
+		t1 := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+		t2 := t1.Add(30 * time.Second)
+
+		var active clock.PassiveClock
+
+		dyn := reconcilex.NewDynamicClock(func() clock.PassiveClock {
+			return active
+		})
+
+		active = clocktesting.NewFakePassiveClock(t1)
+		assert.Equal(t, t1, dyn.Now())
+
+		active = clocktesting.NewFakePassiveClock(t2)
+		assert.Equal(t, t2, dyn.Now())
+		assert.Equal(t, 30*time.Second, dyn.Since(t1))
+	})
+}
+
+func TestRequireCached(t *testing.T) {
+	t.Parallel()
+
+	scheme := testCoreScheme(t)
+	existing := &corev1.ConfigMap{
+		Name:      "present",
+		Namespace: testNamespace,
+		Data: map[string]string{
+			"key": "val",
+		},
+	}
+
+	t.Run("returns object when present", func(t *testing.T) {
+		t.Parallel()
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing.DeepCopy()).Build()
+		kube := reconcilex.NewKube(cl)
+		scope, err := reconcilex.NewScope(existing.DeepCopy(), kube)
+		require.NoError(t, err)
+
+		rctx := &reconcilex.Context[*corev1.ConfigMap]{
+			Context: t.Context(),
+			Scope:   scope,
+		}
+
+		got, err := rctx.RequireCached[*corev1.ConfigMap](
+			client.ObjectKeyFromObject(existing),
+			"MissingConfigMap",
+			"ConfigMap not found",
+			5*time.Second,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "val", got.Data["key"])
+	})
+
+	t.Run("returns RetryableRejection when NotFound and requeueAfter is positive", func(t *testing.T) {
+		t.Parallel()
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+		kube := reconcilex.NewKube(cl)
+		scope, err := reconcilex.NewScope(existing.DeepCopy(), kube)
+		require.NoError(t, err)
+
+		rctx := &reconcilex.Context[*corev1.ConfigMap]{
+			Context: t.Context(),
+			Scope:   scope,
+		}
+
+		got, err := rctx.RequireCached[*corev1.ConfigMap](
+			client.ObjectKey{Namespace: testNamespace, Name: testMissingName},
+			"DependencyMissing",
+			"waiting for ConfigMap",
+			10*time.Second,
+		)
+		assert.Nil(t, got)
+
+		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, "DependencyMissing", condErr.Reason)
+		assert.Equal(t, "waiting for ConfigMap", condErr.Message)
+		assert.Equal(t, 10*time.Second, condErr.RequeueAfter)
+	})
+
+	t.Run("returns PermanentRejection when NotFound and requeueAfter is non-positive", func(t *testing.T) {
+		t.Parallel()
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+		kube := reconcilex.NewKube(cl)
+
+		got, err := kube.RequireCached[*corev1.ConfigMap](
+			t.Context(),
+			client.ObjectKey{Namespace: testNamespace, Name: testMissingName},
+			"DependencyMissing",
+			"ConfigMap is required",
+			0,
+		)
+		assert.Nil(t, got)
+
+		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, "DependencyMissing", condErr.Reason)
+		assert.Equal(t, "ConfigMap is required", condErr.Message)
+		assert.Zero(t, condErr.RequeueAfter)
+	})
+
+	t.Run("propagates non-NotFound API errors without wrapping as ConditionError", func(t *testing.T) {
+		t.Parallel()
+
+		boom := errors.New("apiserver unavailable")
+		cl := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+					return boom
+				},
+			}).
+			Build()
+		kube := reconcilex.NewKube(cl)
+
+		got, err := kube.RequireCached[*corev1.ConfigMap](
+			t.Context(),
+			client.ObjectKey{Namespace: testNamespace, Name: "present"},
+			"DependencyMissing",
+			"ConfigMap is required",
+			5*time.Second,
+		)
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, boom)
+
+		_, isCond := errors.AsType[*reconcilex.ConditionError](err)
+		assert.False(t, isCond)
+	})
+}
+
+func TestEnqueueMatching(t *testing.T) {
+	t.Parallel()
+
+	scheme := testCoreScheme(t)
+
+	t.Run("enqueues matching namespaced objects scoped to trigger namespace", func(t *testing.T) {
+		t.Parallel()
+
+		cl := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(
+				&corev1.Pod{
+					Name:      testMatchPodName,
+					Namespace: testIndexedNSAlpha,
+					Labels: map[string]string{
+						testAppLabel: testTargetApp,
+					},
+				},
+				&corev1.Pod{
+					Name:      "pod-other-label",
+					Namespace: testIndexedNSAlpha,
+					Labels: map[string]string{
+						testAppLabel: "other",
+					},
+				},
+				&corev1.Pod{
+					Name:      "pod-other-ns",
+					Namespace: testIndexedNSBeta,
+					Labels: map[string]string{
+						testAppLabel: testTargetApp,
+					},
+				},
+			).
+			Build()
+
+		mapper := reconcilex.EnqueueMatching[*corev1.PodList](cl, func(pod *corev1.Pod, trigger client.Object) bool {
+			return pod.Labels[testAppLabel] == trigger.GetName()
+		})
+
+		// Namespaced trigger scopes list to trigger's namespace.
+		reqs := mapper(t.Context(), &corev1.ConfigMap{
+			Name:      testTargetApp,
+			Namespace: testIndexedNSAlpha,
+		})
+		assert.Equal(t, []reconcile.Request{
+			{
+				Namespace: testIndexedNSAlpha,
+				Name:      testMatchPodName,
+			},
+		}, reqs)
+
+		// Cluster-scoped trigger matches across all namespaces.
+		reqs = mapper(t.Context(), &corev1.Node{
+			Name: testTargetApp,
+		})
+		assert.ElementsMatch(t, []reconcile.Request{
+			{
+				Namespace: testIndexedNSAlpha,
+				Name:      testMatchPodName,
+			},
+			{
+				Namespace: testIndexedNSBeta,
+				Name:      "pod-other-ns",
+			},
+		}, reqs)
+	})
+
+	t.Run("handles nil arguments and list errors gracefully", func(t *testing.T) {
+		t.Parallel()
+
+		errClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(_ context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+					return errors.New("list failed")
+				},
+			}).
+			Build()
+
+		mapper := reconcilex.EnqueueMatching[*corev1.PodList](errClient, func(*corev1.Pod, client.Object) bool {
+			return true
+		})
+		assert.Nil(t, mapper(t.Context(), &corev1.ConfigMap{Name: "x", Namespace: testNamespace}))
+		assert.Nil(t, mapper(t.Context(), nil))
+
+		nilReaderMapper := reconcilex.EnqueueMatching[*corev1.PodList](nil, func(*corev1.Pod, client.Object) bool {
+			return true
+		})
+		assert.Nil(t, nilReaderMapper(t.Context(), &corev1.ConfigMap{Name: "x", Namespace: testNamespace}))
+
+		nilMatchMapper := reconcilex.EnqueueMatching[*corev1.PodList, *corev1.Pod](errClient, nil)
+		assert.Nil(t, nilMatchMapper(t.Context(), &corev1.ConfigMap{Name: "x", Namespace: testNamespace}))
 	})
 }
 
@@ -588,7 +842,7 @@ func TestFieldIndex(t *testing.T) {
 				},
 				&corev1.Pod{
 					Name:      "pod-2",
-					Namespace: "ns-b",
+					Namespace: testIndexedNSBeta,
 					Spec:      corev1.PodSpec{NodeName: testIndexedNode},
 				},
 			).
@@ -606,7 +860,7 @@ func TestFieldIndex(t *testing.T) {
 		})
 		assert.ElementsMatch(t, []reconcile.Request{
 			{Namespace: testIndexedNSAlpha, Name: testIndexedPodOne},
-			{Namespace: "ns-b", Name: "pod-2"},
+			{Namespace: testIndexedNSBeta, Name: "pod-2"},
 		}, reqs)
 
 		// Namespaced trigger scopes to its namespace.
@@ -670,5 +924,98 @@ func TestRegisterIfAndHasGVK(t *testing.T) {
 			Version: "v1",
 			Kind:    "ResourceClaimTemplate",
 		}))
+	})
+}
+
+func TestNewWatchHandler(t *testing.T) {
+	t.Parallel()
+
+	drainQueue := func(queue workqueue.TypedRateLimitingInterface[reconcile.Request]) []reconcile.Request {
+		var out []reconcile.Request
+
+		for queue.Len() > 0 {
+			item, shutdown := queue.Get()
+			if shutdown {
+				break
+			}
+
+			out = append(out, item)
+			queue.Done(item)
+		}
+
+		return out
+	}
+
+	t.Run("handles create, update union, delete, and generic events", func(t *testing.T) {
+		t.Parallel()
+
+		mapFunc := func(_ context.Context, cms ...*corev1.ConfigMap) []reconcile.Request {
+			reqs := make([]reconcile.Request, 0, len(cms))
+
+			for _, cm := range cms {
+				reqs = append(reqs, reconcile.Request{
+					NamespacedName: client.ObjectKeyFromObject(cm),
+				})
+			}
+
+			return reqs
+		}
+
+		watchHandler := reconcilex.NewWatchHandler(mapFunc)
+
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		defer queue.ShutDown()
+
+		watchHandler.Create(t.Context(), event.CreateEvent{
+			Object: &corev1.ConfigMap{Namespace: testNamespace, Name: "created"},
+		}, queue)
+		assert.Equal(t, []reconcile.Request{{Namespace: testNamespace, Name: "created"}}, drainQueue(queue))
+
+		watchHandler.Update(t.Context(), event.UpdateEvent{
+			ObjectOld: &corev1.ConfigMap{Namespace: testNamespace, Name: "old-cm"},
+			ObjectNew: &corev1.ConfigMap{Namespace: testNamespace, Name: "new-cm"},
+		}, queue)
+		assert.ElementsMatch(t, []reconcile.Request{
+			{Namespace: testNamespace, Name: "old-cm"},
+			{Namespace: testNamespace, Name: "new-cm"},
+		}, drainQueue(queue))
+
+		watchHandler.Delete(t.Context(), event.DeleteEvent{
+			Object: &corev1.ConfigMap{Namespace: testNamespace, Name: "deleted"},
+		}, queue)
+		assert.Equal(t, []reconcile.Request{{Namespace: testNamespace, Name: "deleted"}}, drainQueue(queue))
+
+		watchHandler.Generic(t.Context(), event.GenericEvent{
+			Object: &corev1.ConfigMap{Namespace: testNamespace, Name: "generic"},
+		}, queue)
+		assert.Equal(t, []reconcile.Request{{Namespace: testNamespace, Name: "generic"}}, drainQueue(queue))
+
+		// Wrong object type or nil object skips mapFunc without panicking.
+		watchHandler.Create(t.Context(), event.CreateEvent{
+			Object: &corev1.Pod{Namespace: testNamespace, Name: "not-a-cm"},
+		}, queue)
+		watchHandler.Delete(t.Context(), event.DeleteEvent{}, queue)
+		assert.Empty(t, drainQueue(queue))
+
+		// Update with one mismatched object still dispatches the matching one.
+		watchHandler.Update(t.Context(), event.UpdateEvent{
+			ObjectOld: &corev1.Pod{Name: "wrong"},
+			ObjectNew: &corev1.ConfigMap{Namespace: testNamespace, Name: "only-new"},
+		}, queue)
+		assert.Equal(t, []reconcile.Request{{Namespace: testNamespace, Name: "only-new"}}, drainQueue(queue))
+	})
+
+	t.Run("nil mapFunc is a safe no-op", func(t *testing.T) {
+		t.Parallel()
+
+		watchHandler := reconcilex.NewWatchHandler[*corev1.ConfigMap](nil)
+
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		defer queue.ShutDown()
+
+		watchHandler.Create(t.Context(), event.CreateEvent{
+			Object: &corev1.ConfigMap{Namespace: testNamespace, Name: "ignored"},
+		}, queue)
+		assert.Equal(t, 0, queue.Len())
 	})
 }

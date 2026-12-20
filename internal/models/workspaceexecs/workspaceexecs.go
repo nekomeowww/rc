@@ -22,15 +22,137 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// TargetIndex is the field index and CRD selectable field for
-// WorkspaceExec.Spec.TargetRef.Name.
-const TargetIndex = "spec.targetRef.name"
+const (
+	// TargetIndex is the field index and CRD selectable field for
+	// WorkspaceExec.Spec.TargetRef.Name.
+	TargetIndex = "spec.targetRef.name"
+
+	// PodIndex is the field index for WorkspaceExec.Status.RuntimePodName.
+	PodIndex = "status.runtimePodName"
+)
+
+// ProcessSummary summarizes WorkspaceExec activity and completion history for a
+// Workspace.
+type ProcessSummary struct {
+	Active         int
+	Any            bool
+	LastCompletion *metav1.Time
+}
+
+// ExtractTargetNames is the field-index extractor for TargetIndex.
+func ExtractTargetNames(object client.Object) []string {
+	exec, ok := object.(*workspacesv1alpha1.WorkspaceExec)
+	if !ok || exec == nil || exec.Spec.TargetRef.Name == "" {
+		return nil
+	}
+
+	return []string{exec.Spec.TargetRef.Name}
+}
+
+// ExtractPodNames is the field-index extractor for PodIndex.
+func ExtractPodNames(object client.Object) []string {
+	exec, ok := object.(*workspacesv1alpha1.WorkspaceExec)
+	if !ok || exec == nil || exec.Status.RuntimePodName == "" {
+		return nil
+	}
+
+	return []string{exec.Status.RuntimePodName}
+}
+
+// ReadTarget fetches process's target object from the live APIReader and
+// verifies controller UID ownership so same-name replacements are rejected.
+// A nil object means the original target is gone.
+func ReadTarget(session reconcilex.Session, process *workspacesv1alpha1.WorkspaceExec) (client.Object, error) {
+	var target client.Object
+
+	switch process.Spec.TargetRef.Kind {
+	case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
+		target = new(workspacesv1alpha1.Workspace)
+	case workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment:
+		target = new(workspacesv1alpha1.WorkspaceEnvironment)
+	default:
+		return nil, nil
+	}
+
+	key := client.ObjectKey{
+		Namespace: process.Namespace,
+		Name:      process.Spec.TargetRef.Name,
+	}
+
+	err := session.Kube().LiveReader().Get(session, key, target)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("get WorkspaceExec target %s %s: %w", process.Spec.TargetRef.Kind, process.Spec.TargetRef.Name, err)
+	}
+
+	owner := metav1.GetControllerOf(process)
+	if owner == nil ||
+		owner.APIVersion != workspacesv1alpha1.GroupVersion.String() ||
+		owner.Kind != string(process.Spec.TargetRef.Kind) ||
+		owner.Name != process.Spec.TargetRef.Name ||
+		owner.UID == "" ||
+		target.GetUID() == "" ||
+		owner.UID != target.GetUID() {
+		return nil, nil
+	}
+
+	return target, nil
+}
+
+// SummarizeForWorkspace summarizes WorkspaceExec activity for workspace using
+// the informer-backed cache.
+func SummarizeForWorkspace(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+	processes, err := FindManyInWorkspace(session, workspace)
+	if err != nil {
+		return ProcessSummary{}, err
+	}
+
+	return summarizeProcesses(workspace, processes), nil
+}
+
+// SummarizeLiveForWorkspace summarizes WorkspaceExec activity for workspace
+// directly from the live APIReader.
+func SummarizeLiveForWorkspace(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+	processes, err := FindManyLiveInWorkspace(session, workspace)
+	if err != nil {
+		return ProcessSummary{}, err
+	}
+
+	return summarizeProcesses(workspace, processes), nil
+}
+
+func summarizeProcesses(workspace *workspacesv1alpha1.Workspace, processes []workspacesv1alpha1.WorkspaceExec) ProcessSummary {
+	summary := ProcessSummary{
+		Any:            workspace.Status.LastExecutionCompletedAt != nil,
+		LastCompletion: workspace.Status.LastExecutionCompletedAt.DeepCopy(),
+	}
+
+	for i := range processes {
+		process := &processes[i]
+		summary.Any = true
+
+		if IsActive(process) {
+			summary.Active++
+		}
+
+		if process.Status.CompletedAt != nil && (summary.LastCompletion == nil || process.Status.CompletedAt.After(summary.LastCompletion.Time)) {
+			summary.LastCompletion = process.Status.CompletedAt.DeepCopy()
+		}
+	}
+
+	return summary
+}
 
 // FindManyInWorkspace lists WorkspaceExecs targeting ws from the informer cache.
 func FindManyInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {

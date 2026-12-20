@@ -28,7 +28,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -57,7 +56,7 @@ func (r *ActorReconciler) cleanUp(ctx *reconcilex.Context[*workspacesv1alpha1.Ac
 		return err
 	}
 
-	if workspaceobj.NeedsCredentialRevocation(actor) {
+	if needsCredentialRevocation(actor) {
 		err = r.revoke(ctx, actor)
 		if err != nil {
 			if errors.Is(err, errNeedyDaemonNotReady) {
@@ -67,7 +66,7 @@ func (r *ActorReconciler) cleanUp(ctx *reconcilex.Context[*workspacesv1alpha1.Ac
 			return err
 		}
 
-		workspaceobj.MarkCredentialRevoked(actor)
+		markCredentialRevoked(actor)
 
 		err = ctx.Checkpoint()
 		if err != nil {
@@ -155,7 +154,7 @@ func (r *ActorReconciler) finalizeResources(ctx context.Context, actor *workspac
 		return err
 	}
 
-	if workspaceobj.NeedsCredentialRevocation(actor) {
+	if needsCredentialRevocation(actor) {
 		err = r.revoke(ctx, actor)
 		if err != nil {
 			if errors.Is(err, errNeedyDaemonNotReady) {
@@ -169,7 +168,7 @@ func (r *ActorReconciler) finalizeResources(ctx context.Context, actor *workspac
 			return err
 		}
 
-		workspaceobj.MarkCredentialRevoked(actor)
+		markCredentialRevoked(actor)
 	}
 
 	return nil

@@ -366,7 +366,7 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 
 	return podMetadataFixture{
 		client:     kubeClient,
-		reconciler: &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage},
+		reconciler: &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)},
 		key:        client.ObjectKeyFromObject(workspace),
 		workspace:  workspace,
 		podDeletes: podDeletes,

@@ -87,7 +87,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(workspace, worktree, &corev1.PersistentVolumeClaim{}).
 			WithObjects(workspace, worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(workspace)
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
@@ -149,7 +149,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(workspace, worktree, home, &corev1.Pod{}).
 			WithObjects(workspace, worktree, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(workspace)
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -213,7 +213,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		workspace := &workspacesv1alpha1.Workspace{
 			Name: "explicit-worktree", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -221,7 +221,9 @@ func TestReconcileWorkspace(t *testing.T) {
 			}}},
 		}
 
-		resolved, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &workspaceobj.ResolvedWorkspace{})
+		resolved, err := reconciler.resolveWorkspaceDependencies(ctx, workspace, &workspaceobj.ResolvedWorkspace{
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, workspace),
+		})
 		requirements.NoError(err)
 		requirements.Len(resolved.VolumeMounts, 2)
 		assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.VolumeMounts[0])
@@ -271,7 +273,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			WithStatusSubresource(workspace, environment, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(environment, workspace, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName)).
 			Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: "ghcr.io/example/rc/runner:test"}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "create Workspace home clone")
@@ -349,7 +351,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			WithStatusSubresource(workspace, first, second, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(first, second, workspace, revisionPVC(t, scheme, first, first.Status.CurrentVolumeClaimName)).
 			Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "create the home from the first environment")
@@ -451,7 +453,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			WithStatusSubresource(workspace, environment, worktree, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(environment, prefix, worktree, workspace, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName), revisionPVC(t, scheme, prefix, testPrefixEarlier)).
 			Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: "ghcr.io/example/rc/runner:test"}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -643,7 +645,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(retentionErr)
 
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: workspace.Name, Namespace: workspace.Namespace})
 		requirements.NoError(err, "reconcile idle Workspace")
 
@@ -689,7 +691,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(retentionErr)
 
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: workspace.Name, Namespace: workspace.Namespace})
 		requirements.NoError(err, "reconcile idle Workspace")
 
@@ -744,7 +746,7 @@ func TestReconcileWorkspace(t *testing.T) {
 					WithStatusSubresource(workspace, home, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
 					WithObjects(workspace, home, foreignPod).
 					Build()
-				reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
+				reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 				key := client.ObjectKeyFromObject(workspace)
 
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -781,7 +783,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			WithStatusSubresource(workspace, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
 			WithObjects(workspace, foreignPod).
 			Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(workspace)
 
 		requirements.NoError(kubeClient.Delete(ctx, workspace), "request Workspace deletion")
@@ -803,7 +805,12 @@ func resolveWorkspaceBase(
 	reconciler *WorkspaceReconciler,
 	workspace *workspacesv1alpha1.Workspace,
 ) (*workspaceobj.ResolvedWorkspace, error) {
-	resolved, err := workspaceobj.PlanPlatform(workspace, reconciler.resolveManagerConfig(ctx, workspace))
+	mgrCfg, err := reconciler.resolveManagerConfig(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+
+	resolved, err := workspaceobj.PlanPlatform(workspace, mgrCfg)
 	if err != nil {
 		return resolved, err
 	}

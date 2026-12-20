@@ -38,7 +38,7 @@ const (
 // rather than as a runtime container that cannot start.
 func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
-		needyImg := r.effectiveManagerConfig(ctx, workspace, resolved).Effective.Needy.Image
+		needyImg := resolved.ManagerConfig.Effective.Needy.Image
 		if needyImg == "" {
 			return workspaceobj.PermanentRejection(reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)")
 		}

@@ -17,13 +17,9 @@ limitations under the License.
 package workspaces
 
 import (
-	"fmt"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
-
-	"github.com/samber/lo"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -47,10 +43,6 @@ const (
 // spec.docker. Docker support is off until RuntimeClass is set (or
 // AllowUnsafeDefaultRuntime is explicitly enabled for local development).
 type DockerConfig struct {
-	// DefaultEnabled enables Docker-in-Docker automatically for Linux Workspaces
-	// and WorkspaceWarmPools that omit spec.docker. Setting spec.docker.enabled
-	// to false explicitly opts out of the cluster default.
-	DefaultEnabled bool
 	// RuntimeClass is the VM-isolated RuntimeClass (for example
 	// kata-runtime) forced onto Workspaces that enable spec.docker.
 	RuntimeClass string
@@ -114,7 +106,6 @@ func (config DockerConfig) WithDefaults() DockerConfig {
 
 const (
 	ReasonDockerUnavailable            = "DockerUnavailable"
-	ReasonInvalidDockerRuntimeClass    = "InvalidDockerRuntimeClass"
 	WorkspaceVolumeRoleLabel           = "workspaces.rc.ayaka.io/volume-role"
 	WorkspaceVolumeRoleEphemeralDocker = "ephemeral-docker"
 )
@@ -125,42 +116,6 @@ func WorkspaceDockerClaimName(workspaceName string) string {
 
 func WorkspaceDockerEphemeralClaimName(workspaceName string) string {
 	return workspaceName + "-docker-ephemeral"
-}
-
-func ResolveDockerRuntimeDefinition(
-	workspace *workspacesv1alpha1.Workspace,
-	resolved *ResolvedWorkspace,
-	mgrCfg ReconciledManagerConfig,
-) (*PlannedRuntimeDefinition, string, string, error) {
-	if resolved.RuntimeDef != nil {
-		return resolved.RuntimeDef, "", "", nil
-	}
-
-	dockerCfg := mgrCfg.Docker
-
-	planned, rej := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, nil)
-	if rej != nil {
-		if reason := dockerCfg.UnavailableReason(); reason != "" {
-			return nil, ReasonDockerUnavailable, "Docker is disabled on this controller: " + reason, nil
-		}
-
-		if requestedRC := lo.FromPtr(workspace.Spec.RuntimeClassName); dockerCfg.RuntimeClass != "" && requestedRC != "" && requestedRC != dockerCfg.RuntimeClass {
-			return nil, ReasonInvalidDockerRuntimeClass, fmt.Sprintf(
-				"Workspace spec.runtimeClassName %q conflicts with controller --docker-runtime-class %q",
-				requestedRC,
-				dockerCfg.RuntimeClass,
-			), nil
-		}
-
-		return nil, rej.Reason, rej.Message, nil
-	}
-
-	err := resolved.ApplyRuntimeDefinition(planned)
-	if err != nil {
-		return nil, "", "", err
-	}
-
-	return planned, "", "", nil
 }
 
 func ClaimIsBlockVolume(claim *corev1.PersistentVolumeClaim) bool {

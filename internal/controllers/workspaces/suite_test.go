@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -122,4 +123,11 @@ func getFirstFoundEnvTestBinaryDir() string {
 	}
 
 	return ""
+}
+
+func mustTestManagerConfigStore(mutate ...func(*managerconfig.ManagerConfig)) *managerconfig.Store {
+	store, err := buildTestManagerConfigStore(mutate...)
+	Expect(err).NotTo(HaveOccurred())
+
+	return store
 }

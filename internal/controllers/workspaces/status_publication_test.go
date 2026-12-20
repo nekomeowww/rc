@@ -162,7 +162,7 @@ func TestWorkspaceStatus(t *testing.T) {
 
 			return nil
 		}})
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Config: newTestManagerConfigStore(t)}
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
@@ -193,7 +193,7 @@ func TestEnvironmentStatus(t *testing.T) {
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
 		}
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme}
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(environment)
 		reconcileEnvironment := func() *metav1.Condition {
 			t.Helper()

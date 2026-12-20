@@ -20,6 +20,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
@@ -43,7 +44,13 @@ func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 				home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 				require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 				require.NoError(t, c.Create(ctx, home))
-				r := workspacecontroller.WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, RunnerImage: ownershipRunnerImage}
+
+				store, storeErr := managerconfig.NewStore(managerconfig.ManagerConfig{
+					Runtime: managerconfig.RuntimeConfig{RunnerImage: ownershipRunnerImage},
+				}, nil, "")
+				require.NoError(t, storeErr)
+
+				r := workspacecontroller.WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, Config: store}
 				_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 				require.NoError(t, err)
 				assert.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(workspace), new(corev1.Pod))), "a late direct-API mount must not create a runtime against a deleting Worktree")

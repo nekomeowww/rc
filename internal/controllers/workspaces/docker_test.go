@@ -28,7 +28,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	testingclock "k8s.io/utils/clock/testing"
@@ -39,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -51,24 +51,16 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	newBaseResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace) *workspaceobj.ResolvedWorkspace {
+	newBaseResolved := func(t *testing.T, r *WorkspaceReconciler, ws *workspacesv1alpha1.Workspace) *workspaceobj.ResolvedWorkspace {
 		t.Helper()
 
-		rt, err := rcplatform.Resolve(rcplatform.Target{
-			OS: corev1.Linux,
-			Placement: rcplatform.Placement{
-				NodeSelector:     ws.Spec.NodeSelector,
-				Tolerations:      ws.Spec.Tolerations,
-				Affinity:         ws.Spec.Affinity,
-				RuntimeClassName: ws.Spec.RuntimeClassName,
-			},
-		})
+		cfg := resolveTestWorkspaceConfig(t, r, context.Background(), ws)
+		resolved, err := workspaceobj.PlanPlatform(ws, cfg)
 		require.NoError(t, err)
 
-		return &workspaceobj.ResolvedWorkspace{
-			Runtime:  rt,
-			LXCFSDir: "/var/lib/lxcfs",
-		}
+		resolved.LXCFSDir = "/var/lib/lxcfs"
+
+		return resolved
 	}
 
 	t.Run("rejects when controller has no Docker RuntimeClass", func(t *testing.T) {
@@ -81,15 +73,23 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			},
 		}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
+		r := &WorkspaceReconciler{
+			Client:    fakeClient,
+			APIReader: fakeClient,
+			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
+		}
 
-		reason, msg, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
+		resolved := newBaseResolved(t, r, ws)
+		resolved.RuntimeDef = new(workspaceobj.PlannedRuntimeDefinition)
+
+		reason, msg, err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
 		require.NoError(t, err)
 		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, reason)
 		assert.Contains(t, msg, "--docker-runtime-class")
 	})
 
-	t.Run("rejects conflicting spec.runtimeClassName", func(t *testing.T) {
+	t.Run("rejects incompatible spec.runtimeClassName", func(t *testing.T) {
 		t.Parallel()
 
 		gvisor := "gvisor"
@@ -105,12 +105,16 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
-			Docker:    workspaceobj.DockerConfig{RuntimeClass: "kata-runtime"},
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Docker.RuntimeClass = "kata-runtime"
+			}),
 		}
 
-		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, newBaseResolved(t, ws))
-		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.ReasonInvalidDockerRuntimeClass, reason)
+		resolved := newBaseResolved(t, r, ws)
+		err := resolved.ResolveRuntime(ws, nil, nil)
+		rej, ok := workspaceobj.AsPlanRejection(err)
+		require.True(t, ok)
+		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 	})
 
 	t.Run("merges placement, skips LXCFS, and provisions persistent Docker PVC", func(t *testing.T) {
@@ -136,21 +140,22 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
-			Docker: workspaceobj.DockerConfig{
-				RuntimeClass: "kata-runtime",
-				NodeSelector: labels.Set{testKVMKey: testTrueValue},
-				Tolerations: []corev1.Toleration{
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Docker.RuntimeClass = "kata-runtime"
+				cfg.Docker.NodeSelector = map[string]string{testKVMKey: testTrueValue}
+				cfg.Docker.Tolerations = []corev1.Toleration{
 					{
 						Key:      testKVMKey,
 						Operator: corev1.TolerationOpEqual,
 						Value:    testTrueValue,
 						Effect:   corev1.TaintEffectNoSchedule,
 					},
-				},
-			},
+				}
+			}),
 		}
 
-		resolved := newBaseResolved(t, ws)
+		resolved := newBaseResolved(t, r, ws)
+		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
 		reason, _, err := r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
 		require.NoError(t, err)
 		assert.Equal(t, reasonDockerVolumeProvisioning, reason)
@@ -163,7 +168,8 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		pvc.Status.Phase = corev1.ClaimBound
 		require.NoError(t, fakeClient.Status().Update(context.Background(), pvc))
 
-		resolved = newBaseResolved(t, ws)
+		resolved = newBaseResolved(t, r, ws)
+		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
 		reason, _, err = r.reconcileWorkspaceDocker(context.Background(), ws, resolved)
 		require.NoError(t, err)
 		assert.Empty(t, reason)
@@ -189,20 +195,19 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
 			},
 		}
-		cfg := workspaceobj.DockerConfig{
-			RuntimeClass: "kata-clh-runtime-rs",
-			NodeSelector: labels.Set{"example.com/pool": "kvm"},
-			Tolerations: []corev1.Toleration{
+
+		mgrCfg := newTestWorkspaceManagerConfig(t, ws, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Docker.RuntimeClass = "kata-clh-runtime-rs"
+			cfg.Docker.NodeSelector = map[string]string{"example.com/pool": "kvm"}
+			cfg.Docker.Tolerations = []corev1.Toleration{
 				{
 					Key:      testKVMKey,
 					Operator: corev1.TolerationOpEqual,
 					Value:    testTrueValue,
 					Effect:   corev1.TaintEffectNoSchedule,
 				},
-			},
-		}
-
-		mgrCfg := (&WorkspaceReconciler{Docker: cfg}).staticManagerConfig(ws)
+			}
+		})
 		placement := mgrCfg.ArchivePlacement(ws, nil)
 		assert.Nil(t, placement.RuntimeClassName)
 		assert.Equal(t, "kvm", placement.NodeSelector["example.com/pool"])
@@ -347,18 +352,19 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Client:    kubeClient,
 				APIReader: kubeClient,
 				Scheme:    scheme,
-				Docker: workspaceobj.DockerConfig{
-					RuntimeClass: testResizeNonKataRuntimeClass,
-					StorageClass: auditTestStorageClass,
-				},
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Docker.RuntimeClass = testResizeNonKataRuntimeClass
+					cfg.Docker.StorageClass = auditTestStorageClass
+				}),
 			}
 
 			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			resolved := &workspaceobj.ResolvedWorkspace{
-				Runtime:    linuxRuntime,
-				RuntimeDef: new(workspaceobj.PlannedRuntimeDefinition),
+				Runtime:       linuxRuntime,
+				RuntimeDef:    new(workspaceobj.PlannedRuntimeDefinition),
+				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
 			require.NoError(t, err)
@@ -454,10 +460,10 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Client:    kubeClient,
 				APIReader: kubeClient,
 				Scheme:    scheme,
-				Docker: workspaceobj.DockerConfig{
-					RuntimeClass: testResizeNonKataRuntimeClass,
-					StorageClass: auditTestStorageClass,
-				},
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Docker.RuntimeClass = testResizeNonKataRuntimeClass
+					cfg.Docker.StorageClass = auditTestStorageClass
+				}),
 			}
 
 			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
@@ -468,6 +474,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
 					UseBlockDocker: true,
 				},
+				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 
 			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
@@ -529,10 +536,10 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Client:    kubeClient,
 				APIReader: kubeClient,
 				Scheme:    scheme,
-				Docker: workspaceobj.DockerConfig{
-					RuntimeClass: testResizeNonKataRuntimeClass,
-					StorageClass: auditTestStorageClass,
-				},
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Docker.RuntimeClass = testResizeNonKataRuntimeClass
+					cfg.Docker.StorageClass = auditTestStorageClass
+				}),
 			}
 
 			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
@@ -543,6 +550,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
 					UseBlockDocker: false,
 				},
+				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 
 			reason, msg, err := reconciler.reconcileWorkspaceDocker(ctx, ws, resolved)
@@ -663,19 +671,19 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      fc,
-				APIReader:   fc,
-				Scheme:      scheme,
-				RunnerImage: testWarmWakeRunnerImage,
-				RCKubeImage: testWarmWakeRCKubeImage,
-				Clock:       testingclock.NewFakeClock(now),
-				Docker: workspaceobj.DockerConfig{
-					RuntimeClass: "kata-clh",
-					StorageClass: "local-lvm",
-				},
+				Client:    fc,
+				APIReader: fc,
+				Scheme:    scheme,
+				Clock:     testingclock.NewFakeClock(now),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RunnerImage = testWarmWakeRunnerImage
+					cfg.Runtime.RCKubeImage = testWarmWakeRCKubeImage
+					cfg.Docker.RuntimeClass = "kata-clh"
+					cfg.Docker.StorageClass = "local-lvm"
+					cfg.StorageArchive.Bucket = "archive-bucket"
+					cfg.StorageArchive.Region = "us-east-1"
+				}),
 				StorageArchive: storagearchive.Config{
-					DefaultBucket:      "archive-bucket",
-					DefaultRegion:      "us-east-1",
 					RepoPasswordSecret: "test-secret",
 				},
 			}
@@ -767,16 +775,16 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      fc,
-				APIReader:   fc,
-				Scheme:      scheme,
-				RunnerImage: testWarmWakeRunnerImage,
-				RCKubeImage: testWarmWakeRCKubeImage,
-				Clock:       testingclock.NewFakeClock(now),
-				Docker: workspaceobj.DockerConfig{
-					RuntimeClass: "kata-clh",
-					StorageClass: "local-lvm",
-				},
+				Client:    fc,
+				APIReader: fc,
+				Scheme:    scheme,
+				Clock:     testingclock.NewFakeClock(now),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RunnerImage = testWarmWakeRunnerImage
+					cfg.Runtime.RCKubeImage = testWarmWakeRCKubeImage
+					cfg.Docker.RuntimeClass = "kata-clh"
+					cfg.Docker.StorageClass = "local-lvm"
+				}),
 			}
 
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})

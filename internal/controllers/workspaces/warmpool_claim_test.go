@@ -70,6 +70,7 @@ func newWarmWakeTestScheme(t *testing.T) *runtime.Scheme {
 
 type warmClaimFixture struct {
 	kube     client.WithWatch
+	config   *managerconfig.Store
 	pool     *workspacesv1alpha1.WorkspaceWarmPool
 	ws       *workspacesv1alpha1.Workspace
 	resolved *workspaceobj.ResolvedWorkspace
@@ -79,6 +80,9 @@ type warmClaimFixture struct {
 func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 	t.Helper()
 	check := require.New(t)
+	store := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+		cfg.Runtime.RCKubeImage = testRCKubeImage
+	})
 	pool := &workspacesv1alpha1.WorkspaceWarmPool{
 		Name:      "warm",
 		Namespace: testNamespace,
@@ -105,11 +109,10 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		Build()
 	poolController := WorkspaceWarmPoolReconciler{
-		Client:      kube,
-		APIReader:   kube,
-		Scheme:      kube.Scheme(),
-		RunnerImage: testRunnerImage,
-		RCKubeImage: testRCKubeImage,
+		Client:    kube,
+		APIReader: kube,
+		Scheme:    kube.Scheme(),
+		Config:    store,
 	}
 	_, err := poolController.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
 	check.NoError(err)
@@ -128,22 +131,24 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	check.NoError(err)
 
-	return warmClaimFixture{
-		kube:     kube,
-		ws:       ws,
-		pool:     pool,
-		pods:     pods.Items,
-		resolved: plannedWarmWorkspace(t, ws, platform, testRunnerImage, (&WorkspaceReconciler{RCKubeImage: testRCKubeImage}).staticManagerConfig(ws)),
+	f := warmClaimFixture{
+		kube:   kube,
+		config: store,
+		ws:     ws,
+		pool:   pool,
+		pods:   pods.Items,
 	}
+	f.resolved = plannedWarmWorkspace(t, ws, platform, testRunnerImage, resolveTestWorkspaceConfig(t, f.reconciler(kube), t.Context(), ws))
+
+	return f
 }
 
 func (f warmClaimFixture) reconciler(writer client.Client) *WorkspaceReconciler {
 	return &WorkspaceReconciler{
-		Client:      writer,
-		APIReader:   f.kube,
-		Scheme:      f.kube.Scheme(),
-		RunnerImage: testRunnerImage,
-		RCKubeImage: testRCKubeImage,
+		Client:    writer,
+		APIReader: f.kube,
+		Scheme:    f.kube.Scheme(),
+		Config:    f.config,
 	}
 }
 
@@ -203,7 +208,7 @@ func TestWarmPoolClaim(t *testing.T) {
 					t.Helper()
 
 					f.ws.Labels = map[string]string{"tier": "scheduled"}
-					cfg := f.reconciler(f.kube).staticManagerConfig(f.ws)
+					cfg := resolveTestWorkspaceConfig(t, f.reconciler(f.kube), t.Context(), f.ws)
 					def := configsv1alpha1.RuntimeDefinition{
 						Name: "scheduled-runtime",
 						Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -221,10 +226,11 @@ func TestWarmPoolClaim(t *testing.T) {
 			},
 			{
 				name: "different injected rc-kube image",
-				change: func(_ *testing.T, f *warmClaimFixture) {
-					r := f.reconciler(f.kube)
-					r.RCKubeImage = "example.com/rc-kube:v2"
-					f.resolved.ManagerConfig = r.staticManagerConfig(f.ws)
+				change: func(t *testing.T, f *warmClaimFixture) {
+					t.Helper()
+					f.resolved.ManagerConfig = newTestWorkspaceManagerConfig(t, f.ws, func(cfg *managerconfig.ManagerConfig) {
+						cfg.Runtime.RCKubeImage = "example.com/rc-kube:v2"
+					})
 				},
 			},
 			{
@@ -247,9 +253,11 @@ func TestWarmPoolClaim(t *testing.T) {
 					t.Helper()
 
 					f.ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true}
-					r := f.reconciler(f.kube)
-					r.Docker.AllowUnsafeDefaultRuntime = true
-					f.resolved = plannedWarmWorkspace(t, f.ws, f.resolved.Runtime, f.resolved.Image, r.staticManagerConfig(f.ws))
+					cfg := newTestWorkspaceManagerConfig(t, f.ws, func(c *managerconfig.ManagerConfig) {
+						c.Runtime.RCKubeImage = testRCKubeImage
+						c.Docker.AllowUnsafeDefaultRuntime = new(true)
+					})
+					f.resolved = plannedWarmWorkspace(t, f.ws, f.resolved.Runtime, f.resolved.Image, cfg)
 				},
 			},
 			{

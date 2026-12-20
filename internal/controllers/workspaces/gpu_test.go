@@ -36,7 +36,11 @@ func TestWorkspaceGPU(t *testing.T) {
 	t.Run("requests GPUs through the configured resource names", func(t *testing.T) {
 		t.Parallel()
 		fixture := newAdmissionFixture(t, true)
-		fixture.reconciler.GPUResources = testGPUResources
+		fixture.reconciler.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.GPU.Resource = string(testGPUResources.Count)
+			cfg.GPU.MemoryResource = string(testGPUResources.Memory)
+			cfg.GPU.CoresResource = string(testGPUResources.Cores)
+		})
 		fixture.workspace.Spec.GPU = &workspacesv1alpha1.WorkspaceGPU{
 			Count:  1,
 			Memory: new(resource.MustParse("1500Mi")),

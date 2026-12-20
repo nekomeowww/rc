@@ -173,15 +173,16 @@ func TestStorageArchive(t *testing.T) {
 
 		archiveClient := &fakeStorageArchiveClient{}
 		reconciler := &WorkspaceReconciler{
-			Client:      kubeClient,
-			APIReader:   kubeClient,
-			Scheme:      scheme,
-			RunnerImage: testRunnerImage,
-			Clock:       clk,
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = "example-workspace-archives"
+				cfg.StorageArchive.Region = "us-east-2"
+			}),
 			StorageArchive: storagearchive.Config{
-				ClusterName:        testArchiveCluster,
-				DefaultBucket:      "example-workspace-archives",
-				DefaultRegion:      "us-east-2",
 				RepoPasswordSecret: testArchiveHMACSecret,
 			},
 			StorageArchiveClient: archiveClient,
@@ -364,10 +365,12 @@ func TestStorageArchive(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = testArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
 			StorageArchive: storagearchive.Config{
-				ClusterName:        testArchiveCluster,
-				DefaultBucket:      testArchiveBucket,
-				DefaultRegion:      testArchiveRegion,
 				RepoPasswordSecret: "",
 			},
 			StorageArchiveClient: archiveClient,
@@ -463,10 +466,12 @@ func TestStorageArchive(t *testing.T) {
 				APIReader: kubeClient,
 				Scheme:    scheme,
 				Clock:     clk,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = "unbound-archives-bucket"
+					cfg.StorageArchive.Region = testArchiveRegion
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      "unbound-archives-bucket",
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: "unbound-hmac-secret",
 				},
 				StorageArchiveClient: &fakeStorageArchiveClient{},
@@ -556,10 +561,12 @@ func TestStorageArchive(t *testing.T) {
 				APIReader: kubeClient,
 				Scheme:    scheme,
 				Clock:     clk,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = "unbound-archives-bucket"
+					cfg.StorageArchive.Region = testArchiveRegion
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      "unbound-archives-bucket",
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: "unbound-hmac-secret",
 				},
 				StorageArchiveClient: &fakeStorageArchiveClient{},
@@ -692,10 +699,12 @@ func TestStorageArchive(t *testing.T) {
 				APIReader: kubeClient,
 				Scheme:    scheme,
 				Clock:     clk,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = "restoring-archives-bucket"
+					cfg.StorageArchive.Region = testArchiveRegion
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      "restoring-archives-bucket",
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: "restoring-hmac-secret",
 				},
 				StorageArchiveClient: archiveClient,
@@ -788,10 +797,12 @@ func TestStorageArchive(t *testing.T) {
 				APIReader: kubeClient,
 				Scheme:    scheme,
 				Clock:     clk,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = "restoring-archives-bucket"
+					cfg.StorageArchive.Region = testArchiveRegion
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      "restoring-archives-bucket",
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: "restoring-hmac-secret",
 				},
 				StorageArchiveClient: &fakeStorageArchiveClient{},
@@ -947,8 +958,6 @@ func TestStorageArchive(t *testing.T) {
 				Client:               kubeClient,
 				APIReader:            kubeClient,
 				Scheme:               scheme,
-				RunnerImage:          "example.com/rc-runner:latest",
-				RCKubeImage:          "example.com/rc-kube-archive:latest",
 				Clock:                clk,
 				Config:               store,
 				StorageArchive:       storagearchive.Config{RepoPasswordSecret: "test-repo-pass"},
@@ -1336,14 +1345,15 @@ rollouts:
 
 			archiveClient := &fakeStorageArchiveClient{}
 			reconciler := &WorkspaceReconciler{
-				Client:      kubeClient,
-				APIReader:   kubeClient,
-				Scheme:      scheme,
-				RunnerImage: testRunnerImage,
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = auditTestArchiveBucket
+					cfg.StorageArchive.Region = testArchiveRegion
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      auditTestArchiveBucket,
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: testArchiveHMACSecret,
 				},
 				StorageArchiveClient: archiveClient,
@@ -1516,14 +1526,15 @@ rollouts:
 						},
 					}).Build()
 				r := &WorkspaceReconciler{
-					Client:      kube,
-					APIReader:   kube,
-					Scheme:      scheme,
-					RunnerImage: testRunnerImage,
+					Client:    kube,
+					APIReader: kube,
+					Scheme:    scheme,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.StorageArchive.ClusterName = testArchiveCluster
+						cfg.StorageArchive.Bucket = testArchiveBucket
+						cfg.StorageArchive.Region = testArchiveRegion
+					}),
 					StorageArchive: storagearchive.Config{
-						ClusterName:        testArchiveCluster,
-						DefaultBucket:      testArchiveBucket,
-						DefaultRegion:      testArchiveRegion,
 						RepoPasswordSecret: testArchiveHMACSecret,
 					},
 				}
@@ -1652,10 +1663,12 @@ func TestStorageArchiveWake(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = testArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
 			StorageArchive: storagearchive.Config{
-				ClusterName:        testArchiveCluster,
-				DefaultBucket:      testArchiveBucket,
-				DefaultRegion:      testArchiveRegion,
 				RepoPasswordSecret: testArchiveHMACSecret,
 			},
 			StorageArchiveClient: &fakeStorageArchiveClient{},
@@ -1774,15 +1787,16 @@ func TestStorageArchiveWake(t *testing.T) {
 			}
 
 			reconciler := &WorkspaceReconciler{
-				Client:      kubeClient,
-				APIReader:   kubeClient,
-				Scheme:      scheme,
-				RunnerImage: testRunnerImage,
-				Clock:       clk,
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Clock:     clk,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = testArchiveBucket
+					cfg.StorageArchive.Region = testArchiveRegion
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      testArchiveBucket,
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: testArchiveHMACSecret,
 				},
 				StorageArchiveClient: archiveClient,
@@ -2086,8 +2100,6 @@ func TestStorageArchiveWake(t *testing.T) {
 				Client:               kubeClient,
 				APIReader:            kubeClient,
 				Scheme:               scheme,
-				RunnerImage:          "example.com/rc-runner:latest",
-				RCKubeImage:          "example.com/rc-kube-archive:latest",
 				Clock:                clk,
 				Config:               store,
 				StorageArchive:       storagearchive.Config{RepoPasswordSecret: "test-repo-pass"},
@@ -2468,16 +2480,17 @@ rollouts:
 			})
 
 			reconciler := &WorkspaceReconciler{
-				Client:      wrappedClient,
-				APIReader:   wrappedClient,
-				Scheme:      scheme,
-				RunnerImage: testRunnerImage,
+				Client:    wrappedClient,
+				APIReader: wrappedClient,
+				Scheme:    scheme,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = auditTestArchiveBucket
+					cfg.StorageArchive.Region = testArchiveRegion
+					cfg.StorageArchive.RestoreMode = auditTestRestoreModeJob
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      auditTestArchiveBucket,
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: testArchiveHMACSecret,
-					RestoreMode:        auditTestRestoreModeJob,
 				},
 				StorageArchiveClient: &fakeStorageArchiveClient{},
 			}
@@ -2618,16 +2631,17 @@ rollouts:
 				Build()
 
 			reconciler := &WorkspaceReconciler{
-				Client:      kubeClient,
-				APIReader:   kubeClient,
-				Scheme:      scheme,
-				RunnerImage: testRunnerImage,
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.StorageArchive.ClusterName = testArchiveCluster
+					cfg.StorageArchive.Bucket = auditTestArchiveBucket
+					cfg.StorageArchive.Region = testArchiveRegion
+					cfg.StorageArchive.RestoreMode = auditTestRestoreModeJob
+				}),
 				StorageArchive: storagearchive.Config{
-					ClusterName:        testArchiveCluster,
-					DefaultBucket:      auditTestArchiveBucket,
-					DefaultRegion:      testArchiveRegion,
 					RepoPasswordSecret: testArchiveHMACSecret,
-					RestoreMode:        auditTestRestoreModeJob,
 				},
 				StorageArchiveClient: &fakeStorageArchiveClient{},
 			}
@@ -2757,10 +2771,10 @@ rollouts:
 				Build()
 
 			reconciler := &WorkspaceReconciler{
-				Client:      kubeClient,
-				APIReader:   kubeClient,
-				Scheme:      scheme,
-				RunnerImage: testRunnerImage,
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Config:    newTestManagerConfigStore(t),
 			}
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -2857,11 +2871,13 @@ rollouts:
 					Build()
 
 				r := &WorkspaceReconciler{
-					Client:      fc,
-					APIReader:   fc,
-					Scheme:      scheme,
-					RunnerImage: testWarmWakeRunnerImage,
-					RCKubeImage: testWarmWakeRCKubeImage,
+					Client:    fc,
+					APIReader: fc,
+					Scheme:    scheme,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.Runtime.RunnerImage = testWarmWakeRunnerImage
+						cfg.Runtime.RCKubeImage = testWarmWakeRCKubeImage
+					}),
 				}
 
 				res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -2957,11 +2973,13 @@ rollouts:
 					Build()
 
 				r := &WorkspaceReconciler{
-					Client:      baseClient,
-					APIReader:   baseClient,
-					Scheme:      scheme,
-					RunnerImage: testWarmWakeRunnerImage,
-					RCKubeImage: testWarmWakeRCKubeImage,
+					Client:    baseClient,
+					APIReader: baseClient,
+					Scheme:    scheme,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.Runtime.RunnerImage = testWarmWakeRunnerImage
+						cfg.Runtime.RCKubeImage = testWarmWakeRCKubeImage
+					}),
 				}
 
 				// First reconcile creates the runtime Pod.
@@ -3634,7 +3652,7 @@ func TestStorageArchiveConfig(t *testing.T) {
 				Client:               kubeClient,
 				APIReader:            kubeClient,
 				Scheme:               scheme,
-				RunnerImage:          testRunnerImage,
+				Config:               newTestManagerConfigStore(t, withTestStorageArchive(archiveCfg)),
 				StorageArchive:       archiveCfg,
 				StorageArchiveClient: &fakeStorageArchiveClient{},
 			}
@@ -3649,6 +3667,7 @@ func TestStorageArchiveConfig(t *testing.T) {
 			resolved := &workspaceobj.ResolvedWorkspace{
 				HomeClaimName: ws.Status.HomeVolumeClaimName,
 				RCKubeImage:   testRunnerImage,
+				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 				RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
 					RuntimeClassName: kataRC,
 					Placement: rcplatform.Placement{

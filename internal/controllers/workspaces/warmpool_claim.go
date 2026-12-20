@@ -45,7 +45,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
 ) (bool, error) {
-	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
+	mgrCfg := resolved.ManagerConfig
 
 	poolName := workspaceobj.WorkspaceWarmPoolName(workspace, mgrCfg.DefaultWarmPool())
 	if !workspaceobj.WorkspaceEligibleForWarmPool(workspace, resolved, poolName) {

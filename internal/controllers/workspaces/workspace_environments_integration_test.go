@@ -91,7 +91,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		return client.ObjectKeyFromObject(workspace)
 	}
 	reconcileWorkspace := func(key types.NamespacedName) *workspacesv1alpha1.Workspace {
-		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 

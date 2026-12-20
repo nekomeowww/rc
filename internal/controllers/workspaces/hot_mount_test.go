@@ -91,7 +91,7 @@ func TestHotMount(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(workspace, home, oldPod).WithObjects(workspace, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(workspace)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
@@ -135,7 +135,7 @@ func TestHotMount(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(workspace, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}, &repositoriesv1alpha1.Worktree{}).
 			WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(workspace)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
@@ -231,8 +231,8 @@ func TestHotMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
-		cleaned, message, err := reconciler.cleanFailedHotMount(ctx, workspace, helper, reconciler.RunnerImage)
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
+		cleaned, message, err := reconciler.cleanFailedHotMount(ctx, workspace, helper, testRunnerImage)
 		require.NoError(t, err)
 		assert.False(t, cleaned)
 		assert.Equal(t, "Cleaning up failed hot Worktree mount", message)
@@ -248,7 +248,7 @@ func TestHotMount(t *testing.T) {
 
 		cleaner.Status.Phase = corev1.PodSucceeded
 		require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-		cleaned, message, err = reconciler.cleanFailedHotMount(ctx, workspace, helper, reconciler.RunnerImage)
+		cleaned, message, err = reconciler.cleanFailedHotMount(ctx, workspace, helper, testRunnerImage)
 		require.NoError(t, err)
 		assert.True(t, cleaned)
 		assert.Empty(t, message)
@@ -276,7 +276,7 @@ func TestHotMount(t *testing.T) {
 		reconcileMounts := func() (bool, string, string) {
 			t.Helper()
 			// Active processes must not block restoring a mount that is already gone.
-			result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, fixture.reconciler.RunnerImage)
+			result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, testRunnerImage)
 			require.NoError(t, err)
 
 			return result.ready, result.reason, result.message
@@ -362,29 +362,29 @@ func TestHotMount(t *testing.T) {
 			t.Helper()
 			setPhase(helperKey, corev1.PodFailed, corev1.ConditionFalse)
 
-			res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+			res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 			require.NoError(t, err)
 			require.Equal(t, "HotMountCleanup", res.reason)
 
 			setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
 
-			res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+			res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 			require.NoError(t, err)
 			require.Equal(t, "HotMountFailed", res.reason)
 
-			res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+			res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 			require.NoError(t, err)
 			require.Equal(t, "Unmounting", res.reason)
 		}
 
 		// Start helper and fail once -> immediate remount (transient exit).
-		res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		res, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		require.NoError(t, err)
 		require.Equal(t, "Mounting", res.reason)
 
 		failHelperOnce()
 
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		require.NoError(t, err)
 		require.Equal(t, "Mounting", res.reason)
 		require.Zero(t, res.retryAfter)
@@ -392,7 +392,7 @@ func TestHotMount(t *testing.T) {
 		// Fail a second consecutive time without becoming Ready -> enters backoff.
 		failHelperOnce()
 
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		require.NoError(t, err)
 		assert.False(t, res.ready)
 		assert.Equal(t, "HotMountFailed", res.reason)
@@ -403,14 +403,14 @@ func TestHotMount(t *testing.T) {
 		// Advance clock past backoff -> replacement helper is created, becomes Ready, and clears backoff.
 		fixture.clock.Step(res.retryAfter)
 
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		require.NoError(t, err)
 		require.Equal(t, "Mounting", res.reason)
 		require.Zero(t, res.retryAfter)
 
 		setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
 
-		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		res, err = fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		require.NoError(t, err)
 		assert.True(t, res.ready)
 	})

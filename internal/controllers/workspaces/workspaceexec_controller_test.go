@@ -809,11 +809,13 @@ func TestWorkspaceExecRetention(t *testing.T) {
 			APIReader: baseClient,
 			Scheme:    scheme,
 			Runtime:   runtimeClient,
+			Config:    newTestManagerConfigStore(t),
 		}
 		envReconciler := &WorkspaceEnvironmentReconciler{
 			Client:    baseClient,
 			APIReader: baseClient,
 			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
 		}
 		execKey := client.ObjectKeyFromObject(process)
 		envKey := client.ObjectKeyFromObject(environment)

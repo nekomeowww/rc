@@ -27,6 +27,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -127,12 +128,13 @@ func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspac
 		t:      t,
 		client: kubeClient,
 		reconciler: &WorkspaceReconciler{
-			Client:        kubeClient,
-			APIReader:     kubeClient,
-			Scheme:        scheme,
-			RunnerImage:   testRunnerImage,
-			RCKubeImage:   testRCKubeImage,
-			EnvToolsImage: testEnvToolsImage,
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+				cfg.Runtime.EnvToolsImage = testEnvToolsImage
+			}),
 		},
 		key: client.ObjectKeyFromObject(workspace),
 	}

@@ -59,7 +59,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 		return r.setNotReady(ctx, key, resolved, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
 	}
 
-	removed, err := r.removeHotMounts(ctx, workspace, r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage)
+	removed, err := r.removeHotMounts(ctx, workspace, resolved.ManagerConfig.HotMountImage)
 	if err != nil {
 		return err
 	} else if !removed {

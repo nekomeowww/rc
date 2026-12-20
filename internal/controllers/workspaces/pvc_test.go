@@ -40,6 +40,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
@@ -103,7 +104,7 @@ func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
 				WithObjects(class, workspace).
 				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 				Build()
-			reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+			reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 			key := client.ObjectKeyFromObject(workspace)
 			reconcileWorkspace := func() {
 				t.Helper()
@@ -202,11 +203,13 @@ func TestVolumeClaimExpansion(t *testing.T) {
 				Build()
 
 			reconciler := &WorkspaceReconciler{
-				Client:      kubeClient,
-				APIReader:   kubeClient,
-				Scheme:      scheme,
-				RunnerImage: testResizeRunnerImageRef,
-				RCKubeImage: testRCKubeImage,
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RunnerImage = testResizeRunnerImageRef
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 			key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
 
@@ -328,6 +331,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 		reconciler := &WorkspaceEnvironmentReconciler{
 			Client: kubeClient,
 			Scheme: scheme,
+			Config: newTestManagerConfigStore(t),
 		}
 		key := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
 

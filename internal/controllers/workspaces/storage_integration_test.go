@@ -27,6 +27,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repositorycontrollers "github.com/nekomeowww/rc/internal/controllers/repositories"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
@@ -159,7 +160,7 @@ var _ = Describe("PVC isolation", func() {
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 
-		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme()}
+		execController := &WorkspaceExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		_, reason, _, err := execController.resolveEnvironmentProcessTarget(ctx, process)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(reason).To(Equal(reasonTargetNotReady))
@@ -210,7 +211,7 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 		controller = &repositorycontrollers.WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
 	case isolationWorkspace:
 		object = &workspacesv1alpha1.Workspace{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, Storage: &storage}}
-		controller = &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		controller = &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 	default:
 		object = &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage, Storage: storage}}
 		informers, err := cache.New(cfg, cache.Options{Scheme: k8sClient.Scheme()})
@@ -243,6 +244,7 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 			Client:    reader,
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
+			Config:    mustTestManagerConfigStore(),
 		}
 	}
 
@@ -384,11 +386,13 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		Expect(err).NotTo(HaveOccurred())
 
 		reconciler := &WorkspaceReconciler{
-			Client:      liveClient,
-			APIReader:   liveClient,
-			Scheme:      scheme,
-			RunnerImage: testResizeRunnerImageRef,
-			RCKubeImage: testRCKubeImage,
+			Client:    liveClient,
+			APIReader: liveClient,
+			Scheme:    scheme,
+			Config: mustTestManagerConfigStore(func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RunnerImage = testResizeRunnerImageRef
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+			}),
 		}
 		key := types.NamespacedName{Name: workspace.Name, Namespace: namespace.Name}
 

@@ -448,7 +448,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 		WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}, home, &corev1.Pod{}).
 		WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 	fixture := &runtimeRecoveryFixture{ctx: ctx, client: kubeClient, workspace: workspace}
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 	fixture.reconciler = reconciler
 	key := client.ObjectKeyFromObject(workspace)
 	request := reconcile.Request{NamespacedName: key}
@@ -495,7 +495,7 @@ func (fixture *runtimeRecoveryFixture) holdsWriter(t *testing.T, worktree *repos
 
 // restart discards controller memory while preserving only API objects.
 func (fixture *runtimeRecoveryFixture) restart() {
-	fixture.reconciler = &WorkspaceReconciler{Client: fixture.client, APIReader: fixture.client, Scheme: fixture.reconciler.Scheme, RunnerImage: testRunnerImage}
+	fixture.reconciler = &WorkspaceReconciler{Client: fixture.client, APIReader: fixture.client, Scheme: fixture.reconciler.Scheme, Config: fixture.reconciler.Config}
 }
 
 func (fixture *runtimeRecoveryFixture) reconcile(t *testing.T) reconcile.Result {

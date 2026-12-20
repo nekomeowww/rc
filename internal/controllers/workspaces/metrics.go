@@ -347,9 +347,11 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 	desiredSuspended := after.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended
 
 	// Resuming from a confirmed suspension: record how long it stayed suspended
-	// and mark the beginning of the resume start attempt.
-	wasSuspended := before.suspendedAt != nil ||
-		(before.ready != nil && (before.ready.Reason == workspaceobj.ReasonSuspended || workspaceobj.IsSuspendedArchiveReason(before.ready.Reason)))
+	// and mark the beginning of the resume start attempt. Key off Ready.Reason
+	// rather than SuspendedAt because WorkspaceRetentionReconciler clears
+	// SuspendedAt asynchronously.
+	wasSuspended := before.ready != nil &&
+		(before.ready.Reason == workspaceobj.ReasonSuspended || workspaceobj.IsSuspendedArchiveReason(before.ready.Reason))
 	if wasSuspended && !desiredSuspended && reason != workspaceobj.ReasonSuspended {
 		switch {
 		case before.suspendedAt != nil:
@@ -380,7 +382,8 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 		return
 	}
 
-	if before.suspendedAt == nil && (before.ready == nil || !workspaceobj.IsSuspendedArchiveReason(before.ready.Reason)) {
+	if before.suspendedAt == nil && (before.ready == nil ||
+		(before.ready.Reason != workspaceobj.ReasonSuspended && !workspaceobj.IsSuspendedArchiveReason(before.ready.Reason))) {
 		r.metricsTracker.markSuspend(key, now, after.Generation)
 	}
 }
@@ -505,17 +508,9 @@ func (r *WorkspaceReconciler) recordWorkspaceSuspended(
 	after *workspacesv1alpha1.Workspace,
 	now time.Time,
 ) {
-	alreadyArchivedOrSuspended := before.suspendedAt != nil &&
-		before.ready != nil &&
+	alreadySuspended := before.ready != nil &&
 		(before.ready.Reason == workspaceobj.ReasonSuspended || workspaceobj.IsSuspendedArchiveReason(before.ready.Reason))
-	if alreadyArchivedOrSuspended {
-		return
-	}
-
-	justSuspended := before.suspendedAt == nil ||
-		before.ready == nil ||
-		(before.ready.Reason != workspaceobj.ReasonSuspended && !workspaceobj.IsSuspendedArchiveReason(before.ready.Reason))
-	if !justSuspended {
+	if alreadySuspended {
 		return
 	}
 

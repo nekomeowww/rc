@@ -92,11 +92,11 @@ const executionResultWindow = 10 * time.Minute
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs/finalizers,verbs=update
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces;workspaceenvironments,verbs=get;list;watch
-// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces/status;workspaceenvironments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=agentcredentials;credentials,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods;secrets;configmaps;serviceaccounts;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods;configmaps,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups="",resources=pods/exec,verbs=create
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
 
 func (r *WorkspaceExecReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	return r.getRunner().Reconcile(ctx, req)
@@ -121,6 +121,7 @@ func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.WorkspaceExec{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.executionsForRuntimePod)).
+		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.executionsForEnvironment)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workspaceExecWorkers}).
 		Named("workspaces-workspaceexec").
 		Complete(r)
@@ -966,6 +967,42 @@ func (r *WorkspaceExecReconciler) executionsForRuntimePod(ctx context.Context, o
 	for index := range processes.Items {
 		process := &processes.Items[index]
 		if process.Status.Phase.Terminal() || process.Status.RuntimePodName != object.GetName() {
+			continue
+		}
+
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)})
+	}
+
+	return requests
+}
+
+func (r *WorkspaceExecReconciler) executionsForEnvironment(ctx context.Context, object client.Object) []reconcile.Request {
+	environment, ok := object.(*workspacesv1alpha1.WorkspaceEnvironment)
+	if !ok || !conditions.ReadyAtGeneration(
+		environment.Status.Conditions,
+		workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady,
+		environment.Generation,
+		environment.Status.ObservedGeneration,
+	) || environment.Status.EditorPodName == "" {
+		return nil
+	}
+
+	processes := new(workspacesv1alpha1.WorkspaceExecList)
+
+	err := r.List(ctx, processes, client.InNamespace(environment.Namespace), client.MatchingFields{executionTargetIndex: environment.Name})
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Could not list WorkspaceExecs for WorkspaceEnvironment", "environment", environment.Name)
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0)
+
+	for index := range processes.Items {
+		process := &processes.Items[index]
+		if process.Spec.TargetRef.Kind != workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment ||
+			process.Spec.TargetRef.Name != environment.Name ||
+			process.Status.Phase.Terminal() ||
+			process.Status.RuntimePodUID != "" {
 			continue
 		}
 

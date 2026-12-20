@@ -1523,4 +1523,110 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 		Expect(reconciler.APIReader).To(Equal(mgr.GetAPIReader()))
 	})
+
+	It("provisions the draft PVC and editor Pod for an active WorkspaceExec and hands off to WorkspaceExecReconciler", func() {
+		fixture := newEnvironmentFixture()
+		environment := fixture.createEnvironment("handoff", nil)
+
+		// Provision and bind the initial current revision volume.
+		environment = fixture.reconcile(environment)
+		fixture.bind(environment.Status.CurrentVolumeClaimName)
+		environment = fixture.reconcile(environment)
+		Expect(meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionReady)).To(BeTrue())
+		Expect(environment.Status.DraftVolumeClaimName).To(BeEmpty())
+		Expect(environment.Status.EditorPodName).To(BeEmpty())
+
+		// Create an active WorkspaceExec targeting the Environment.
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "edit-handoff",
+			Namespace: fixture.namespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: environment.Name,
+				},
+				Command:      []string{"echo", "ready"},
+				DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
+			},
+		}
+		Expect(k8sClient.Create(ctx, process)).To(Succeed())
+
+		runningState := execution.State{
+			ID:    process.Name,
+			UID:   string(process.UID),
+			Phase: "Running",
+			PID:   123,
+		}
+		runtimeClient := &recordingProcessRuntime{
+			startState:   runningState,
+			inspectState: runningState,
+		}
+		execReconciler := &WorkspaceExecReconciler{
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Runtime:   runtimeClient,
+		}
+		execReq := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
+
+		// WorkspaceExecReconciler installs its finalizer and waits read-only without creating PVCs or Pods.
+		_, err := execReconciler.Reconcile(ctx, execReq)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = execReconciler.Reconcile(ctx, execReq)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(runtimeClient.startedRequest.ID).To(BeEmpty())
+
+		claims := new(corev1.PersistentVolumeClaimList)
+		Expect(k8sClient.List(ctx, claims, client.InNamespace(fixture.namespace))).To(Succeed())
+		Expect(claims.Items).To(HaveLen(1), "WorkspaceExecReconciler must not create the draft PVC")
+
+		// WorkspaceEnvironmentReconciler observes the active WorkspaceExec and creates the draft PVC.
+		Eventually(func(g Gomega) {
+			current := fixture.reconcile(environment)
+			g.Expect(current.Status.DraftVolumeClaimName).NotTo(BeEmpty())
+			draftCond := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+			g.Expect(draftCond).NotTo(BeNil())
+			g.Expect(draftCond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(draftCond.Reason).To(Equal("Provisioning"))
+		}).Should(Succeed())
+
+		environment = fixture.get(environment)
+		fixture.bind(environment.Status.DraftVolumeClaimName)
+
+		// Once the draft PVC is bound, WorkspaceEnvironmentReconciler creates the editor Pod.
+		environment = fixture.reconcile(environment)
+		Expect(environment.Status.EditorPodName).To(Equal("handoff-editor"))
+		draftCond := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		Expect(draftCond).NotTo(BeNil())
+		Expect(draftCond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(draftCond.Reason).To(Equal("Starting"))
+
+		editor := new(corev1.Pod)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: fixture.namespace, Name: environment.Status.EditorPodName}, editor)).To(Succeed())
+		Expect(metav1.IsControlledBy(editor, environment)).To(BeTrue())
+
+		// Mark the editor Pod Ready; WorkspaceEnvironmentReconciler publishes DraftReady=True.
+		editor.Status.Phase = corev1.PodRunning
+		editor.Status.Conditions = []corev1.PodCondition{
+			{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			},
+		}
+		Expect(k8sClient.Status().Update(ctx, editor)).To(Succeed())
+
+		environment = fixture.reconcile(environment)
+		Expect(meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)).To(BeTrue())
+
+		// WorkspaceExecReconciler now reads the ready editor Pod and starts the execution.
+		_, err = execReconciler.Reconcile(ctx, execReq)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(runtimeClient.startedRequest.ID).To(Equal(process.Name))
+		Expect(runtimeClient.startedTarget.Pod).To(Equal(editor.Name))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(process), process)).To(Succeed())
+		Expect(process.Status.Phase).To(Equal(workspacesv1alpha1.WorkspaceExecPhaseRunning))
+		Expect(process.Status.RuntimePodName).To(Equal(editor.Name))
+		Expect(process.Status.RuntimePodUID).To(Equal(string(editor.UID)))
+	})
 })

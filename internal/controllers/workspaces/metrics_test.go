@@ -1076,4 +1076,85 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		assert.Equal(t, uint64(1), suspDur.Count)
 		assert.InDelta(t, 3.0, suspDur.Sum, 1e-6)
 	})
+
+	t.Run("does not double-count suspend or resume while retention updates SuspendedAt asynchronously", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		ctx := context.Background()
+
+		runningSince := metav1.NewTime(t0)
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       key.Name,
+			Namespace:  key.Namespace,
+			Generation: 2,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				RunningSince: &runningSince,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionTrue,
+						Reason:             testWorkspaceReadyReason,
+						LastTransitionTime: runningSince,
+					},
+				},
+			},
+		}
+
+		// Suspend pass 1 confirms suspension without setting SuspendedAt.
+		before := captureWorkspaceStatusSnapshot(ws)
+		ws.Status.Conditions[0].Status = metav1.ConditionFalse
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonSuspended
+		ws.Status.Conditions[0].LastTransitionTime = metav1.NewTime(t0.Add(10 * time.Minute))
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 2, t0.Add(10*time.Minute))
+
+		// Suspend pass 2 runs before retention stamps SuspendedAt -> must not double-count.
+		before = captureWorkspaceStatusSnapshot(ws)
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 2, t0.Add(11*time.Minute))
+
+		// Retention stamps SuspendedAt, then Workspace resumes through Starting -> Ready
+		// before retention clears SuspendedAt -> must record suspended duration once and preserve resume latency.
+		suspendedAt := metav1.NewTime(t0.Add(10 * time.Minute))
+		ws.Status.SuspendedAt = &suspendedAt
+		ws.Generation = 3
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+
+		before = captureWorkspaceStatusSnapshot(ws)
+		ws.Status.Conditions[0].Reason = workspaceobj.ReasonStarting
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionFalse, workspaceobj.ReasonStarting, 3, t0.Add(20*time.Minute))
+
+		before = captureWorkspaceStatusSnapshot(ws)
+		ws.Status.Conditions[0].Status = metav1.ConditionTrue
+		ws.Status.Conditions[0].Reason = testWorkspaceReadyReason
+		r.recordWorkspaceTransition(ctx, key, before, ws, metav1.ConditionTrue, testWorkspaceReadyReason, 3, t0.Add(20*time.Minute+5*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		suspDur, found := findCtrlHistDP(
+			t,
+			collected[metrics.MetricWorkspaceSuspendDur].Data.(sdkmetricdata.Histogram[float64]).DataPoints,
+			metrics.AttrWorkspaceSuspendTrigger.String(metrics.SuspendTriggerManual),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), suspDur.Count)
+
+		stateDPs := collected[metrics.MetricWorkspaceStateDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
+		suspState, found := findCtrlHistDP(t, stateDPs, metrics.AttrWorkspaceState.String(metrics.WorkspaceStateSuspended))
+		require.True(t, found)
+		assert.Equal(t, uint64(1), suspState.Count)
+		assert.InDelta(t, 600.0, suspState.Sum, 1e-6)
+
+		startDurDPs := collected[metrics.MetricWorkspaceStartDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
+		resumeDur, found := findCtrlHistDP(
+			t,
+			startDurDPs,
+			metrics.AttrWorkspaceStartKind.String(metrics.WorkspaceStartKindResume),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.Equal(t, uint64(1), resumeDur.Count)
+		assert.InDelta(t, 5.0, resumeDur.Sum, 1e-6)
+	})
 }

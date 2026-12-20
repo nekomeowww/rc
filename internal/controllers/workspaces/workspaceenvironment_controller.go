@@ -46,6 +46,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/workspacemodel"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -178,6 +179,7 @@ func (r *WorkspaceEnvironmentReconciler) getRunner() *reconcilex.Runner[*workspa
 				r.stepActivation,
 				r.stepCurrentVolume,
 				r.stepFinalizeBound,
+				r.stepDraftEditor,
 			).WithHooks(withEnvironmentConfig)),
 		)
 	})
@@ -422,6 +424,8 @@ func (r *WorkspaceEnvironmentReconciler) environmentConfig(ctx context.Context, 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
 func (r *WorkspaceEnvironmentReconciler) stepFinalizeBound(ctx *environmentContext) error {
@@ -463,6 +467,185 @@ func (r *WorkspaceEnvironmentReconciler) stepFinalizeBound(ctx *environmentConte
 	_, err = r.collectEnvironmentRevisionsForObject(ctx, environment)
 
 	return err
+}
+
+// stepDraftEditor provisions the draft PVC, namespace access RBAC, and editor
+// Pod whenever at least one active WorkspaceExec targets this ready Environment.
+// Draft status fields (DraftVolumeClaimName, EditorPodName, DraftReady) are
+// mutated on ctx.Object() so reconcilex.Scope flushes them in one status write.
+func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext) error {
+	environment := ctx.Object()
+
+	active, err := workspacemodel.NewExecStore(ctx.Kube()).HasActiveInEnvironment(ctx, environment.Namespace, environment.Name)
+	if err != nil {
+		return fmt.Errorf("list Environment draft processes: %w", err)
+	}
+
+	if !active {
+		return nil
+	}
+
+	draftName, draft, err := volumeclaim.Resolve(
+		ctx,
+		r.Client,
+		environment,
+		volumeclaim.EnvironmentDraft,
+		environment.Status.CurrentRevision+1,
+		environment.Status.DraftVolumeClaimName,
+	)
+	if volumeclaim.IsConflict(err) {
+		workspaceobj.ApplyEnvironmentDraftCondition(environment, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+	}
+
+	cfg := r.environmentConfig(ctx, environment)
+	if draft == nil {
+		source := environment.Status.CurrentVolumeClaimName
+
+		mode, sourceErr := cloneSourceMode(ctx, ctx.Kube().LiveReader(), environment, source)
+		if rej, ok := workspaceobj.AsPlanRejection(sourceErr); ok {
+			if rej.Retryable {
+				workspaceobj.ApplyEnvironmentDraftCondition(environment, "Provisioning", rej.Message)
+				ctx.RequeueAfter(processTargetRequeueDelay)
+
+				return nil
+			}
+
+			workspaceobj.ApplyEnvironmentDraftCondition(environment, rej.Reason, rej.Message)
+
+			return nil
+		}
+
+		if sourceErr != nil {
+			return sourceErr
+		}
+
+		draft = workspaceobj.NewEnvironmentClaim(environment, draftName, source, mode.ToValue(), cfg.StorageClass().ToValue())
+
+		err := controllerutil.SetControllerReference(environment, draft, r.Scheme)
+		if err != nil {
+			return fmt.Errorf("set WorkspaceEnvironment owner on draft PersistentVolumeClaim: %w", err)
+		}
+
+		err = r.Create(ctx, draft)
+		if err != nil {
+			return fmt.Errorf("create WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+		}
+
+		logf.FromContext(ctx).Info("Created WorkspaceEnvironment draft PersistentVolumeClaim", "name", draft.Name)
+
+		environment.Status.DraftVolumeClaimName = draft.Name
+		environment.Status.EditorPodName = ""
+		workspaceobj.ApplyEnvironmentDraftCondition(environment, "Provisioning", "Environment draft volume is provisioning")
+
+		return nil
+	}
+
+	environment.Status.DraftVolumeClaimName = draft.Name
+
+	if !workspaceobj.EnvironmentClaimMatches(draft, environment.Spec.Storage, environment.Status.CurrentVolumeClaimName) {
+		workspaceobj.ApplyEnvironmentDraftCondition(environment, "DraftVolumeMismatch", "Environment draft volume does not clone current")
+		return nil
+	}
+
+	if draft.Status.Phase != corev1.ClaimBound {
+		failureReason, failureMessage, failureErr := persistentVolumeClaimFailure(ctx, r.Client, draft)
+		if failureErr != nil {
+			return failureErr
+		}
+
+		if failureReason != "" {
+			workspaceobj.ApplyEnvironmentDraftCondition(environment, failureReason, failureMessage)
+			return nil
+		}
+
+		workspaceobj.ApplyEnvironmentDraftCondition(environment, "Provisioning", "Environment draft volume is provisioning")
+
+		return nil
+	}
+
+	err = ensureWorkspaceAccess(ctx, r.Client, environment.Namespace)
+	if err != nil {
+		return err
+	}
+
+	return r.reconcileEnvironmentEditor(ctx, environment, draft, cfg)
+}
+
+func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentEditor(
+	ctx *environmentContext,
+	environment *workspacesv1alpha1.WorkspaceEnvironment,
+	draft *corev1.PersistentVolumeClaim,
+	cfg managerconfig.ResolvedEnvironmentConfig,
+) error {
+	editorName := environment.Name + "-editor"
+	editor := new(corev1.Pod)
+	key := types.NamespacedName{
+		Name:      editorName,
+		Namespace: environment.Namespace,
+	}
+
+	err := r.Get(ctx, key, editor)
+	if errors.IsNotFound(err) {
+		editor, err = workspaceobj.NewEditorPod(environment, draft.Name, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
+		if err != nil {
+			return fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
+		}
+
+		err = controllerutil.SetControllerReference(environment, editor, r.Scheme)
+		if err != nil {
+			return fmt.Errorf("set WorkspaceEnvironment owner on editor Pod: %w", err)
+		}
+
+		err = r.Create(ctx, editor)
+		if err != nil {
+			return fmt.Errorf("create WorkspaceEnvironment editor Pod: %w", err)
+		}
+
+		logf.FromContext(ctx).Info("Created WorkspaceEnvironment editor Pod", "name", editor.Name)
+
+		environment.Status.DraftVolumeClaimName = draft.Name
+		environment.Status.EditorPodName = editor.Name
+		workspaceobj.ApplyEnvironmentDraftCondition(environment, "Starting", "Environment editor Pod is starting")
+
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("get WorkspaceEnvironment editor Pod: %w", err)
+	}
+
+	if !metav1.IsControlledBy(editor, environment) {
+		workspaceobj.ApplyEnvironmentDraftCondition(
+			environment,
+			"EditorPodConflict",
+			fmt.Sprintf("Pod %s is not owned by WorkspaceEnvironment %s", editor.Name, environment.Name),
+		)
+
+		return nil
+	}
+
+	environment.Status.DraftVolumeClaimName = draft.Name
+	environment.Status.EditorPodName = editor.Name
+
+	if !editor.DeletionTimestamp.IsZero() || !conditions.IsPodReady(editor) {
+		workspaceobj.ApplyEnvironmentDraftCondition(environment, "Starting", "Environment editor Pod is starting")
+		return nil
+	}
+
+	meta.SetStatusCondition(&environment.Status.Conditions, metav1.Condition{
+		Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: environment.Generation,
+		Reason:             "DraftReady",
+		Message:            "Environment draft editor is ready",
+	})
+
+	return nil
 }
 
 func (r *WorkspaceEnvironmentReconciler) stepEditorLifecycle(ctx *environmentContext) error {

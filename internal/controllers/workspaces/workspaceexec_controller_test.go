@@ -25,7 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -705,6 +708,181 @@ func TestWorkspaceExecRetention(t *testing.T) {
 		require.True(t, hadProcesses, "history GC must not turn a previously active target into a never-used target")
 		require.NotNil(t, last, "idle clock survives execution deletion")
 		require.True(t, last.Equal(&completed))
+	})
+
+	t.Run("reads WorkspaceEnvironment editor Pod read-only and starts once DraftReady is True", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, rbacv1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "edit-handoff",
+			Namespace:  testNamespace,
+			UID:        "env-handoff-uid",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("10Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				ObservedGeneration:     1,
+				CurrentRevision:        1,
+				CurrentImage:           testRuntimeImage,
+				CurrentVolumeClaimName: "environment-edit-handoff-current-1",
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+						Status:             metav1.ConditionTrue,
+						ObservedGeneration: 1,
+						Reason:             "EnvironmentReady",
+					},
+				},
+			},
+		}
+		current := environmentVolumeClaim(environment, environment.Status.CurrentVolumeClaimName, "")
+		require.NoError(t, controllerutil.SetControllerReference(environment, current, scheme))
+		current.Status.Phase = corev1.ClaimBound
+
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "env-edit-cmd",
+			Namespace: testNamespace,
+			UID:       "exec-handoff-uid",
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: environment.Name,
+				},
+				Command:      []string{"echo", "hi"},
+				DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
+			},
+		}
+
+		baseClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+			WithStatusSubresource(environment, current, process, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+			WithObjects(environment, current, process).
+			Build()
+
+		// Guard that WorkspaceExecReconciler never mutates PVCs, Pods, RBAC, or WorkspaceEnvironment.Status.
+		execClient := interceptor.NewClient(baseClient, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				t.Errorf("WorkspaceExecReconciler unexpectedly created %T/%s", obj, obj.GetName())
+				return c.Create(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, isEnv := obj.(*workspacesv1alpha1.WorkspaceEnvironment); isEnv {
+					t.Errorf("WorkspaceExecReconciler unexpectedly updated WorkspaceEnvironment/%s status", obj.GetName())
+				}
+
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, isEnv := obj.(*workspacesv1alpha1.WorkspaceEnvironment); isEnv {
+					t.Errorf("WorkspaceExecReconciler unexpectedly patched WorkspaceEnvironment/%s status", obj.GetName())
+				}
+
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+
+		runningState := processruntime.State{
+			ID:    process.Name,
+			UID:   string(process.UID),
+			Phase: testRuntimeRunningPhase,
+			PID:   99,
+		}
+		runtimeClient := &recordingProcessRuntime{
+			startState:   runningState,
+			inspectState: runningState,
+		}
+		execReconciler := &WorkspaceExecReconciler{
+			Client:    execClient,
+			APIReader: baseClient,
+			Scheme:    scheme,
+			Runtime:   runtimeClient,
+		}
+		envReconciler := &WorkspaceEnvironmentReconciler{
+			Client:    baseClient,
+			APIReader: baseClient,
+			Scheme:    scheme,
+		}
+		execKey := client.ObjectKeyFromObject(process)
+		envKey := client.ObjectKeyFromObject(environment)
+
+		// Install finalizer and reconcile before DraftReady: must remain Pending/TargetNotReady without creating resources.
+		_, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
+		require.NoError(t, err)
+		res, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
+		require.NoError(t, err)
+		assert.Equal(t, processTargetRequeueDelay, res.RequeueAfter)
+
+		require.NoError(t, baseClient.Get(ctx, execKey, process))
+		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhasePending, process.Status.Phase)
+		readyCond := meta.FindStatusCondition(process.Status.Conditions, workspacesv1alpha1.WorkspaceExecConditionReady)
+		require.NotNil(t, readyCond)
+		assert.Equal(t, reasonTargetNotReady, readyCond.Reason)
+		assert.Empty(t, runtimeClient.startedRequest.ID)
+
+		// Environment controller provisions draft PVC -> binds -> creates editor Pod -> becomes Ready.
+		_, err = envReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: envKey})
+		require.NoError(t, err)
+		require.NoError(t, baseClient.Get(ctx, envKey, environment))
+		require.NotEmpty(t, environment.Status.DraftVolumeClaimName)
+
+		draft := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: environment.Status.DraftVolumeClaimName}, draft))
+		draft.Status.Phase = corev1.ClaimBound
+		require.NoError(t, baseClient.Status().Update(ctx, draft))
+
+		_, err = envReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: envKey})
+		require.NoError(t, err)
+		require.NoError(t, baseClient.Get(ctx, envKey, environment))
+		require.NotEmpty(t, environment.Status.EditorPodName)
+
+		// Before editor Pod is Ready, executionsForEnvironment does not enqueue.
+		assert.Empty(t, execReconciler.executionsForEnvironment(ctx, environment))
+
+		editor := new(corev1.Pod)
+		require.NoError(t, baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: environment.Status.EditorPodName}, editor))
+		editor.UID = "editor-pod-uid"
+		require.NoError(t, baseClient.Update(ctx, editor))
+		editor.Status.Phase = corev1.PodRunning
+		editor.Status.Conditions = []corev1.PodCondition{
+			{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			},
+		}
+		require.NoError(t, baseClient.Status().Update(ctx, editor))
+
+		_, err = envReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: envKey})
+		require.NoError(t, err)
+		require.NoError(t, baseClient.Get(ctx, envKey, environment))
+		require.True(t, meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady))
+
+		// Once DraftReady is True, executionsForEnvironment wakes the pending exec.
+		enqueued := execReconciler.executionsForEnvironment(ctx, environment)
+		require.Equal(t, []reconcile.Request{{NamespacedName: execKey}}, enqueued)
+
+		// Now WorkspaceExecReconciler starts the process on the ready editor Pod.
+		_, err = execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
+		require.NoError(t, err)
+		assert.Equal(t, process.Name, runtimeClient.startedRequest.ID)
+		assert.Equal(t, editor.Name, runtimeClient.startedTarget.Pod)
+
+		require.NoError(t, baseClient.Get(ctx, execKey, process))
+		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseRunning, process.Status.Phase)
+		assert.Equal(t, editor.Name, process.Status.RuntimePodName)
+		assert.Equal(t, string(editor.UID), process.Status.RuntimePodUID)
 	})
 }
 

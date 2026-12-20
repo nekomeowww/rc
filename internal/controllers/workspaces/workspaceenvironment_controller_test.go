@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -289,34 +290,229 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			Name: "owner-check", Namespace: testNamespace, UID: "environment", Generation: 1,
-			Spec:   workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Commit: 1, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
-			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{ObservedGeneration: 1, CurrentRevision: 1, CurrentImage: testRuntimeImage, CurrentVolumeClaimName: "current", DraftVolumeClaimName: "foreign", Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceEnvironmentConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
+			Name:       "owner-check",
+			Namespace:  testNamespace,
+			UID:        "environment",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("1Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				ObservedGeneration:     1,
+				CurrentRevision:        1,
+				CurrentImage:           testRuntimeImage,
+				CurrentVolumeClaimName: "current",
+				DraftVolumeClaimName:   "foreign",
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionReady,
+						Status:             metav1.ConditionTrue,
+						ObservedGeneration: 1,
+					},
+				},
+			},
 		}
+		current := environmentVolumeClaim(environment, "current", "")
+		require.NoError(t, controllerutil.SetControllerReference(environment, current, scheme))
+		current.Status.Phase = corev1.ClaimBound
 		draft := environmentVolumeClaim(environment, "foreign", "current")
-		draft.OwnerReferences = []metav1.OwnerReference{{Kind: "WorkspaceEnvironment", Name: environment.Name, UID: "previous-incarnation", Controller: new(true)}}
+		draft.OwnerReferences = []metav1.OwnerReference{
+			{
+				Kind:       "WorkspaceEnvironment",
+				Name:       environment.Name,
+				UID:        "previous-incarnation",
+				Controller: new(true),
+			},
+		}
 		draft.Status.Phase = corev1.ClaimBound
-		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment).WithObjects(environment, draft).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "edit-foreign",
+			Namespace: environment.Namespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: environment.Name,
+				},
+			},
+		}
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(environment, current, draft, process).
+			WithObjects(environment, current, draft, process).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+			Build()
+
 		// Matching clone metadata used to be enough to mount another owner's draft.
-		_, reason, message, err := (&WorkspaceExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}).resolveEnvironmentProcessTarget(t.Context(), &workspacesv1alpha1.WorkspaceExec{
-			Namespace: environment.Namespace, Spec: workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Name: environment.Name}},
-		})
+		// WorkspaceEnvironmentReconciler must reject the foreign draft when an active
+		// exec requests an editor, and WorkspaceExecReconciler stays read-only.
+		envReconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+		}
+		_, err := envReconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
 		require.NoError(t, err)
-		require.Equal(t, "VolumeClaimConflict", reason)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(environment), environment))
+
+		condition := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		require.NotNil(t, condition)
+		require.Equal(t, metav1.ConditionFalse, condition.Status)
+		require.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, condition.Reason)
+		require.Contains(t, condition.Message, "previous-incarnation")
+
+		_, reason, message, err := (&WorkspaceExecReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+		}).resolveEnvironmentProcessTarget(t.Context(), process)
+		require.NoError(t, err)
+		require.Equal(t, reasonTargetNotReady, reason)
 		require.Contains(t, message, "previous-incarnation")
-		_, err = (&WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme}).Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
+
+		// Committing after executions finish must also reject the foreign draft.
+		require.NoError(t, kube.Delete(t.Context(), process))
+
+		environment.Spec.Commit = 1
+		require.NoError(t, kube.Update(t.Context(), environment))
+
+		_, err = envReconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
 		require.NoError(t, err)
 		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(environment), environment))
 		require.Equal(t, "current", environment.Status.CurrentVolumeClaimName, "foreign draft must not be promoted")
 		require.Equal(t, "foreign", environment.Status.DraftVolumeClaimName, "retain diagnostic reference")
-		condition := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		condition = meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
 		require.NotNil(t, condition)
-		require.Equal(t, "VolumeClaimConflict", condition.Reason)
+		require.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, condition.Reason)
 		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(draft), draft), "do not delete foreign data")
 
 		pods := new(corev1.PodList)
 		require.NoError(t, kube.List(t.Context(), pods))
 		require.Empty(t, pods.Items, "do not mount foreign data")
+	})
+
+	t.Run("provisions draft PVC, workspace access, and editor Pod for an active WorkspaceExec", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, rbacv1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "draft-owner",
+			Namespace:  testNamespace,
+			UID:        "draft-owner-uid",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("10Gi"),
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        1,
+				CurrentImage:           testRuntimeImage,
+				CurrentVolumeClaimName: "environment-draft-owner-current-1",
+			},
+		}
+		current := environmentVolumeClaim(environment, environment.Status.CurrentVolumeClaimName, "")
+		require.NoError(t, controllerutil.SetControllerReference(environment, current, scheme))
+		current.Status.Phase = corev1.ClaimBound
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(environment, current, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
+			WithObjects(environment, current).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, environmentReferenceIndex, environmentReferenceNames).
+			Build()
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+		}
+		key := client.ObjectKeyFromObject(environment)
+
+		// Without active executions, no draft PVC or editor Pod is created.
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, kube.Get(ctx, key, environment))
+		assert.Empty(t, environment.Status.DraftVolumeClaimName)
+		assert.Empty(t, environment.Status.EditorPodName)
+
+		// Creating an active WorkspaceExec triggers draft PVC provisioning.
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "edit-1",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: environment.Name,
+				},
+				Command: []string{testTrueValue},
+			},
+		}
+		require.NoError(t, kube.Create(ctx, exec))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, kube.Get(ctx, key, environment))
+		expectedDraftName := volumeclaim.Name(volumeclaim.EnvironmentDraft, environment.Name, 2)
+		assert.Equal(t, expectedDraftName, environment.Status.DraftVolumeClaimName)
+		assert.Empty(t, environment.Status.EditorPodName)
+		draftReady := meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		require.NotNil(t, draftReady)
+		assert.Equal(t, metav1.ConditionFalse, draftReady.Status)
+		assert.Equal(t, "Provisioning", draftReady.Reason)
+
+		draft := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: expectedDraftName}, draft))
+		assert.True(t, metav1.IsControlledBy(draft, environment))
+
+		// Once the draft PVC binds, the Environment controller creates RBAC and the editor Pod.
+		draft.Status.Phase = corev1.ClaimBound
+		require.NoError(t, kube.Status().Update(ctx, draft))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, kube.Get(ctx, key, environment))
+		assert.Equal(t, environment.Name+"-editor", environment.Status.EditorPodName)
+		draftReady = meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		require.NotNil(t, draftReady)
+		assert.Equal(t, metav1.ConditionFalse, draftReady.Status)
+		assert.Equal(t, "Starting", draftReady.Reason)
+
+		sa := new(corev1.ServiceAccount)
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.DefaultWorkspaceServiceAccount}, sa))
+
+		editor := new(corev1.Pod)
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: environment.Status.EditorPodName}, editor))
+		assert.True(t, metav1.IsControlledBy(editor, environment))
+
+		// Once the editor Pod is Ready, DraftReady flips to True.
+		editor.Status.Phase = corev1.PodRunning
+		editor.Status.Conditions = []corev1.PodCondition{
+			{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			},
+		}
+		require.NoError(t, kube.Status().Update(ctx, editor))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, kube.Get(ctx, key, environment))
+		draftReady = meta.FindStatusCondition(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		require.NotNil(t, draftReady)
+		assert.Equal(t, metav1.ConditionTrue, draftReady.Status)
+		assert.Equal(t, "DraftReady", draftReady.Reason)
 	})
 
 	t.Run("needs a runner image without spec.image", func(t *testing.T) {
@@ -508,14 +704,32 @@ func TestEnvironmentCloneVolumeMode(t *testing.T) {
 		env := testHomeEnvironmentWith(revision)
 		env.Status.CurrentVolumeClaimName = testHomeRevision
 		f := newFixture(t, env)
-		r := &WorkspaceExecReconciler{
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "edit-block-draft",
+			Namespace: env.Namespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: env.Name,
+				},
+			},
+		}
+		require.NoError(t, f.client.Create(t.Context(), exec))
+
+		envReconciler := &WorkspaceEnvironmentReconciler{
 			Client:    f.client,
 			APIReader: f.client,
 			Scheme:    f.client.Scheme(),
 		}
-		exec := &workspacesv1alpha1.WorkspaceExec{Namespace: env.Namespace}
-		exec.Spec.TargetRef.Name = env.Name
-		_, reason, _, err := r.resolveEnvironmentProcessTarget(t.Context(), exec)
+		_, err := envReconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+		require.NoError(t, err)
+
+		execReconciler := &WorkspaceExecReconciler{
+			Client:    f.client,
+			APIReader: f.client,
+			Scheme:    f.client.Scheme(),
+		}
+		_, reason, _, err := execReconciler.resolveEnvironmentProcessTarget(t.Context(), exec)
 		require.NoError(t, err)
 		assert.Equal(t, reasonTargetNotReady, reason)
 		checkClone(t, f.claim(volumeclaim.Name(volumeclaim.EnvironmentDraft, env.Name, 2)), testHomeRevision)

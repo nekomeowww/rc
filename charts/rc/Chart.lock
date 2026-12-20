@@ -13,9 +13,9 @@ dependencies:
   version: 17.4.0
 - name: tns-csi-driver
   repository: oci://ghcr.io/fenio/charts
-  version: 0.24.1
+  version: 0.24.2
 - name: csi-driver-nfs
   repository: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
   version: 4.13.6
-digest: sha256:8728a1a1934ff5a5f345a168785cc054ad2489593c56d002b148f9ae7d5ace98
-generated: "2026-12-18T17:17:17.90680395Z"
+digest: sha256:eea04195268e8101fe406f92dc38185d33ec9fbdb6278d8b07f5985b943c893b
+generated: "2026-12-20T09:40:48.219707122Z"

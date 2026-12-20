@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.1](https://github.com/nekomeowww/rc/compare/v0.59.0...v0.59.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **workspaces,reconcilex:** fix runtime replacement, finalizer cleanup, APIReader, captured image, and fact events ([#548](https://github.com/nekomeowww/rc/issues/548)) ([0fba880](https://github.com/nekomeowww/rc/commit/0fba880b0534fe63eb44ac6f940a9002c160829b))
+
 ## [0.59.0](https://github.com/nekomeowww/rc/compare/v0.58.0...v0.59.0) (2026-12-18)
 
 

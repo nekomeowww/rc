@@ -27,6 +27,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -40,7 +41,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
 		needyImg := resolved.ManagerConfig.Effective.Needy.Image
 		if needyImg == "" {
-			return workspaceobj.PermanentRejection(reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)")
+			return reconcilex.PermanentRejection(reasonNeedyNotConfigured, "The manager has no needy image (--needy-image)")
 		}
 
 		resolved.NeedyImage = needyImg
@@ -48,7 +49,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 
 	services, environment, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
 	if reason != "" {
-		return workspaceobj.PermanentRejection(reason, message)
+		return reconcilex.PermanentRejection(reason, message)
 	}
 
 	for _, variable := range environment {
@@ -75,7 +76,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceServices(ctx context.Context, work
 		err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, object)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return workspaceobj.RetryableRejection(notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name))
+				return reconcilex.RetryableRejection(notFoundReason, fmt.Sprintf("%s %s referenced by a service variable does not exist", kind, name), workspaceDependencyRequeue)
 			}
 
 			return fmt.Errorf("get Workspace service %s: %w", kind, err)

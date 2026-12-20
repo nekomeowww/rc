@@ -156,10 +156,10 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 		return err
 	}
 
-	rtPlan, rej := workspaceobj.PlanRuntimeDefinition(cfg.RuntimeInput(runtimeDefs))
+	rtPlan, planErr := workspaceobj.PlanRuntimeDefinition(cfg.RuntimeInput(runtimeDefs))
 
 	var templateHash string
-	if rej == nil {
+	if planErr == nil {
 		templateHash, err = workspaceobj.WarmPoolTemplateHash(pool, cfg, rtPlan)
 		if err != nil {
 			return fmt.Errorf("compute warm pool template hash: %w", err)
@@ -182,7 +182,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 
 		// Recycle terminal or stale-template idle Pods without touching claimed Pods.
 		// When planning fails, keep healthy idle Pods unless scale-down removes them.
-		if conditions.IsPodTerminal(&pod) || (rej == nil && pod.Annotations[warmPoolTemplateHashAnnotation] != templateHash) {
+		if conditions.IsPodTerminal(&pod) || (planErr == nil && pod.Annotations[warmPoolTemplateHashAnnotation] != templateHash) {
 			err = r.deleteWarmPodAndClaims(ctx, pool, &pod)
 			if err != nil {
 				return err
@@ -200,7 +200,7 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 	desired := max(pool.Spec.Replicas, 0)
 	current := int32(len(activePods))
 
-	if rej == nil && current < desired {
+	if planErr == nil && current < desired {
 		toCreate := desired - current
 		for range toCreate {
 			err = r.createWarmPod(ctx, pool, cfg, templateHash, rtPlan)
@@ -247,8 +247,8 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 	pool.Status.TotalReplicas = current
 	pool.Status.ReadyReplicas = readyCount
 
-	if rej != nil {
-		return reconcilex.Reject(rej.Reason, rej.Message)
+	if planErr != nil {
+		return planErr
 	}
 
 	readyStatus := metav1.ConditionFalse

@@ -378,9 +378,10 @@ func TestRetentionLifecycle(t *testing.T) {
 			},
 		}
 		kubeClient := lifecycleClient(t, workspace)
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
 		key := client.ObjectKeyFromObject(workspace)
-		require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
+
+		applyWorkspaceStatus(workspace, workspace.Generation, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped", nil)
+		require.NoError(t, kubeClient.Status().Update(context.Background(), workspace))
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
@@ -392,7 +393,8 @@ func TestRetentionLifecycle(t *testing.T) {
 		assert.True(t, persisted.Status.SuspendedAt.Time.Equal(now), "WorkspaceRetentionReconciler stamps confirmed suspension with its own clock")
 		firstSuspension := persisted.Status.SuspendedAt.DeepCopy()
 
-		require.NoError(t, reconciler.setWorkspaceStatus(context.Background(), key, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped"))
+		applyWorkspaceStatus(persisted, persisted.Generation, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped", nil)
+		require.NoError(t, kubeClient.Status().Update(context.Background(), persisted))
 		persisted, _ = reconcileLifecycle(t, kubeClient, now.Add(10*time.Minute))
 		assert.Equal(t, firstSuspension, persisted.Status.SuspendedAt, "reconciliation does not restart the clock")
 

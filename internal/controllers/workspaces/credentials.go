@@ -28,6 +28,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 type credentialProjection struct {
@@ -71,7 +72,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceAgentCredentials(ctx context.Conte
 		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, agentCredential)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return workspaceobj.RetryableRejection("AgentCredentialNotFound", fmt.Sprintf("Referenced AgentCredential %s does not exist", reference.Name))
+				return reconcilex.RetryableRejection("AgentCredentialNotFound", fmt.Sprintf("Referenced AgentCredential %s does not exist", reference.Name), workspaceDependencyRequeue)
 			}
 
 			return fmt.Errorf("get Workspace AgentCredential %s: %w", reference.Name, err)
@@ -94,7 +95,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceAgentCredentials(ctx context.Conte
 		}
 
 		if owner, exists := projection.paths[mountPath]; exists {
-			return workspaceobj.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, reference.Name, mountPath))
+			return reconcilex.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, reference.Name, mountPath))
 		}
 
 		seenAgents[agentCredential.Spec.Agent] = struct{}{}
@@ -114,7 +115,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceGenericCredentials(ctx context.Con
 		err := r.Get(ctx, types.NamespacedName{Name: reference.Name, Namespace: workspace.Namespace}, credential)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				return workspaceobj.RetryableRejection("CredentialNotFound", fmt.Sprintf("Referenced Credential %s does not exist", reference.Name))
+				return reconcilex.RetryableRejection("CredentialNotFound", fmt.Sprintf("Referenced Credential %s does not exist", reference.Name), workspaceDependencyRequeue)
 			}
 
 			return fmt.Errorf("get Workspace Credential %s: %w", reference.Name, err)
@@ -148,7 +149,7 @@ func (r *WorkspaceReconciler) projectProcessCredential(
 	projection *credentialProjection,
 ) error {
 	if spec == nil {
-		return workspaceobj.PermanentRejection("InvalidCredential", fmt.Sprintf("Process Credential %s has no process configuration", credName))
+		return reconcilex.PermanentRejection("InvalidCredential", fmt.Sprintf("Process Credential %s has no process configuration", credName))
 	}
 
 	label := "Credential " + credName
@@ -160,7 +161,7 @@ func (r *WorkspaceReconciler) projectProcessCredential(
 		}
 
 		if owner, exists := projection.paths[file.MountPath]; exists {
-			return workspaceobj.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, file.MountPath))
+			return reconcilex.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, file.MountPath))
 		}
 
 		projection.paths[file.MountPath] = credName
@@ -172,7 +173,7 @@ func (r *WorkspaceReconciler) projectProcessCredential(
 	for _, envVar := range spec.Envs {
 		if previous, exists := projection.envs[envVar.Name]; exists {
 			if previous != envVar.Value {
-				return workspaceobj.PermanentRejection("CredentialConflict", "Referenced Credentials define conflicting values for environment variable "+envVar.Name)
+				return reconcilex.PermanentRejection("CredentialConflict", "Referenced Credentials define conflicting values for environment variable "+envVar.Name)
 			}
 
 			continue
@@ -197,7 +198,7 @@ func (r *WorkspaceReconciler) projectSSHPrivateKeyCredential(
 	projection *credentialProjection,
 ) error {
 	if spec == nil {
-		return workspaceobj.PermanentRejection("InvalidCredential", fmt.Sprintf("SSHPrivateKey Credential %s has no sshPrivateKey configuration", credName))
+		return reconcilex.PermanentRejection("InvalidCredential", fmt.Sprintf("SSHPrivateKey Credential %s has no sshPrivateKey configuration", credName))
 	}
 
 	label := "Credential " + credName
@@ -214,12 +215,12 @@ func (r *WorkspaceReconciler) projectSSHPrivateKeyCredential(
 
 	keyPath := projection.runtime.SSHCredentialMountPath(credName)
 	if owner, exists := projection.paths[keyPath]; exists {
-		return workspaceobj.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, keyPath))
+		return reconcilex.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, keyPath))
 	}
 
 	knownHostsPath := projection.runtime.SSHCredentialMountPath(credName + ".known_hosts")
 	if owner, exists := projection.paths[knownHostsPath]; exists {
-		return workspaceobj.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, knownHostsPath))
+		return reconcilex.PermanentRejection("CredentialConflict", fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, knownHostsPath))
 	}
 
 	projection.paths[keyPath] = credName
@@ -237,14 +238,14 @@ func (r *WorkspaceReconciler) validateSecretKey(ctx context.Context, namespace s
 	err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: namespace}, secret)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return workspaceobj.RetryableRejection("SecretNotFound", fmt.Sprintf("Referenced %s Secret %s does not exist", owner, ref.Name))
+			return reconcilex.RetryableRejection("SecretNotFound", fmt.Sprintf("Referenced %s Secret %s does not exist", owner, ref.Name), workspaceDependencyRequeue)
 		}
 
 		return fmt.Errorf("get %s Secret %s: %w", owner, ref.Name, err)
 	}
 
 	if _, ok := secret.Data[ref.Key]; !ok {
-		return workspaceobj.RetryableRejection("SecretKeyNotFound", fmt.Sprintf("Referenced %s Secret %s has no key %s", owner, ref.Name, ref.Key))
+		return reconcilex.RetryableRejection("SecretKeyNotFound", fmt.Sprintf("Referenced %s Secret %s has no key %s", owner, ref.Name, ref.Key), workspaceDependencyRequeue)
 	}
 
 	return nil

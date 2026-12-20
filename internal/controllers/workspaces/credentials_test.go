@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestResolveWorkspaceCredentials(t *testing.T) {
@@ -280,7 +282,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		r := &WorkspaceReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()}
 
 		credentials, err := r.resolveWorkspaceCredentials(t.Context(), ws, newResolved(t).Runtime)
-		rejection, ok := workspaceobj.AsPlanRejection(err)
+		rejection, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "CredentialNotFound", rejection.Reason)
 		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)

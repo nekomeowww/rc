@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // testGPUResources stands in for a HAMi install configured with its own
@@ -190,12 +192,10 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			},
 		}
 
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, cfg)
-		require.Nil(t, rej)
-
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		gpuPlan, err := workspaceobj.PlanGPU(ws, cfg)
 		require.NoError(t, err)
-		require.Nil(t, rej)
+
+		require.NoError(t, reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan))
 
 		var list resourcev1.ResourceClaimTemplateList
 		require.NoError(t, fakeClient.List(context.Background(), &list))
@@ -271,13 +271,11 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, extendedCfg)
-		require.Nil(t, rej)
+		gpuPlan, err := workspaceobj.PlanGPU(ws, extendedCfg)
+		require.NoError(t, err)
 		assert.Nil(t, gpuPlan.DesiredTemplate)
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
-		require.NoError(t, err)
-		require.Nil(t, rej)
+		require.NoError(t, reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan))
 
 		var list resourcev1.ResourceClaimTemplateList
 		require.NoError(t, fakeClient.List(context.Background(), &list))
@@ -303,8 +301,8 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			},
 		}
 
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, cfg)
-		require.Nil(t, rej)
+		gpuPlan, err := workspaceobj.PlanGPU(ws, cfg)
+		require.NoError(t, err)
 
 		foreign := &resourcev1.ResourceClaimTemplate{
 			Namespace: testDRANamespace,
@@ -314,9 +312,9 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
-		require.NoError(t, err)
-		require.NotNil(t, rej)
+		err = reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
 	})
 
@@ -345,12 +343,10 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, livePod, ownedStale).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, extendedCfg)
-		require.Nil(t, rej)
-
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		gpuPlan, err := workspaceobj.PlanGPU(ws, extendedCfg)
 		require.NoError(t, err)
-		require.Nil(t, rej)
+
+		require.NoError(t, reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan))
 
 		var stillThere resourcev1.ResourceClaimTemplate
 		require.NoError(t, fakeClient.Get(context.Background(), types.NamespacedName{
@@ -379,8 +375,8 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			DRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
 		}
 
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, cfg)
-		require.Nil(t, rej)
+		gpuPlan, err := workspaceobj.PlanGPU(ws, cfg)
+		require.NoError(t, err)
 		assert.Equal(t, "custom.gpu.example.io", gpuPlan.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName)
 
 		now := metav1.Now()
@@ -391,10 +387,10 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, terminating).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		rej, err := reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
-		require.NoError(t, err)
-		require.NotNil(t, rej)
-		assert.True(t, rej.Retryable)
+		err = reconciler.reconcileWorkspaceDRA(context.Background(), ws, gpuPlan)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Positive(t, rej.RequeueAfter)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
 	})
 
@@ -409,11 +405,12 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				GPU: &workspacesv1alpha1.WorkspaceGPU{Count: 1},
 			},
 		}
-		_, rej := workspaceobj.PlanGPU(wsMissingClass, managerconfig.GPUConfig{
+		_, err := workspaceobj.PlanGPU(wsMissingClass, managerconfig.GPUConfig{
 			Mode: managerconfig.GPUModeDRA,
 		})
-		require.NotNil(t, rej)
-		assert.False(t, rej.Retryable)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Zero(t, rej.RequeueAfter)
 		assert.Equal(t, workspaceobj.ReasonDRAPlanInvalid, rej.Reason)
 
 		wsCollide := &workspacesv1alpha1.Workspace{
@@ -427,11 +424,12 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				},
 			},
 		}
-		_, rej = workspaceobj.PlanGPU(wsCollide, managerconfig.GPUConfig{
+		_, err = workspaceobj.PlanGPU(wsCollide, managerconfig.GPUConfig{
 			Mode: managerconfig.GPUModeDRA,
 			DRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
 		})
-		require.NotNil(t, rej)
+		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonDRAPlanInvalid, rej.Reason)
 		assert.Contains(t, rej.Message, "conflicts with synthesized claim")
 	})
@@ -452,13 +450,13 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			},
 		}
 		names := workspaceobj.DefaultGPUResourceNames()
-		gpuPlan, rej := workspaceobj.PlanGPU(ws, managerconfig.GPUConfig{
+		gpuPlan, err := workspaceobj.PlanGPU(ws, managerconfig.GPUConfig{
 			Mode:           managerconfig.GPUModeExtended,
 			Resource:       string(names.Count),
 			MemoryResource: string(names.Memory),
 			CoresResource:  string(names.Cores),
 		})
-		require.Nil(t, rej)
+		require.NoError(t, err)
 		assert.Nil(t, gpuPlan.DesiredTemplate)
 		memQty := gpuPlan.Resources.Requests[names.Memory]
 		coresQty := gpuPlan.Resources.Limits[names.Cores]

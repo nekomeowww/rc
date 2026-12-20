@@ -22,7 +22,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -32,15 +31,14 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
+func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx *workspaceContext, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) error {
 	log := logf.FromContext(ctx)
-	key := client.ObjectKeyFromObject(workspace)
 
 	// A runtime that was Ready vanished without the controller deleting it.
 	// Publish the loss once; the next pass creates the replacement.
 	if meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) && workspace.Status.RuntimePodName != "" {
 		message := fmt.Sprintf("Workspace runtime Pod %s is missing; creating a replacement", workspace.Status.RuntimePodName)
-		return r.setNotReady(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return setNotReady(ctx, resolved, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, message, reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	removed, err := r.removeHotMounts(ctx, workspace, resolved.ManagerConfig.HotMountImage)
@@ -49,7 +47,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 	}
 
 	if !removed {
-		return r.setNotReadyWithRuntimePod(ctx, key, resolved, "Unmounting", "Previous Workspace Worktree mounts are stopping", "", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return setNotReadyWithRuntimePod(ctx, resolved, "Unmounting", "Previous Workspace Worktree mounts are stopping", "", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	// The Pod can disappear after the initial cleanup check. Release its old
@@ -74,7 +72,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 	}
 
 	if reason != "" {
-		return r.setNotReadyWithRuntimePod(ctx, key, resolved, reason, message, "", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return setNotReadyWithRuntimePod(ctx, resolved, reason, message, "", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	err = r.reconcileArchiveWakeAndRestore(ctx, workspace, resolved)
@@ -102,13 +100,13 @@ func (r *WorkspaceReconciler) reconcileRuntimePodCreate(ctx context.Context, wor
 			return releaseErr
 		}
 
-		return r.setNotReadyWithRuntimePod(ctx, key, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, "", reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
+		return setNotReadyWithRuntimePod(ctx, resolved, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, "", reconcilex.RequeueAfter(r.admissionRetries.record(retryKey)))
 	}
 
 	r.admissionRetries.clear(retryKey)
 	log.Info("Created Workspace runtime Pod", "name", pod.Name)
 
-	return r.setNotReadyWithRuntimePod(ctx, key, resolved, workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", pod.Name, reconcilex.Stop())
+	return setNotReadyWithRuntimePod(ctx, resolved, workspaceobj.ReasonStarting, "Workspace runtime Pod is starting", pod.Name, reconcilex.Stop())
 }
 
 func (r *WorkspaceReconciler) createRuntimePod(ctx context.Context, workspace *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) (*corev1.Pod, error) {

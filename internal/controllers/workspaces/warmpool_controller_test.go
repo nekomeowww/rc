@@ -360,7 +360,7 @@ rollouts:
 			fsCfg := resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsFS)
 			fsResolved := plannedWarmWorkspace(t, wsFS, platform, rolloutTestRunner, fsCfg)
 
-			claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsFS, fsResolved)
+			claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, wsReconciler, wsFS), wsFS, fsResolved)
 			require.NoError(t, claimErr)
 			assert.False(t, claimed, "Filesystem Workspace must not claim a Block warm Pod")
 		})
@@ -425,7 +425,7 @@ rollouts:
 			blockCfg := resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsBlock)
 			blockResolved := plannedWarmWorkspace(t, wsBlock, platform, rolloutTestRunner, blockCfg)
 
-			claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsBlock, blockResolved)
+			claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, wsReconciler, wsBlock), wsBlock, blockResolved)
 			require.NoError(t, claimErr)
 			require.True(t, claimed, "matching Block Workspace must claim the Block warm Pod")
 
@@ -681,7 +681,7 @@ rollouts:
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, ws, plannedWarmWorkspace(t, ws, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, ws)))
+		claimed, err := wsReconciler.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, wsReconciler, ws), ws, plannedWarmWorkspace(t, ws, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, ws)))
 		require.NoError(t, err)
 		require.True(t, claimed)
 
@@ -821,12 +821,12 @@ rollouts:
 		require.NoError(t, err)
 
 		// Mismatched 4C Workspace must NOT claim the 2C Kata warm Pod.
-		claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, wsMismatch, plannedWarmWorkspace(t, wsMismatch, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsMismatch)))
+		claimed, err := wsReconciler.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, wsReconciler, wsMismatch), wsMismatch, plannedWarmWorkspace(t, wsMismatch, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsMismatch)))
 		require.NoError(t, err)
 		assert.False(t, claimed, "Kata warm Pod with mismatched resources must not be claimed")
 
 		// Matching 2C Workspace claims the Kata warm Pod AND adopts its Docker Block PVC.
-		claimed, err = wsReconciler.tryClaimWarmPoolPod(ctx, wsMatch, plannedWarmWorkspace(t, wsMatch, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsMatch)))
+		claimed, err = wsReconciler.tryClaimWarmPoolPod(newTestWorkspaceContext(t, ctx, wsReconciler, wsMatch), wsMatch, plannedWarmWorkspace(t, wsMatch, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsMatch)))
 		require.NoError(t, err)
 		require.True(t, claimed)
 
@@ -1125,8 +1125,8 @@ rollouts:
 				}
 			})
 			res.ManagerConfig = cfg
-			plan, rej := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
-			require.Nil(t, rej)
+			plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
+			require.NoError(t, err)
 			require.NotNil(t, plan)
 
 			res.RuntimeDef = plan

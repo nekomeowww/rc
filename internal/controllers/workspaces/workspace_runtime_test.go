@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"strings"
 	"testing"
 
@@ -22,6 +23,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -162,13 +164,13 @@ func TestLXCFS(t *testing.T) {
 		}
 
 		_, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.NotEqual(t, "ReservedMountName", rej.Reason, "allow the name while LXCFS is disabled")
 
 		resolved.LXCFSDir = testLXCFSDir
 		_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
-		rej, ok = workspaceobj.AsPlanRejection(err)
+		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "ReservedMountName", rej.Reason, "reject a mount name that collides with an LXCFS volume")
 	})
@@ -259,7 +261,7 @@ func TestWindowsRuntime(t *testing.T) {
 		for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 			workspace.Spec.Mounts[0].Path = invalidPath
 			_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg})
-			rej, ok := workspaceobj.AsPlanRejection(err)
+			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
 		}
@@ -301,10 +303,10 @@ func TestWindowsRuntime(t *testing.T) {
 
 		workspace.Spec.Mounts[0].ReadOnly = true
 		_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg})
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "WorktreeNotReady", rej.Reason)
-		assert.True(t, rej.Retryable)
+		assert.Positive(t, rej.RequeueAfter)
 	})
 
 	t.Run("builds the environment editor", func(t *testing.T) {
@@ -356,7 +358,7 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 
 	workspace.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
 	_, err = resolveWorkspaceBase(context.Background(), reconciler, workspace)
-	rej, ok := workspaceobj.AsPlanRejection(err)
+	rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 	requirements.True(ok)
 	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 

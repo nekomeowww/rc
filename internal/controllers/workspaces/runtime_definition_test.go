@@ -729,8 +729,8 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}, nil, "")
 	require.NoError(t, err)
 	cfg1 := resolveTestWarmPoolConfig(t, r, t.Context(), pool)
-	plan1, rej := workspaceobj.PlanRuntimeDefinition(cfg1.RuntimeInput(nil))
-	require.Nil(t, rej)
+	plan1, err := workspaceobj.PlanRuntimeDefinition(cfg1.RuntimeInput(nil))
+	require.NoError(t, err)
 
 	h1, err := workspaceobj.WarmPoolTemplateHash(pool, cfg1, plan1)
 	require.NoError(t, err)
@@ -739,8 +739,8 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	explicit.Spec.Storage.VolumeMode = new(plan1.HomeVolume.Effective)
 	explicit.Spec.RuntimeClassName = new(plan1.RuntimeClassName)
 	explicitCfg := resolveTestWarmPoolConfig(t, r, t.Context(), explicit)
-	explicitPlan, rej := workspaceobj.PlanRuntimeDefinition(explicitCfg.RuntimeInput(nil))
-	require.Nil(t, rej)
+	explicitPlan, err := workspaceobj.PlanRuntimeDefinition(explicitCfg.RuntimeInput(nil))
+	require.NoError(t, err)
 
 	explicitHash, err := workspaceobj.WarmPoolTemplateHash(explicit, explicitCfg, explicitPlan)
 	require.NoError(t, err)
@@ -751,15 +751,15 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	}, nil, "")
 	require.NoError(t, err)
 	cfg2 := resolveTestWarmPoolConfig(t, r, t.Context(), pool)
-	plan2, rej := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput(nil))
-	require.Nil(t, rej)
+	plan2, err := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput(nil))
+	require.NoError(t, err)
 
 	h2, err := workspaceobj.WarmPoolTemplateHash(pool, cfg2, plan2)
 	require.NoError(t, err)
 
 	assert.NotEqual(t, h1, h2, "changing defaultRuntimeClassName must invalidate warm pool template hash")
 
-	plan3, rej := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput([]configsv1alpha1.RuntimeDefinition{
+	plan3, err := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput([]configsv1alpha1.RuntimeDefinition{
 		{
 			Name: "sysbox-lxcfs",
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -774,7 +774,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 			},
 		},
 	}))
-	require.Nil(t, rej)
+	require.NoError(t, err)
 
 	h3, err := workspaceobj.WarmPoolTemplateHash(pool, cfg2, plan3)
 	require.NoError(t, err)

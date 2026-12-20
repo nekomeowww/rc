@@ -17,55 +17,22 @@ limitations under the License.
 package workspaces
 
 import (
-	stderrors "errors"
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// PlanRejection is a typed, structured reason a Workspace cannot be reconciled
-// into a running Pod yet. Retryable indicates a transient dependency condition
-// (such as a referenced object not yet existing or not yet ready) that should
-// be requeued after workspaceDependencyRequeue.
-type PlanRejection struct { //nolint:errname // typed domain rejection implementing error
-	Reason    string
-	Message   string
-	Retryable bool
-}
-
-func (r *PlanRejection) Error() string {
-	if r.Message == "" {
-		return r.Reason
-	}
-
-	return r.Reason + ": " + r.Message
-}
-
-func PermanentRejection(reason, message string) *PlanRejection {
-	return &PlanRejection{
-		Reason:    reason,
-		Message:   message,
-		Retryable: false,
-	}
-}
-
-func RetryableRejection(reason, message string) *PlanRejection {
-	return &PlanRejection{
-		Reason:    reason,
-		Message:   message,
-		Retryable: true,
-	}
-}
-
-func AsPlanRejection(err error) (*PlanRejection, bool) {
-	return stderrors.AsType[*PlanRejection](err)
-}
+// DefaultDependencyRequeue is the default requeue delay used by retryable
+// Workspace domain rejections while waiting for an asynchronous dependency.
+const DefaultDependencyRequeue = 2 * time.Second
 
 // osCapabilities describes the Workspace features supported by a target OS.
 type osCapabilities struct {
@@ -138,7 +105,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 	})
 	if err != nil {
 		reason, message := RuntimePlatformCondition(err)
-		return resolved, PermanentRejection(reason, message)
+		return resolved, reconcilex.PermanentRejection(reason, message)
 	}
 
 	resolved.Runtime = platform
@@ -149,24 +116,24 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 	// replay configs. Support environments once a Darwin runtime can
 	// receive those files.
 	if !caps.SupportsEnvironments && len(workspace.Spec.Environments) > 0 {
-		return resolved, PermanentRejection("UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironments")
+		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironments")
 	}
 
 	if !caps.SupportsMounts && len(workspace.Spec.Mounts) > 0 {
-		return resolved, PermanentRejection("UnsupportedDarwinMount", "Darwin Workspaces do not support Repository or Worktree PVC mounts")
+		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinMount", "Darwin Workspaces do not support Repository or Worktree PVC mounts")
 	}
 
 	if !caps.SupportsProjections && (len(workspace.Spec.ConfigMapRefs) > 0 || len(workspace.Spec.SecretRefs) > 0) {
-		return resolved, PermanentRejection("UnsupportedDarwinProjection", "Darwin Workspaces do not support ConfigMap or Secret volume mounts")
+		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinProjection", "Darwin Workspaces do not support ConfigMap or Secret volume mounts")
 	}
 
 	if !caps.SupportsServices && len(workspace.Spec.Services) > 0 {
-		return resolved, PermanentRejection("UnsupportedDarwinServices", "Darwin Workspaces do not support services")
+		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinServices", "Darwin Workspaces do not support services")
 	}
 
 	if platform.OS() == rcplatform.Darwin {
 		if cfg.Effective.Runtime.DarwinWorkspaceRoot == "" {
-			return resolved, PermanentRejection("DarwinWorkspaceRootRequired", "The controller must configure --darwin-workspace-root")
+			return resolved, reconcilex.PermanentRejection("DarwinWorkspaceRootRequired", "The controller must configure --darwin-workspace-root")
 		}
 
 		resolved.HomeHostPath = path.Join(cfg.Effective.Runtime.DarwinWorkspaceRoot, workspace.Namespace, workspace.Name)
@@ -177,7 +144,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 		}
 
 		if resolved.Image == "" {
-			return resolved, PermanentRejection(ReasonImageRequired, "Darwin Workspace runtime image is empty")
+			return resolved, reconcilex.PermanentRejection(ReasonImageRequired, "Darwin Workspace runtime image is empty")
 		}
 
 		return resolved, nil
@@ -197,7 +164,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 // Workspace without a Home environment.
 func PlanBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) error {
 	if workspace.Spec.Storage == nil {
-		return PermanentRejection("StorageRequired", "A blank Workspace requires spec.storage")
+		return reconcilex.PermanentRejection("StorageRequired", "A blank Workspace requires spec.storage")
 	}
 
 	resolved.Storage = *workspace.Spec.Storage
@@ -223,7 +190,7 @@ func PlanHomeEnvironmentMatch(home *corev1.PersistentVolumeClaim, resolved *Reso
 			resolved.Environment,
 		)
 
-		return PermanentRejection(ReasonHomeEnvironmentChanged, message)
+		return reconcilex.PermanentRejection(ReasonHomeEnvironmentChanged, message)
 	}
 
 	return nil
@@ -234,14 +201,14 @@ func PlanHomeEnvironmentMatch(home *corev1.PersistentVolumeClaim, resolved *Reso
 func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.OSName, lxcfsDir string) error {
 	if platformCapabilities(os).SupportsHotMounts {
 		if reason, message := validateHotMountPaths(mounts); reason != "" {
-			return PermanentRejection(reason, message)
+			return reconcilex.PermanentRejection(reason, message)
 		}
 	}
 
 	if lxcfsDir != "" {
 		for _, mount := range mounts {
 			if strings.HasPrefix(mount.Name, rcplatform.LXCFSVolumePrefix) {
-				return PermanentRejection("ReservedMountName", fmt.Sprintf("Mount name %s is reserved for LXCFS mounts", mount.Name))
+				return reconcilex.PermanentRejection("ReservedMountName", fmt.Sprintf("Mount name %s is reserved for LXCFS mounts", mount.Name))
 			}
 		}
 	}
@@ -253,7 +220,7 @@ func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.
 func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 	cleanPath := path.Clean(mount.Path)
 	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || path.IsAbs(mount.Path) || strings.ContainsAny(mount.Path, `\:`) {
-		return "", PermanentRejection("InvalidMountPath", fmt.Sprintf("Mount %s has an invalid path", mount.Name))
+		return "", reconcilex.PermanentRejection("InvalidMountPath", fmt.Sprintf("Mount %s has an invalid path", mount.Name))
 	}
 
 	return cleanPath, nil

@@ -482,15 +482,15 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 		source := environment.Status.CurrentVolumeClaimName
 
 		mode, sourceErr := cloneSourceMode(ctx, ctx.Kube().LiveReader(), environment, source)
-		if rej, ok := workspaceobj.AsPlanRejection(sourceErr); ok {
-			if rej.Retryable {
-				workspaceobj.ApplyEnvironmentDraftCondition(environment, "Provisioning", rej.Message)
+		if condErr, ok := stderrors.AsType[*reconcilex.ConditionError](sourceErr); ok {
+			if condErr.RequeueAfter > 0 {
+				workspaceobj.ApplyEnvironmentDraftCondition(environment, "Provisioning", condErr.Message)
 				ctx.RequeueAfter(processTargetRequeueDelay)
 
 				return nil
 			}
 
-			workspaceobj.ApplyEnvironmentDraftCondition(environment, rej.Reason, rej.Message)
+			workspaceobj.ApplyEnvironmentDraftCondition(environment, condErr.Reason, condErr.Message)
 
 			return nil
 		}
@@ -1006,18 +1006,9 @@ func (r *WorkspaceEnvironmentReconciler) acceptPendingCommit(
 			return content, "", false, err
 		}
 
-		refreshErr := scope.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceEnvironment {
-			return new(workspacesv1alpha1.WorkspaceEnvironment)
-		})
-		if refreshErr != nil {
-			return content, "", false, fmt.Errorf("re-fetch WorkspaceEnvironment after capturing its system part: %w", refreshErr)
-		}
-
 		if capturedImage == "" {
 			return content, "", false, nil
 		}
-
-		current = scope.Object()
 	}
 	// The source of spec.envSpec gets the committed EnvSpec first, so a
 	// later reconcile never replays the EnvSpec the draft replaced.
@@ -1122,24 +1113,6 @@ func (r *WorkspaceEnvironmentReconciler) writeBackEnvSpec(ctx context.Context, e
 	return nil
 }
 
-func (r *WorkspaceEnvironmentReconciler) setEnvironmentDraftCondition(ctx context.Context, key types.NamespacedName, reason string, message string) error {
-	current := new(workspacesv1alpha1.WorkspaceEnvironment)
-
-	err := r.Get(ctx, key, current)
-	if err != nil {
-		return fmt.Errorf("re-fetch WorkspaceEnvironment before draft condition update: %w", err)
-	}
-
-	workspaceobj.ApplyEnvironmentDraftCondition(current, reason, message)
-
-	err = r.Status().Update(ctx, current)
-	if err != nil {
-		return fmt.Errorf("update WorkspaceEnvironment draft condition: %w", err)
-	}
-
-	return nil
-}
-
 func (r *WorkspaceEnvironmentReconciler) reconcileEnvironmentStorageExpansion(
 	ctx context.Context,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
@@ -1215,30 +1188,13 @@ func (r *WorkspaceEnvironmentReconciler) stepEnvSpecBuild(ctx *environmentContex
 		return nil
 	}
 
-	err := ctx.Checkpoint()
-	if err != nil {
-		return err
-	}
-
-	retryAfter, err := r.reconcileEnvironmentBuild(ctx, ctx.Key())
+	retryAfter, err := r.reconcileEnvironmentBuild(ctx)
 	ctx.RequeueAfter(retryAfter)
 
 	if err != nil {
 		return err
 	}
 
-	err = ctx.RefreshLive(ctx, func() *workspacesv1alpha1.WorkspaceEnvironment {
-		return new(workspacesv1alpha1.WorkspaceEnvironment)
-	})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return reconcilex.Stop()
-		}
-
-		return err
-	}
-
-	environment = ctx.Object()
 	// An Environment defined by an EnvSpec starts from its first build,
 	// not from a blank volume. Until the next build starts, Ready repeats
 	// why the first one failed.

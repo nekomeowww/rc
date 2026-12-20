@@ -41,13 +41,13 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDRA(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	gpuPlan workspaceobj.PlannedWorkspaceGPU,
-) (*workspaceobj.PlanRejection, error) {
+) error {
 	activeTemplateName := ""
 
 	if gpuPlan.DesiredTemplate != nil {
-		rej, err := r.ensureResourceClaimTemplate(ctx, workspace, gpuPlan.DesiredTemplate)
-		if err != nil || rej != nil {
-			return rej, err
+		err := r.ensureResourceClaimTemplate(ctx, workspace, gpuPlan.DesiredTemplate)
+		if err != nil {
+			return err
 		}
 
 		activeTemplateName = gpuPlan.DesiredTemplate.Name
@@ -55,17 +55,17 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDRA(
 
 	absent, err := r.runtimePodAbsent(ctx, workspace)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if absent {
 		err = r.cleanupSupersededClaimTemplates(ctx, workspace, activeTemplateName)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	return nil, nil
+	return nil
 }
 
 func (r *WorkspaceReconciler) runtimePodAbsent(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
@@ -94,33 +94,33 @@ func (r *WorkspaceReconciler) ensureResourceClaimTemplate(
 	ctx context.Context,
 	workspace *workspacesv1alpha1.Workspace,
 	desired *resourcev1.ResourceClaimTemplate,
-) (*workspaceobj.PlanRejection, error) {
+) error {
 	existing := new(resourcev1.ResourceClaimTemplate)
 
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
+			return fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
 		}
 	} else {
-		return workspaceobj.CheckGPUTemplateOwnership(existing, workspace), nil
+		return workspaceobj.CheckGPUTemplateOwnership(existing, workspace)
 	}
 
 	err = r.Create(ctx, desired)
 	if err == nil {
-		return nil, nil
+		return nil
 	}
 
 	if !apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("create ResourceClaimTemplate %s: %w", desired.Name, err)
+		return fmt.Errorf("create ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
 	err = r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if err != nil {
-		return nil, fmt.Errorf("re-fetch ResourceClaimTemplate %s: %w", desired.Name, err)
+		return fmt.Errorf("re-fetch ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
-	return workspaceobj.CheckGPUTemplateOwnership(existing, workspace), nil
+	return workspaceobj.CheckGPUTemplateOwnership(existing, workspace)
 }
 
 // cleanupSupersededClaimTemplates deletes Workspace-owned ResourceClaimTemplates

@@ -34,7 +34,6 @@ import (
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // tryClaimWarmPoolPod atomically adopts a Ready, compatible Pod (and its Home
@@ -42,7 +41,7 @@ import (
 // across partial failures (for example, if Pod adoption succeeded but status
 // persistence failed on the previous attempt).
 func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
-	ctx context.Context,
+	ctx *workspaceContext,
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
 ) (bool, error) {
@@ -53,12 +52,10 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		return false, nil
 	}
 
-	session := reconcilex.NewSession(ctx, r.kube())
-
 	// Idempotency: if a previous attempt already adopted a warm Pod for this
-	// Workspace before Status().Update succeeded, finish binding that Pod
+	// Workspace before status persistence succeeded, finish binding that Pod
 	// rather than claiming a second one.
-	existing, err := warmpods.FindOneClaimedLiveOf(session, workspace)
+	existing, err := warmpods.FindOneClaimedLiveOf(ctx, workspace)
 	if err != nil {
 		return false, err
 	}
@@ -78,7 +75,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 
 	desiredResources := workspaceobj.ResolveResources(workspace.Spec, resolved.GPUResources)
 
-	candidates, err := warmpods.FindManyAvailableLiveByName(session, workspace.Namespace, poolName)
+	candidates, err := warmpods.FindManyAvailableLiveByName(ctx, workspace.Namespace, poolName)
 	if err != nil {
 		return false, fmt.Errorf("list warm pool Pods for claim: %w", err)
 	}
@@ -178,7 +175,7 @@ func (r *WorkspaceReconciler) findMatchingWarmHome(ctx context.Context, pod *cor
 }
 
 func (r *WorkspaceReconciler) finalizeWarmPodClaim(
-	ctx context.Context,
+	ctx *workspaceContext,
 	workspace *workspacesv1alpha1.Workspace,
 	candidate *corev1.Pod,
 	home *corev1.PersistentVolumeClaim,
@@ -232,21 +229,14 @@ func (r *WorkspaceReconciler) finalizeWarmPodClaim(
 		}
 	}
 
-	current := new(workspacesv1alpha1.Workspace)
+	workspace.Status.RuntimePodName = candidate.Name
+	workspace.Status.HomeVolumeClaimName = homePVCName
 
-	err := r.Get(ctx, client.ObjectKeyFromObject(workspace), current)
-	if err != nil {
-		return false, fmt.Errorf("re-fetch Workspace after warm Pod claim: %w", err)
+	if workspace.Status.RuntimeImage == "" && len(candidate.Spec.Containers) > 0 {
+		workspace.Status.RuntimeImage = candidate.Spec.Containers[0].Image
 	}
 
-	current.Status.RuntimePodName = candidate.Name
-	current.Status.HomeVolumeClaimName = homePVCName
-
-	if current.Status.RuntimeImage == "" && len(candidate.Spec.Containers) > 0 {
-		current.Status.RuntimeImage = candidate.Spec.Containers[0].Image
-	}
-
-	err = r.Status().Update(ctx, current)
+	err := ctx.Checkpoint()
 	if err != nil {
 		return false, fmt.Errorf("record claimed warm Pod on Workspace status: %w", err)
 	}

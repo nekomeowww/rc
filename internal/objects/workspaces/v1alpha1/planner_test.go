@@ -18,7 +18,6 @@ package workspaces
 
 import (
 	stderrors "errors"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,6 +26,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -34,46 +34,6 @@ const (
 	testPlannerMountName = "repo"
 	testPlannerEnvA      = "env-a"
 )
-
-func TestPlanRejection(t *testing.T) {
-	t.Parallel()
-
-	t.Run("permanent rejection implements error and unwraps", func(t *testing.T) {
-		t.Parallel()
-
-		rej := PermanentRejection("StorageRequired", "A blank Workspace requires spec.storage")
-		assert.Equal(t, "StorageRequired: A blank Workspace requires spec.storage", rej.Error())
-		assert.False(t, rej.Retryable)
-
-		wrapped := fmt.Errorf("plan failed: %w", rej)
-		got, ok := AsPlanRejection(wrapped)
-		require.True(t, ok)
-		assert.Equal(t, rej, got)
-	})
-
-	t.Run("retryable rejection sets Retryable true", func(t *testing.T) {
-		t.Parallel()
-
-		rej := RetryableRejection("EnvironmentNotFound", "Referenced WorkspaceEnvironment does not exist")
-		assert.True(t, rej.Retryable)
-		assert.Equal(t, "EnvironmentNotFound", rej.Reason)
-	})
-
-	t.Run("empty message formats as reason only", func(t *testing.T) {
-		t.Parallel()
-
-		rej := PermanentRejection("CustomReason", "")
-		assert.Equal(t, "CustomReason", rej.Error())
-	})
-
-	t.Run("non-rejection error does not match", func(t *testing.T) {
-		t.Parallel()
-
-		got, ok := AsPlanRejection(stderrors.New("transient transport error"))
-		assert.False(t, ok)
-		assert.Nil(t, got)
-	})
-}
 
 func TestPlatformCapabilities(t *testing.T) {
 	t.Parallel()
@@ -123,10 +83,10 @@ func TestPlanHomeEnvironmentMatch(t *testing.T) {
 		}
 
 		err := PlanHomeEnvironmentMatch(home, resolved)
-		rej, ok := AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, ReasonHomeEnvironmentChanged, rej.Reason)
-		assert.False(t, rej.Retryable)
+		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	t.Run("allows matching home environment annotation", func(t *testing.T) {
@@ -160,10 +120,10 @@ func TestPlanMountConstraints(t *testing.T) {
 		}
 
 		err := PlanMountConstraints(mounts, corev1.Linux, "/var/lib/lxcfs")
-		rej, ok := AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "ReservedMountName", rej.Reason)
-		assert.False(t, rej.Retryable)
+		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	t.Run("rejects overlapping hot mount paths on linux", func(t *testing.T) {
@@ -183,10 +143,10 @@ func TestPlanMountConstraints(t *testing.T) {
 		}
 
 		err := PlanMountConstraints(mounts, corev1.Linux, "")
-		rej, ok := AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "OverlappingMountPaths", rej.Reason)
-		assert.False(t, rej.Retryable)
+		assert.Zero(t, rej.RequeueAfter)
 	})
 }
 
@@ -208,10 +168,10 @@ func TestPlanWorkspaceMountPath(t *testing.T) {
 				Name: "bad",
 				Path: bad,
 			})
-			rej, ok := AsPlanRejection(err)
+			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
-			assert.False(t, rej.Retryable)
+			assert.Zero(t, rej.RequeueAfter)
 		})
 	}
 }

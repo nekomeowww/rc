@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -148,10 +150,10 @@ func TestResolveWorkspaceServices(t *testing.T) {
 		}
 
 		err := reconciler.resolveWorkspaceServices(ctx, ws, resolved)
-		rej, ok := workspaceobj.AsPlanRejection(err)
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
-		assert.True(t, rej.Retryable)
+		assert.Positive(t, rej.RequeueAfter)
 		assert.Contains(t, rej.Message, testServiceSecret)
 
 		secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}

@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,7 +31,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestReconcileDataPlane(t *testing.T) {
@@ -201,9 +202,9 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 	plane, err := r.reconcileDataPlane(ctx, ws, cfg)
 	require.Zero(t, plane)
 
-	rej, ok := workspaceobj.AsPlanRejection(err)
+	rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 	require.True(t, ok)
-	require.True(t, rej.Retryable)
+	require.Positive(t, rej.RequeueAfter)
 	require.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, rej.Reason)
 
 	secret := &corev1.Secret{

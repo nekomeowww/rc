@@ -22,7 +22,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -34,8 +33,7 @@ import (
 )
 
 func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
-	ctx context.Context,
-	key types.NamespacedName,
+	ctx *workspaceContext,
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
 	pod *corev1.Pod,
@@ -56,18 +54,18 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 			blockedMessage = "Workspace resources changed while processes are active"
 		}
 
-		return r.setNotReady(ctx, key, resolved, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
+		return setNotReady(ctx, resolved, "TopologyChangeBlocked", blockedMessage, reconcilex.Stop())
 	}
 
 	removed, err := r.removeHotMounts(ctx, workspace, resolved.ManagerConfig.HotMountImage)
 	if err != nil {
 		return err
 	} else if !removed {
-		return r.setNotReady(ctx, key, resolved, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
+		return setNotReady(ctx, resolved, "Unmounting", "Workspace Worktree mounts are stopping", reconcilex.RequeueAfter(workspaceDependencyRequeue))
 	}
 
 	if pod.DeletionTimestamp == nil {
-		err = runtimepods.Delete(reconcilex.NewSession(ctx, r.kube()), pod)
+		err = runtimepods.Delete(ctx, pod)
 		if err != nil {
 			return fmt.Errorf("replace Workspace runtime Pod: %w", err)
 		}
@@ -78,7 +76,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 		replacingMessage = "Workspace runtime Pod resources changed"
 	}
 
-	return r.setNotReady(ctx, key, resolved, "Replacing", replacingMessage, reconcilex.Stop())
+	return setNotReady(ctx, resolved, "Replacing", replacingMessage, reconcilex.Stop())
 }
 
 // reconcileRuntimePodResources applies in-place cpu and memory updates to the

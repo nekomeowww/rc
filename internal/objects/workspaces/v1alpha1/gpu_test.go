@@ -1,6 +1,7 @@
 package workspaces
 
 import (
+	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWorkspaceResourcesRoundsGPUMemoryUpToMebibytes(t *testing.T) {
@@ -69,15 +71,15 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 			},
 		}
 
-		planA, rejA := PlanGPU(wsA, cfg)
-		require.Nil(t, rejA)
+		planA, err := PlanGPU(wsA, cfg)
+		require.NoError(t, err)
 		require.NotNil(t, planA.DesiredTemplate)
 		assert.Empty(t, planA.Resources.Limits, "DRA mode must not emit extended GPU resources")
 		require.Len(t, planA.PodClaims, 3)
 		require.Len(t, planA.ContainerClaims, 3)
 
-		planB, rejB := PlanGPU(wsB, cfg)
-		require.Nil(t, rejB)
+		planB, err := PlanGPU(wsB, cfg)
+		require.NoError(t, err)
 		assert.Equal(t, planA.ClaimsHash, planB.ClaimsHash, "claims hash must be order-independent")
 	})
 
@@ -102,8 +104,8 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 				},
 			},
 		}
-		planZero, rej := PlanGPU(wsZero, cfg)
-		require.Nil(t, rej)
+		planZero, err := PlanGPU(wsZero, cfg)
+		require.NoError(t, err)
 		require.NotNil(t, planZero.DesiredTemplate)
 		reqZero := planZero.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly
 		require.NotNil(t, reqZero.Capacity)
@@ -121,8 +123,8 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 				},
 			},
 		}
-		planNil, rej := PlanGPU(wsNil, cfg)
-		require.Nil(t, rej)
+		planNil, err := PlanGPU(wsNil, cfg)
+		require.NoError(t, err)
 		require.NotNil(t, planNil.DesiredTemplate)
 		reqNil := planNil.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly
 		assert.Nil(t, reqNil.Capacity, "nil cores must omit capacity when memory is also unset")
@@ -138,8 +140,9 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 			},
 		}
 
-		_, rej := PlanGPU(ws, managerconfig.GPUConfig{Mode: managerconfig.GPUModeDRA})
-		require.NotNil(t, rej)
+		_, err := PlanGPU(ws, managerconfig.GPUConfig{Mode: managerconfig.GPUModeDRA})
+		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
 		assert.Equal(t, ReasonDRAPlanInvalid, rej.Reason)
 	})
 }

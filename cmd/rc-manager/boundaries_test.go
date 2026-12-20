@@ -98,6 +98,18 @@ func TestPackageImportBoundaries(t *testing.T) {
 		)
 	})
 
+	t.Run("model packages do not import controllers, objects, or sibling model packages", func(t *testing.T) {
+		t.Parallel()
+
+		imports := listPackages(t, "./internal/models/...", `{{range .Imports}}{{println .}}{{end}}`)
+		assertNoPrefix(t,
+			imports,
+			"github.com/nekomeowww/rc/internal/controllers",
+			"github.com/nekomeowww/rc/internal/objects",
+			"github.com/nekomeowww/rc/internal/models",
+		)
+	})
+
 	t.Run("pkg packages do not import internal packages", func(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,

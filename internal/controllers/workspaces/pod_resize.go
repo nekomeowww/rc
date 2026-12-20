@@ -27,8 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -67,7 +67,7 @@ func (r *WorkspaceReconciler) reconcileRuntimePodReplacement(
 	}
 
 	if pod.DeletionTimestamp == nil {
-		err = workspacemodel.NewRuntimePodStore(r.kube()).DeleteOneWithUID(ctx, pod)
+		err = runtimepods.Delete(reconcilex.NewSession(ctx, r.kube()), pod)
 		if err != nil {
 			return fmt.Errorf("replace Workspace runtime Pod: %w", err)
 		}

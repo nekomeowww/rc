@@ -16,9 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // hotMountBackoff tracks consecutive exits per hot mount so a helper that exits
@@ -176,7 +177,7 @@ func (r *WorkspaceReconciler) settleExitedHotMount(
 }
 
 func (r *WorkspaceReconciler) removeOrphanHotMountCleanups(ctx context.Context, workspace *workspacesv1alpha1.Workspace, helpers []corev1.Pod) (bool, string, error) {
-	cleanupPods, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyCleanupsOf(ctx, workspace)
+	cleanupPods, err := hotmountpods.FindManyCleanupsLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
 	if err != nil {
 		return false, "", fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
@@ -220,7 +221,7 @@ func (r *WorkspaceReconciler) reconcileHotMounts(
 	active bool,
 	runnerImage string,
 ) (hotMountReconcileResult, error) {
-	listed, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
+	listed, err := hotmountpods.FindManyHelpersLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
 	if err != nil {
 		return hotMountReconcileResult{}, fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}

@@ -45,8 +45,8 @@ import (
 
 const (
 	DefaultWorkspaceServiceAccount = "rc-workspace"
-	WorkspaceTopologyAnnotation    = "workspaces.rc.ayaka.io/topology"
-	WorkspaceManagedByLabel        = "workspaces.rc.ayaka.io/workspace"
+	WorkspaceTopologyAnnotation    = workspacesv1alpha1.WorkspaceTopologyAnnotation
+	WorkspaceManagedByLabel        = workspacesv1alpha1.WorkspaceManagedByLabel
 	WorkspaceImageAnnotation       = "workspaces.rc.ayaka.io/runtime-image"
 	WorkspaceRevisionAnnotation    = "workspaces.rc.ayaka.io/source-revision"
 	// workspaceEnvironmentAnnotation records, on a home, the Home
@@ -55,9 +55,7 @@ const (
 	// ReasonHomeEnvironmentChanged reports a Home environment other than the
 	// one the home was created from.
 	ReasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
-	// WorkspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod
-	// writes; Pods created before the hold set list legacy Lease names under
-	// legacyWorkspaceWriteClaimsAnnotation instead.
+	// WorkspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod writes.
 	WorkspaceWriteWorktreesAnnotation = "workspaces.rc.ayaka.io/write-worktrees"
 	WorkspaceRuntimePolicyAnnotation  = "workspaces.rc.ayaka.io/runtime-policy"
 	WorkspaceRuntimePolicyVersion     = "platform-v3"

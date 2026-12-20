@@ -24,8 +24,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
@@ -520,7 +520,7 @@ func TestHotMount(t *testing.T) {
 			Finalizers: []string{"example.com/keep-cleanup"},
 			Labels: map[string]string{
 				workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name,
-				workspacemodel.HotMountCleanupLabel:  workspacemodel.HotMountLabelValue,
+				hotmountpods.CleanupLabel:            hotmountpods.LabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{

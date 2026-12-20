@@ -14,10 +14,11 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func (r *WorkspaceReconciler) worktreeAccess() worktrees.MountAccess {
@@ -119,7 +120,7 @@ func (r *WorkspaceReconciler) workspaceUsesClaim(ctx context.Context, workspace 
 		return false, nil
 	}
 
-	helpers, err := workspacemodel.NewHotMountPodStore(r.kube()).ListManyHelpersOf(ctx, workspace)
+	helpers, err := hotmountpods.FindManyHelpersLiveOf(reconcilex.NewSession(ctx, r.kube()), workspace)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}
@@ -160,9 +161,9 @@ func workspacePodWriteClaims(pod *corev1.Pod) ([]workspaceobj.WorkspaceWriteClai
 
 // hotMountsGone verifies teardown outside the cache before releasing admission.
 func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (bool, error) {
-	store := workspacemodel.NewHotMountPodStore(r.kube())
+	session := reconcilex.NewSession(ctx, r.kube())
 
-	helpers, err := store.ListManyHelpersOf(ctx, workspace)
+	helpers, err := hotmountpods.FindManyHelpersLiveOf(session, workspace)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}
@@ -171,7 +172,7 @@ func (r *WorkspaceReconciler) hotMountsGone(ctx context.Context, workspace *work
 		return false, nil
 	}
 
-	cleanups, err := store.ListManyCleanupsOf(ctx, workspace)
+	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(session, workspace)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}

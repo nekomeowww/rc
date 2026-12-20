@@ -10,6 +10,7 @@ cmd/rcctl/main.go              CLI entry
 apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
 pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
 internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
+internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (Session-backed)
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers

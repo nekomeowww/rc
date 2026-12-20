@@ -31,9 +31,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/workspacemodel"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // tryClaimWarmPoolPod atomically adopts a Ready, compatible Pod (and its Home
@@ -52,12 +53,12 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 		return false, nil
 	}
 
-	warmPoolStore := workspacemodel.NewWarmPoolStore(r.kube())
+	session := reconcilex.NewSession(ctx, r.kube())
 
 	// Idempotency: if a previous attempt already adopted a warm Pod for this
 	// Workspace before Status().Update succeeded, finish binding that Pod
 	// rather than claiming a second one.
-	existing, err := warmPoolStore.GetClaimedOneOf(ctx, workspace)
+	existing, err := warmpods.FindOneClaimedLiveOf(session, workspace)
 	if err != nil {
 		return false, err
 	}
@@ -77,7 +78,7 @@ func (r *WorkspaceReconciler) tryClaimWarmPoolPod(
 
 	desiredResources := workspaceobj.ResolveResources(workspace.Spec, resolved.GPUResources)
 
-	candidates, err := warmPoolStore.ListManyAvailableByName(ctx, workspace.Namespace, poolName)
+	candidates, err := warmpods.FindManyAvailableLiveByName(session, workspace.Namespace, poolName)
 	if err != nil {
 		return false, fmt.Errorf("list warm pool Pods for claim: %w", err)
 	}

@@ -33,6 +33,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -77,7 +78,7 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 		}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		key := client.ObjectKeyFromObject(workspace)
-		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		reconcileWorkspace := func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -203,11 +204,13 @@ func newEnvironmentFixture() *environmentFixture {
 	return &environmentFixture{
 		namespace: namespace.Name,
 		reconciler: &WorkspaceEnvironmentReconciler{
-			Client:        reader,
-			Scheme:        k8sClient.Scheme(),
-			RCKubeImage:   testRCKubeImage,
-			EnvToolsImage: "ghcr.io/example/rc/env-tools:test",
-			RunnerImage:   testDefaultRunnerImage,
+			Client: reader,
+			Scheme: k8sClient.Scheme(),
+			Config: mustTestManagerConfigStore(func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+				cfg.Runtime.EnvToolsImage = "ghcr.io/example/rc/env-tools:test"
+				cfg.Runtime.RunnerImage = testDefaultRunnerImage
+			}),
 		},
 	}
 }
@@ -1519,6 +1522,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		reconciler := &WorkspaceEnvironmentReconciler{
 			Client: mgr.GetClient(),
 			Scheme: mgr.GetScheme(),
+			Config: mustTestManagerConfigStore(),
 		}
 		Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 		Expect(reconciler.APIReader).To(Equal(mgr.GetAPIReader()))
@@ -1566,6 +1570,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
 			Runtime:   runtimeClient,
+			Config:    mustTestManagerConfigStore(),
 		}
 		execReq := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
 

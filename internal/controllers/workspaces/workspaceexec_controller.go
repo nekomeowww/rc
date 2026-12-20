@@ -65,11 +65,8 @@ type WorkspaceExecReconciler struct {
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Runtime   processruntime.Runtime
-	// RCKubeImage provides the rc-kube and tini that Linux WorkspaceEnvironment
-	// editor Pods run. Empty selects the official image of the controller
-	// version.
-	RCKubeImage string
-	Config      *managerconfig.Store
+	// Config is required and supplies hot-reloaded cluster-level defaults.
+	Config *managerconfig.Store
 	// Clock supplies the current time for result-window expiry; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
 
@@ -106,6 +103,10 @@ func (r *WorkspaceExecReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
+	}
+
+	if r.Config.Current() == nil {
+		return errors.New("manager config store must be configured")
 	}
 
 	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames)

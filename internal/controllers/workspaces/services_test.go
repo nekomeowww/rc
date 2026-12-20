@@ -141,10 +141,13 @@ func TestResolveWorkspaceServices(t *testing.T) {
 
 		configMap := &corev1.ConfigMap{Name: "gateway", Namespace: testNamespace}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient}
-		resolved := &workspaceobj.ResolvedWorkspace{}
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Config: newTestManagerConfigStore(t)}
+		ws := serviceWorkspace()
+		resolved := &workspaceobj.ResolvedWorkspace{
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
+		}
 
-		err := reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved)
+		err := reconciler.resolveWorkspaceServices(ctx, ws, resolved)
 		rej, ok := workspaceobj.AsPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
@@ -153,7 +156,7 @@ func TestResolveWorkspaceServices(t *testing.T) {
 
 		secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}
 		require.NoError(t, kubeClient.Create(ctx, secret))
-		require.NoError(t, reconciler.resolveWorkspaceServices(ctx, serviceWorkspace(), resolved))
+		require.NoError(t, reconciler.resolveWorkspaceServices(ctx, ws, resolved))
 		assert.Len(t, resolved.Services, 1)
 		assert.Len(t, resolved.ServiceEnvironment, 2)
 	})

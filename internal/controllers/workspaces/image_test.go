@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
@@ -143,7 +144,9 @@ func TestWorkspaceImage(t *testing.T) {
 		require.Equal(t, testRunnerImage, fixture.workspace.Status.RuntimeImage)
 
 		// A controller upgrade changes --runner-image.
-		fixture.reconciler.RunnerImage = testUpgradedRunnerImage
+		fixture.reconciler.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RunnerImage = testUpgradedRunnerImage
+		})
 		fixture.reconcile(t)
 		assert.Equal(t, testRunnerImage, fixture.runtimeContainerImage(t), "a new base image does not replace the running Pod")
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonImageChangePending, fixture.outdated(t).Reason)
@@ -218,7 +221,14 @@ func TestWorkspaceImage(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(environment, workspace).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testUpgradedRunnerImage}
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RunnerImage = testUpgradedRunnerImage
+			}),
+		}
 
 		resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
 		requirements.NoError(err)

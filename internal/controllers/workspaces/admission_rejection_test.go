@@ -106,7 +106,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 			return c.Create(ctx, obj, opts...)
 		},
 	})
-	fixture.reconciler = &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage, Clock: fixture.clock}
+	fixture.reconciler = &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t), Clock: fixture.clock}
 	fixture.reconciler.admissionRetries.clk = fixture.clock
 
 	return fixture
@@ -286,7 +286,7 @@ func TestAdmissionRejection(t *testing.T) {
 
 		mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
 
-		result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, fixture.reconciler.RunnerImage)
+		result, err := fixture.reconciler.reconcileHotMounts(fixture.ctx, fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 
 		require.NoError(t, err)
 		assert.False(t, result.ready)

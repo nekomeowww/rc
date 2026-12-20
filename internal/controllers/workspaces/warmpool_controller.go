@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	stderrors "errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -64,11 +65,6 @@ type WorkspaceWarmPoolReconciler struct {
 
 	APIReader          client.Reader
 	Scheme             *runtime.Scheme
-	RunnerImage        string
-	LXCFSDir           string
-	PodLevelResources  bool
-	RCKubeImage        string
-	Docker             workspaceobj.DockerConfig
 	Config             *managerconfig.Store
 	RolloutMetrics     *managerconfig.RolloutMetrics
 	ConfigReloadEvents <-chan event.GenericEvent
@@ -91,6 +87,10 @@ func (r *WorkspaceWarmPoolReconciler) Reconcile(ctx context.Context, req ctrl.Re
 func (r *WorkspaceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
+	}
+
+	if r.Config.Current() == nil {
+		return stderrors.New("manager config store must be configured")
 	}
 
 	ctrlBuilder := ctrl.NewControllerManagedBy(mgr).
@@ -144,7 +144,10 @@ func (r *WorkspaceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*wor
 	pool := ctx.Object()
 	kube := ctx.Kube()
 
-	cfg := r.resolveManagerConfig(ctx, pool)
+	cfg, err := r.resolveManagerConfig(ctx, pool)
+	if err != nil {
+		return err
+	}
 
 	runtimeDefs, err := listRuntimeDefinitions(ctx, kube.Client())
 	if err != nil {
@@ -282,26 +285,16 @@ func (r *WorkspaceWarmPoolReconciler) warmPoolsForRuntimeDefinition(ctx context.
 	})
 }
 
-func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, pool *workspacesv1alpha1.WorkspaceWarmPool) workspaceobj.ReconciledManagerConfig {
+func (r *WorkspaceWarmPoolReconciler) resolveManagerConfig(ctx context.Context, pool *workspacesv1alpha1.WorkspaceWarmPool) (workspaceobj.ReconciledManagerConfig, error) {
 	snap := r.Config.Current()
 	if snap == nil {
-		target := r.Docker.StaticConfig(managerconfig.ManagerConfig{Runtime: managerconfig.RuntimeConfig{
-			PodLevelResources: new(r.PodLevelResources),
-			RunnerImage:       r.RunnerImage,
-			RCKubeImage:       r.RCKubeImage,
-			LXCFSDir:          r.LXCFSDir,
-		}}).ForWarmPool(pool)
-
-		return workspaceobj.ReconciledManagerConfig{
-			ResolvedHomeConfig: target,
-			Docker:             r.Docker.WithDefaults(),
-		}
+		return workspaceobj.ReconciledManagerConfig{}, stderrors.New("manager config store is not configured")
 	}
 
 	target := snap.Resolved().ForWarmPool(pool)
 	target.Rollouts.RecordMetrics(ctx, r.RolloutMetrics)
 
-	return workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{})
+	return workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{}), nil
 }
 
 func (r *WorkspaceWarmPoolReconciler) createWarmPod(

@@ -60,20 +60,11 @@ type WorkspaceEnvironmentReconciler struct {
 	// spec.commit is incremented). Falls back to Client when nil.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
-	// RCKubeImage provides the rc-kube that Linux build Pods run.
-	RCKubeImage string
-	// EnvToolsImage provides the pixi, proto, and CA bundle that Linux build
-	// Pods mount. Empty selects the official image of this controller
-	// version.
-	EnvToolsImage string
-	// RunnerImage and WindowsRunnerImage are the runner images of an
-	// Environment without spec.image, as for a Workspace without one.
-	RunnerImage        string
-	WindowsRunnerImage string
 	// PodLogs reads the end of a build Pod's log, where `rc-kube env apply`
 	// prints an activation too large for its termination log.
 	PodLogs PodLogReader
-	Config  *managerconfig.Store
+	// Config is required and supplies hot-reloaded cluster-level defaults.
+	Config *managerconfig.Store
 	// Clock supplies the current time for editor idle timeouts; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
 
@@ -113,6 +104,10 @@ func (logs clientsetPodLogs) OpenContainerLog(ctx context.Context, namespace, po
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Config.Current() == nil {
+		return stderrors.New("manager config store must be configured")
+	}
+
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
@@ -149,10 +144,15 @@ type environmentContext = reconcilex.Context[*workspacesv1alpha1.WorkspaceEnviro
 
 // Share the first target evaluation across the pass, even when a checkpoint
 // refreshes the object during a configuration reload.
-func withEnvironmentConfig(next reconcilex.ReconcilerFunc[*environmentContext]) reconcilex.ReconcilerFunc[*environmentContext] {
+func (r *WorkspaceEnvironmentReconciler) withEnvironmentConfig(next reconcilex.ReconcilerFunc[*environmentContext]) reconcilex.ReconcilerFunc[*environmentContext] {
 	return func(c *environmentContext) error {
+		snap := r.Config.Current()
+		if snap == nil {
+			return stderrors.New("manager config store is not configured")
+		}
+
 		return next(&environmentContext{
-			Context: context.WithValue(c.Context, environmentConfigKey{}, new(environmentResolution)),
+			Context: context.WithValue(c.Context, environmentConfigKey{}, snap.Resolved().ForEnvironment(c.Object())),
 			Scope:   c.Scope,
 		})
 	}
@@ -180,7 +180,7 @@ func (r *WorkspaceEnvironmentReconciler) getRunner() *reconcilex.Runner[*workspa
 				r.stepCurrentVolume,
 				r.stepFinalizeBound,
 				r.stepDraftEditor,
-			).WithHooks(withEnvironmentConfig)),
+			).WithHooks(r.withEnvironmentConfig)),
 		)
 	})
 
@@ -381,37 +381,12 @@ func (r *WorkspaceEnvironmentReconciler) checkEnvironmentRuntime(ctx context.Con
 
 type environmentConfigKey struct{}
 
-type environmentResolution struct {
-	once   sync.Once
-	config managerconfig.ResolvedEnvironmentConfig
-}
-
-func environmentConfig(store *managerconfig.Store, fallback managerconfig.RuntimeConfig, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {
-	if snapshot := store.Current(); snapshot != nil {
-		return snapshot.Resolved().ForEnvironment(env)
-	}
-
-	snapshot := managerconfig.Snapshot{Config: managerconfig.ManagerConfig{Runtime: fallback}}
-
-	return snapshot.Resolved().ForEnvironment(env)
-}
-
 func (r *WorkspaceEnvironmentReconciler) environmentConfig(ctx context.Context, env *workspacesv1alpha1.WorkspaceEnvironment) managerconfig.ResolvedEnvironmentConfig {
-	resolution, _ := ctx.Value(environmentConfigKey{}).(*environmentResolution)
-	if resolution == nil {
-		resolution = new(environmentResolution)
+	if cfg, ok := ctx.Value(environmentConfigKey{}).(managerconfig.ResolvedEnvironmentConfig); ok {
+		return cfg
 	}
 
-	resolution.once.Do(func() {
-		resolution.config = environmentConfig(r.Config, managerconfig.RuntimeConfig{
-			RunnerImage:        r.RunnerImage,
-			WindowsRunnerImage: r.WindowsRunnerImage,
-			RCKubeImage:        r.RCKubeImage,
-			EnvToolsImage:      r.EnvToolsImage,
-		}, env)
-	})
-
-	return resolution.config
+	return r.Config.Current().Resolved().ForEnvironment(env)
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceenvironments,verbs=get;list;watch;create;update;patch;delete

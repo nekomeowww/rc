@@ -29,6 +29,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 )
 
@@ -65,13 +66,15 @@ func TestReconcileDataPlane(t *testing.T) {
 			Build()
 
 		reconciler := &WorkspaceReconciler{
-			Client:                   kubeClient,
-			Scheme:                   scheme,
-			DataPlaneGatewaySPIFFEID: gwID,
+			Client: kubeClient,
+			Scheme: scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.DataPlane.GatewaySPIFFEID = gwID
+			}),
 		}
 
 		ctx := context.Background()
-		plane, err := reconciler.reconcileDataPlane(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
+		plane, err := reconciler.reconcileDataPlane(ctx, workspace, resolveTestWorkspaceConfig(t, reconciler, ctx, workspace))
 		require.NoError(t, err)
 		require.NotNil(t, plane.pod)
 		require.NotNil(t, plane.status)
@@ -88,7 +91,7 @@ func TestReconcileDataPlane(t *testing.T) {
 		require.GreaterOrEqual(t, len(firstToken), minDataPlaneAccessTokenSize)
 
 		// Re-running reconcileDataPlane must be idempotent and keep the same token.
-		_, err = reconciler.reconcileDataPlane(ctx, workspace, reconciler.resolveManagerConfig(ctx, workspace))
+		_, err = reconciler.reconcileDataPlane(ctx, workspace, resolveTestWorkspaceConfig(t, reconciler, ctx, workspace))
 		require.NoError(t, err)
 
 		tokenSecret2 := &corev1.Secret{}
@@ -129,9 +132,10 @@ func TestReconcileDataPlane(t *testing.T) {
 		reconciler := &WorkspaceReconciler{
 			Client: kubeClient,
 			Scheme: scheme,
+			Config: newTestManagerConfigStore(t),
 		}
 
-		_, err := reconciler.reconcileDataPlane(context.Background(), workspace, reconciler.resolveManagerConfig(context.Background(), workspace))
+		_, err := reconciler.reconcileDataPlane(context.Background(), workspace, resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace))
 		require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
 	})
 
@@ -159,13 +163,15 @@ func TestReconcileDataPlane(t *testing.T) {
 			Build()
 
 		reconciler := &WorkspaceReconciler{
-			Client:                        kubeClient,
-			Scheme:                        scheme,
-			DataPlaneGatewaySPIFFEID:      "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway",
-			DataPlanePodCertificateSigner: " spiffe.io/spire ",
+			Client: kubeClient,
+			Scheme: scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.DataPlane.GatewaySPIFFEID = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
+				cfg.DataPlane.PodCertificateSigner = " spiffe.io/spire "
+			}),
 		}
 
-		plane, err := reconciler.reconcileDataPlane(t.Context(), workspace, reconciler.resolveManagerConfig(t.Context(), workspace))
+		plane, err := reconciler.reconcileDataPlane(t.Context(), workspace, resolveTestWorkspaceConfig(t, reconciler, t.Context(), workspace))
 		require.NoError(t, err)
 		require.NotNil(t, plane.pod)
 		require.Equal(t, "spiffe.io/spire", plane.pod.PodCertificateSigner)
@@ -185,11 +191,13 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 		AccessTokenSecretRef: ref,
 	}
 	r := &WorkspaceReconciler{
-		Client:                   fake.NewClientBuilder().Build(),
-		DataPlaneGatewaySPIFFEID: "spiffe://example.org/gateway",
+		Client: fake.NewClientBuilder().Build(),
+		Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.DataPlane.GatewaySPIFFEID = "spiffe://example.org/gateway"
+		}),
 	}
 	ctx := t.Context()
-	cfg := r.resolveManagerConfig(ctx, ws)
+	cfg := resolveTestWorkspaceConfig(t, r, ctx, ws)
 	plane, err := r.reconcileDataPlane(ctx, ws, cfg)
 	require.Zero(t, plane)
 

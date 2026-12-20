@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,7 +48,7 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *workspaceobj.ResolvedWorkspace,
 ) (string, string, error) {
-	mgrCfg := r.effectiveManagerConfig(ctx, workspace, resolved)
+	mgrCfg := resolved.ManagerConfig
 
 	dockerCfg := mgrCfg.Docker
 	if !mgrCfg.DockerEnabled().ToValue() {
@@ -60,13 +61,9 @@ func (r *WorkspaceReconciler) reconcileWorkspaceDocker(
 		return "", "", nil
 	}
 
-	rtPlan, reason, message, err := workspaceobj.ResolveDockerRuntimeDefinition(workspace, resolved, mgrCfg)
-	if err != nil {
-		return "", "", err
-	}
-
-	if reason != "" {
-		return reason, message, nil
+	rtPlan := resolved.RuntimeDef
+	if rtPlan == nil {
+		return "", "", stderrors.New("workspace runtime definition is not resolved")
 	}
 
 	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.AllowsDockerWithoutFlag() {

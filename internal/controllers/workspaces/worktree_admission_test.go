@@ -77,7 +77,7 @@ func TestWorktreeAdmission(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, repositoryaccess.Admitted, admission)
 
-				r := WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, RunnerImage: testRunnerImage}
+				r := WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 				key := client.ObjectKeyFromObject(workspace)
 				_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				require.NoError(t, err)
@@ -156,7 +156,7 @@ func TestWorktreeAdmission(t *testing.T) {
 				return c.Patch(ctx, obj, patch, opts...)
 			},
 		}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		r := WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: testRunnerImage}
+		r := WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 		_, err := r.Reconcile(ctx, req)
 		require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.ErrorIs(t, err, checkpointError)
 
 		failCheckpoint = false
-		r = WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: testRunnerImage}
+		r = WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)
 		remaining, err = gate.Close(ctx, worktree)
@@ -254,7 +254,7 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, remaining)
 
-		r := WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: testRunnerImage}
+		r := WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		// ROOT CAUSE: dependency resolution rejected the deletion fence before the
 		// suspend path could tear down its runtime and release the admitted mount.
 		for range 3 {

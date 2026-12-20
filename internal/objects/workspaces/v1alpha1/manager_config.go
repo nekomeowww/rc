@@ -73,14 +73,6 @@ func (cfg ReconciledManagerConfig) AnnotateRollouts(annotations map[string]strin
 	}
 }
 
-// Static reconcilers use the same target resolution as a live store.
-func (d DockerConfig) StaticConfig(cfg managerconfig.ManagerConfig) managerconfig.ResolvedConfig {
-	cfg.Docker.RuntimeClass = d.RuntimeClass
-	cfg.Defaults.Workspace.Docker = &managerconfig.DockerDefaults{Enabled: &d.DefaultEnabled}
-
-	return (&managerconfig.Snapshot{Config: cfg}).Resolved()
-}
-
 func gpuResourcesFromManagerConfig(cfg managerconfig.GPUConfig) GPUResourceNames {
 	return GPUResourceNames{
 		Count:  corev1.ResourceName(cfg.Resource),

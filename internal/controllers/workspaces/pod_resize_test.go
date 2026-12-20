@@ -38,6 +38,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
@@ -288,11 +289,13 @@ func TestWorkspacePodResize(t *testing.T) {
 			Build()
 
 		reconciler := &WorkspaceReconciler{
-			Client:      kubeClient,
-			APIReader:   kubeClient,
-			Scheme:      scheme,
-			RunnerImage: testResizeRunnerImageRef,
-			RCKubeImage: testRCKubeImage,
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RunnerImage = testResizeRunnerImageRef
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+			}),
 		}
 		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
 
@@ -397,6 +400,7 @@ func TestWorkspacePodResize(t *testing.T) {
 		reconciler := &WorkspaceEnvironmentReconciler{
 			Client: kubeClient,
 			Scheme: scheme,
+			Config: newTestManagerConfigStore(t),
 		}
 		key := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
 
@@ -556,11 +560,13 @@ func TestWorkspacePodResize(t *testing.T) {
 				Build()
 
 			reconciler := &WorkspaceReconciler{
-				Client:      kubeClient,
-				APIReader:   kubeClient,
-				Scheme:      scheme,
-				RunnerImage: testResizeRunnerImageRef,
-				RCKubeImage: testRCKubeImage,
+				Client:    kubeClient,
+				APIReader: kubeClient,
+				Scheme:    scheme,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RunnerImage = testResizeRunnerImageRef
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			return kubeClient, reconciler, workspace, pod

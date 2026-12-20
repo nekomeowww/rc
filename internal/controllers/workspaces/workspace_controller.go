@@ -85,47 +85,9 @@ type WorkspaceReconciler struct {
 
 	// APIReader is required. It bypasses the informer cache; SetupWithManager
 	// sets it from the manager.
-	APIReader           client.Reader
-	Scheme              *runtime.Scheme
-	RunnerImage         string
-	WindowsRunnerImage  string
-	DarwinRunnerImage   string
-	DarwinWorkspaceRoot string
-	// LXCFSDir is the host directory where LXCFS serves its files. When set,
-	// Linux runtime Pods bind-mount the LXCFS /proc and /sys views. Empty
-	// disables LXCFS.
-	LXCFSDir string
-	// PodLevelResources places Linux Workspace CPU and memory requests/limits
-	// on pod.Spec.Resources (KEP-2837) so runtime and DinD sidecar containers
-	// share one elastic cgroup pool.
-	PodLevelResources bool
-	// RCKubeImage provides the rc-kube and tini that Linux runtime Pods run.
-	// Empty selects the official image of the controller version.
-	RCKubeImage string
-	// EnvToolsImage provides the overlay tools that a Linux runtime uses to
-	// replay a Prefix environment. Empty selects the official image of the
-	// controller version.
-	EnvToolsImage string
-	// NeedyImage provides the needy that a needy executor Workspace runs.
-	// Empty refuses spec.needy.
-	NeedyImage string
-	// GPUResources names the extended resources that spec.gpu requests.
-	// SetupWithManager defaults it to DefaultGPUResourceNames.
-	GPUResources workspaceobj.GPUResourceNames
-	// DataPlaneGatewaySPIFFEID is the SPIFFE ID of the Data Plane Gateway
-	// authorized to connect to Workspace Data Plane Pods over csi.spiffe.io mTLS.
-	DataPlaneGatewaySPIFFEID string
-	// DataPlaneSPIFFESocketDir overrides the SPIFFE volume mount path inside
-	// Workspace Pods (defaults to /spiffe-workload-api).
-	DataPlaneSPIFFESocketDir string
-	// DataPlanePodCertificateSigner, when non-empty, delivers SPIFFE credentials
-	// via Kubernetes PodCertificateRequest and ClusterTrustBundle projected
-	// volumes instead of the csi.spiffe.io CSI driver.
-	DataPlanePodCertificateSigner string
-	// Docker holds the cluster-level settings for Workspaces that enable
-	// spec.docker. Empty disables Docker Workspaces.
-	Docker workspaceobj.DockerConfig
-	// StorageArchive holds cluster-level defaults for S3 kopia archiving.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	// StorageArchive holds archive credentials loaded from the manager environment.
 	StorageArchive storagearchive.Config
 	// StorageArchiveClient mints scoped STS credentials and cleans up S3
 	// prefixes on Workspace deletion.
@@ -135,7 +97,7 @@ type WorkspaceReconciler struct {
 	// Clock supplies the current time for status timestamps and transition
 	// metrics; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
-	// Config supplies hot-reloaded cluster-level defaults when non-nil.
+	// Config is required and supplies hot-reloaded cluster-level defaults.
 	Config *managerconfig.Store
 	// RolloutMetrics records progressive rollout evaluations when non-nil.
 	RolloutMetrics *managerconfig.RolloutMetrics
@@ -225,39 +187,26 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *WorkspaceReconciler) prepareManagerConfig() error {
-	// The store validates the complete configuration at startup and on reload.
-	if r.Config.Current() != nil {
-		return nil
+	if r.Config.Current() == nil {
+		return stderrors.New("manager config store must be configured")
 	}
 
-	if r.RunnerImage == "" {
-		return stderrors.New("workspace runner image must not be empty")
-	}
-
-	if r.DarwinWorkspaceRoot != "" && !path.IsAbs(r.DarwinWorkspaceRoot) {
-		return stderrors.New("darwin Workspace root must be absolute")
-	}
-
-	if r.LXCFSDir != "" && !path.IsAbs(r.LXCFSDir) {
-		return stderrors.New("LXCFS directory must be absolute")
-	}
-
-	if r.GPUResources == (workspaceobj.GPUResourceNames{}) {
-		r.GPUResources = workspaceobj.DefaultGPUResourceNames()
-	}
-
-	return r.GPUResources.Validate()
+	return nil
 }
 
 type workspaceContext = reconcilex.Context[*workspacesv1alpha1.Workspace]
 
 func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext) error {
 	workspace := ctx.Object()
-	cfg := r.resolveManagerConfig(ctx, workspace)
+
+	cfg, err := r.resolveManagerConfig(ctx, workspace)
+	if err != nil {
+		return err
+	}
 
 	// Release claims before dependency checks. A missing dependency must not keep
 	// a reservation after the runtime Pod is gone. The API reader verifies absence.
-	_, err := r.releaseClaims(ctx, workspace, cfg.HotMountImage)
+	_, err = r.releaseClaims(ctx, workspace, cfg.HotMountImage)
 	if err != nil {
 		return err
 	}
@@ -894,7 +843,11 @@ func (r *WorkspaceReconciler) kube() *reconcilex.Kube {
 func (r *WorkspaceReconciler) finalizeWorkspace(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.Workspace]) error {
 	workspace := scope.Object()
 	kube := scope.Kube()
-	mgrCfg := r.resolveManagerConfig(ctx, workspace)
+
+	mgrCfg, err := r.resolveManagerConfig(ctx, workspace)
+	if err != nil {
+		return err
+	}
 
 	processes, err := workspacemodel.NewExecStore(kube).ListCachedManyInWorkspace(ctx, workspace)
 	if err != nil {
@@ -1179,7 +1132,7 @@ func (r *WorkspaceReconciler) resolveWorkspaceDependencies(ctx context.Context, 
 	worktreeRootMountIndexes := make(map[string]int)
 	hotWorktreeNames := make(map[string]struct{})
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage
+	runnerImage := resolved.ManagerConfig.HotMountImage
 
 	for _, mount := range workspace.Spec.Mounts {
 		volume, volumeMount, claim, initializer, err := r.resolveWorkspaceMount(ctx, workspace.Namespace, mount, resolved.Runtime, runnerImage)

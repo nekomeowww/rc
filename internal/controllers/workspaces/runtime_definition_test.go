@@ -93,11 +93,12 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -161,11 +162,12 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -224,7 +226,12 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 			require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
 			store, err := managerconfig.NewStore(
-				managerconfig.ManagerConfig{},
+				managerconfig.ManagerConfig{
+					Runtime: managerconfig.RuntimeConfig{
+						RunnerImage: testRunnerImage,
+						RCKubeImage: testRCKubeImage,
+					},
+				},
 				[]byte("rollouts:\n  homeVolumeMode:\n    default: Block\n"),
 				"rv-1",
 			)
@@ -236,12 +243,10 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				Config:      store,
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config:    store,
 			}
 
 			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -315,11 +320,12 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -353,7 +359,12 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 			t.Helper()
 
 			store, err := managerconfig.NewStore(
-				managerconfig.ManagerConfig{},
+				managerconfig.ManagerConfig{
+					Runtime: managerconfig.RuntimeConfig{
+						RunnerImage: testRunnerImage,
+						RCKubeImage: testRCKubeImage,
+					},
+				},
 				[]byte("defaults:\n  workspace:\n    storage:\n      volumeMode: Block\n"),
 				"rv-block-default",
 			)
@@ -387,12 +398,10 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				Config:      newBlockDefaultStore(t),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config:    newBlockDefaultStore(t),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -450,12 +459,10 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				Config:      newBlockDefaultStore(t),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config:    newBlockDefaultStore(t),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -493,12 +500,10 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				Config:      newBlockDefaultStore(t),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config:    newBlockDefaultStore(t),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -542,12 +547,10 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				Config:      newBlockDefaultStore(t),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config:    newBlockDefaultStore(t),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
@@ -584,12 +587,10 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				Build()
 
 			r := &WorkspaceWarmPoolReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				Config:      newBlockDefaultStore(t),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config:    newBlockDefaultStore(t),
 			}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
@@ -727,7 +728,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{RuntimeClassName: testKataRuntimeClass}},
 	}, nil, "")
 	require.NoError(t, err)
-	cfg1 := r.resolveManagerConfig(t.Context(), pool)
+	cfg1 := resolveTestWarmPoolConfig(t, r, t.Context(), pool)
 	plan1, rej := workspaceobj.PlanRuntimeDefinition(cfg1.RuntimeInput(nil))
 	require.Nil(t, rej)
 
@@ -737,7 +738,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 	explicit := pool.DeepCopy()
 	explicit.Spec.Storage.VolumeMode = new(plan1.HomeVolume.Effective)
 	explicit.Spec.RuntimeClassName = new(plan1.RuntimeClassName)
-	explicitCfg := r.resolveManagerConfig(t.Context(), explicit)
+	explicitCfg := resolveTestWarmPoolConfig(t, r, t.Context(), explicit)
 	explicitPlan, rej := workspaceobj.PlanRuntimeDefinition(explicitCfg.RuntimeInput(nil))
 	require.Nil(t, rej)
 
@@ -749,7 +750,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 		Defaults: managerconfig.DefaultsConfig{Workspace: managerconfig.WorkspaceDefaults{RuntimeClassName: testSysboxRuntimeClass}},
 	}, nil, "")
 	require.NoError(t, err)
-	cfg2 := r.resolveManagerConfig(t.Context(), pool)
+	cfg2 := resolveTestWarmPoolConfig(t, r, t.Context(), pool)
 	plan2, rej := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput(nil))
 	require.Nil(t, rej)
 

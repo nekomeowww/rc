@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -32,6 +33,117 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
+
+func buildTestManagerConfigStore(mutate ...func(*managerconfig.ManagerConfig)) (*managerconfig.Store, error) {
+	overlay := managerconfig.ManagerConfig{
+		Runtime: managerconfig.RuntimeConfig{
+			RunnerImage: testRunnerImage,
+		},
+	}
+	for _, fn := range mutate {
+		if fn != nil {
+			fn(&overlay)
+		}
+	}
+
+	return managerconfig.NewStore(overlay, nil, "")
+}
+
+func newTestManagerConfigStore(tb testing.TB, mutate ...func(*managerconfig.ManagerConfig)) *managerconfig.Store {
+	tb.Helper()
+
+	store, err := buildTestManagerConfigStore(mutate...)
+	require.NoError(tb, err)
+
+	return store
+}
+
+func resolveTestWorkspaceConfig(
+	tb testing.TB,
+	r *WorkspaceReconciler,
+	ctx context.Context,
+	ws *workspacesv1alpha1.Workspace,
+) workspaceobj.ReconciledManagerConfig {
+	tb.Helper()
+
+	cfg, err := r.resolveManagerConfig(ctx, ws)
+	require.NoError(tb, err)
+
+	return cfg
+}
+
+func resolveTestWarmPoolConfig(
+	tb testing.TB,
+	r *WorkspaceWarmPoolReconciler,
+	ctx context.Context,
+	pool *workspacesv1alpha1.WorkspaceWarmPool,
+) workspaceobj.ReconciledManagerConfig {
+	tb.Helper()
+
+	cfg, err := r.resolveManagerConfig(ctx, pool)
+	require.NoError(tb, err)
+
+	return cfg
+}
+
+func newTestWorkspaceManagerConfig(
+	tb testing.TB,
+	ws *workspacesv1alpha1.Workspace,
+	mutate ...func(*managerconfig.ManagerConfig),
+) workspaceobj.ReconciledManagerConfig {
+	tb.Helper()
+
+	store := newTestManagerConfigStore(tb, mutate...)
+
+	return workspaceobj.ReconcileHomeConfig(store.Current().Resolved().ForWorkspace(ws), storagearchive.Config{})
+}
+
+func withTestStorageArchive(archive storagearchive.Config) func(*managerconfig.ManagerConfig) {
+	return func(cfg *managerconfig.ManagerConfig) {
+		sa := managerconfig.StorageArchiveConfig{
+			ClusterName:       archive.ClusterName,
+			Bucket:            archive.DefaultBucket,
+			Region:            archive.DefaultRegion,
+			Endpoint:          archive.Endpoint,
+			AccessRoleARN:     archive.AccessRoleARN,
+			BlockArchiveImage: archive.BlockArchiveImage,
+			HoldImage:         archive.HoldImage,
+			Format:            archive.Format,
+			RestoreMode:       archive.RestoreMode,
+		}
+		if archive.DisableTLS {
+			sa.DisableTLS = new(true)
+		}
+		if archive.DefaultAfterSuspended != 0 {
+			sa.AfterSuspended = &metav1.Duration{Duration: archive.DefaultAfterSuspended}
+		}
+		if archive.SessionDuration != 0 {
+			sa.SessionDuration = &metav1.Duration{Duration: archive.SessionDuration}
+		}
+		if archive.RestoreParallel != 0 {
+			sa.RestoreParallel = new(archive.RestoreParallel)
+		}
+
+		kopia := managerconfig.KopiaConfig{
+			Image:     archive.KopiaImage,
+			Resources: archive.KopiaResources.DeepCopy(),
+			TmpfsSize: archive.KopiaTmpfsSize,
+			ExtraArgs: archive.KopiaExtraArgs,
+			ExtraEnvs: archive.KopiaExtraEnvs,
+		}
+		if archive.KopiaContentCacheMB != 0 {
+			kopia.ContentCacheMB = new(archive.KopiaContentCacheMB)
+		}
+		if archive.KopiaMetadataCacheMB != 0 {
+			kopia.MetadataCacheMB = new(archive.KopiaMetadataCacheMB)
+		}
+		if kopia.Image != "" || kopia.Resources != nil || kopia.ContentCacheMB != nil || kopia.MetadataCacheMB != nil || kopia.TmpfsSize != nil || len(kopia.ExtraArgs) > 0 || len(kopia.ExtraEnvs) > 0 {
+			sa.Kopia = &kopia
+		}
+
+		cfg.StorageArchive = sa
+	}
+}
 
 func TestManagerConfigRollout(t *testing.T) {
 	t.Parallel()
@@ -72,7 +184,7 @@ rollouts:
 				Namespace: canaryNS,
 				UID:       "uid-canary",
 			}
-			cfg := rec.resolveManagerConfig(context.Background(), ws)
+			cfg := resolveTestWorkspaceConfig(t, rec, context.Background(), ws)
 
 			assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 			assert.True(t, cfg.Docker.Lazy)
@@ -116,7 +228,7 @@ rollouts:
 					},
 				},
 			}
-			cfg := rec.resolveManagerConfig(context.Background(), ws)
+			cfg := resolveTestWorkspaceConfig(t, rec, context.Background(), ws)
 
 			resolved := &workspaceobj.ResolvedWorkspace{
 				Runtime:       testRCPlatform(t),
@@ -145,8 +257,8 @@ rollouts:
 				UID:       "uid-canary",
 			}
 
-			prodCfg := rec.resolveManagerConfig(context.Background(), prodWS)
-			canaryCfg := rec.resolveManagerConfig(context.Background(), canaryWS)
+			prodCfg := resolveTestWorkspaceConfig(t, rec, context.Background(), prodWS)
+			canaryCfg := resolveTestWorkspaceConfig(t, rec, context.Background(), canaryWS)
 
 			assert.Empty(t, prodCfg.Rollouts.ActiveDecisions)
 			assert.NotEqual(t, prodCfg.RuntimeConfigHash, canaryCfg.RuntimeConfigHash)
@@ -188,7 +300,7 @@ rollouts:
 				},
 			}
 
-			cfg := rec.resolveManagerConfig(context.Background(), ws)
+			cfg := resolveTestWorkspaceConfig(t, rec, context.Background(), ws)
 			assert.Empty(t, cfg.Effective.Runtime.LXCFSDir, "Workspace inheriting docker.runtimeClass=kata-example must skip LXCFS")
 			assert.Equal(t, "skip-kata=disabled", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagLXCFSDir)])
 		})
@@ -206,7 +318,7 @@ rollouts:
 				},
 			}
 
-			cfg := rec.resolveManagerConfig(context.Background(), ws)
+			cfg := resolveTestWorkspaceConfig(t, rec, context.Background(), ws)
 			assert.Equal(t, "/var/lib/lxcfs", cfg.Effective.Runtime.LXCFSDir)
 			assert.Empty(t, cfg.Rollouts.ActiveDecisions)
 		})
@@ -265,7 +377,7 @@ rollouts:
 				UID:       "uid-prod-alpha",
 			}
 
-			cfg := rec.resolveManagerConfig(context.Background(), ws)
+			cfg := resolveTestWorkspaceConfig(t, rec, context.Background(), ws)
 			assert.Equal(t, "kata-prod", cfg.RuntimeClassName().ToValue())
 			assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 			assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
@@ -280,7 +392,7 @@ rollouts:
 				UID:       "uid-docker-team",
 			}
 
-			cfg := rec.resolveManagerConfig(context.Background(), ws)
+			cfg := resolveTestWorkspaceConfig(t, rec, context.Background(), ws)
 			assert.True(t, cfg.DockerEnabled().ToValue())
 			assert.Equal(t, corev1.PersistentVolumeBlock, cfg.HomeVolumeMode().ToValue())
 			assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
@@ -290,7 +402,7 @@ rollouts:
 			assert.Nil(t, placement.RuntimeClassName)
 
 			ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-			optOut := rec.resolveManagerConfig(t.Context(), ws)
+			optOut := resolveTestWorkspaceConfig(t, rec, t.Context(), ws)
 			assert.Empty(t, optOut.ArchivePlacement(ws, nil).NodeSelector)
 		})
 	})
@@ -358,46 +470,48 @@ func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
 	assert.Equal(t, "repo-pass", merged.RepoPasswordSecret)
 }
 
-func TestStaticWorkspaceSettings(t *testing.T) {
+func TestManagerConfigWorkspaceSettings(t *testing.T) {
 	t.Parallel()
 
-	r := &WorkspaceReconciler{
-		PodLevelResources:        true,
-		NeedyImage:               "example/actor",
-		DataPlaneGatewaySPIFFEID: "spiffe://example.test/gateway",
-		GPUResources:             workspaceobj.DefaultGPUResourceNames(),
-	}
-	cfg := r.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.Workspace))
+	store := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+		cfg.Runtime.PodLevelResources = new(true)
+		cfg.Needy.Image = "example/actor"
+		cfg.DataPlane.GatewaySPIFFEID = "spiffe://example.test/gateway"
+	})
+
+	r := &WorkspaceReconciler{Config: store}
+	cfg := resolveTestWorkspaceConfig(t, r, t.Context(), new(workspacesv1alpha1.Workspace))
 	check := assert.New(t)
 	check.Equal(new(true), cfg.Effective.Runtime.PodLevelResources)
-	check.Equal(r.NeedyImage, cfg.Effective.Needy.Image)
-	check.Equal(r.DataPlaneGatewaySPIFFEID, cfg.Effective.DataPlane.GatewaySPIFFEID)
-	check.Equal(string(r.GPUResources.Count), cfg.Effective.GPU.Resource)
+	check.Equal("example/actor", cfg.Effective.Needy.Image)
+	check.Equal("spiffe://example.test/gateway", cfg.Effective.DataPlane.GatewaySPIFFEID)
+	check.Equal(string(workspaceobj.DefaultGPUResourceNames().Count), cfg.Effective.GPU.Resource)
 
-	pool := &WorkspaceWarmPoolReconciler{PodLevelResources: true}
-	warm := pool.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
+	pool := &WorkspaceWarmPoolReconciler{Config: store}
+	warm := resolveTestWarmPoolConfig(t, pool, t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
 	check.Equal(cfg.Effective.Runtime.PodLevelResources, warm.Effective.Runtime.PodLevelResources)
 	check.Equal(managerconfig.DefaultDockerDinDImage, cfg.Docker.DinDImage)
 	check.Equal(managerconfig.DefaultDockerStorageSize, cfg.Docker.DefaultStorage.String())
 	check.Equal(cfg.Docker, warm.Docker)
-	check.True(r.Docker.DefaultStorage.IsZero())
 }
 
 func TestWorkspaceConfigSetup(t *testing.T) {
 	t.Parallel()
 
-	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, nil, "")
-	require.NoError(t, err)
+	store := newTestManagerConfigStore(t)
 
 	r := &WorkspaceReconciler{Config: store}
 	require.NoError(t, r.prepareManagerConfig())
-	assert.Empty(t, r.GPUResources)
 
 	r.Config = nil
-	require.ErrorContains(t, r.prepareManagerConfig(), "workspace runner image")
-	r.RunnerImage = "example/runner"
-	require.NoError(t, r.prepareManagerConfig())
-	assert.Equal(t, workspaceobj.DefaultGPUResourceNames(), r.GPUResources)
+	require.ErrorContains(t, r.prepareManagerConfig(), "manager config store")
+
+	_, err := r.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.Workspace))
+	require.ErrorContains(t, err, "manager config store")
+
+	pool := &WorkspaceWarmPoolReconciler{}
+	_, err = pool.resolveManagerConfig(t.Context(), new(workspacesv1alpha1.WorkspaceWarmPool))
+	require.ErrorContains(t, err, "manager config store")
 }
 
 const (
@@ -409,13 +523,13 @@ const (
 func TestDockerDefaults(t *testing.T) {
 	t.Parallel()
 
+	withDockerDefaultOn := func(cfg *managerconfig.ManagerConfig) {
+		cfg.Docker.RuntimeClass = testDefaultsRuntimeClass
+		cfg.Defaults.Workspace.Docker = &managerconfig.DockerDefaults{Enabled: new(true)}
+	}
+
 	t.Run("follows the cluster default", func(t *testing.T) {
 		t.Parallel()
-
-		defaultOn := workspaceobj.DockerConfig{
-			DefaultEnabled: true,
-			RuntimeClass:   testDefaultsRuntimeClass,
-		}
 
 		t.Run("inherits cluster default when spec.docker is omitted", func(t *testing.T) {
 			t.Parallel()
@@ -425,11 +539,14 @@ func TestDockerDefaults(t *testing.T) {
 				Namespace: testDefaultsNamespace,
 			}
 
-			r := &WorkspaceReconciler{Docker: defaultOn}
-			assert.True(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
+			r := &WorkspaceReconciler{Config: newTestManagerConfigStore(t, withDockerDefaultOn)}
+			assert.True(t, resolveTestWorkspaceConfig(t, r, t.Context(), ws).DockerEnabled().ToValue())
 
-			r.Docker.DefaultEnabled = false
-			assert.False(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
+			r.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Docker.RuntimeClass = testDefaultsRuntimeClass
+				cfg.Defaults.Workspace.Docker = &managerconfig.DockerDefaults{Enabled: new(false)}
+			})
+			assert.False(t, resolveTestWorkspaceConfig(t, r, t.Context(), ws).DockerEnabled().ToValue())
 		})
 
 		t.Run("explicit spec.docker.enabled=false opts out of cluster default", func(t *testing.T) {
@@ -445,15 +562,15 @@ func TestDockerDefaults(t *testing.T) {
 				},
 			}
 
-			r := &WorkspaceReconciler{Docker: defaultOn}
-			assert.False(t, r.staticManagerConfig(ws).DockerEnabled().ToValue())
+			r := &WorkspaceReconciler{Config: newTestManagerConfigStore(t, withDockerDefaultOn)}
+			assert.False(t, resolveTestWorkspaceConfig(t, r, t.Context(), ws).DockerEnabled().ToValue())
 		})
 
 		t.Run("non-Linux Workspace ignores cluster defaultEnabled when spec.docker is omitted", func(t *testing.T) {
 			t.Parallel()
 
 			r := &WorkspaceReconciler{
-				Docker: defaultOn,
+				Config: newTestManagerConfigStore(t, withDockerDefaultOn),
 			}
 			rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 			require.NoError(t, err)
@@ -462,7 +579,10 @@ func TestDockerDefaults(t *testing.T) {
 				Name:      "ws-win",
 				Namespace: testDefaultsNamespace,
 			}
-			resolved := &workspaceobj.ResolvedWorkspace{Runtime: rt}
+			resolved := &workspaceobj.ResolvedWorkspace{
+				Runtime:       rt,
+				ManagerConfig: resolveTestWorkspaceConfig(t, r, t.Context(), ws),
+			}
 
 			reason, msg, err := r.reconcileWorkspaceDocker(t.Context(), ws, resolved)
 			require.NoError(t, err)
@@ -474,11 +594,6 @@ func TestDockerDefaults(t *testing.T) {
 
 	t.Run("applies to the default WarmPool", func(t *testing.T) {
 		t.Parallel()
-
-		defaultOn := workspaceobj.DockerConfig{
-			DefaultEnabled: true,
-			RuntimeClass:   testDefaultsRuntimeClass,
-		}
 
 		t.Run("resolves defaultWarmPool when spec.warmPoolRef is omitted", func(t *testing.T) {
 			t.Parallel()
@@ -506,12 +621,13 @@ func TestDockerDefaults(t *testing.T) {
 		t.Run("warm pool inherits docker.defaultEnabled and matches Workspace", func(t *testing.T) {
 			t.Parallel()
 
+			store := newTestManagerConfigStore(t, withDockerDefaultOn)
 			pool := &workspacesv1alpha1.WorkspaceWarmPool{}
-			rec := &WorkspaceWarmPoolReconciler{Docker: defaultOn}
-			assert.True(t, rec.resolveManagerConfig(t.Context(), pool).DockerEnabled().ToValue())
+			rec := &WorkspaceWarmPoolReconciler{Config: store}
+			assert.True(t, resolveTestWarmPoolConfig(t, rec, t.Context(), pool).DockerEnabled().ToValue())
 
 			pool.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-			assert.False(t, rec.resolveManagerConfig(t.Context(), pool).DockerEnabled().ToValue())
+			assert.False(t, resolveTestWarmPoolConfig(t, rec, t.Context(), pool).DockerEnabled().ToValue())
 
 			res := corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
@@ -546,14 +662,14 @@ func TestDockerDefaults(t *testing.T) {
 				},
 			}
 			ws := &workspacesv1alpha1.Workspace{}
-			r := &WorkspaceReconciler{Docker: defaultOn}
-			cfg := r.staticManagerConfig(ws)
+			r := &WorkspaceReconciler{Config: store}
+			cfg := resolveTestWorkspaceConfig(t, r, t.Context(), ws)
 			resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
 
 			assert.True(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, res))
 
 			ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-			resolved = plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, r.staticManagerConfig(ws))
+			resolved = plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, resolveTestWorkspaceConfig(t, r, t.Context(), ws))
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, res))
 		})
 	})

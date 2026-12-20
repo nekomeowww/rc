@@ -281,7 +281,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	require.NoError(t, kube.Status().Update(ctx, &deployment))
 
 	workspaceRec := &WorkspaceReconciler{Config: store}
-	cfg := workspaceRec.resolveManagerConfig(ctx, workspace)
+	cfg := resolveTestWorkspaceConfig(t, workspaceRec, ctx, workspace)
 	assert.Equal(t, deployment.Spec.Template.Spec.Containers[0].Image, cfg.Effective.Needy.Image)
 
 	services, _, reason, _ := workspaceobj.CompileWorkspaceServices(workspace)

@@ -16,6 +16,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -37,7 +38,7 @@ var _ = Describe("Workspace image upgrades", func() {
 		}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		key := client.ObjectKeyFromObject(workspace)
-		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		reconcileWorkspace := func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -147,7 +148,13 @@ var _ = Describe("Injected rc-kube", func() {
 				},
 			},
 		}
-		reconciler := &WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, RunnerImage: testRunnerImage, RCKubeImage: testRCKubeImage}
+		reconciler := &WorkspaceReconciler{
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Config: mustTestManagerConfigStore(func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+			}),
+		}
 		resolved, err := resolveWorkspaceBase(ctx, reconciler, workspace)
 		Expect(err).NotTo(HaveOccurred())
 		resolved, err = reconciler.resolveWorkspaceDependencies(ctx, workspace, resolved)

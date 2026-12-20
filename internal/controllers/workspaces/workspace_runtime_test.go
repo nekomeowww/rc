@@ -18,6 +18,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
@@ -69,11 +70,13 @@ func TestLXCFS(t *testing.T) {
 				requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
 				kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 				reconciler := &WorkspaceReconciler{
-					Client:             kube,
-					APIReader:          kube,
-					RunnerImage:        testLinuxImage,
-					WindowsRunnerImage: testLXCFSWindowsImage,
-					LXCFSDir:           testLXCFSDir,
+					Client:    kube,
+					APIReader: kube,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.Runtime.RunnerImage = testLinuxImage
+						cfg.Runtime.WindowsRunnerImage = testLXCFSWindowsImage
+						cfg.Runtime.LXCFSDir = testLXCFSDir
+					}),
 				}
 				workspace := &workspacesv1alpha1.Workspace{
 					Name: "lxcfs", Namespace: "runtime-test", UID: "lxcfs-uid",
@@ -125,7 +128,9 @@ func TestLXCFS(t *testing.T) {
 		fixture.reconcile(t)
 		assertions.Zero(fixture.podDeletes.Load(), "keep the runtime Pod while LXCFS is disabled")
 
-		fixture.reconciler.LXCFSDir = testLXCFSDir
+		fixture.reconciler.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.LXCFSDir = testLXCFSDir
+		})
 		fixture.reconcile(t)
 		assertions.True(apierrors.IsNotFound(fixture.client.Get(ctx, fixture.key, new(corev1.Pod))), "replace the idle runtime Pod")
 		assertions.Equal("Replacing", fixture.readyReason(t))
@@ -150,8 +155,11 @@ func TestLXCFS(t *testing.T) {
 				},
 			},
 		}
-		reconciler := &WorkspaceReconciler{}
-		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t)}
+		reconciler := &WorkspaceReconciler{Config: newTestManagerConfigStore(t)}
+		resolved := &workspaceobj.ResolvedWorkspace{
+			Runtime:       testRCPlatform(t),
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace),
+		}
 
 		_, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, resolved)
 		rej, ok := workspaceobj.AsPlanRejection(err)
@@ -223,12 +231,13 @@ func TestWindowsRuntime(t *testing.T) {
 			Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "child", WorktreePath: "/repository/worktree/feature", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}},
 		}
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-		reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube}
+		reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, Config: newTestManagerConfigStore(t)}
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
 		workspace := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
-		resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace)
+		resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg})
 		require.NoError(t, err)
 		// Git for Windows resolves the existing /mnt/... gitdir on drive C.
 		// Preserve that hidden volume root instead of rewriting shared Git metadata.
@@ -239,7 +248,7 @@ func TestWindowsRuntime(t *testing.T) {
 		require.Len(t, resolved.WriteClaims, 1, "Windows retains the same exclusive Worktree lease")
 
 		workspace.Spec.Mounts[0].ReadOnly = true
-		resolved, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+		resolved, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg})
 		require.NoError(t, err)
 		assert.Empty(t, resolved.WriteClaims)
 
@@ -249,7 +258,7 @@ func TestWindowsRuntime(t *testing.T) {
 
 		for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 			workspace.Spec.Mounts[0].Path = invalidPath
-			_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+			_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg})
 			rej, ok := workspaceobj.AsPlanRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
@@ -268,12 +277,19 @@ func TestWindowsRuntime(t *testing.T) {
 			Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "generated", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}},
 		}
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-		reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage}
+		reconciler := &WorkspaceReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RunnerImage = testLinuxImage
+			}),
+		}
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
 		workspace := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
-		resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: "custom/windows"})
+		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace)
+		resolved, err := reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: "custom/windows", ManagerConfig: winCfg})
 		require.NoError(t, err)
 		require.Len(t, resolved.Initializers, 1)
 		assert.Equal(t, "custom/windows", resolved.Initializers[0].Image)
@@ -284,7 +300,7 @@ func TestWindowsRuntime(t *testing.T) {
 		require.NoError(t, err, "a custom Windows image must not require a Linux initializer image")
 
 		workspace.Spec.Mounts[0].ReadOnly = true
-		_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform})
+		_, err = reconciler.resolveWorkspaceDependencies(context.Background(), workspace, &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg})
 		rej, ok := workspaceobj.AsPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "WorktreeNotReady", rej.Reason)
@@ -325,7 +341,14 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 	scheme := runtime.NewScheme()
 	requirements.NoError(workspacesv1alpha1.AddToScheme(scheme))
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
-	reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, RunnerImage: testLinuxImage, WindowsRunnerImage: "example/windows"}
+	reconciler := &WorkspaceReconciler{
+		Client:    kube,
+		APIReader: kube,
+		Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RunnerImage = testLinuxImage
+			cfg.Runtime.WindowsRunnerImage = "example/windows"
+		}),
+	}
 	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
 	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
 	requirements.NoError(err)
@@ -348,8 +371,13 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 
 	kube := fake.NewClientBuilder().Build()
 	reconciler := &WorkspaceReconciler{
-		Client: kube, APIReader: kube, RunnerImage: testLinuxImage,
-		DarwinRunnerImage: "example/macos:26.3", DarwinWorkspaceRoot: "/Users/user/.local/share/rc",
+		Client:    kube,
+		APIReader: kube,
+		Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RunnerImage = testLinuxImage
+			cfg.Runtime.DarwinRunnerImage = "example/macos:26.3"
+			cfg.Runtime.DarwinWorkspaceRoot = "/Users/user/.local/share/rc"
+		}),
 	}
 	workspace := &workspacesv1alpha1.Workspace{
 		Name: "xcode", Namespace: "development",
@@ -481,7 +509,9 @@ func TestRCKubeInjection(t *testing.T) {
 
 		ctx := context.Background()
 		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
-		fixture.reconciler.RCKubeImage = testRCKubeImage
+		fixture.reconciler.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RCKubeImage = testRCKubeImage
+		})
 
 		fixture.reconcile(t)
 
@@ -489,7 +519,9 @@ func TestRCKubeInjection(t *testing.T) {
 		require.NoError(t, fixture.client.Get(ctx, fixture.key, pod))
 		assert.Equal(t, testRCKubeImage, installImage(t, pod), "use the configured image")
 
-		fixture.reconciler.RCKubeImage = "registry.example.com/rc/rc-kube:9.9.9"
+		fixture.reconciler.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RCKubeImage = "registry.example.com/rc/rc-kube:9.9.9"
+		})
 		fixture.reconcile(t)
 		assert.Zero(t, fixture.podDeletes.Load(), "a controller upgrade does not replace the running runtime")
 		require.NoError(t, fixture.client.Get(ctx, fixture.key, pod))

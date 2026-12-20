@@ -77,7 +77,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).
 			WithObjects(environment).
 			Build()
-		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
@@ -176,7 +176,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			WithStatusSubresource(environment, editor).
 			WithObjects(environment, editor).
 			Build()
-		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
 
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -227,7 +227,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			WithStatusSubresource(environment, current, draft, editor).
 			WithObjects(environment, current, draft, editor).
 			Build()
-		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
 
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -271,7 +271,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 		requirements.NoError(controllerutil.SetControllerReference(environment, claim, scheme), "own current PVC")
 		claim.Status.Phase = corev1.ClaimBound
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, claim).WithObjects(environment, claim).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := types.NamespacedName{Name: environment.Name, Namespace: environment.Namespace}
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
@@ -354,6 +354,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			Client:    kube,
 			APIReader: kube,
 			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
 		}
 		_, err := envReconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
 		require.NoError(t, err)
@@ -373,7 +374,6 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, reasonTargetNotReady, reason)
 		require.Contains(t, message, "previous-incarnation")
-
 		// Committing after executions finish must also reject the foreign draft.
 		require.NoError(t, kube.Delete(t.Context(), process))
 
@@ -437,6 +437,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			Client:    kube,
 			APIReader: kube,
 			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
 		}
 		key := client.ObjectKeyFromObject(environment)
 
@@ -525,6 +526,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
 			Name: "imageless", Namespace: testNamespace, UID: types.UID("environment-uid"),
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				OS:      corev1.Windows,
 				Storage: workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 			},
 		}
@@ -533,7 +535,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			WithStatusSubresource(environment).
 			WithObjects(environment).
 			Build()
-		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme}
+		reconciler := &WorkspaceEnvironmentReconciler{Client: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(environment)
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
@@ -641,6 +643,7 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 				Client:    kubeClient,
 				APIReader: kubeClient,
 				Scheme:    scheme,
+				Config:    newTestManagerConfigStore(t),
 			}
 
 			res, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -720,6 +723,7 @@ func TestEnvironmentCloneVolumeMode(t *testing.T) {
 			Client:    f.client,
 			APIReader: f.client,
 			Scheme:    f.client.Scheme(),
+			Config:    newTestManagerConfigStore(t),
 		}
 		_, err := envReconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
 		require.NoError(t, err)
@@ -813,11 +817,9 @@ func TestEnvironmentImageDefaults(t *testing.T) {
 				WithStatusSubresource(env, &corev1.PersistentVolumeClaim{}).
 				Build()
 			r := &WorkspaceEnvironmentReconciler{
-				Client:             kube,
-				Scheme:             kube.Scheme(),
-				RunnerImage:        testRunnerImage,
-				WindowsRunnerImage: testRunnerImage,
-				Config:             store,
+				Client: kube,
+				Scheme: kube.Scheme(),
+				Config: store,
 			}
 			key := client.ObjectKeyFromObject(env)
 			_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
@@ -985,6 +987,7 @@ func TestResolveCommitContent(t *testing.T) {
 			Client:    wrappedClient,
 			APIReader: wrappedClient,
 			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
 		}
 
 		req := reconcile.Request{
@@ -1106,6 +1109,7 @@ func TestResolveCommitContent(t *testing.T) {
 			Client:    kubeClient,
 			APIReader: kubeClient,
 			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
 		}
 
 		err = reconciler.promoteEnvironmentBuild(

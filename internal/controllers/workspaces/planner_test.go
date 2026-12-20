@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -38,12 +39,12 @@ const (
 func TestPlanWorkspacePlatform(t *testing.T) {
 	t.Parallel()
 
-	basePolicy := WorkspaceReconciler{
-		DarwinRunnerImage:   "example.com/runner:darwin",
-		DarwinWorkspaceRoot: "/var/lib/rc/darwin",
-		LXCFSDir:            "/var/lib/lxcfs",
-		RCKubeImage:         "example.com/rc-kube:latest",
-		EnvToolsImage:       "example.com/envtools:latest",
+	baseMutate := func(cfg *managerconfig.ManagerConfig) {
+		cfg.Runtime.DarwinRunnerImage = "example.com/runner:darwin"
+		cfg.Runtime.DarwinWorkspaceRoot = "/var/lib/rc/darwin"
+		cfg.Runtime.LXCFSDir = "/var/lib/lxcfs"
+		cfg.Runtime.RCKubeImage = "example.com/rc-kube:latest"
+		cfg.Runtime.EnvToolsImage = "example.com/envtools:latest"
 	}
 
 	t.Run("resolves linux platform with lxcfs and helper images", func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		resolved, err := workspaceobj.PlanPlatform(ws, basePolicy.staticManagerConfig(ws))
+		resolved, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
 		require.NoError(t, err)
 		assert.Equal(t, corev1.Linux, resolved.Runtime.OS())
 		assert.Equal(t, "/var/lib/lxcfs", resolved.LXCFSDir)
@@ -74,7 +75,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		_, err := workspaceobj.PlanPlatform(ws, basePolicy.staticManagerConfig(ws))
+		_, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
 		rej, ok := workspaceobj.AsPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "UnsupportedOS", rej.Reason)
@@ -93,7 +94,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		_, err := workspaceobj.PlanPlatform(ws, basePolicy.staticManagerConfig(ws))
+		_, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
 		rej, ok := workspaceobj.AsPlanRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "OSPlacementConflict", rej.Reason)
@@ -103,7 +104,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 	darwinCases := []struct {
 		name           string
 		spec           workspacesv1alpha1.WorkspaceSpec
-		policyOverride func(*WorkspaceReconciler)
+		policyOverride func(*managerconfig.ManagerConfig)
 		wantReason     string
 	}{
 		{
@@ -161,8 +162,8 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: rcplatform.Darwin,
 			},
-			policyOverride: func(p *WorkspaceReconciler) {
-				p.DarwinWorkspaceRoot = ""
+			policyOverride: func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.DarwinWorkspaceRoot = ""
 			},
 			wantReason: "DarwinWorkspaceRootRequired",
 		},
@@ -171,8 +172,8 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			spec: workspacesv1alpha1.WorkspaceSpec{
 				OS: rcplatform.Darwin,
 			},
-			policyOverride: func(p *WorkspaceReconciler) {
-				p.DarwinRunnerImage = ""
+			policyOverride: func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.DarwinRunnerImage = ""
 			},
 			wantReason: workspaceobj.ReasonImageRequired,
 		},
@@ -182,21 +183,14 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			policy := WorkspaceReconciler{
-				DarwinWorkspaceRoot: basePolicy.DarwinWorkspaceRoot,
-				DarwinRunnerImage:   basePolicy.DarwinRunnerImage,
-			}
-			if tc.policyOverride != nil {
-				tc.policyOverride(&policy)
-			}
-
 			ws := &workspacesv1alpha1.Workspace{
 				Name:      "planner-mac",
 				Namespace: testPlannerNamespace,
 				Spec:      tc.spec,
 			}
 
-			_, err := workspaceobj.PlanPlatform(ws, policy.staticManagerConfig(ws))
+			cfg := newTestWorkspaceManagerConfig(t, ws, baseMutate, tc.policyOverride)
+			_, err := workspaceobj.PlanPlatform(ws, cfg)
 			rej, ok := workspaceobj.AsPlanRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
@@ -215,7 +209,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			},
 		}
 
-		resolved, err := workspaceobj.PlanPlatform(ws, basePolicy.staticManagerConfig(ws))
+		resolved, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
 		require.NoError(t, err)
 		assert.Equal(t, "/var/lib/rc/darwin/team/mac", resolved.HomeHostPath)
 		assert.Equal(t, "example.com/runner:darwin", resolved.Image)
@@ -225,10 +219,6 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 func TestPlanBlankWorkspace(t *testing.T) {
 	t.Parallel()
-
-	policy := WorkspaceReconciler{
-		WindowsRunnerImage: "example.com/runner:windows",
-	}
 
 	storage := &workspacesv1alpha1.PersistentStorageSpec{
 		Size: resource.MustParse("10Gi"),
@@ -260,9 +250,11 @@ func TestPlanBlankWorkspace(t *testing.T) {
 			},
 		}
 		resolved := &workspaceobj.ResolvedWorkspace{
-			Runtime:       winPlatform,
-			ManagerConfig: policy.staticManagerConfig(ws),
-			Image:         "example.com/runner:pinned",
+			Runtime: winPlatform,
+			ManagerConfig: newTestWorkspaceManagerConfig(t, ws, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.WindowsRunnerImage = "example.com/runner:windows"
+			}),
+			Image: "example.com/runner:pinned",
 		}
 
 		require.NoError(t, workspaceobj.PlanBlankWorkspace(ws, resolved))

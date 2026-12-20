@@ -22,7 +22,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx context.Context, workspace *w
 		return r.setNotReady(ctx, client.ObjectKeyFromObject(workspace), resolved, "ActiveProcesses", "Workspace cannot suspend while processes are active", reconcilex.Stop())
 	}
 
-	runnerImage := r.effectiveManagerConfig(ctx, workspace, resolved).HotMountImage
+	runnerImage := resolved.ManagerConfig.HotMountImage
 
 	removed, err := r.removeHotMounts(ctx, workspace, runnerImage)
 	if err != nil {

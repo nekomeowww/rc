@@ -357,7 +357,7 @@ rollouts:
 				Config:    store,
 			}
 
-			fsCfg := wsReconciler.resolveManagerConfig(ctx, wsFS)
+			fsCfg := resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsFS)
 			fsResolved := plannedWarmWorkspace(t, wsFS, platform, rolloutTestRunner, fsCfg)
 
 			claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsFS, fsResolved)
@@ -422,7 +422,7 @@ rollouts:
 				Config:    store,
 			}
 
-			blockCfg := wsReconciler.resolveManagerConfig(ctx, wsBlock)
+			blockCfg := resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsBlock)
 			blockResolved := plannedWarmWorkspace(t, wsBlock, platform, rolloutTestRunner, blockCfg)
 
 			claimed, claimErr := wsReconciler.tryClaimWarmPoolPod(ctx, wsBlock, blockResolved)
@@ -473,11 +473,12 @@ rollouts:
 				Build()
 
 			reconciler := &WorkspaceWarmPoolReconciler{
-				Client:      cli,
-				APIReader:   cli,
-				Scheme:      scheme,
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    cli,
+				APIReader: cli,
+				Scheme:    scheme,
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			_, err := reconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
@@ -637,18 +638,19 @@ rollouts:
 			WithObjects(pool, ws).
 			Build()
 
+		store := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RCKubeImage = testRCKubeImage
+			cfg.Runtime.PodLevelResources = new(true)
+			cfg.Docker.AllowUnsafeDefaultRuntime = new(true)
+			cfg.Docker.DinDImage = testWarmPoolDinDImage
+			cfg.Docker.Lazy = new(true)
+		})
+
 		poolReconciler := &WorkspaceWarmPoolReconciler{
-			Client:            cli,
-			APIReader:         cli,
-			Scheme:            scheme,
-			RunnerImage:       testRunnerImage,
-			RCKubeImage:       testRCKubeImage,
-			PodLevelResources: true,
-			Docker: workspaceobj.DockerConfig{
-				AllowUnsafeDefaultRuntime: true,
-				DinDImage:                 testWarmPoolDinDImage,
-				Lazy:                      true,
-			},
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
 		}
 
 		// 1. Reconcile pool -> creates 2 warm Pods + 2 Home PVCs with PodLevelResources.
@@ -671,18 +673,15 @@ rollouts:
 
 		// 2. Claim warm Pod for ws-fast.
 		wsReconciler := &WorkspaceReconciler{
-			Client:            cli,
-			APIReader:         cli,
-			Scheme:            scheme,
-			RunnerImage:       testRunnerImage,
-			RCKubeImage:       testRCKubeImage,
-			PodLevelResources: true,
-			Docker:            poolReconciler.Docker,
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
 		}
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, ws, plannedWarmWorkspace(t, ws, platform, testRunnerImage, wsReconciler.staticManagerConfig(ws)))
+		claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, ws, plannedWarmWorkspace(t, ws, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, ws)))
 		require.NoError(t, err)
 		require.True(t, claimed)
 
@@ -773,19 +772,20 @@ rollouts:
 			WithObjects(pool, wsMismatch, wsMatch).
 			Build()
 
+		store := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RCKubeImage = testRCKubeImage
+			cfg.Runtime.PodLevelResources = new(true)
+			cfg.Docker.RuntimeClass = kataRC
+			cfg.Docker.StorageClass = "block-sc"
+			cfg.Docker.StorageVolumeMode = "block"
+			cfg.Docker.DinDImage = "docker:27-dind"
+		})
+
 		poolReconciler := &WorkspaceWarmPoolReconciler{
-			Client:            cli,
-			APIReader:         cli,
-			Scheme:            scheme,
-			RunnerImage:       testRunnerImage,
-			RCKubeImage:       testRCKubeImage,
-			PodLevelResources: true,
-			Docker: workspaceobj.DockerConfig{
-				RuntimeClass:      kataRC,
-				StorageClass:      "block-sc",
-				StorageVolumeMode: "block",
-				DinDImage:         "docker:27-dind",
-			},
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
 		}
 
 		_, err := poolReconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
@@ -812,23 +812,21 @@ rollouts:
 		require.NoError(t, cli.Status().Update(ctx, warmPod))
 
 		wsReconciler := &WorkspaceReconciler{
-			Client:            cli,
-			APIReader:         cli,
-			Scheme:            scheme,
-			Docker:            poolReconciler.Docker,
-			RCKubeImage:       poolReconciler.RCKubeImage,
-			PodLevelResources: poolReconciler.PodLevelResources,
+			Client:    cli,
+			APIReader: cli,
+			Scheme:    scheme,
+			Config:    store,
 		}
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		// Mismatched 4C Workspace must NOT claim the 2C Kata warm Pod.
-		claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, wsMismatch, plannedWarmWorkspace(t, wsMismatch, platform, testRunnerImage, wsReconciler.staticManagerConfig(wsMismatch)))
+		claimed, err := wsReconciler.tryClaimWarmPoolPod(ctx, wsMismatch, plannedWarmWorkspace(t, wsMismatch, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsMismatch)))
 		require.NoError(t, err)
 		assert.False(t, claimed, "Kata warm Pod with mismatched resources must not be claimed")
 
 		// Matching 2C Workspace claims the Kata warm Pod AND adopts its Docker Block PVC.
-		claimed, err = wsReconciler.tryClaimWarmPoolPod(ctx, wsMatch, plannedWarmWorkspace(t, wsMatch, platform, testRunnerImage, wsReconciler.staticManagerConfig(wsMatch)))
+		claimed, err = wsReconciler.tryClaimWarmPoolPod(ctx, wsMatch, plannedWarmWorkspace(t, wsMatch, platform, testRunnerImage, resolveTestWorkspaceConfig(t, wsReconciler, ctx, wsMatch)))
 		require.NoError(t, err)
 		require.True(t, claimed)
 
@@ -908,11 +906,12 @@ rollouts:
 				Build()
 
 			r := &WorkspaceWarmPoolReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
@@ -998,11 +997,12 @@ rollouts:
 				Build()
 
 			r := &WorkspaceWarmPoolReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
@@ -1064,11 +1064,12 @@ rollouts:
 				Build()
 
 			r := &WorkspaceWarmPoolReconciler{
-				Client:      kube,
-				APIReader:   kube,
-				Scheme:      kube.Scheme(),
-				RunnerImage: testRunnerImage,
-				RCKubeImage: testRCKubeImage,
+				Client:    kube,
+				APIReader: kube,
+				Scheme:    kube.Scheme(),
+				Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+					cfg.Runtime.RCKubeImage = testRCKubeImage
+				}),
 			}
 
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
@@ -1117,7 +1118,12 @@ rollouts:
 				Runtime: rt,
 				Image:   testRunnerImage,
 			}
-			cfg = (&WorkspaceReconciler{Docker: cfg.Docker}).staticManagerConfig(ws)
+			cfg = newTestWorkspaceManagerConfig(t, ws, func(c *managerconfig.ManagerConfig) {
+				c.Docker.RuntimeClass = cfg.Docker.RuntimeClass
+				if cfg.Docker.AllowUnsafeDefaultRuntime {
+					c.Docker.AllowUnsafeDefaultRuntime = new(true)
+				}
+			})
 			res.ManagerConfig = cfg
 			plan, rej := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
 			require.Nil(t, rej)

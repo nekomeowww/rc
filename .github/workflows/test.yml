@@ -28,6 +28,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # Restoring/extracting large Go build caches on Windows NTFS takes ~2m20s
+          # (and occasionally stalls >10m), outweighing the ~35s build+test time.
+          cache: false
 
       - name: Build
         run: |

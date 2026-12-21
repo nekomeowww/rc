@@ -63,7 +63,11 @@ func TestKwok(t *testing.T) {
 	RunSpecs(t, "kwok e2e suite")
 }
 
-var _ = BeforeSuite(func() {
+func skipCleanup() bool {
+	return os.Getenv("E2E_SKIP_CLEANUP") == "1" || os.Getenv("E2E_SKIP_CLEANUP") == "true"
+}
+
+var _ = SynchronizedBeforeSuite(func() []byte {
 	skipBuild := os.Getenv("E2E_SKIP_IMAGE_BUILD") == "1" || os.Getenv("E2E_SKIP_IMAGE_BUILD") == "true"
 
 	if !skipBuild {
@@ -99,9 +103,27 @@ var _ = BeforeSuite(func() {
 	_, err = utils.Kubectl("rollout", "status", "deployment/rc-controller-manager", "-n", managerNamespace,
 		"--timeout=3m")
 	Expect(err).NotTo(HaveOccurred(), "Controller-manager did not become available")
-})
 
-var _ = AfterSuite(func() {
+	By("creating the Workspace namespaces")
+	Expect(utils.CreateNamespace(workspaceNamespace)).To(Succeed())
+	Expect(utils.CreateNamespace(quotaNamespace)).To(Succeed())
+
+	return nil
+}, func(_ []byte) {})
+
+var _ = SynchronizedAfterSuite(func() {}, func() {
+	if skipCleanup() {
+		_, _ = fmt.Fprintf(GinkgoWriter, "Skipping kwok e2e suite cleanup (E2E_SKIP_CLEANUP)\n")
+		return
+	}
+
+	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
+		By("deleting the Workspaces in " + ns)
+		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--timeout=3m")
+		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+	}
+	_, _ = utils.Kubectl("delete", "priorityclass", priorityClass, "--ignore-not-found")
+
 	By("undeploying the controller-manager")
 	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))
 	_, _ = utils.Run(exec.Command("make", "uninstall", "ignore-not-found=true"))

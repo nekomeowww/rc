@@ -259,6 +259,37 @@ func cloneKopiaConfig(in KopiaConfig) KopiaConfig {
 	return out
 }
 
+var fieldsVolumeSnapshotConfig = struct {
+	SnapshotClassName        cfv.Field[VolumeSnapshotConfig, string]
+	KeepLatest               cfv.Field[VolumeSnapshotConfig, int]
+	RestoreStorageClassName  cfv.Field[VolumeSnapshotConfig, string]
+	FallbackStorageClassName cfv.Field[VolumeSnapshotConfig, string]
+}{
+	SnapshotClassName:        cfvalutils.NonEmpty("snapshotClassName", func(c VolumeSnapshotConfig) string { return c.SnapshotClassName }),
+	KeepLatest:               cfvalutils.Optional("keepLatest", func(c VolumeSnapshotConfig) *int { return c.KeepLatest }),
+	RestoreStorageClassName:  cfvalutils.NonEmpty("restoreStorageClassName", func(c VolumeSnapshotConfig) string { return c.RestoreStorageClassName }),
+	FallbackStorageClassName: cfvalutils.NonEmpty("fallbackStorageClassName", func(c VolumeSnapshotConfig) string { return c.FallbackStorageClassName }),
+}
+
+func resolveVolumeSnapshotConfig[S any](layers cfval.Resolver[S, VolumeSnapshotConfig]) VolumeSnapshotConfig {
+	fields := &fieldsVolumeSnapshotConfig
+	return VolumeSnapshotConfig{
+		SnapshotClassName:        layers.Resolve(fields.SnapshotClassName).ToValue(),
+		KeepLatest:               layers.Resolve(fields.KeepLatest).ToPtr(),
+		RestoreStorageClassName:  layers.Resolve(fields.RestoreStorageClassName).ToValue(),
+		FallbackStorageClassName: layers.Resolve(fields.FallbackStorageClassName).ToValue(),
+	}
+}
+
+func cloneVolumeSnapshotConfig(in VolumeSnapshotConfig) VolumeSnapshotConfig {
+	out := in
+	if in.KeepLatest != nil {
+		out.KeepLatest = new(*in.KeepLatest)
+	}
+
+	return out
+}
+
 var fieldsKopiaResourceQuantities = struct {
 	CPURequest    cfv.Field[KopiaResourceQuantities, resource.Quantity]
 	MemoryRequest cfv.Field[KopiaResourceQuantities, resource.Quantity]
@@ -315,6 +346,7 @@ var fieldsStorageArchiveConfig = struct {
 	Format            cfv.Field[StorageArchiveConfig, string]
 	RestoreParallel   cfv.Field[StorageArchiveConfig, int]
 	RestoreMode       cfv.Field[StorageArchiveConfig, string]
+	VolumeSnapshot    cfv.Field[StorageArchiveConfig, VolumeSnapshotConfig]
 	KopiaResources    cfv.Field[StorageArchiveConfig, KopiaResourceQuantities]
 }{
 	ClusterName:       cfvalutils.NonEmpty("clusterName", func(c StorageArchiveConfig) string { return c.ClusterName }),
@@ -332,6 +364,7 @@ var fieldsStorageArchiveConfig = struct {
 	Format:            cfvalutils.NonEmpty("format", func(c StorageArchiveConfig) string { return c.Format }),
 	RestoreParallel:   cfvalutils.Optional("restoreParallel", func(c StorageArchiveConfig) *int { return c.RestoreParallel }),
 	RestoreMode:       cfvalutils.NonEmpty("restoreMode", func(c StorageArchiveConfig) string { return c.RestoreMode }),
+	VolumeSnapshot:    cfvalutils.Optional("volumeSnapshot", func(c StorageArchiveConfig) *VolumeSnapshotConfig { return c.VolumeSnapshot }),
 	KopiaResources:    cfvalutils.Optional("kopiaResources", func(c StorageArchiveConfig) *KopiaResourceQuantities { return c.KopiaResources }),
 }
 
@@ -353,6 +386,7 @@ func resolveStorageArchiveConfig[S any](layers cfval.Resolver[S, StorageArchiveC
 		Format:            layers.Resolve(fields.Format).ToValue(),
 		RestoreParallel:   layers.Resolve(fields.RestoreParallel).ToPtr(),
 		RestoreMode:       layers.Resolve(fields.RestoreMode).ToValue(),
+		VolumeSnapshot:    cfval.ResolveOptional(layers.Section(fields.VolumeSnapshot), resolveVolumeSnapshotConfig),
 		KopiaResources:    cfval.ResolveOptional(layers.Section(fields.KopiaResources), resolveKopiaResourceQuantities),
 	}
 }
@@ -373,6 +407,9 @@ func cloneStorageArchiveConfig(in StorageArchiveConfig) StorageArchiveConfig {
 	}
 	if in.RestoreParallel != nil {
 		out.RestoreParallel = new(*in.RestoreParallel)
+	}
+	if in.VolumeSnapshot != nil {
+		out.VolumeSnapshot = new(cloneVolumeSnapshotConfig(*in.VolumeSnapshot))
 	}
 	if in.KopiaResources != nil {
 		out.KopiaResources = new(cloneKopiaResourceQuantities(*in.KopiaResources))

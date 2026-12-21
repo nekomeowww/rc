@@ -186,6 +186,31 @@ func TestNewAndCreate(t *testing.T) {
 		require.NotNil(t, claim.Spec.DataSource)
 		assert.Equal(t, "PersistentVolumeClaim", claim.Spec.DataSource.Kind)
 		assert.Equal(t, "environment-dev-env-current-3", claim.Spec.DataSource.Name)
+		_, isSnap := homeclaims.SourceSnapshot(claim)
+		assert.False(t, isSnap)
+	})
+
+	t.Run("builds claim restoring from VolumeSnapshot DataSource", func(t *testing.T) {
+		t.Parallel()
+
+		claim := homeclaims.New(ws, homeclaims.Inputs{
+			Name: testHomeClaim1,
+			Storage: workspacesv1alpha1.PersistentStorageSpec{
+				Size:             resource.MustParse("20Gi"),
+				StorageClassName: "fast-ssd",
+			},
+			Image:              "runner:snap-v1",
+			SourceSnapshotName: "ws-1-snap-1234",
+		})
+
+		require.NotNil(t, claim.Spec.DataSource)
+		assert.Equal(t, "snapshot.storage.k8s.io", ptr.Deref(claim.Spec.DataSource.APIGroup, ""))
+		assert.Equal(t, "VolumeSnapshot", claim.Spec.DataSource.Kind)
+		assert.Equal(t, "ws-1-snap-1234", claim.Spec.DataSource.Name)
+
+		snapName, ok := homeclaims.SourceSnapshot(claim)
+		assert.True(t, ok)
+		assert.Equal(t, "ws-1-snap-1234", snapName)
 	})
 
 	t.Run("sets controller reference and creates claim", func(t *testing.T) {

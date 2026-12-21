@@ -48,11 +48,20 @@ const (
 	FormatKopia = managerconfig.ArchiveFormatKopia
 	// FormatExt4Block selects partclone.ext4 + zstd block-level snapshots.
 	FormatExt4Block = managerconfig.ArchiveFormatExt4Block
+	// FormatVolumeSnapshot selects CSI VolumeSnapshot archiving and lazy restores.
+	FormatVolumeSnapshot = managerconfig.ArchiveFormatVolumeSnapshot
 
 	// Ext4BlockSnapshotPrefix prefixes Status.StorageArchive.SnapshotID for
 	// ext4-block snapshots so clusters can roll out ext4-block progressively
 	// with zero-loss compatibility for legacy Kopia snapshots.
 	Ext4BlockSnapshotPrefix = "ext4-block:"
+	// VolumeSnapshotPrefix prefixes Status.StorageArchive.SnapshotID for CSI
+	// VolumeSnapshot archives so clusters can roll out VolumeSnapshot archiving
+	// with zero-downtime compatibility for legacy S3 (Kopia / ext4-block) archives.
+	VolumeSnapshotPrefix = "volumesnapshot:"
+	// DefaultVolumeSnapshotKeepLatest is the default number of ready
+	// VolumeSnapshots retained per Workspace.
+	DefaultVolumeSnapshotKeepLatest = 2
 
 	// BlockPushContainerName is the container name for ext4-block push Jobs.
 	BlockPushContainerName = "block-archive"
@@ -103,7 +112,8 @@ const (
 	// DefaultKopiaImage is the built-in Kopia container image.
 	DefaultKopiaImage = "kopia/kopia:0.22.3"
 	// DefaultKopiaTmpfsSize is the default tmpfs size limit for Kopia cache/config.
-	DefaultKopiaTmpfsSize = "1Gi"
+	// Sized above content+metadata caches so parallel restores do not thrash S3 GetObject.
+	DefaultKopiaTmpfsSize = "2Gi"
 	// KopiaTmpVolumeName is the volume name for the Kopia tmpfs EmptyDir.
 	KopiaTmpVolumeName = "kopia-tmp"
 	// KopiaTmpMountPath is the mount path for the Kopia tmpfs EmptyDir.
@@ -118,8 +128,8 @@ const (
 	defaultKopiaCPULimit      = "2"
 	defaultKopiaMemoryLimit   = "2Gi"
 	defaultRestoreParallel    = 8
-	defaultKopiaContentCache  = 64
-	defaultKopiaMetadataCache = 128
+	defaultKopiaContentCache  = 512
+	defaultKopiaMetadataCache = 256
 
 	archiveShell      = "/bin/sh"
 	archiveTrueString = "true"
@@ -127,33 +137,54 @@ const (
 
 // Config holds cluster-level defaults for Workspace home-volume archiving.
 type Config struct {
-	ClusterName           string
-	DefaultBucket         string
-	DefaultRegion         string
-	Endpoint              string
-	DisableTLS            bool
-	AccessRoleARN         string
-	StaticAccessKeyID     string
-	StaticSecretAccessKey string
-	KopiaImage            string
-	BlockArchiveImage     string
-	HoldImage             string
-	Format                string
-	RepoPasswordSecret    string
-	DefaultAfterSuspended time.Duration
-	KopiaCPURequest       *resource.Quantity
-	KopiaMemoryRequest    *resource.Quantity
-	KopiaCPULimit         *resource.Quantity
-	KopiaMemoryLimit      *resource.Quantity
-	KopiaResources        *corev1.ResourceRequirements
-	KopiaContentCacheMB   int
-	KopiaMetadataCacheMB  int
-	KopiaTmpfsSize        *resource.Quantity
-	KopiaExtraArgs        []string
-	KopiaExtraEnvs        []corev1.EnvVar
-	RestoreParallel       int
-	RestoreMode           string
-	SessionDuration       time.Duration
+	ClusterName              string
+	DefaultBucket            string
+	DefaultRegion            string
+	Endpoint                 string
+	DisableTLS               bool
+	AccessRoleARN            string
+	StaticAccessKeyID        string
+	StaticSecretAccessKey    string
+	KopiaImage               string
+	BlockArchiveImage        string
+	HoldImage                string
+	Format                   string
+	RepoPasswordSecret       string
+	DefaultAfterSuspended    time.Duration
+	DefaultAfterSuspendedSet bool
+	VolumeSnapshot           VolumeSnapshotConfig
+	KopiaCPURequest          *resource.Quantity
+	KopiaMemoryRequest       *resource.Quantity
+	KopiaCPULimit            *resource.Quantity
+	KopiaMemoryLimit         *resource.Quantity
+	KopiaResources           *corev1.ResourceRequirements
+	KopiaContentCacheMB      int
+	KopiaMetadataCacheMB     int
+	KopiaTmpfsSize           *resource.Quantity
+	KopiaExtraArgs           []string
+	KopiaExtraEnvs           []corev1.EnvVar
+	RestoreParallel          int
+	RestoreMode              string
+	SessionDuration          time.Duration
+}
+
+// VolumeSnapshotConfig holds cluster-level defaults for CSI VolumeSnapshot
+// home-volume archiving.
+type VolumeSnapshotConfig struct {
+	SnapshotClassName        string
+	KeepLatest               int
+	RestoreStorageClassName  string
+	FallbackStorageClassName string
+}
+
+// VolumeSnapshotPolicy holds the resolved CSI VolumeSnapshot settings for a
+// single Workspace after merging cluster defaults and per-Workspace overrides.
+type VolumeSnapshotPolicy struct {
+	Enabled                  bool
+	SnapshotClassName        string
+	KeepLatest               int
+	RestoreStorageClassName  string
+	FallbackStorageClassName string
 }
 
 // Target carries all resolved object-store coordinates for one Workspace
@@ -198,11 +229,12 @@ func LoadConfigFromEnv() (Config, error) {
 
 	if raw := os.Getenv("RC_ARCHIVE_AFTER_SUSPENDED"); raw != "" {
 		d, err := time.ParseDuration(raw)
-		if err != nil {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_AFTER_SUSPENDED %q: %w", raw, err)
+		if err != nil || d < 0 {
+			return Config{}, fmt.Errorf("parse RC_ARCHIVE_AFTER_SUSPENDED %q: must be a non-negative duration", raw)
 		}
 
 		cfg.DefaultAfterSuspended = d
+		cfg.DefaultAfterSuspendedSet = true
 	}
 
 	qtyFields := []struct {
@@ -277,8 +309,8 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_FORMAT")); raw != "" {
-		if raw != FormatKopia && raw != FormatExt4Block {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_FORMAT %q: must be %q or %q", raw, FormatKopia, FormatExt4Block)
+		if raw != FormatKopia && raw != FormatExt4Block && raw != FormatVolumeSnapshot {
+			return Config{}, fmt.Errorf("parse RC_ARCHIVE_FORMAT %q: must be %q, %q, or %q", raw, FormatKopia, FormatExt4Block, FormatVolumeSnapshot)
 		}
 
 		cfg.Format = raw
@@ -286,8 +318,13 @@ func LoadConfigFromEnv() (Config, error) {
 
 	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_SESSION_DURATION")); raw != "" {
 		d, err := time.ParseDuration(raw)
-		if err != nil || d < 15*time.Minute || d > 12*time.Hour || d%time.Second != 0 {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_SESSION_DURATION %q: must be a whole-second duration between 15m and 12h", raw)
+		if err != nil || d < managerconfig.MinArchiveSessionDuration || d > managerconfig.MaxArchiveSessionDuration || d%time.Second != 0 {
+			return Config{}, fmt.Errorf(
+				"parse RC_ARCHIVE_SESSION_DURATION %q: must be a whole-second duration between %s and %s",
+				raw,
+				managerconfig.MinArchiveSessionDuration,
+				managerconfig.MaxArchiveSessionDuration,
+			)
 		}
 
 		cfg.SessionDuration = d
@@ -300,24 +337,32 @@ func LoadConfigFromEnv() (Config, error) {
 // configuration. Only credentials survive a reload that removes a setting.
 func (c Config) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) Config {
 	kopia := ptr.Deref(cfg.Kopia, managerconfig.KopiaConfig{})
+	volSnap := ptr.Deref(cfg.VolumeSnapshot, managerconfig.VolumeSnapshotConfig{})
 	out := Config{
 		StaticAccessKeyID:     c.StaticAccessKeyID,
 		StaticSecretAccessKey: c.StaticSecretAccessKey,
 		RepoPasswordSecret:    c.RepoPasswordSecret,
 
-		ClusterName:           cfg.ClusterName,
-		DefaultBucket:         cfg.Bucket,
-		DefaultRegion:         cfg.Region,
-		Endpoint:              cfg.Endpoint,
-		DisableTLS:            ptr.Deref(cfg.DisableTLS, false),
-		AccessRoleARN:         cfg.AccessRoleARN,
-		DefaultAfterSuspended: ptr.Deref(cfg.AfterSuspended, metav1.Duration{}).Duration,
-		SessionDuration:       ptr.Deref(cfg.SessionDuration, metav1.Duration{}).Duration,
-		BlockArchiveImage:     cfg.BlockArchiveImage,
-		HoldImage:             cfg.HoldImage,
-		Format:                cfg.Format,
-		RestoreParallel:       ptr.Deref(cfg.RestoreParallel, 0),
-		RestoreMode:           cfg.RestoreMode,
+		ClusterName:              cfg.ClusterName,
+		DefaultBucket:            cfg.Bucket,
+		DefaultRegion:            cfg.Region,
+		Endpoint:                 cfg.Endpoint,
+		DisableTLS:               ptr.Deref(cfg.DisableTLS, false),
+		AccessRoleARN:            cfg.AccessRoleARN,
+		DefaultAfterSuspended:    ptr.Deref(cfg.AfterSuspended, metav1.Duration{}).Duration,
+		DefaultAfterSuspendedSet: cfg.AfterSuspended != nil,
+		SessionDuration:          ptr.Deref(cfg.SessionDuration, metav1.Duration{}).Duration,
+		BlockArchiveImage:        cfg.BlockArchiveImage,
+		HoldImage:                cfg.HoldImage,
+		Format:                   cfg.Format,
+		RestoreParallel:          ptr.Deref(cfg.RestoreParallel, 0),
+		RestoreMode:              cfg.RestoreMode,
+		VolumeSnapshot: VolumeSnapshotConfig{
+			SnapshotClassName:        volSnap.SnapshotClassName,
+			KeepLatest:               ptr.Deref(volSnap.KeepLatest, 0),
+			RestoreStorageClassName:  volSnap.RestoreStorageClassName,
+			FallbackStorageClassName: volSnap.FallbackStorageClassName,
+		},
 
 		KopiaImage:           cfg.ResolveKopiaImage(),
 		KopiaResources:       kopia.Resources.DeepCopy(),
@@ -460,11 +505,60 @@ func (c Config) AfterSuspended(spec *workspacesv1alpha1.StorageArchiveSpec) time
 		return spec.AfterSuspended.Duration
 	}
 
-	if c.DefaultAfterSuspended > 0 {
+	if c.DefaultAfterSuspendedSet || c.DefaultAfterSuspended > 0 {
 		return c.DefaultAfterSuspended
 	}
 
 	return defaultAfterSuspended
+}
+
+// ResolveVolumeSnapshot resolves the effective CSI VolumeSnapshot archiving
+// policy for workspace by merging cluster defaults with per-Workspace overrides.
+// Explicit spec.storage.archive.volumeSnapshot opts in; explicit spec.storage.archive.s3
+// without volumeSnapshot keeps S3 archiving even when cluster format is volume-snapshot.
+func (c Config) ResolveVolumeSnapshot(workspace *workspacesv1alpha1.Workspace) VolumeSnapshotPolicy {
+	var archiveSpec *workspacesv1alpha1.StorageArchiveSpec
+	if workspace != nil && workspace.Spec.Storage != nil {
+		archiveSpec = workspace.Spec.Storage.Archive
+	}
+
+	var override *workspacesv1alpha1.VolumeSnapshotArchiveTarget
+	if archiveSpec != nil {
+		override = archiveSpec.VolumeSnapshot
+	}
+
+	enabled := override != nil || (c.Format == FormatVolumeSnapshot && (archiveSpec == nil || archiveSpec.S3 == nil))
+
+	keepLatest := c.VolumeSnapshot.KeepLatest
+	if override != nil && override.KeepLatest != nil && *override.KeepLatest > 0 {
+		keepLatest = int(*override.KeepLatest)
+	}
+	if keepLatest <= 0 {
+		keepLatest = DefaultVolumeSnapshotKeepLatest
+	}
+
+	snapClass := c.VolumeSnapshot.SnapshotClassName
+	restoreSC := c.VolumeSnapshot.RestoreStorageClassName
+	fallbackSC := c.VolumeSnapshot.FallbackStorageClassName
+	if override != nil {
+		snapClass = cmp.Or(override.SnapshotClassName, snapClass)
+		restoreSC = cmp.Or(override.RestoreStorageClassName, restoreSC)
+		fallbackSC = cmp.Or(override.FallbackStorageClassName, fallbackSC)
+	}
+
+	return VolumeSnapshotPolicy{
+		Enabled:                  enabled,
+		SnapshotClassName:        snapClass,
+		KeepLatest:               keepLatest,
+		RestoreStorageClassName:  restoreSC,
+		FallbackStorageClassName: fallbackSC,
+	}
+}
+
+// UseVolumeSnapshot reports whether workspace should archive via CSI
+// VolumeSnapshots rather than S3 push Jobs.
+func (c Config) UseVolumeSnapshot(workspace *workspacesv1alpha1.Workspace) bool {
+	return c.ResolveVolumeSnapshot(workspace).Enabled
 }
 
 // SessionDurationOrDefault returns the configured STS session duration or the
@@ -551,15 +645,32 @@ func IsExt4BlockSnapshot(snapshotID string) bool {
 	return strings.HasPrefix(snapshotID, Ext4BlockSnapshotPrefix)
 }
 
+// IsVolumeSnapshot reports whether snapshotID identifies a CSI VolumeSnapshot.
+func IsVolumeSnapshot(snapshotID string) bool {
+	return strings.HasPrefix(snapshotID, VolumeSnapshotPrefix)
+}
+
+// VolumeSnapshotNameFromID extracts the Kubernetes VolumeSnapshot name from
+// snapshotID when it carries VolumeSnapshotPrefix.
+func VolumeSnapshotNameFromID(snapshotID string) (string, bool) {
+	name, ok := strings.CutPrefix(snapshotID, VolumeSnapshotPrefix)
+	if !ok || strings.TrimSpace(name) == "" {
+		return "", false
+	}
+
+	return name, true
+}
+
 // UseExt4BlockRestore reports whether restoring snapshotID onto homeBlockVolume
 // should use the ext4-block restore Job.
 func UseExt4BlockRestore(snapshotID string, homeBlockVolume bool) bool {
 	return homeBlockVolume && IsExt4BlockSnapshot(snapshotID)
 }
 
-// IsValidSnapshotID restricts persisted SnapshotID values to safe Kopia or
-// ext4-block identifiers so unexpected container termination output (which
-// could include secret-derived text) is never echoed into Workspace.Status.
+// IsValidSnapshotID restricts persisted S3 push-Job SnapshotID values to safe
+// Kopia or ext4-block identifiers so unexpected container termination output
+// (which could include secret-derived text or cross-backend VolumeSnapshot
+// prefixes) is never echoed into Workspace.Status.
 func IsValidSnapshotID(id string) bool {
 	if id == "" || len(id) > 128 {
 		return false

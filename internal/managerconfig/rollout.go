@@ -66,7 +66,8 @@ const (
 	// RolloutFlagArchiveRestoreMode controls whether S3 archive restores run
 	// inside the waking runtime Pod ("pod") or a standalone runc Job ("job").
 	RolloutFlagArchiveRestoreMode RolloutFlagKey = "archiveRestoreMode"
-	// RolloutFlagArchiveFormat controls the S3 archive format ("kopia" or "ext4-block").
+	// RolloutFlagArchiveFormat controls the home-volume archive format
+	// ("kopia", "ext4-block", or "volume-snapshot").
 	RolloutFlagArchiveFormat RolloutFlagKey = "archiveFormat"
 	// RolloutFlagArchiveAfterSuspended controls the default idle delay after
 	// suspend before archiving a Workspace home volume.
@@ -585,7 +586,7 @@ func validateArchiveRestoreModeValue(p *field.Path, value string) field.ErrorLis
 }
 
 func validateArchiveFormatValue(p *field.Path, value string) field.ErrorList {
-	return validateOptionalEnum(p, value, ArchiveFormatKopia, ArchiveFormatExt4Block)
+	return validateOptionalEnum(p, value, ArchiveFormatKopia, ArchiveFormatExt4Block, ArchiveFormatVolumeSnapshot)
 }
 
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {

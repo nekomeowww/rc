@@ -34,16 +34,24 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-const persistentVolumeClaimKind = "PersistentVolumeClaim"
+const (
+	persistentVolumeClaimKind = "PersistentVolumeClaim"
+
+	// CSI VolumeSnapshot Group/Kind constants (pinned to external-snapshotter v8.2.0):
+	// https://github.com/kubernetes-csi/external-snapshotter/blob/v8.2.0/client/apis/volumesnapshot/v1/types.go
+	volumeSnapshotAPIGroup = "snapshot.storage.k8s.io"
+	volumeSnapshotKind     = "VolumeSnapshot"
+)
 
 // Inputs holds the resolved fields required to build a Workspace home PVC.
 type Inputs struct {
-	Name            string
-	Storage         workspacesv1alpha1.PersistentStorageSpec
-	Image           string
-	Revision        int64
-	Environment     string
-	SourceClaimName string
+	Name               string
+	Storage            workspacesv1alpha1.PersistentStorageSpec
+	Image              string
+	Revision           int64
+	Environment        string
+	SourceClaimName    string
+	SourceSnapshotName string
 }
 
 // FindOneOf resolves ws's home PVC name and reads the claim from the informer
@@ -150,7 +158,15 @@ func New(ws *workspacesv1alpha1.Workspace, in Inputs) *corev1.PersistentVolumeCl
 			},
 		},
 	}
-	if in.SourceClaimName != "" {
+	switch {
+	case in.SourceSnapshotName != "":
+		apiGroup := volumeSnapshotAPIGroup
+		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{
+			APIGroup: &apiGroup,
+			Kind:     volumeSnapshotKind,
+			Name:     in.SourceSnapshotName,
+		}
+	case in.SourceClaimName != "":
 		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{
 			Kind: persistentVolumeClaimKind,
 			Name: in.SourceClaimName,
@@ -158,6 +174,21 @@ func New(ws *workspacesv1alpha1.Workspace, in Inputs) *corev1.PersistentVolumeCl
 	}
 
 	return claim
+}
+
+// SourceSnapshot returns the VolumeSnapshot name referenced by claim.Spec.DataSource,
+// if any.
+func SourceSnapshot(claim *corev1.PersistentVolumeClaim) (string, bool) {
+	if claim == nil || claim.Spec.DataSource == nil {
+		return "", false
+	}
+
+	ds := claim.Spec.DataSource
+	if ds.Kind != volumeSnapshotKind || ptr.Deref(ds.APIGroup, "") != volumeSnapshotAPIGroup || ds.Name == "" {
+		return "", false
+	}
+
+	return ds.Name, true
 }
 
 // IsBound reports whether claim is in the Bound phase.
@@ -214,7 +245,7 @@ func SourceEnvironment(claim *corev1.PersistentVolumeClaim) string {
 }
 
 // RecoverableFromArchive reports whether ws's missing home PVC is backed by a
-// durable S3 archive snapshot (either Archived or Restoring with a SnapshotID).
+// durable archive snapshot (S3 or CSI VolumeSnapshot).
 func RecoverableFromArchive(ws *workspacesv1alpha1.Workspace) bool {
 	if ws == nil || ws.Status.StorageArchive == nil {
 		return false
@@ -228,7 +259,7 @@ func RecoverableFromArchive(ws *workspacesv1alpha1.Workspace) bool {
 
 // NeedsProvisioning reports whether a missing home PVC should be freshly
 // provisioned (true for brand-new Workspaces and non-suspended Workspaces
-// waking from an S3 archive).
+// waking from an archive).
 func NeedsProvisioning(ws *workspacesv1alpha1.Workspace) bool {
 	if ws == nil {
 		return false

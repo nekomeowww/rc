@@ -8,6 +8,8 @@ RC_KUBE_IMG ?= ghcr.io/nekomeowww/rc/rc-kube:latest
 # env-tools image that Linux WorkspaceEnvironment build Pods mount: pixi, proto,
 # and a CA bundle under /opt/rc/env-tools.
 ENV_TOOLS_IMG ?= ghcr.io/nekomeowww/rc/env-tools:latest
+# Rootless x86sim Apple simulator runtime image for Device Pods (linux/amd64 only).
+DEVICE_X86SIM_IMG ?= ghcr.io/nekomeowww/rc/device-x86sim:latest
 # VERSION is the release version stamped into the manager and rc-kube, without
 # the "v" prefix. Empty builds a development version.
 VERSION ?=
@@ -337,6 +339,14 @@ docker-build-e2e-runner: ## Build the minimal Workspace runtime image used by th
 docker-push-runner: ## Push the shared runner image.
 	$(CONTAINER_TOOL) push ${RUNNER_IMG}
 
+.PHONY: docker-build-device-x86sim
+docker-build-device-x86sim: ## Build the linux/amd64 rootless x86sim Device runtime image.
+	$(CONTAINER_TOOL) buildx build --platform=linux/amd64 -f docker/images/device-x86sim/Dockerfile --tag ${DEVICE_X86SIM_IMG} --load docker/images/device-x86sim
+
+.PHONY: docker-push-device-x86sim
+docker-push-device-x86sim: ## Push the x86sim Device runtime image.
+	$(CONTAINER_TOOL) push ${DEVICE_X86SIM_IMG}
+
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
 # - be able to use docker buildx. More info: https://docs.docker.com/build/buildx/
@@ -373,6 +383,10 @@ docker-buildx-runner: ## Build and push the shared runner image for cross-platfo
 	$(CONTAINER_TOOL) buildx use rc-builder
 	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --tag ${RUNNER_IMG} -f docker/images/runner/Dockerfile .
 	- $(CONTAINER_TOOL) buildx rm rc-builder
+
+.PHONY: docker-buildx-device-x86sim
+docker-buildx-device-x86sim: ## Build and push the linux/amd64 rootless x86sim Device runtime image
+	$(CONTAINER_TOOL) buildx build --push --platform=linux/amd64 --tag ${DEVICE_X86SIM_IMG} -f docker/images/device-x86sim/Dockerfile docker/images/device-x86sim
 
 .PHONY: render-installer
 render-installer: kustomize ## Render the consolidated installer YAML from committed manifests without re-running codegen.

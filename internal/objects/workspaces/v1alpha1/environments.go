@@ -268,7 +268,8 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			// Block Prefix environments once mount-* sidecars can share one
 			// Bidirectional bridge EmptyDir.
 			parentDir := blockMount.ParentDir()
-			if previous, exists := blockParentDirs[parentDir]; exists {
+			previous, exists := blockParentDirs[parentDir]
+			if exists {
 				return reconcilex.PermanentRejection(
 					ReasonEnvironmentMountPathConflict,
 					fmt.Sprintf(

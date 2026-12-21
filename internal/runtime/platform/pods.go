@@ -433,16 +433,34 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	homeMount := corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}
 
 	if runtime.os == corev1.Linux {
-		setup, err := runtime.linuxWorkspaceInitSetup(intent, homeMount)
+		rcKubeVolume, rcKubeMount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
 			return nil, err
 		}
 
-		homeMount = setup.homeMount
-		initContainers = append(initContainers, setup.initContainers...)
-		volumes = append(volumes, setup.volumes...)
-		rcKubeMounts = append(rcKubeMounts, setup.rcKubeMounts...)
-		additionalBlockMounts = append(additionalBlockMounts, setup.additionalBlockMounts...)
+		volumes = append(volumes, rcKubeVolume)
+		rcKubeMounts = append(rcKubeMounts, rcKubeMount)
+
+		var (
+			blockInits   []corev1.Container
+			blockVolumes []corev1.Volume
+		)
+
+		homeMount, blockInits, blockVolumes, additionalBlockMounts = runtime.linuxBlockMountWiring(intent, homeMount, rcKubeMount)
+		initContainers = append(initContainers, blockInits...)
+		volumes = append(volumes, blockVolumes...)
+
+		if intent.NeedyImage != "" {
+			install, volume, mount := needyInjection(intent.NeedyImage)
+			initContainers = append(initContainers, install)
+			volumes = append(volumes, volume)
+			rcKubeMounts = append(rcKubeMounts, mount)
+		}
+
+		dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts)
+		if len(dirs) > 0 {
+			initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs, homeMount))
+		}
 	}
 
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+len(additionalBlockMounts)+5)
@@ -610,34 +628,22 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	return pod, nil
 }
 
-type linuxWorkspaceInitResult struct {
-	homeMount             corev1.VolumeMount
-	initContainers        []corev1.Container
-	volumes               []corev1.Volume
-	rcKubeMounts          []corev1.VolumeMount
-	additionalBlockMounts []corev1.VolumeMount
-}
-
-func (runtime Runtime) linuxWorkspaceInitSetup(
+func (runtime Runtime) linuxBlockMountWiring(
 	intent WorkspacePodIntent,
 	homeMount corev1.VolumeMount,
-) (linuxWorkspaceInitResult, error) {
-	rcKubeVolume, rcKubeMount, err := rcKubeInjection(intent.RCKubeImage)
-	if err != nil {
-		return linuxWorkspaceInitResult{}, err
-	}
-
-	result := linuxWorkspaceInitResult{
-		homeMount:    homeMount,
-		volumes:      []corev1.Volume{rcKubeVolume},
-		rcKubeMounts: []corev1.VolumeMount{rcKubeMount},
-	}
-
+	rcKubeMount corev1.VolumeMount,
+) (corev1.VolumeMount, []corev1.Container, []corev1.Volume, []corev1.VolumeMount) {
 	blockSidecarResources := podvolume.SidecarResourcesForPod(intent.Resources, intent.PodLevelResources)
 	podRes := podresize.ResizableOnlyResources(intent.Resources)
 	hasPodLevelResources := intent.PodLevelResources && (len(podRes.Requests) > 0 || len(podRes.Limits) > 0)
 
-	var homeBlock *podvolume.BlockMount
+	var (
+		initContainers []corev1.Container
+		volumes        []corev1.Volume
+		homeBlock      *podvolume.BlockMount
+	)
+
+	consumerMounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalBlockMounts))
 
 	if intent.HomeBlockVolume {
 		bm := podvolume.BlockMount{
@@ -651,24 +657,13 @@ func (runtime Runtime) linuxWorkspaceInitSetup(
 		}
 		homeBlock = &bm
 		mountHomeSidecar, homeMountVolume := bm.Sidecar()
-		result.initContainers = append(result.initContainers, mountHomeSidecar)
-		result.volumes = append(result.volumes, homeMountVolume)
-		result.homeMount = bm.ConsumerMount(false)
+		initContainers = append(initContainers, mountHomeSidecar)
+		volumes = append(volumes, homeMountVolume)
+		homeMount = bm.ConsumerMount(false)
 	}
 
 	if intent.SeedHome {
-		result.initContainers = append(result.initContainers, runtime.seedHome(intent.Image, rcKubeMount, homeBlock))
-	}
-
-	if intent.NeedyImage != "" {
-		install, volume, mount := needyInjection(intent.NeedyImage)
-		result.initContainers = append(result.initContainers, install)
-		result.volumes = append(result.volumes, volume)
-		result.rcKubeMounts = append(result.rcKubeMounts, mount)
-	}
-
-	if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
-		result.initContainers = append(result.initContainers, runtime.prepareHomeMounts(intent.Image, dirs, result.homeMount))
+		initContainers = append(initContainers, runtime.seedHome(intent.Image, rcKubeMount, homeBlock))
 	}
 
 	for _, additional := range intent.AdditionalBlockMounts {
@@ -685,12 +680,12 @@ func (runtime Runtime) linuxWorkspaceInitSetup(
 		}
 
 		mountSidecar, bridgeVol := bm.Sidecar()
-		result.initContainers = append(result.initContainers, mountSidecar)
-		result.volumes = append(result.volumes, bridgeVol)
-		result.additionalBlockMounts = append(result.additionalBlockMounts, bm.ConsumerMount(bm.ReadOnly))
+		initContainers = append(initContainers, mountSidecar)
+		volumes = append(volumes, bridgeVol)
+		consumerMounts = append(consumerMounts, bm.ConsumerMount(bm.ReadOnly))
 	}
 
-	return result, nil
+	return homeMount, initContainers, volumes, consumerMounts
 }
 
 func applyLinuxPodSettings(pod *corev1.Pod, intent WorkspacePodIntent) {

@@ -98,7 +98,8 @@ func SidecarResourcesForPod(parentResources corev1.ResourceRequirements, podLeve
 	}
 
 	res := DefaultSidecarResources()
-	if memLimit, ok := parentResources.Limits[corev1.ResourceMemory]; !ok || memLimit.IsZero() {
+	memLimit, ok := parentResources.Limits[corev1.ResourceMemory]
+	if !ok || memLimit.IsZero() {
 		res.Limits = nil
 	}
 

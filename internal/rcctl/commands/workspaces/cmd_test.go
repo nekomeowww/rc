@@ -374,10 +374,14 @@ func TestWorkspaceReadyForGenerationRejectsStaleReadyCondition(t *testing.T) {
 		Generation: 2,
 		Status: workspacesv1alpha1.WorkspaceStatus{
 			ObservedGeneration: 1,
-			Conditions: []metav1.Condition{{
-				Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue,
-				ObservedGeneration: 1, Reason: testWorkspaceReadyReason,
-			}},
+			Conditions: []metav1.Condition{
+				{
+					Type:               workspacesv1alpha1.WorkspaceConditionReady,
+					Status:             metav1.ConditionTrue,
+					ObservedGeneration: 1,
+					Reason:             testWorkspaceReadyReason,
+				},
+			},
 		},
 	}
 
@@ -1051,21 +1055,21 @@ func TestWaitWorkspaceGenerationReady(t *testing.T) {
 
 		select {
 		case err := <-done:
-			t.Fatalf("waitWorkspaceGenerationReady failed during transient HotMountCleanup: %v", err)
+			require.FailNowf(t, "unexpected early exit", "waitWorkspaceGenerationReady failed during transient HotMountCleanup: %v", err)
 		default:
 		}
 
 		current := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), current))
 		current.Status.Conditions[0].Status = metav1.ConditionTrue
-		current.Status.Conditions[0].Reason = "WorkspaceReady"
+		current.Status.Conditions[0].Reason = testWorkspaceReadyReason
 		require.NoError(t, kubeClient.Status().Update(t.Context(), current))
 
 		select {
 		case err := <-done:
 			require.NoError(t, err, "wait should succeed once Workspace becomes Ready")
 		case <-time.After(5 * time.Second):
-			t.Fatal("wait did not complete after Workspace became Ready")
+			require.FailNow(t, "wait did not complete after Workspace became Ready")
 		}
 	})
 }

@@ -139,7 +139,7 @@ func TestSidecarResourcesForPod(t *testing.T) {
 		assert.Empty(t, res.Limits)
 	})
 
-	t.Run("Sidecar deep-copies explicit Resources override including empty requirements", func(t *testing.T) {
+	t.Run("deep-copies explicit Resources override including empty requirements", func(t *testing.T) {
 		t.Parallel()
 
 		override := &corev1.ResourceRequirements{}

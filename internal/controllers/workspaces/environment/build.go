@@ -330,9 +330,8 @@ func (r *WorkspaceEnvironmentReconciler) startBuild(ctx *environmentContext, env
 	}
 
 	applyCfg, buildCfg := workspaceobj.NewEnvironmentBuildConfigs(env, spec, platform)
-	blockVolume := volumeMode == corev1.PersistentVolumeBlock
 
-	pod, err := r.createBuildPod(ctx, env, platform, applyCfg, buildCfg, claimName, blockVolume, map[string]string{
+	pod, err := r.createBuildPod(ctx, env, platform, applyCfg, buildCfg, claim, map[string]string{
 		buildDigestAnnotation:                          digest,
 		buildClaimAnnotation:                           claimName,
 		workspaceobj.EnvironmentBuildRequestAnnotation: strconv.FormatInt(env.Spec.BuildRequest, 10),
@@ -519,9 +518,11 @@ func (r *WorkspaceEnvironmentReconciler) syncCommitSystemCapture(ctx *environmen
 			return "", fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", findErr)
 		}
 
-		blockVolume := draftClaim != nil && environmentclaims.VolumeMode(draftClaim) == corev1.PersistentVolumeBlock
+		if draftClaim == nil {
+			draftClaim = &corev1.PersistentVolumeClaim{Name: draft}
+		}
 
-		pod, err = r.createBuildPod(ctx, env, platform, applyCfg, buildCfg, draft, blockVolume, map[string]string{
+		pod, err = r.createBuildPod(ctx, env, platform, applyCfg, buildCfg, draftClaim, map[string]string{
 			buildDigestAnnotation: digest,
 			commitAnnotation:      request,
 		})
@@ -592,7 +593,7 @@ func deleteBuild(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvir
 	return deleteOwned[*corev1.PersistentVolumeClaim](ctx, env, envKey(env.Namespace, claimName))
 }
 
-func (r *WorkspaceEnvironmentReconciler) createBuildPod(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvironment, platform rcplatform.Runtime, applyCfg builder.Config, buildCfg *builder.Config, claimName string, blockVolume bool, annotations map[string]string) (*corev1.Pod, error) {
+func (r *WorkspaceEnvironmentReconciler) createBuildPod(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvironment, platform rcplatform.Runtime, applyCfg builder.Config, buildCfg *builder.Config, claim *corev1.PersistentVolumeClaim, annotations map[string]string) (*corev1.Pod, error) {
 	name := workspaceobj.EnvironmentBuildName(env.Name)
 
 	applyData, err := json.Marshal(applyCfg)
@@ -636,8 +637,8 @@ func (r *WorkspaceEnvironmentReconciler) createBuildPod(ctx *environmentContext,
 		Image:         cfg.RunnerImage().ToValue(),
 		RCKubeImage:   cfg.RCKubeImage().ToValue(),
 		EnvToolsImage: cfg.EnvToolsImage().ToValue(),
-		VolumeClaim:   claimName,
-		BlockVolume:   blockVolume,
+		VolumeClaim:   claim.Name,
+		BlockVolume:   environmentclaims.VolumeMode(claim) == corev1.PersistentVolumeBlock,
 		ConfigMap:     name,
 		Resources:     env.Spec.Resources,
 		Secrets: lo.Map(env.Spec.BuildSecretRefs, func(secret workspacesv1alpha1.EnvironmentBuildSecretReference, _ int) rcplatform.BuildSecret {

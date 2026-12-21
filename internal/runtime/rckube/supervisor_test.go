@@ -396,11 +396,8 @@ func TestCredentialMount(t *testing.T) {
 	t.Run("reuses identical pre-existing read-only regular file", func(t *testing.T) {
 		t.Parallel()
 
-		requirements := require.New(t)
-		assertions := assert.New(t)
-
 		mountPath := filepath.Join(t.TempDir(), "credentials.json")
-		requirements.NoError(os.WriteFile(mountPath, []byte("pod-secret"), 0o444), "create pre-existing read-only credential file")
+		require.NoError(t, os.WriteFile(mountPath, []byte("pod-secret"), 0o444), "create pre-existing read-only credential file")
 
 		runtimeRoot := t.TempDir()
 		runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-pod-mounted")
@@ -424,33 +421,33 @@ func TestCredentialMount(t *testing.T) {
 		}
 
 		_, err := supervisor.Start(t.Context(), request)
-		requirements.NoError(err, "start process with pre-existing identical credential file")
-		requirements.Eventually(func() bool {
+		require.NoError(t, err, "start process with pre-existing identical credential file")
+		require.Eventually(t, func() bool {
 			state, inspectErr := supervisor.Inspect(request.ID)
 			return inspectErr == nil && state.Phase == phaseExited
 		}, 3*time.Second, 10*time.Millisecond, "wait for process exit")
 
 		finished, err := supervisor.Inspect(request.ID)
-		requirements.NoError(err, "inspect exited process")
-		requirements.NotNil(finished.ExitCode, "record exit code")
-		assertions.Equal(int32(0), *finished.ExitCode, "process should succeed without credential conflict")
-		assertions.Empty(finished.Reason, "no start failure reason expected")
+		require.NoError(t, err, "inspect exited process")
+		require.NotNil(t, finished.ExitCode, "record exit code")
+		assert.Equal(t, int32(0), *finished.ExitCode, "process should succeed without credential conflict")
+		assert.Empty(t, finished.Reason, "no start failure reason expected")
 
 		var transcript bytes.Buffer
 
-		requirements.NoError(supervisor.Logs(request.ID, &transcript), "read process output")
-		assertions.Equal("pod-secret", transcript.String(), "process reads pre-existing credential file")
+		require.NoError(t, supervisor.Logs(request.ID, &transcript), "read process output")
+		assert.Equal(t, "pod-secret", transcript.String(), "process reads pre-existing credential file")
 
 		info, err := os.Lstat(mountPath)
-		requirements.NoError(err, "pre-existing credential file must remain after exit")
-		assertions.True(info.Mode().IsRegular(), "pre-existing file remains a regular file")
+		require.NoError(t, err, "pre-existing credential file must remain after exit")
+		assert.True(t, info.Mode().IsRegular(), "pre-existing file remains a regular file")
 
 		data, err := os.ReadFile(mountPath)
-		requirements.NoError(err, "read preserved credential file")
-		assertions.Equal([]byte("pod-secret"), data, "preserve pre-existing credential file contents")
+		require.NoError(t, err, "read preserved credential file")
+		assert.Equal(t, []byte("pod-secret"), data, "preserve pre-existing credential file contents")
 
 		_, err = os.Stat(runtimeDirectory)
-		requirements.ErrorIs(err, os.ErrNotExist, "clean temporary process credential data after exit")
+		require.ErrorIs(t, err, os.ErrNotExist, "clean temporary process credential data after exit")
 	})
 }
 

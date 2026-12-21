@@ -563,6 +563,12 @@ func fetchEnvSpec(session reconcilex.Session, namespace, environment string, rev
 // isNodeLocalCloneStorageClass reports whether sc uses WaitForFirstConsumer
 // binding with a node-local CSI provisioner whose volume clones must be
 // provisioned on the same node as the source PVC.
+//
+// Reference (retrieved 2026-12-21; stable Kubernetes StorageClass.provisioner names):
+//   - topolvm.io: https://github.com/topolvm/topolvm
+//   - rancher.io/local-path: https://github.com/rancher/local-path-provisioner
+//   - local.csi.openebs.io: https://github.com/openebs/lvm-localpv
+//   - openebs.io/local: https://github.com/openebs/dynamic-localpv-provisioner
 func isNodeLocalCloneStorageClass(sc *storagev1.StorageClass) bool {
 	if !volumeclaim.IsWaitForFirstConsumer(sc) {
 		return false

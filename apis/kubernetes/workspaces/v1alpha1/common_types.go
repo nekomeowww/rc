@@ -156,6 +156,12 @@ type StorageArchiveSpec struct {
 	// +optional
 	S3 *S3ArchiveTarget `json:"s3,omitempty"`
 
+	// volumeSnapshot configures CSI VolumeSnapshot archiving (for example AWS
+	// EBS incremental snapshots with lazy-loading restores) instead of
+	// streaming home volume contents to S3.
+	// +optional
+	VolumeSnapshot *VolumeSnapshotArchiveTarget `json:"volumeSnapshot,omitempty"`
+
 	// image optionally overrides the kopia container image used by the
 	// restore-home initContainer and archive-push Job. When omitted, the
 	// controller's RC_ARCHIVE_KOPIA_IMAGE default applies.
@@ -207,6 +213,37 @@ type S3ArchiveTarget struct {
 	// region overrides the controller default AWS region for the archive bucket.
 	// +optional
 	Region string `json:"region,omitempty"`
+}
+
+// VolumeSnapshotArchiveTarget configures CSI VolumeSnapshot archiving of a
+// suspended Workspace home volume.
+type VolumeSnapshotArchiveTarget struct {
+	// snapshotClassName overrides the controller default VolumeSnapshotClass.
+	// When omitted, the cluster default VolumeSnapshotClass is used.
+	// +optional
+	SnapshotClassName string `json:"snapshotClassName,omitempty"`
+
+	// keepLatest overrides how many ready VolumeSnapshots are retained per
+	// Workspace after each archive completes. Defaults to 2 when omitted.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	KeepLatest *int32 `json:"keepLatest,omitempty"`
+
+	// restoreStorageClassName optionally overrides storageClassName only when
+	// provisioning a Home PVC from a VolumeSnapshot DataSource. This lets
+	// brand-new volumes use a standard StorageClass (such as gp3-wffc) while
+	// snapshot restores use a pre-warmed StorageClass (such as EBS PRVI
+	// volumeInitializationRate, which EC2 rejects on non-snapshot volumes).
+	// +optional
+	RestoreStorageClassName string `json:"restoreStorageClassName,omitempty"`
+
+	// fallbackStorageClassName optionally names a StorageClass to fall back to
+	// when restoring a PVC from a VolumeSnapshot fails provisioning (for
+	// example when EBS PRVI volumeInitializationRate hits account concurrency
+	// limits).
+	// +optional
+	FallbackStorageClassName string `json:"fallbackStorageClassName,omitempty"`
 }
 
 func (storage *PersistentStorageSpec) AccessModesOrDefault() []corev1.PersistentVolumeAccessMode {

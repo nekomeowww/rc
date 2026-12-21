@@ -91,8 +91,12 @@ const (
 
 	// WorkspaceManagedByLabel identifies the Workspace owning an archive resource.
 	WorkspaceManagedByLabel = "workspaces.rc.ayaka.io/workspace"
+	// HoldNodeAnnotation records the node pinned by a non-mounting hold Pod.
+	HoldNodeAnnotation = "workspaces.rc.ayaka.io/hold-node"
 	// KarpenterDoNotDisruptKey protects archive Pods and Jobs from Karpenter eviction.
 	KarpenterDoNotDisruptKey = "karpenter.sh/do-not-disrupt"
+	// KarpenterDisruptedKey is the taint Karpenter applies to nodes marked for disruption.
+	KarpenterDisruptedKey = "karpenter.sh/disrupted"
 
 	// DefaultKopiaImage is the built-in Kopia container image.
 	DefaultKopiaImage = "kopia/kopia:0.22.3"
@@ -587,10 +591,48 @@ func IsArchived(workspace *workspacesv1alpha1.Workspace) bool {
 		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchived
 }
 
+// IsArchiving reports whether workspace's home volume is currently archiving.
+func IsArchiving(workspace *workspacesv1alpha1.Workspace) bool {
+	return workspace.Status.StorageArchive != nil &&
+		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving
+}
+
 // IsRestoring reports whether workspace's home volume is currently restoring.
 func IsRestoring(workspace *workspacesv1alpha1.Workspace) bool {
 	return workspace.Status.StorageArchive != nil &&
 		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring
+}
+
+// IsBlockPushJob reports whether job runs the ext4-block push container.
+func IsBlockPushJob(job *batchv1.Job) bool {
+	if job == nil {
+		return false
+	}
+
+	for i := range job.Spec.Template.Spec.Containers {
+		if job.Spec.Template.Spec.Containers[i].Name == BlockPushContainerName {
+			return true
+		}
+	}
+
+	return false
+}
+
+// IsNodePinnedHoldPod reports whether pod is a warm-suspend hold Pod pinned
+// directly to a node via HoldNodeAnnotation without mounting homeClaimName.
+func IsNodePinnedHoldPod(pod *corev1.Pod, homeClaimName string) bool {
+	if pod == nil || strings.TrimSpace(pod.Annotations[HoldNodeAnnotation]) == "" {
+		return false
+	}
+	if homeClaimName != "" {
+		for _, vol := range pod.Spec.Volumes {
+			if vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName == homeClaimName {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // HoldPodName returns the warm-suspend hold Pod name for workspace.

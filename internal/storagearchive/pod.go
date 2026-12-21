@@ -299,24 +299,88 @@ func (c resolvedContainer) blockEnvFor(target Target, devicePath string, include
 }
 
 func archiveTolerations(base []corev1.Toleration) []corev1.Toleration {
-	unschedulable := corev1.Toleration{
-		Key:      corev1.TaintNodeUnschedulable,
-		Operator: corev1.TolerationOpExists,
-		Effect:   corev1.TaintEffectNoSchedule,
+	required := []corev1.Toleration{
+		{
+			Key:      corev1.TaintNodeUnschedulable,
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		},
+		{
+			Key:      KarpenterDisruptedKey,
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		},
 	}
 
-	out := make([]corev1.Toleration, 0, len(base)+1)
-	hasUnschedulable := false
+	out := make([]corev1.Toleration, 0, len(base)+len(required))
+	out = append(out, base...)
 
-	for _, tol := range base {
-		out = append(out, tol)
-		if tol.Key == unschedulable.Key && (tol.Effect == "" || tol.Effect == unschedulable.Effect) {
-			hasUnschedulable = true
+	for _, req := range required {
+		has := slices.ContainsFunc(base, func(tol corev1.Toleration) bool {
+			return tol.Key == req.Key && (tol.Effect == "" || tol.Effect == req.Effect)
+		})
+		if !has {
+			out = append(out, req)
 		}
 	}
 
-	if !hasUnschedulable {
-		out = append(out, unschedulable)
+	return out
+}
+
+// HoldPodOption configures optional behavior of BuildHoldPod.
+type HoldPodOption func(*holdPodOptions)
+
+type holdPodOptions struct {
+	nodeName string
+}
+
+// WithHoldNodeName pins the warm-suspend hold Pod to nodeName via required
+// hostname NodeAffinity instead of mounting the home PVC. A node-pinned hold
+// Pod protects the node from Karpenter disruption without holding RWO/RWOP
+// volume locks, allowing zero-gap overlap with runtime Pods and archive Jobs.
+func WithHoldNodeName(nodeName string) HoldPodOption {
+	return func(opts *holdPodOptions) {
+		opts.nodeName = strings.TrimSpace(nodeName)
+	}
+}
+
+func pinAffinityToNode(affinity *corev1.Affinity, nodeName string) *corev1.Affinity {
+	var out *corev1.Affinity
+	if affinity != nil {
+		out = affinity.DeepCopy()
+	} else {
+		out = new(corev1.Affinity)
+	}
+
+	if out.NodeAffinity == nil {
+		out.NodeAffinity = new(corev1.NodeAffinity)
+	}
+
+	req := corev1.NodeSelectorRequirement{
+		Key:      corev1.LabelHostname,
+		Operator: corev1.NodeSelectorOpIn,
+		Values: []string{
+			nodeName,
+		},
+	}
+
+	selector := out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if selector == nil || len(selector.NodeSelectorTerms) == 0 {
+		out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{
+				{
+					MatchExpressions: []corev1.NodeSelectorRequirement{
+						req,
+					},
+				},
+			},
+		}
+
+		return out
+	}
+
+	for i := range selector.NodeSelectorTerms {
+		selector.NodeSelectorTerms[i].MatchExpressions = append(selector.NodeSelectorTerms[i].MatchExpressions, req)
 	}
 
 	return out
@@ -467,33 +531,61 @@ func blockArchiveJob(
 
 // BuildHoldPod constructs the warm-suspend pause Pod that pins workspace's home
 // PVC on its current node while waiting for the delayed archive push.
+// When WithHoldNodeName provides a known node, the Pod pins that node via
+// hostname NodeAffinity without mounting the home PVC so it can safely overlap
+// with runtime Pods and archive push Jobs with zero disruption-protection gap.
 func BuildHoldPod(
 	workspace *workspacesv1alpha1.Workspace,
 	homeClaimName string,
 	homeBlockVolume bool,
 	cfg Config,
 	placement rcplatform.Placement,
+	opts ...HoldPodOption,
 ) *corev1.Pod {
+	var options holdPodOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+
 	var archiveOverride *workspacesv1alpha1.StorageArchiveSpec
 	if workspace != nil && workspace.Spec.Storage != nil {
 		archiveOverride = workspace.Spec.Storage.Archive
 	}
 
 	resolved := resolveContainer(cfg, "", workspace.Spec.ImagePullSecrets, archiveOverride)
-	homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
 
-	var homeAttach podspec.Attachment
-	if homeBlockVolume {
-		blockMount := podvolume.BlockMount{
-			Name:          HomeVolumeName,
-			PVCVolumeName: HomeVolumeName,
-		}
-		homeAttach = homeVol.Device(blockMount.DevicePath())
+	effectivePlacement := placement
+
+	var (
+		homeAttach    podspec.Attachment
+		hasHomeAttach bool
+	)
+	if options.nodeName != "" {
+		effectivePlacement.Affinity = pinAffinityToNode(placement.Affinity, options.nodeName)
 	} else {
-		homeAttach = homeVol.Mount(HomeMountPath, podspec.ReadOnly())
+		hasHomeAttach = true
+		homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
+		if homeBlockVolume {
+			blockMount := podvolume.BlockMount{
+				Name:          HomeVolumeName,
+				PVCVolumeName: HomeVolumeName,
+			}
+			homeAttach = homeVol.Device(blockMount.DevicePath())
+		} else {
+			homeAttach = homeVol.Mount(HomeMountPath, podspec.ReadOnly())
+		}
 	}
 
-	return baseArchivePod(resolved, placement).Extend(func(p *podspec.Pod) {
+	annotations := map[string]string{
+		KarpenterDoNotDisruptKey: archiveTrueString,
+	}
+	if options.nodeName != "" {
+		annotations[HoldNodeAnnotation] = options.nodeName
+	}
+
+	return baseArchivePod(resolved, effectivePlacement).Extend(func(p *podspec.Pod) {
 		p.RestartPolicy(corev1.RestartPolicyAlways)
 		p.TerminationGracePeriodSeconds(0)
 		p.Container("hold", cfg.HoldImageOrDefault(), func(c *podspec.Container) {
@@ -507,7 +599,9 @@ func BuildHoldPod(
 					corev1.ResourceMemory: resource.MustParse("16Mi"),
 				},
 			})
-			c.Attach(homeAttach)
+			if hasHomeAttach {
+				c.Attach(homeAttach)
+			}
 		})
 	}).MustBuildPod(metav1.ObjectMeta{
 		Name:      HoldPodName(workspace),
@@ -515,9 +609,7 @@ func BuildHoldPod(
 		Labels: map[string]string{
 			WorkspaceManagedByLabel: workspace.Name,
 		},
-		Annotations: map[string]string{
-			KarpenterDoNotDisruptKey: archiveTrueString,
-		},
+		Annotations: annotations,
 	})
 }
 

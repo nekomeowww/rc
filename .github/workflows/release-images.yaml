@@ -160,7 +160,7 @@ jobs:
       - name: Upload architecture digest
         uses: actions/upload-artifact@v7
         with:
-          name: digest-${{ matrix.component }}-${{ matrix.arch }}
+          name: digest--${{ matrix.component }}--${{ matrix.arch }}
           path: /tmp/digests/${{ matrix.arch }}
           retention-days: 1
           if-no-files-found: error
@@ -188,7 +188,7 @@ jobs:
       - name: Download architecture digests
         uses: actions/download-artifact@v8
         with:
-          pattern: digest-${{ matrix.component }}-*
+          pattern: digest--${{ matrix.component }}--*
           path: /tmp/digests
           merge-multiple: true
 

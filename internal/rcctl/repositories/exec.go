@@ -28,18 +28,38 @@ type ExecClient struct {
 	Kubernetes kubernetes.Interface
 }
 
-// Start creates a RepositoryExec request.
+// Start creates a RepositoryExec request owned by its Repository so deleting
+// the Repository garbage-collects finished and pending execs along with their
+// Jobs and Pods.
 func (c *ExecClient) Start(ctx context.Context, request ExecRequest) (*repositoriesv1alpha1.RepositoryExec, error) {
+	parent := new(repositoriesv1alpha1.Repository)
+
+	err := c.Get(ctx, client.ObjectKey{
+		Namespace: request.Namespace,
+		Name:      request.Repository,
+	}, parent)
+	if err != nil {
+		return nil, fmt.Errorf("get Repository %q: %w", request.Repository, err)
+	}
+
 	exec := &repositoriesv1alpha1.RepositoryExec{
 		GenerateName: request.Repository + "-",
 		Namespace:    request.Namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: repositoriesv1alpha1.GroupVersion.String(),
+				Kind:       "Repository",
+				Name:       parent.Name,
+				UID:        parent.UID,
+			},
+		},
 		Spec: repositoriesv1alpha1.RepositoryExecSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: request.Repository},
 			Command:       append([]string(nil), request.Command...),
 		},
 	}
 
-	err := c.Create(ctx, exec)
+	err = c.Create(ctx, exec)
 	if err != nil {
 		return nil, fmt.Errorf("create RepositoryExec: %w", err)
 	}

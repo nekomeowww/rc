@@ -49,6 +49,7 @@ type createOptions struct {
 	labels       command.LabelOptions
 	image        string
 	storageClass string
+	volumeMode   string
 	size         string
 	idleTimeout  time.Duration
 	wait         bool
@@ -122,6 +123,11 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
+			_, err = parseEnvironmentVolumeMode(options.volumeMode)
+			if err != nil {
+				return err
+			}
+
 			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 			if err != nil {
 				return err
@@ -142,6 +148,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	options.labels.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&options.image, "image", "", "Workspace runner image; defaults to the controller's runner image for the OS")
 	cmd.Flags().StringVar(&options.storageClass, "storage-class", "", "Clone-capable StorageClass; defaults to the cluster's default when it can clone")
+	cmd.Flags().StringVar(&options.volumeMode, "volume-mode", "", "Environment volume mode: Filesystem or Block (defaults to cluster policy)")
 	cmd.Flags().StringVar(&options.size, "size", "20Gi", "Environment home volume size")
 	cmd.Flags().DurationVar(&options.idleTimeout, "editor-idle-timeout", 10*time.Minute, "Idle editor suspension timeout; zero disables")
 	cmd.Flags().BoolVar(&options.wait, "wait", true, "Wait for current Environment revision")
@@ -178,6 +185,11 @@ func createEnvironment(
 		return nil, fmt.Errorf("parse --size: %w", err)
 	}
 
+	volumeMode, err := parseEnvironmentVolumeMode(options.volumeMode)
+	if err != nil {
+		return nil, err
+	}
+
 	scope := workspacesv1alpha1.EnvironmentScope(options.scope)
 	if scope != workspacesv1alpha1.EnvironmentScopeHome && scope != workspacesv1alpha1.EnvironmentScopePrefix {
 		return nil, fmt.Errorf("--scope must be Home or Prefix, not %q", options.scope)
@@ -207,8 +219,12 @@ func createEnvironment(
 		Labels:    labels,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			OS: osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
-			Image:       options.image,
-			Storage:     workspacesv1alpha1.PersistentStorageSpec{StorageClassName: storageClass, Size: size},
+			Image: options.image,
+			Storage: workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: storageClass,
+				Size:             size,
+				VolumeMode:       volumeMode,
+			},
 			Scope:       scope,
 			PathPrepend: options.pathPrepend,
 			ShellHooks:  shellHooks,
@@ -234,6 +250,30 @@ func createEnvironment(
 	}
 
 	return environment, nil
+}
+
+func parseEnvironmentVolumeMode(raw string) (*corev1.PersistentVolumeMode, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+
+	for _, allowed := range []corev1.PersistentVolumeMode{
+		corev1.PersistentVolumeFilesystem,
+		corev1.PersistentVolumeBlock,
+	} {
+		if strings.EqualFold(trimmed, string(allowed)) {
+			mode := allowed
+			return &mode, nil
+		}
+	}
+
+	return nil, fmt.Errorf(
+		"invalid --volume-mode %q: must be %s or %s",
+		raw,
+		corev1.PersistentVolumeFilesystem,
+		corev1.PersistentVolumeBlock,
+	)
 }
 
 // readShellHooks reads the NAME=FILE values of --shell-hook into inline

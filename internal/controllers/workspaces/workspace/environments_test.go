@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -37,6 +38,7 @@ const (
 	testEnvironmentTools     = "tools"
 	testEnvironmentFedora    = "fedora-dev"
 	testEnvironmentVolume    = "rc-env-0"
+	testBlockEnvBridge       = "rc-mount-env-0"
 	testPrefixRevision       = "py-rev-3"
 	testPrefixEarlier        = "py-rev-2"
 	testEnvToolsImage        = "registry.example.com/rc/env-tools:test"
@@ -1100,4 +1102,359 @@ func TestMaterializedHome(t *testing.T) {
 	require.NoError(t, fixture.client.Delete(t.Context(), fixture.claim(home)))
 	fixture.reconcile()
 	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, fixture.ready().Reason)
+}
+
+// ROOT CAUSE:
+//
+// ResolvedWorkspace.MountEnvironments previously attached every cloned or
+// replayed Prefix environment PVC as a direct filesystem VolumeMount even when
+// the PVC used volumeMode=Block, causing kubelet FailedMount on Kata/Block
+// clusters.
+//
+// MountEnvironments must attach Block-mode Prefix PVCs via podvolume.BlockMount
+// (wired into WorkspacePodIntent.AdditionalBlockMounts) and reject multiple
+// Block-mode Prefix environments that would collide on the /opt/rc/envs parent
+// bridge mount.
+func TestPrefixEnvironmentBlockMount(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mounts a Block-mode cloned Prefix environment via a read-only mount sidecar", func(t *testing.T) {
+		t.Parallel()
+
+		blockMode := corev1.PersistentVolumeBlock
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		cloned.Spec.Storage.VolumeMode = &blockMode
+
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name}),
+			cloned,
+		)
+
+		pod := fixture.start()
+
+		pvcVol := findPodVolume(pod, testEnvironmentVolume)
+		require.NotNil(t, pvcVol)
+		require.NotNil(t, pvcVol.PersistentVolumeClaim)
+		assert.False(t, pvcVol.PersistentVolumeClaim.ReadOnly, "raw block PVC volume source must not set ReadOnly=true")
+
+		mountSidecar := findInitContainer(pod, "mount-env-0")
+		require.NotNil(t, mountSidecar, "Block Prefix environment must wire mount-env-0 Native Sidecar")
+		assert.Contains(t, mountSidecar.Args, "--mount-path=/opt/rc/envs/py")
+		assert.Contains(t, mountSidecar.Args, "--read-only")
+		require.Len(t, mountSidecar.VolumeDevices, 1)
+		assert.Equal(t, testEnvironmentVolume, mountSidecar.VolumeDevices[0].Name)
+
+		container := pod.Spec.Containers[0]
+		for _, m := range container.VolumeMounts {
+			assert.NotEqual(t, testEnvironmentVolume, m.Name, "Block Prefix PVC must not be mounted directly as a filesystem VolumeMount")
+		}
+
+		propagation := corev1.MountPropagationHostToContainer
+		assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+			Name:             testBlockEnvBridge,
+			MountPath:        rcplatform.EnvironmentRoot,
+			ReadOnly:         true,
+			MountPropagation: &propagation,
+		})
+	})
+
+	t.Run("mounts a Block-mode replayed Prefix environment via a writable mount sidecar", func(t *testing.T) {
+		t.Parallel()
+
+		blockMode := corev1.PersistentVolumeBlock
+		replayed := testPrefixEnvironment(testEnvironmentTools, workspacesv1alpha1.EnvironmentRevision{
+			Revision:   1,
+			EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: "tools-rev-1"},
+		})
+		replayed.Spec.Storage.VolumeMode = &blockMode
+
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: replayed.Name}),
+			replayed,
+			envSpecConfigMap("tools-rev-1", testReplayEnvSpec),
+		)
+
+		pod := fixture.start()
+
+		mountSidecar := findInitContainer(pod, "mount-env-0")
+		require.NotNil(t, mountSidecar, "Block replayed Prefix environment must wire mount-env-0 Native Sidecar")
+		assert.Contains(t, mountSidecar.Args, "--mount-path=/opt/rc/envs/tools")
+		assert.NotContains(t, mountSidecar.Args, "--read-only", "replayed Block Prefix environment must be writable")
+
+		propagation := corev1.MountPropagationHostToContainer
+		assert.Contains(t, pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+			Name:             testBlockEnvBridge,
+			MountPath:        rcplatform.EnvironmentRoot,
+			ReadOnly:         false,
+			MountPropagation: &propagation,
+		})
+
+		initializer := findInitContainer(pod, "rc-env-replay-0")
+		require.NotNil(t, initializer)
+		assert.Contains(t, initializer.VolumeMounts, corev1.VolumeMount{
+			Name:             testBlockEnvBridge,
+			MountPath:        rcplatform.EnvironmentRoot,
+			ReadOnly:         false,
+			MountPropagation: &propagation,
+		})
+	})
+
+	t.Run("rejects multiple Block-mode Prefix environments sharing the same parent bridge", func(t *testing.T) {
+		t.Parallel()
+
+		blockMode := corev1.PersistentVolumeBlock
+		py := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: "py-rev-1",
+		})
+		py.Spec.Storage.VolumeMode = &blockMode
+
+		node := testPrefixEnvironment(testEnvironmentNode, workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: "node-rev-1",
+		})
+		node.Spec.Storage.VolumeMode = &blockMode
+
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(
+				workspacesv1alpha1.WorkspaceEnvironmentReference{Name: py.Name},
+				workspacesv1alpha1.WorkspaceEnvironmentReference{Name: node.Name},
+			),
+			py,
+			node,
+		)
+
+		// First reconcile provisions the home PVC; bind it so ResolveDependencies runs.
+		fixture.reconcile()
+		home := fixture.claim(fixture.workspace().Status.HomeVolumeClaimName)
+		home.Status.Phase = corev1.ClaimBound
+		require.NoError(t, fixture.client.Status().Update(t.Context(), home))
+
+		fixture.reconcile()
+		ready := fixture.ready()
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, workspaceobj.ReasonEnvironmentMountPathConflict, ready.Reason)
+		assert.Contains(t, ready.Message, "Block")
+	})
+}
+
+// ROOT CAUSE:
+//
+// On node-local WaitForFirstConsumer CSI drivers (such as TopoLVM), a bound
+// WorkspaceEnvironment revision PVC records its node in the standard
+// volume.kubernetes.io/selected-node annotation. When a Workspace clones that
+// PVC alongside an unbound WaitForFirstConsumer home PVC without pinning to
+// that node, kube-scheduler can pick a different node and deadlock in
+// FailedScheduling because the local CSI clone can only be provisioned on the
+// source PVC's node.
+//
+// Workspace environment resolution must detect node-local WaitForFirstConsumer
+// clone sources, pin the runtime Pod via required NodeAffinity intersected with
+// any existing affinity without mutating workspace.Spec.Affinity, and reject
+// Workspaces that clone two node-local environments bound to different nodes.
+func TestNodeLocalCloneAffinityPinning(t *testing.T) {
+	t.Parallel()
+
+	const (
+		topoLVMClass   = "topolvm-thin"
+		ebsClass       = "gp3-wffc"
+		selectedNode   = "volume.kubernetes.io/selected-node"
+		nodeA          = "ip-10-0-1-10.ec2.internal"
+		nodeB          = "ip-10-0-1-20.ec2.internal"
+		zoneLabelKey   = "topology.kubernetes.io/zone"
+		zoneLabelValue = "us-east-1a"
+	)
+
+	wffc := storagev1.VolumeBindingWaitForFirstConsumer
+	newTopoLVM := func() *storagev1.StorageClass {
+		return &storagev1.StorageClass{
+			Name:              topoLVMClass,
+			Provisioner:       "topolvm.io",
+			VolumeBindingMode: &wffc,
+		}
+	}
+	newEBSSC := func() *storagev1.StorageClass {
+		return &storagev1.StorageClass{
+			Name:              ebsClass,
+			Provisioner:       "ebs.csi.aws.com",
+			VolumeBindingMode: &wffc,
+		}
+	}
+
+	markSourceBoundOnNode := func(t *testing.T, fixture *environmentsFixture, claimName, node string) {
+		t.Helper()
+
+		claim := fixture.claim(claimName)
+		if claim.Annotations == nil {
+			claim.Annotations = map[string]string{}
+		}
+
+		claim.Annotations[selectedNode] = node
+		require.NoError(t, fixture.client.Update(t.Context(), claim))
+		claim.Status.Phase = corev1.ClaimBound
+		require.NoError(t, fixture.client.Status().Update(t.Context(), claim))
+	}
+
+	t.Run("pins Workspace Pod to source PVC selected-node for TopoLVM WaitForFirstConsumer Prefix clone and intersects existing Affinity", func(t *testing.T) {
+		t.Parallel()
+
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		cloned.Spec.Storage.StorageClassName = topoLVMClass
+
+		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name})
+		ws.Spec.Storage.StorageClassName = topoLVMClass
+		ws.Spec.Affinity = &corev1.Affinity{
+			NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+					NodeSelectorTerms: []corev1.NodeSelectorTerm{
+						{
+							MatchExpressions: []corev1.NodeSelectorRequirement{
+								{
+									Key:      zoneLabelKey,
+									Operator: corev1.NodeSelectorOpIn,
+									Values:   []string{zoneLabelValue},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		originalAffinity := ws.Spec.Affinity.DeepCopy()
+
+		fixture := newEnvironmentsFixture(t, ws, cloned, newTopoLVM())
+		markSourceBoundOnNode(t, fixture, testPrefixRevision, nodeA)
+
+		// First reconcile creates Pending WaitForFirstConsumer home + prefix PVCs.
+		fixture.reconcile()
+		home := fixture.claim(fixture.workspace().Status.HomeVolumeClaimName)
+		home.Status.Phase = corev1.ClaimPending
+		require.NoError(t, fixture.client.Status().Update(t.Context(), home))
+
+		// Second reconcile creates the runtime Pod while home PVC is still WaitForFirstConsumer Pending.
+		fixture.reconcile()
+
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(t.Context(), fixture.key, pod))
+		require.NotNil(t, pod.Spec.Affinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution)
+
+		terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+		require.Len(t, terms, 1)
+		assert.Contains(t, terms[0].MatchExpressions, corev1.NodeSelectorRequirement{
+			Key:      zoneLabelKey,
+			Operator: corev1.NodeSelectorOpIn,
+			Values:   []string{zoneLabelValue},
+		}, "existing required NodeAffinity expression must be preserved")
+		assert.Contains(t, terms[0].MatchExpressions, corev1.NodeSelectorRequirement{
+			Key:      corev1.LabelHostname,
+			Operator: corev1.NodeSelectorOpIn,
+			Values:   []string{nodeA},
+		}, "runtime Pod must be pinned to the node-local clone source node")
+
+		assert.Equal(t, originalAffinity, fixture.workspace().Spec.Affinity, "workspace.Spec.Affinity must not be mutated")
+	})
+
+	t.Run("pins Workspace Pod to source PVC selected-node for TopoLVM WaitForFirstConsumer Home clone", func(t *testing.T) {
+		t.Parallel()
+
+		homeEnv := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: testHomeRevision,
+		})
+		homeEnv.Spec.Storage.StorageClassName = topoLVMClass
+
+		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: homeEnv.Name})
+
+		fixture := newEnvironmentsFixture(t, ws, homeEnv, newTopoLVM())
+		markSourceBoundOnNode(t, fixture, testHomeRevision, nodeA)
+
+		// First reconcile creates Pending WaitForFirstConsumer home PVC.
+		fixture.reconcile()
+		home := fixture.claim(fixture.workspace().Status.HomeVolumeClaimName)
+		home.Status.Phase = corev1.ClaimPending
+		require.NoError(t, fixture.client.Status().Update(t.Context(), home))
+
+		// Second reconcile creates the runtime Pod while WaitForFirstConsumer home PVC is Pending.
+		fixture.reconcile()
+
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(t.Context(), fixture.key, pod))
+		require.NotNil(t, pod.Spec.Affinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution)
+		assert.Equal(t, []corev1.NodeSelectorTerm{
+			{
+				MatchExpressions: []corev1.NodeSelectorRequirement{
+					{
+						Key:      corev1.LabelHostname,
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{nodeA},
+					},
+				},
+			},
+		}, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms)
+	})
+
+	t.Run("does not pin Workspace Pod for non-local WaitForFirstConsumer StorageClass", func(t *testing.T) {
+		t.Parallel()
+
+		cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        3,
+			VolumeClaimName: testPrefixRevision,
+		})
+		cloned.Spec.Storage.StorageClassName = ebsClass
+
+		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name})
+		ws.Spec.Storage.StorageClassName = ebsClass
+
+		fixture := newEnvironmentsFixture(t, ws, cloned, newEBSSC())
+		markSourceBoundOnNode(t, fixture, testPrefixRevision, nodeA)
+
+		pod := fixture.start()
+		assert.Nil(t, pod.Spec.Affinity, "network-attached WaitForFirstConsumer CSI drivers must not pin to one node")
+	})
+
+	t.Run("rejects Workspace cloning two node-local environments bound to different nodes", func(t *testing.T) {
+		t.Parallel()
+
+		py := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: "py-rev-1",
+		})
+		py.Spec.Storage.StorageClassName = topoLVMClass
+
+		node := testPrefixEnvironment(testEnvironmentNode, workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: "node-rev-1",
+		})
+		node.Spec.Storage.StorageClassName = topoLVMClass
+
+		ws := environmentsWorkspace(
+			workspacesv1alpha1.WorkspaceEnvironmentReference{Name: py.Name},
+			workspacesv1alpha1.WorkspaceEnvironmentReference{Name: node.Name},
+		)
+
+		fixture := newEnvironmentsFixture(t, ws, py, node, newTopoLVM())
+		markSourceBoundOnNode(t, fixture, "py-rev-1", nodeA)
+		markSourceBoundOnNode(t, fixture, "node-rev-1", nodeB)
+
+		fixture.reconcile()
+
+		ready := fixture.ready()
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, workspaceobj.ReasonEnvironmentNodeConflict, ready.Reason)
+		assert.Contains(t, ready.Message, nodeA)
+		assert.Contains(t, ready.Message, nodeB)
+	})
 }

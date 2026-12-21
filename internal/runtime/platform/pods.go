@@ -310,6 +310,11 @@ type WorkspacePodIntent struct {
 	// under Kata) and mounts ext4 inside the Pod via a mount-home Native
 	// Sidecar, avoiding virtiofs small-file overhead. Linux only.
 	HomeBlockVolume bool
+	// AdditionalBlockMounts attaches additional Block-mode PVCs (for example
+	// read-only Prefix environment disks) via per-volume mount-* Native
+	// Sidecars and guest-tmpfs bridge EmptyDirs. Each entry's PVCVolumeName
+	// must refer to a volume in AdditionalVolumes. Linux only.
+	AdditionalBlockMounts []podvolume.BlockMount
 }
 
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
@@ -420,42 +425,30 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, EmptyDir: runtimeEmptyDir(runtime.os)})
 
 	var (
-		initContainers []corev1.Container
-		rcKubeMounts   []corev1.VolumeMount
+		initContainers        []corev1.Container
+		rcKubeMounts          []corev1.VolumeMount
+		additionalBlockMounts []corev1.VolumeMount
 	)
 
 	homeMount := corev1.VolumeMount{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}
 
 	if runtime.os == corev1.Linux {
-		volume, mount, err := rcKubeInjection(intent.RCKubeImage)
+		rcKubeVolume, rcKubeMount, err := rcKubeInjection(intent.RCKubeImage)
 		if err != nil {
 			return nil, err
 		}
 
-		volumes = append(volumes, volume)
-		rcKubeMounts = append(rcKubeMounts, mount)
+		volumes = append(volumes, rcKubeVolume)
+		rcKubeMounts = append(rcKubeMounts, rcKubeMount)
 
-		var homeBlock *podvolume.BlockMount
+		var (
+			blockInits   []corev1.Container
+			blockVolumes []corev1.Volume
+		)
 
-		if intent.HomeBlockVolume {
-			bm := podvolume.BlockMount{
-				Name:          homeVolumeName,
-				PVCVolumeName: homeVolumeName,
-				MountPath:     runtime.MountPath(runtime.layout.home),
-				RCKubeImage:   intent.RCKubeImage,
-				UID:           AgentUserID,
-				GID:           AgentUserID,
-			}
-			homeBlock = &bm
-			mountHomeSidecar, homeMountVolume := bm.Sidecar()
-			initContainers = append(initContainers, mountHomeSidecar)
-			volumes = append(volumes, homeMountVolume)
-			homeMount = bm.ConsumerMount(false)
-		}
-
-		if intent.SeedHome {
-			initContainers = append(initContainers, runtime.seedHome(intent.Image, mount, homeBlock))
-		}
+		homeMount, blockInits, blockVolumes, additionalBlockMounts = runtime.linuxBlockMountWiring(intent, homeMount, rcKubeMount)
+		initContainers = append(initContainers, blockInits...)
+		volumes = append(volumes, blockVolumes...)
 
 		if intent.NeedyImage != "" {
 			install, volume, mount := needyInjection(intent.NeedyImage)
@@ -464,12 +457,13 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			rcKubeMounts = append(rcKubeMounts, mount)
 		}
 
-		if dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts); len(dirs) > 0 {
+		dirs := homeMountParentDirs(runtime.layout.home, intent.AdditionalMounts)
+		if len(dirs) > 0 {
 			initContainers = append(initContainers, runtime.prepareHomeMounts(intent.Image, dirs, homeMount))
 		}
 	}
 
-	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+5)
+	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+len(additionalBlockMounts)+5)
 	mounts = append(mounts, homeMount)
 
 	if intent.HotMountRoot != "" {
@@ -481,6 +475,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
+	mounts = append(mounts, additionalBlockMounts...)
 	dockerSharedMounts := slices.Clone(mounts)
 	mounts = append(mounts, lxcfsMounts...)
 	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
@@ -631,6 +626,66 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	return pod, nil
+}
+
+func (runtime Runtime) linuxBlockMountWiring(
+	intent WorkspacePodIntent,
+	homeMount corev1.VolumeMount,
+	rcKubeMount corev1.VolumeMount,
+) (corev1.VolumeMount, []corev1.Container, []corev1.Volume, []corev1.VolumeMount) {
+	blockSidecarResources := podvolume.SidecarResourcesForPod(intent.Resources, intent.PodLevelResources)
+	podRes := podresize.ResizableOnlyResources(intent.Resources)
+	hasPodLevelResources := intent.PodLevelResources && (len(podRes.Requests) > 0 || len(podRes.Limits) > 0)
+
+	var (
+		initContainers []corev1.Container
+		volumes        []corev1.Volume
+		homeBlock      *podvolume.BlockMount
+	)
+
+	consumerMounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalBlockMounts))
+
+	if intent.HomeBlockVolume {
+		bm := podvolume.BlockMount{
+			Name:          homeVolumeName,
+			PVCVolumeName: homeVolumeName,
+			MountPath:     runtime.MountPath(runtime.layout.home),
+			RCKubeImage:   intent.RCKubeImage,
+			UID:           AgentUserID,
+			GID:           AgentUserID,
+			Resources:     ptr.To(blockSidecarResources),
+		}
+		homeBlock = &bm
+		mountHomeSidecar, homeMountVolume := bm.Sidecar()
+		initContainers = append(initContainers, mountHomeSidecar)
+		volumes = append(volumes, homeMountVolume)
+		homeMount = bm.ConsumerMount(false)
+	}
+
+	if intent.SeedHome {
+		initContainers = append(initContainers, runtime.seedHome(intent.Image, rcKubeMount, homeBlock))
+	}
+
+	for _, additional := range intent.AdditionalBlockMounts {
+		bm := additional
+		if bm.RCKubeImage == "" {
+			bm.RCKubeImage = intent.RCKubeImage
+		}
+
+		if bm.Resources == nil {
+			bm.Resources = ptr.To(blockSidecarResources)
+		} else if hasPodLevelResources {
+			stripped := podresize.NonResizableResources(*bm.Resources)
+			bm.Resources = &stripped
+		}
+
+		mountSidecar, bridgeVol := bm.Sidecar()
+		initContainers = append(initContainers, mountSidecar)
+		volumes = append(volumes, bridgeVol)
+		consumerMounts = append(consumerMounts, bm.ConsumerMount(bm.ReadOnly))
+	}
+
+	return homeMount, initContainers, volumes, consumerMounts
 }
 
 func applyLinuxPodSettings(pod *corev1.Pod, intent WorkspacePodIntent) {
@@ -916,6 +971,10 @@ type EditorPodIntent struct {
 	// container.
 	Resources    corev1.ResourceRequirements
 	ResizePolicy []corev1.ContainerResizePolicy
+	// BlockVolume attaches HomeClaim as a raw block device (virtio-blk under
+	// Kata) and mounts ext4 inside the Pod via a mount-home Native Sidecar.
+	// Linux only.
+	BlockVolume bool
 }
 
 // EnvironmentEditorPod compiles a final editor Pod for the target OS.
@@ -984,7 +1043,29 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 
 		volumes = append(volumes, volume)
 		container.VolumeMounts = append(container.VolumeMounts, mount)
-		initContainers = []corev1.Container{{
+
+		if intent.BlockVolume && runtime.os == corev1.Linux {
+			mountPath := runtime.MountPath(runtime.layout.home)
+			if intent.PrefixPath != "" {
+				mountPath = runtime.MountPath(intent.PrefixPath)
+			}
+
+			bm := podvolume.BlockMount{
+				Name:          homeVolumeName,
+				PVCVolumeName: homeVolumeName,
+				MountPath:     mountPath,
+				RCKubeImage:   intent.RCKubeImage,
+				UID:           AgentUserID,
+				GID:           AgentUserID,
+				Resources:     ptr.To(podvolume.SidecarResourcesForPod(intent.Resources, false)),
+			}
+			mountSidecar, bridgeVol := bm.Sidecar()
+			initContainers = append(initContainers, mountSidecar)
+			volumes = append(volumes, bridgeVol)
+			container.VolumeMounts[0] = bm.ConsumerMount(false)
+		}
+
+		initContainers = append(initContainers, corev1.Container{
 			Name: sudoersContainerName, Image: intent.Image, Command: []string{"/bin/sh", "-ec"},
 			Args: []string{fmt.Sprintf(
 				"chgrp 0 %[1]s && chmod 0755 %[1]s && printf '%%s\\n' %[2]s > %[3]s && chgrp 0 %[3]s && chmod 0440 %[3]s",
@@ -998,7 +1079,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilities}},
 			},
 			VolumeMounts: []corev1.VolumeMount{{Name: sudoersVolumeName, MountPath: sudoersMountPath}},
-		}}
+		})
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: sudoersVolumeName, MountPath: sudoersMountPath, ReadOnly: true})
 		volumes = append(volumes, corev1.Volume{Name: sudoersVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}})
 	}

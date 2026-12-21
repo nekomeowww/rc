@@ -35,6 +35,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -324,6 +325,90 @@ var _ = Describe("WorktreeExec Job", func() {
 		Expect(condition).NotTo(BeNil())
 		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 		Expect(condition.Reason).To(Equal("JobLost"))
+	})
+
+	// ROOT CAUSE:
+	//
+	// WorktreeExec objects applied directly without rcctl lacked an
+	// OwnerReference to their parent Worktree. Deleting the Worktree left the
+	// exec and its Job/Pods behind, which could strand the child PVC in
+	// Terminating under kubernetes.io/pvc-protection.
+	//
+	// WorktreeExecReconciler.prepareCreate now patches a non-controller
+	// OwnerReference to the parent Worktree when absent and avoids redundant
+	// patches on re-reconcile.
+	It("attaches a non-controller OwnerReference to the parent Worktree idempotently", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(clientgoscheme.AddToScheme(scheme)).To(Succeed())
+		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+		writer := workspaceWriter()
+		worktree := withHolders(readyWorktreeForExec(), writer)
+		exec := worktreeExecWithRecordedJob()
+		exec.Status = repositoriesv1alpha1.WorktreeExecStatus{}
+
+		execPatchCount := 0
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&repositoriesv1alpha1.WorktreeExec{}).
+			WithObjects(worktree, exec).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, kube ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+					if _, ok := obj.(*repositoriesv1alpha1.WorktreeExec); ok {
+						execPatchCount++
+					}
+
+					return kube.Patch(ctx, obj, patch, opts...)
+				},
+			}).
+			Build()
+		reconciler := &WorktreeExecReconciler{
+			Client:      kubeClient,
+			APIReader:   kubeClient,
+			Scheme:      scheme,
+			RunnerImage: testRunnerImage,
+		}
+		request := reconcile.Request{NamespacedName: clientObjectKey(exec)}
+
+		// First reconcile runs prepareCreate while another writer holds the
+		// Worktree: OwnerReference is attached before waiting.
+		_, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(execPatchCount).To(Equal(1))
+
+		persisted := new(repositoriesv1alpha1.WorktreeExec)
+		Expect(kubeClient.Get(ctx, request.NamespacedName, persisted)).To(Succeed())
+		Expect(persisted.OwnerReferences).To(HaveLen(1))
+
+		owner := persisted.OwnerReferences[0]
+		Expect(owner.APIVersion).To(Equal(repositoriesv1alpha1.GroupVersion.String()))
+		Expect(owner.Kind).To(Equal("Worktree"))
+		Expect(owner.Name).To(Equal(worktree.Name))
+		Expect(owner.UID).To(Equal(worktree.UID))
+		Expect(owner.Controller).To(BeNil())
+		Expect(owner.BlockOwnerDeletion).To(BeNil())
+
+		// Re-entering prepareCreate while still waiting does not re-patch or
+		// duplicate the OwnerReference.
+		_, err = reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(execPatchCount).To(Equal(1))
+
+		Expect(kubeClient.Get(ctx, request.NamespacedName, persisted)).To(Succeed())
+		Expect(persisted.OwnerReferences).To(HaveLen(1))
+
+		// Once the other writer releases the Worktree, Job creation succeeds
+		// without duplicating the OwnerReference.
+		Expect((worktrees.MountAccess{Client: kubeClient, Reader: kubeClient}).Release(ctx, clientObjectKey(worktree), worktree.UID, writer.Key())).To(Succeed())
+
+		_, err = reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(execPatchCount).To(Equal(1))
+
+		job := new(batchv1.Job)
+		Expect(kubeClient.Get(ctx, request.NamespacedName, job)).To(Succeed())
+		Expect(metav1.IsControlledBy(job, persisted)).To(BeTrue())
 	})
 })
 

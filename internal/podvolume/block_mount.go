@@ -28,6 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
+
+	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
 const (
@@ -58,6 +60,50 @@ type BlockMount struct {
 	GID int64
 	// ReadOnly mounts the block device read-only without formatting or resizing.
 	ReadOnly bool
+	// Resources overrides the default sidecar resource requirements when
+	// non-nil. A non-nil pointer to an empty ResourceRequirements clears
+	// container-level CPU and memory (for example under PodLevelResources).
+	Resources *corev1.ResourceRequirements
+}
+
+// DefaultSidecarResources returns the default container resource requirements
+// for a BlockMount sidecar when the Pod configures container-level memory
+// limits.
+func DefaultSidecarResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("10m"),
+			corev1.ResourceMemory: resource.MustParse("32Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("128Mi"),
+		},
+	}
+}
+
+// SidecarResourcesForPod returns container resources for a BlockMount native
+// sidecar that are safe under Kata microVMs and Kubernetes PodLevelResources:
+//   - When podLevelResources is true and parentResources specifies CPU or
+//     memory, returns empty resources so every container shares
+//     pod.Spec.Resources without leaking requests or conflicting limits.
+//   - When parentResources has no memory limit, omits Limits.Memory so Kata
+//     CLH does not size the entire microVM to 128MiB.
+//   - Otherwise returns DefaultSidecarResources().
+func SidecarResourcesForPod(parentResources corev1.ResourceRequirements, podLevelResources bool) corev1.ResourceRequirements {
+	if podLevelResources {
+		podRes := podresize.ResizableOnlyResources(parentResources)
+		if len(podRes.Requests) > 0 || len(podRes.Limits) > 0 {
+			return corev1.ResourceRequirements{}
+		}
+	}
+
+	res := DefaultSidecarResources()
+	memLimit, ok := parentResources.Limits[corev1.ResourceMemory]
+	if !ok || memLimit.IsZero() {
+		res.Limits = nil
+	}
+
+	return res
 }
 
 // ContainerName returns the deterministic Native Sidecar name for this volume.
@@ -136,21 +182,18 @@ func (m BlockMount) Sidecar() (corev1.Container, corev1.Volume) {
 		},
 	}
 
+	sidecarResources := DefaultSidecarResources()
+	if m.Resources != nil {
+		sidecarResources = *m.Resources.DeepCopy()
+	}
+
 	sidecar := corev1.Container{
 		Name:          m.ContainerName(),
 		Image:         m.RCKubeImage,
 		RestartPolicy: &restartAlways,
 		Command:       []string{rcKubeImageExecutable},
 		Args:          args,
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("10m"),
-				corev1.ResourceMemory: resource.MustParse("32Mi"),
-			},
-			Limits: corev1.ResourceList{
-				corev1.ResourceMemory: resource.MustParse("128Mi"),
-			},
-		},
+		Resources:     sidecarResources,
 		VolumeDevices: []corev1.VolumeDevice{m.RawDevice()},
 		VolumeMounts:  volumeMounts,
 		StartupProbe: &corev1.Probe{

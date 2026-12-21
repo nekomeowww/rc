@@ -122,7 +122,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		var sidecar *corev1.Container
 
 		for i := range pod.Spec.InitContainers {
-			assert.NotEqual(t, DockerFormatContainerName, pod.Spec.InitContainers[i].Name, "filesystem docker volume must not add format-docker-data initContainer")
+			assert.NotEqual(t, DockerMountContainerName, pod.Spec.InitContainers[i].Name, "filesystem docker volume must not add mount-docker-data sidecar")
 
 			if pod.Spec.InitContainers[i].Name == DockerContainerName {
 				sidecar = &pod.Spec.InitContainers[i]
@@ -228,12 +228,14 @@ func TestWorkspacePodDocker(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		var dataVol *corev1.Volume
+		var dataVol, bridgeVol *corev1.Volume
 
 		for i := range pod.Spec.Volumes {
-			if pod.Spec.Volumes[i].Name == dockerDataVolumeName {
+			switch pod.Spec.Volumes[i].Name {
+			case dockerDataVolumeName:
 				dataVol = &pod.Spec.Volumes[i]
-				break
+			case "rc-mount-docker-data":
+				bridgeVol = &pod.Spec.Volumes[i]
 			}
 		}
 
@@ -241,6 +243,9 @@ func TestWorkspacePodDocker(t *testing.T) {
 		require.NotNil(t, dataVol.Ephemeral)
 		require.NotNil(t, dataVol.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode)
 		assert.Equal(t, corev1.PersistentVolumeBlock, *dataVol.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode)
+		require.NotNil(t, bridgeVol)
+		require.NotNil(t, bridgeVol.EmptyDir)
+		assert.Equal(t, corev1.StorageMediumMemory, bridgeVol.EmptyDir.Medium)
 
 		var sidecar *corev1.Container
 
@@ -253,27 +258,29 @@ func TestWorkspacePodDocker(t *testing.T) {
 
 		require.NotNil(t, sidecar)
 		assert.Equal(t, []string{RCKubeExecutable, "docker-lazy"}, sidecar.Command)
-		assert.Contains(t, sidecar.Args, "--block-device="+dockerBlockDevicePath)
-		assert.Contains(t, sidecar.Args, "--mount-path="+dockerDataMountPath)
-		require.Len(t, sidecar.VolumeDevices, 1)
-		assert.Equal(t, dockerBlockDevicePath, sidecar.VolumeDevices[0].DevicePath)
+		assert.NotContains(t, sidecar.Args, "--block-device=/dev/rc-block-docker-data")
+		assert.NotContains(t, sidecar.Args, "--mount-path="+dockerDataMountPath)
+		assert.Contains(t, sidecar.Args, "--data-root="+dockerBlockDataRoot)
+		assert.Empty(t, sidecar.VolumeDevices, "docker sidecar must not attach raw block device directly")
 		assert.Nil(t, sidecar.StartupProbe, "lazy docker sidecar must omit StartupProbe so KEP-753 does not block rc-kube startup")
 	})
 
 	// ROOT CAUSE:
 	//
-	// Standard Alpine-based DinD images (such as docker:29-dind) do not ship
-	// e2fsprogs (mkfs.ext4). When a Workspace uses a Block-mode Docker volume
-	// (for example virtio-blk under Kata), rc-kube docker-lazy (and the eager
-	// block-mode shell wrapper) previously tried to run mkfs.ext4 inside the
-	// DinD container, failing on first Docker client connection with
-	// `exec: "mkfs.ext4": executable file not found in $PATH`.
+	// Previously, block-mode Docker storage attached the same raw Block PVC
+	// (rc-docker-data) via VolumeDevices to both a one-shot format-docker-data
+	// initContainer and the docker native sidecar. Under Kata CLH + containerd
+	// 2.3.x, when format-docker-data exited, CLH asynchronously released the
+	// disk image flock while kubelet immediately started docker, causing
+	// `Failed to get Write lock for disk image` and 3s `VirtioBlkPciMatcher`
+	// hotplug timeouts.
 	//
-	// Running a one-shot format-docker-data initContainer with the rc-kube
-	// image (which ships e2fsprogs and util-linux) formats the raw block device
-	// before the docker sidecar starts, so the sidecar only needs to probe and
-	// mount the already-formatted ext4 filesystem via syscalls.
-	t.Run("prepends format-docker-data initContainer before docker sidecar for block volumes", func(t *testing.T) {
+	// Mounting rc-docker-data exclusively inside a mount-docker-data Native
+	// Sidecar (podvolume.BlockMount) and propagating ext4 into the docker
+	// sidecar via HostToContainer guest-tmpfs eliminates shared VolumeDevices
+	// while formatting, resizing, and passing --data-root=/run/rc/docker-storage/data
+	// to dockerd in both lazy and eager modes.
+	t.Run("prepends mount-docker-data native sidecar before docker sidecar for block volumes", func(t *testing.T) {
 		t.Parallel()
 
 		size := resource.MustParse("20Gi")
@@ -318,37 +325,75 @@ func TestWorkspacePodDocker(t *testing.T) {
 				})
 				require.NoError(t, err)
 
-				formatIdx := -1
+				mountIdx := -1
 				dockerIdx := -1
 
 				for i := range pod.Spec.InitContainers {
 					switch pod.Spec.InitContainers[i].Name {
-					case DockerFormatContainerName:
-						formatIdx = i
+					case DockerMountContainerName:
+						mountIdx = i
 					case DockerContainerName:
 						dockerIdx = i
 					}
 				}
 
-				require.GreaterOrEqual(t, formatIdx, 0, "expected format-docker-data initContainer for block-mode docker volume")
-				require.Greater(t, dockerIdx, formatIdx, "format-docker-data must run before docker sidecar")
+				require.GreaterOrEqual(t, mountIdx, 0, "expected mount-docker-data sidecar for block-mode docker volume")
+				require.Greater(t, dockerIdx, mountIdx, "mount-docker-data must start before docker sidecar")
 
-				formatInit := pod.Spec.InitContainers[formatIdx]
-				assert.Equal(t, testDataPlaneRCKubeImage, formatInit.Image)
-				assert.Nil(t, formatInit.RestartPolicy, "format-docker-data must be a one-shot initContainer, not a native sidecar")
-				assert.Equal(t, []string{rcKubeImageExecutable}, formatInit.Command)
+				mountSidecar := pod.Spec.InitContainers[mountIdx]
+				assert.Equal(t, testDataPlaneRCKubeImage, mountSidecar.Image)
+				require.NotNil(t, mountSidecar.RestartPolicy)
+				assert.Equal(t, corev1.ContainerRestartPolicyAlways, *mountSidecar.RestartPolicy)
+				assert.Equal(t, []string{rcKubeImageExecutable}, mountSidecar.Command)
 				assert.Equal(t, []string{
-					"format-block",
-					"--block-device=" + dockerBlockDevicePath,
-				}, formatInit.Args)
-				require.Len(t, formatInit.VolumeDevices, 1)
-				assert.Equal(t, dockerDataVolumeName, formatInit.VolumeDevices[0].Name)
-				assert.Equal(t, dockerBlockDevicePath, formatInit.VolumeDevices[0].DevicePath)
-				require.NotNil(t, formatInit.SecurityContext)
-				require.NotNil(t, formatInit.SecurityContext.Privileged)
-				assert.True(t, *formatInit.SecurityContext.Privileged)
-				require.NotNil(t, formatInit.SecurityContext.RunAsUser)
-				assert.Equal(t, int64(0), *formatInit.SecurityContext.RunAsUser)
+					"mount-block",
+					"--block-device=/dev/rc-block-docker-data",
+					"--mount-path=" + dockerBlockDataRoot,
+					"--ready-file=" + dockerBlockParentDir + "/.rc-mount-docker-data-ready",
+					"--uid=-1",
+					"--gid=-1",
+				}, mountSidecar.Args)
+				require.Len(t, mountSidecar.VolumeDevices, 1)
+				assert.Equal(t, dockerDataVolumeName, mountSidecar.VolumeDevices[0].Name)
+				assert.Equal(t, "/dev/rc-block-docker-data", mountSidecar.VolumeDevices[0].DevicePath)
+				require.NotNil(t, mountSidecar.StartupProbe)
+				require.NotNil(t, mountSidecar.StartupProbe.Exec)
+				assert.Equal(t, []string{
+					"test",
+					"-f",
+					dockerBlockParentDir + "/.rc-mount-docker-data-ready",
+				}, mountSidecar.StartupProbe.Exec.Command)
+				assert.Empty(t, mountSidecar.Resources.Limits, "mount-docker-data must omit memory limit when Pod has no memory limit")
+				require.NotNil(t, mountSidecar.SecurityContext)
+				require.NotNil(t, mountSidecar.SecurityContext.Privileged)
+				assert.True(t, *mountSidecar.SecurityContext.Privileged)
+				require.NotNil(t, mountSidecar.SecurityContext.RunAsUser)
+				assert.Equal(t, int64(0), *mountSidecar.SecurityContext.RunAsUser)
+
+				dockerSidecar := pod.Spec.InitContainers[dockerIdx]
+				assert.Empty(t, dockerSidecar.VolumeDevices, "docker sidecar must not attach raw block device directly")
+				assert.Contains(t, dockerSidecar.Args, "--data-root="+dockerBlockDataRoot)
+
+				if tc.cfg.Lazy {
+					assert.Equal(t, []string{RCKubeExecutable, "docker-lazy"}, dockerSidecar.Command)
+				} else {
+					assert.Nil(t, dockerSidecar.Command, "eager block docker sidecar should not wrap dockerd in sh -ec mount script")
+				}
+
+				var storageMount *corev1.VolumeMount
+
+				for i := range dockerSidecar.VolumeMounts {
+					if dockerSidecar.VolumeMounts[i].Name == "rc-mount-docker-data" {
+						storageMount = &dockerSidecar.VolumeMounts[i]
+						break
+					}
+				}
+
+				require.NotNil(t, storageMount, "docker sidecar must mount rc-mount-docker-data bridge volume")
+				assert.Equal(t, dockerBlockParentDir, storageMount.MountPath)
+				assert.False(t, storageMount.ReadOnly)
+				require.NotNil(t, storageMount.MountPropagation)
+				assert.Equal(t, corev1.MountPropagationHostToContainer, *storageMount.MountPropagation)
 			})
 		}
 	})
@@ -378,7 +423,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		var sidecar *corev1.Container
 
 		for i := range pod.Spec.InitContainers {
-			assert.NotEqual(t, DockerFormatContainerName, pod.Spec.InitContainers[i].Name, "filesystem docker volume must not add format-docker-data initContainer")
+			assert.NotEqual(t, DockerMountContainerName, pod.Spec.InitContainers[i].Name, "filesystem docker volume must not add mount-docker-data sidecar")
 
 			if pod.Spec.InitContainers[i].Name == DockerContainerName {
 				sidecar = &pod.Spec.InitContainers[i]

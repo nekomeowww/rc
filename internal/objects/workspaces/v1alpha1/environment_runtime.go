@@ -30,7 +30,19 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
-func NewEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, image, rcKubeImage string) (*corev1.Pod, error) {
+// EditorPodOption configures optional behavior when building a
+// WorkspaceEnvironment editor Pod.
+type EditorPodOption func(*rcplatform.EditorPodIntent)
+
+// WithEditorBlockVolume attaches the draft PVC as a raw block device mounted
+// via a mount-home Native Sidecar on Linux.
+func WithEditorBlockVolume(blockVolume bool) EditorPodOption {
+	return func(intent *rcplatform.EditorPodIntent) {
+		intent.BlockVolume = blockVolume
+	}
+}
+
+func NewEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, image, rcKubeImage string, opts ...EditorPodOption) (*corev1.Pod, error) {
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{
 		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
 	}})
@@ -74,6 +86,12 @@ func NewEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftCla
 				Name:  name,
 				Value: toolEnv[name],
 			})
+		}
+	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&intent)
 		}
 	}
 

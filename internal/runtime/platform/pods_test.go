@@ -9,6 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+
+	"github.com/nekomeowww/rc/internal/podvolume"
 )
 
 const (
@@ -88,6 +90,22 @@ func TestValidateWorkspacePodIntent(t *testing.T) {
 			})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "container resource claims")
+		})
+
+		t.Run("rejects AdditionalBlockMounts on "+string(osName), func(t *testing.T) {
+			t.Parallel()
+
+			err := validateWorkspacePodIntent(osName, WorkspacePodIntent{
+				AdditionalBlockMounts: []podvolume.BlockMount{
+					{
+						Name:          testBlockEnvName,
+						PVCVolumeName: testBlockEnvName,
+						MountPath:     testPrefixPath,
+					},
+				},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "additional block mounts")
 		})
 	}
 }

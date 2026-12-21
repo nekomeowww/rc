@@ -37,6 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
@@ -87,22 +88,28 @@ type ResolvedWorkspace struct {
 	Prefixes     []PrefixEnvironment
 	// activationFile is the runtime activation file that rc-kube reads,
 	// and empty for a Workspace without environments.
-	activationFile        string
-	Revision              int64
-	Storage               workspacesv1alpha1.PersistentStorageSpec
-	SourceClaimName       string
-	SourceEnvironment     *workspacesv1alpha1.WorkspaceEnvironment
-	HomeClaimName         string
-	HomeClaimUID          types.UID
-	HomeClaimMissing      bool
-	HomeClaimUnbound      bool
-	HomeVolume            homeVolumeInput
-	HomeBlockVolume       bool
-	HomeReadWriteOncePod  bool
-	RestoreArchive        *storagearchive.RestorePlan
-	StorageArchiveStatus  *workspacesv1alpha1.WorkspaceStorageArchiveStatus
-	VolumeMounts          []corev1.VolumeMount
-	Volumes               []corev1.Volume
+	activationFile       string
+	Revision             int64
+	Storage              workspacesv1alpha1.PersistentStorageSpec
+	SourceClaimName      string
+	SourceEnvironment    *workspacesv1alpha1.WorkspaceEnvironment
+	HomeClaimName        string
+	HomeClaimUID         types.UID
+	HomeClaimMissing     bool
+	HomeClaimUnbound     bool
+	HomeVolume           homeVolumeInput
+	HomeBlockVolume      bool
+	HomeReadWriteOncePod bool
+	RestoreArchive       *storagearchive.RestorePlan
+	StorageArchiveStatus *workspacesv1alpha1.WorkspaceStorageArchiveStatus
+	VolumeMounts         []corev1.VolumeMount
+	Volumes              []corev1.Volume
+	BlockMounts          []podvolume.BlockMount
+	// PinnedCloneNode is the node name required by a node-local
+	// WaitForFirstConsumer clone source PVC (such as TopoLVM), merged into the
+	// runtime Pod's required NodeAffinity to avoid cross-node split-brain
+	// scheduling deadlocks.
+	PinnedCloneNode       string
 	HotMounts             []HotWorktreeMount
 	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	Outdated              bool
@@ -355,17 +362,74 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		Docker:      resolved.Docker,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
-		SeedHome:        resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
-		HomeBlockVolume: resolved.HomeBlockVolume,
-		ActivationFile:  resolved.activationFile,
+		SeedHome:              resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
+		HomeBlockVolume:       resolved.HomeBlockVolume,
+		AdditionalBlockMounts: resolved.BlockMounts,
+		ActivationFile:        resolved.activationFile,
 	})
 	if err != nil {
 		return nil, err
 	}
 
+	if resolved.PinnedCloneNode != "" {
+		pod.Spec.Affinity = mergeRequiredHostnameAffinity(pod.Spec.Affinity, resolved.PinnedCloneNode)
+	}
+
 	ApplyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata)
 
 	return pod, nil
+}
+
+// mergeRequiredHostnameAffinity intersects a required kubernetes.io/hostname
+// match for nodeName with affinity without mutating the input.
+func mergeRequiredHostnameAffinity(affinity *corev1.Affinity, nodeName string) *corev1.Affinity {
+	var out *corev1.Affinity
+	if affinity != nil {
+		out = affinity.DeepCopy()
+	} else {
+		out = new(corev1.Affinity)
+	}
+
+	if out.NodeAffinity == nil {
+		out.NodeAffinity = new(corev1.NodeAffinity)
+	}
+
+	requirement := corev1.NodeSelectorRequirement{
+		Key:      corev1.LabelHostname,
+		Operator: corev1.NodeSelectorOpIn,
+		Values:   []string{nodeName},
+	}
+
+	required := out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if required == nil || len(required.NodeSelectorTerms) == 0 {
+		out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{
+				{
+					MatchExpressions: []corev1.NodeSelectorRequirement{
+						requirement,
+					},
+				},
+			},
+		}
+
+		return out
+	}
+
+	// NodeSelectorTerms are OR-ed by kube-scheduler, so intersecting with an
+	// additional requirement appends it to every term.
+	for i := range required.NodeSelectorTerms {
+		term := &required.NodeSelectorTerms[i]
+		alreadyPinned := slices.ContainsFunc(term.MatchExpressions, func(expr corev1.NodeSelectorRequirement) bool {
+			return expr.Key == requirement.Key &&
+				expr.Operator == requirement.Operator &&
+				slices.Equal(expr.Values, requirement.Values)
+		})
+		if !alreadyPinned {
+			term.MatchExpressions = append(term.MatchExpressions, requirement)
+		}
+	}
+
+	return out
 }
 
 //nolint:tagliatelle // topology hash preserves existing Go field names

@@ -1589,3 +1589,249 @@ func TestPlanFailedBuild(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhaseFailed, plan.build.Phase)
 	})
 }
+
+// ROOT CAUSE:
+//
+// startBuild, syncCommitSystemCapture, and ensureEditorPod built Linux Pods
+// without setting BlockVolume=true when the backing PVC used volumeMode=Block.
+// Kubelet rejected those Pods with FailedMount because a Block PVC cannot be
+// mounted via a filesystem VolumeMount.
+//
+// The controller must pass BlockVolume=true whenever the build PVC or draft PVC
+// uses PersistentVolumeBlock so rcplatform wires the mount-home Native Sidecar
+// and VolumeDevice instead of a direct PVC VolumeMount.
+func TestEnvironmentBlockVolumePods(t *testing.T) {
+	t.Parallel()
+
+	t.Run("wires mount-home sidecar on EnvSpec build Pod for Block volumeMode", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := workspacetest.NewScheme(t)
+		blockMode := corev1.PersistentVolumeBlock
+
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "block-build",
+			Namespace:  testNamespace,
+			UID:        types.UID("block-build-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Scope: workspacesv1alpha1.EnvironmentScopePrefix,
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("10Gi"),
+					VolumeMode:       &blockMode,
+				},
+				EnvSpec: &workspacesv1alpha1.EnvironmentEnvSpecSource{
+					ConfigMapRef: corev1.ConfigMapKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: "block-build-spec",
+						},
+						Key: workspacesv1alpha1.EnvironmentEnvSpecKey,
+					},
+				},
+			},
+		}
+		specCM := &corev1.ConfigMap{
+			Name:      "block-build-spec",
+			Namespace: testNamespace,
+			Data: map[string]string{
+				workspacesv1alpha1.EnvironmentEnvSpecKey: testValidEnvSpec,
+			},
+		}
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(env, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+			WithObjects(env, specCM).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
+			Build()
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+			Config:    workspacetest.NewManagerConfigStore(t),
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+		require.NoError(t, err)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{
+			Namespace: testNamespace,
+			Name:      workspaceobj.EnvironmentBuildName(env.Name),
+		}, pod))
+
+		assert.True(t, rcplatform.PodUsesBlockHomeVolume(pod), "Block build Pod must wire the mount-home Native Sidecar")
+		require.NotEmpty(t, pod.Spec.InitContainers)
+		assert.Equal(t, "mount-home", pod.Spec.InitContainers[0].Name)
+		assert.Contains(t, pod.Spec.InitContainers[0].Args, "--mount-path=/opt/rc/envs/block-build")
+		require.Len(t, pod.Spec.InitContainers[0].VolumeDevices, 1)
+		assert.Equal(t, rcplatform.HomeVolumeName, pod.Spec.InitContainers[0].VolumeDevices[0].Name)
+
+		apply := pod.Spec.Containers[0]
+		assert.Equal(t, "rc-mount-home", apply.VolumeMounts[0].Name)
+		assert.Equal(t, "/opt/rc/envs", apply.VolumeMounts[0].MountPath)
+		require.NotNil(t, apply.VolumeMounts[0].MountPropagation)
+		assert.Equal(t, corev1.MountPropagationHostToContainer, *apply.VolumeMounts[0].MountPropagation)
+	})
+
+	t.Run("wires mount-home sidecar on commit system capture Pod for Block draft PVC", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := workspacetest.NewScheme(t)
+		blockMode := corev1.PersistentVolumeBlock
+
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "block-capture",
+			Namespace:  testNamespace,
+			UID:        types.UID("block-capture-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image:  testRuntimeImage,
+				Commit: 1,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("10Gi"),
+					VolumeMode:       &blockMode,
+				},
+				Distribution: &workspacesv1alpha1.EnvironmentDistribution{
+					Image: &workspacesv1alpha1.EnvironmentImageDistribution{
+						Repository: "registry.example.com/envs/block-capture",
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        1,
+				CurrentImage:           testRuntimeImage,
+				CurrentVolumeClaimName: "block-capture-current-1",
+				DraftVolumeClaimName:   "block-capture-draft-2",
+			},
+		}
+		draft := environmentVolumeClaim(env, env.Status.DraftVolumeClaimName, env.Status.CurrentVolumeClaimName)
+		require.NoError(t, controllerutil.SetControllerReference(env, draft, scheme))
+		draft.Status.Phase = corev1.ClaimBound
+
+		pendingSpec := "schemaVersion: envspec/v1\nplatform:\n  os: linux\n  arch: amd64\nbase:\n  image: ubuntu:24.04\nsystem:\n  packageManager: apt\n  packages:\n    - jq\n"
+		pending := &corev1.ConfigMap{
+			Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
+			Namespace: testNamespace,
+			Data: map[string]string{
+				workspacesv1alpha1.EnvironmentEnvSpecKey: pendingSpec,
+			},
+		}
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(env, draft, &corev1.Pod{}).
+			WithObjects(env, draft, pending).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
+			Build()
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+			Config:    workspacetest.NewManagerConfigStore(t),
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+		require.NoError(t, err)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{
+			Namespace: testNamespace,
+			Name:      workspaceobj.EnvironmentBuildName(env.Name),
+		}, pod))
+
+		assert.True(t, rcplatform.PodUsesBlockHomeVolume(pod), "commit capture Pod for Block draft PVC must wire the mount-home Native Sidecar")
+		require.NotEmpty(t, pod.Spec.InitContainers)
+		assert.Equal(t, "mount-home", pod.Spec.InitContainers[0].Name)
+		assert.Equal(t, "rc-mount-home", pod.Spec.Containers[0].VolumeMounts[0].Name)
+		assert.Equal(t, "/home", pod.Spec.Containers[0].VolumeMounts[0].MountPath)
+	})
+
+	t.Run("wires mount-home sidecar on editor Pod for Block draft PVC", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := workspacetest.NewScheme(t)
+		blockMode := corev1.PersistentVolumeBlock
+
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "block-editor",
+			Namespace:  testNamespace,
+			UID:        types.UID("block-editor-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Scope: workspacesv1alpha1.EnvironmentScopePrefix,
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("10Gi"),
+					VolumeMode:       &blockMode,
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				CurrentRevision:        1,
+				CurrentImage:           testRuntimeImage,
+				CurrentVolumeClaimName: "environment-block-editor-current-1",
+				DraftVolumeClaimName:   volumeclaim.Name(volumeclaim.EnvironmentDraft, "block-editor", 2),
+			},
+		}
+		current := environmentVolumeClaim(env, env.Status.CurrentVolumeClaimName, "")
+		require.NoError(t, controllerutil.SetControllerReference(env, current, scheme))
+		current.Status.Phase = corev1.ClaimBound
+
+		draft := environmentVolumeClaim(env, env.Status.DraftVolumeClaimName, current.Name)
+		require.NoError(t, controllerutil.SetControllerReference(env, draft, scheme))
+		draft.Status.Phase = corev1.ClaimBound
+
+		exec := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "edit-block-1",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: env.Name,
+				},
+				Command: []string{testTrueValue},
+			},
+		}
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(env, current, draft, &corev1.Pod{}, exec).
+			WithObjects(env, current, draft, exec).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
+			Build()
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kube,
+			APIReader: kube,
+			Scheme:    scheme,
+			Config:    workspacetest.NewManagerConfigStore(t),
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+		require.NoError(t, err)
+
+		editor := new(corev1.Pod)
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{
+			Namespace: testNamespace,
+			Name:      env.Name + "-editor",
+		}, editor))
+
+		assert.True(t, rcplatform.PodUsesBlockHomeVolume(editor), "Block editor Pod must wire the mount-home Native Sidecar")
+		require.Len(t, editor.Spec.InitContainers, 2)
+		assert.Equal(t, "mount-home", editor.Spec.InitContainers[0].Name)
+		assert.Contains(t, editor.Spec.InitContainers[0].Args, "--mount-path=/opt/rc/envs/block-editor")
+		assert.Equal(t, "rc-mount-home", editor.Spec.Containers[0].VolumeMounts[0].Name)
+		assert.Equal(t, "/opt/rc/envs", editor.Spec.Containers[0].VolumeMounts[0].MountPath)
+		require.NotNil(t, editor.Spec.Containers[0].VolumeMounts[0].MountPropagation)
+		assert.Equal(t, corev1.MountPropagationHostToContainer, *editor.Spec.Containers[0].VolumeMounts[0].MountPropagation)
+	})
+}

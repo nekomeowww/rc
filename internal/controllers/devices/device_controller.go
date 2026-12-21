@@ -45,11 +45,13 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
 	deviceFinalizer  = "devices.rc.ayaka.io/workspace-attachments"
+	bootPollInterval = 3 * time.Second
 	idlePollInterval = 30 * time.Second
 	suspendAwaitPoll = 2 * time.Second
 )
@@ -526,6 +528,20 @@ func (r *DeviceReconciler) stepReconcileLifecycle(ctx *reconcilex.Context[*devic
 		}
 	}
 
+	var statusResp *devicev1alpha1.GetStatusResponse
+	if pod.Status.PodIP != "" {
+		resp, done, err := r.reconcileRunningGuestState(ctx, dev, pod, state)
+		if err != nil {
+			return err
+		}
+
+		if done {
+			return nil
+		}
+
+		statusResp = resp
+	}
+
 	now := ctx.Now()
 	if dev.Status.RunningSince == nil {
 		t := metav1.NewTime(now)
@@ -534,13 +550,14 @@ func (r *DeviceReconciler) stepReconcileLifecycle(ctx *reconcilex.Context[*devic
 
 	dev.Status.SuspendedAt = nil
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseRunning
+	dev.Status.Endpoints = deviceobj.BuildEndpointStatuses(dev, state.plan.Endpoints, true)
 	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionTrue, "Running", "Device runtime is Ready")
 	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionTrue, "Ready", "Device endpoints are Ready")
 	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionTrue, "Ready", "Device is Ready")
 
 	// TODO: enforce DeviceSpec.MaxRunDuration once max-session policy is finalized;
 	// currently only IdleTimeout auto-suspends idle Devices.
-	requeueAfter, suspended := r.checkIdleTimeout(ctx, state.plan.IdleTimeout.ToValue().Duration, pod, state.internalToken, now)
+	requeueAfter, suspended := r.evaluateIdleTimeout(dev, state.plan.IdleTimeout.ToValue().Duration, statusResp, now)
 	if suspended {
 		logger.Info("Suspending idle Device", "name", dev.Name)
 
@@ -552,6 +569,123 @@ func (r *DeviceReconciler) stepReconcileLifecycle(ctx *reconcilex.Context[*devic
 	}
 
 	return nil
+}
+
+func (r *DeviceReconciler) reconcileRunningGuestState(
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
+	dev *devicesv1alpha1.Device,
+	pod *corev1.Pod,
+	state *deviceReconcileState,
+) (*devicev1alpha1.GetStatusResponse, bool, error) {
+	logger := log.FromContext(ctx)
+
+	lifecycle, statusErr := r.lifecycleForPod(ctx, pod.Status.PodIP, state.internalToken)
+
+	var statusResp *devicev1alpha1.GetStatusResponse
+	if statusErr == nil {
+		statusResp, statusErr = lifecycle.GetStatus(ctx, new(devicev1alpha1.GetStatusRequest))
+	}
+
+	if statusErr != nil {
+		if dev.Status.RunningSince == nil {
+			r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Waiting for Device lifecycle service")
+			ctx.RequeueAfter(bootPollInterval)
+
+			return nil, true, nil
+		}
+
+		logger.Info("Could not query Device activity; will retry", "device", dev.Name, "error", statusErr.Error())
+
+		return nil, false, nil
+	}
+
+	if statusResp == nil {
+		return nil, false, nil
+	}
+
+	switch statusResp.GetState() {
+	case devicev1alpha1.GuestState_GUEST_STATE_STOPPED:
+		startResp, startErr := lifecycle.Start(ctx, new(devicev1alpha1.StartRequest))
+		if startErr != nil {
+			r.setDeviceGuestFailed(ctx, dev, state.plan.Endpoints, fmt.Sprintf("Failed to start Device guest: %v", startErr))
+
+			return nil, true, reconcilex.Stop()
+		}
+
+		if startResp.GetState() != devicev1alpha1.GuestState_GUEST_STATE_RUNNING {
+			r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Booting Device guest")
+			ctx.RequeueAfter(bootPollInterval)
+
+			return nil, true, nil
+		}
+	case devicev1alpha1.GuestState_GUEST_STATE_BOOTING:
+		msg := statusResp.GetMessage()
+		if msg == "" {
+			msg = "Booting Device guest"
+		}
+
+		r.setDeviceBooting(ctx, dev, state.plan.Endpoints, msg)
+		ctx.RequeueAfter(bootPollInterval)
+
+		return nil, true, nil
+	case devicev1alpha1.GuestState_GUEST_STATE_FAILED:
+		msg := statusResp.GetMessage()
+		if msg == "" {
+			msg = "Device guest process failed"
+		}
+
+		r.setDeviceGuestFailed(ctx, dev, state.plan.Endpoints, msg)
+
+		return nil, true, reconcilex.Stop()
+	case devicev1alpha1.GuestState_GUEST_STATE_PAUSED:
+		if !state.warmPodResumed {
+			err := r.resumeGuest(ctx, pod.Status.PodIP, state.internalToken)
+			if err != nil {
+				return nil, true, fmt.Errorf("resume Device %s: %w", dev.Name, err)
+			}
+
+			r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Resuming Device guest")
+			ctx.RequeueAfter(bootPollInterval)
+
+			return nil, true, nil
+		}
+	case devicev1alpha1.GuestState_GUEST_STATE_STOPPING:
+		r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Waiting for Device guest transition")
+		ctx.RequeueAfter(bootPollInterval)
+
+		return nil, true, nil
+	case devicev1alpha1.GuestState_GUEST_STATE_RUNNING, devicev1alpha1.GuestState_GUEST_STATE_UNSPECIFIED:
+	}
+
+	return statusResp, false, nil
+}
+
+func (r *DeviceReconciler) setDeviceBooting(
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
+	dev *devicesv1alpha1.Device,
+	endpoints []devicedef.EndpointSpec,
+	message string,
+) {
+	dev.Status.Phase = devicesv1alpha1.DevicePhaseBooting
+	dev.Status.SuspendedAt = nil
+	dev.Status.Endpoints = deviceobj.BuildEndpointStatuses(dev, endpoints, false)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Booting", message)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Booting", "Waiting for Device guest to finish booting")
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Booting", message)
+}
+
+func (r *DeviceReconciler) setDeviceGuestFailed(
+	ctx *reconcilex.Context[*devicesv1alpha1.Device],
+	dev *devicesv1alpha1.Device,
+	endpoints []devicedef.EndpointSpec,
+	message string,
+) {
+	dev.Status.Phase = devicesv1alpha1.DevicePhaseFailed
+	dev.Status.SuspendedAt = nil
+	dev.Status.Endpoints = deviceobj.BuildEndpointStatuses(dev, endpoints, false)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "GuestFailed", message)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "GuestFailed", message)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "GuestFailed", message)
 }
 
 func (r *DeviceReconciler) reconcilePaused(
@@ -582,29 +716,14 @@ func (r *DeviceReconciler) reconcilePaused(
 	return reconcilex.Stop()
 }
 
-func (r *DeviceReconciler) checkIdleTimeout(
-	ctx *reconcilex.Context[*devicesv1alpha1.Device],
+func (r *DeviceReconciler) evaluateIdleTimeout(
+	dev *devicesv1alpha1.Device,
 	idleTimeout time.Duration,
-	pod *corev1.Pod,
-	internalToken string,
+	statusResp *devicev1alpha1.GetStatusResponse,
 	now time.Time,
 ) (time.Duration, bool) {
-	dev := ctx.Object()
-
-	if idleTimeout <= 0 || pod.Status.PodIP == "" {
+	if idleTimeout <= 0 {
 		return 0, false
-	}
-
-	var statusResp *devicev1alpha1.GetStatusResponse
-
-	lifecycle, statusErr := r.lifecycleForPod(ctx, pod.Status.PodIP, internalToken)
-	if statusErr == nil {
-		statusResp, statusErr = lifecycle.GetStatus(ctx, new(devicev1alpha1.GetStatusRequest))
-	}
-	if statusErr != nil {
-		log.FromContext(ctx).Info("Could not query Device activity; will retry", "device", dev.Name, "error", statusErr.Error())
-
-		return idlePollInterval, false
 	}
 
 	if statusResp == nil {

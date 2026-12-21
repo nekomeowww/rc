@@ -382,6 +382,33 @@ func TestBuildDevicePod(t *testing.T) {
 		assert.Contains(t, main.Command, "serve-device")
 		assert.Contains(t, main.Command, "--token-file")
 		assert.Contains(t, main.Command, "--foldable")
+		assert.Contains(t, main.Command, "--auto-start")
+		assert.Contains(t, main.Command, "--display-port")
+		assert.Contains(t, main.Command, "7380")
+		assert.Contains(t, main.Command, "--runtime-build")
+		assert.Contains(t, main.Command, "24B91016s")
+
+		// Verify explicit driver.x86Sim.model and runtimeBuild override spec.model and spec.os.build.
+		planWithDriverFields := *plan
+		x86Copy := *plan.Driver.X86Sim
+		x86Copy.Model = "iPhone Duo"
+		x86Copy.RuntimeBuild = "24C9999"
+		planWithDriverFields.Driver.X86Sim = &x86Copy
+
+		overridePod, overrideErr := deviceobj.BuildPod(
+			testNamespace,
+			"rc-device-ios-override",
+			"rc-device-ios-override-state",
+			"rc-device-ios-override-internal-token",
+			"rc-device-ios-override-token",
+			&planWithDriverFields,
+			nil,
+			nil,
+			false,
+		)
+		require.NoError(t, overrideErr)
+		assert.Contains(t, overridePod.Spec.Containers[0].Command, "iPhone Duo")
+		assert.Contains(t, overridePod.Spec.Containers[0].Command, "24C9999")
 
 		var hasRCKubeVol bool
 		for _, vol := range pod.Spec.Volumes {

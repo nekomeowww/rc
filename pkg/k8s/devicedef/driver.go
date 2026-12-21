@@ -56,6 +56,16 @@ const (
 
 // X86SimDriverConfig configures the rootless, KVM-free Apple iOS x86sim driver.
 type X86SimDriverConfig struct {
+	// Model is the exact x86sim device model name passed to `x86sim device create --model`
+	// (for example "iPhone Duo" or "iPhone 17"). Falls back to DeviceDefinition.spec.model when omitted.
+	// +optional
+	Model string `json:"model,omitempty"`
+
+	// RuntimeBuild is the simulator runtime build identifier passed to `x86sim runtime fetch`
+	// (for example "24B91016s"). Falls back to DeviceDefinition.spec.os.build when omitted.
+	// +optional
+	RuntimeBuild string `json:"runtimeBuild,omitempty"`
+
 	// Fidelity selects Fast or High rendering quality.
 	// +kubebuilder:default=Fast
 	// +optional
@@ -239,6 +249,14 @@ func (c *DriverConfig) ApplyOverride(override *DriverConfig) (DriverConfig, erro
 
 	switch baseKind {
 	case DriverKindX86Sim:
+		if overrideCopy.X86Sim.Model != "" {
+			out.X86Sim.Model = overrideCopy.X86Sim.Model
+		}
+
+		if overrideCopy.X86Sim.RuntimeBuild != "" {
+			out.X86Sim.RuntimeBuild = overrideCopy.X86Sim.RuntimeBuild
+		}
+
 		if overrideCopy.X86Sim.Fidelity != "" {
 			out.X86Sim.Fidelity = overrideCopy.X86Sim.Fidelity
 		}

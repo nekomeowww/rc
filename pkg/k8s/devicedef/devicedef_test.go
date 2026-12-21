@@ -83,9 +83,11 @@ func TestDriverConfigApplyOverride(t *testing.T) {
 
 	base := &DriverConfig{
 		X86Sim: &X86SimDriverConfig{
-			Fidelity:    FidelityFast,
-			DisplayPort: 7380,
-			NonRoot:     ptr.To(true),
+			Model:        "iPhone Duo",
+			RuntimeBuild: "24B91016s",
+			Fidelity:     FidelityFast,
+			DisplayPort:  7380,
+			NonRoot:      ptr.To(true),
 		},
 	}
 
@@ -94,14 +96,20 @@ func TestDriverConfigApplyOverride(t *testing.T) {
 
 		merged, err := base.ApplyOverride(&DriverConfig{
 			X86Sim: &X86SimDriverConfig{
-				Fidelity: FidelityHigh,
+				Model:        "iPhone 17",
+				RuntimeBuild: "24B8117",
+				Fidelity:     FidelityHigh,
 			},
 		})
 		require.NoError(t, err)
 		require.NotNil(t, merged.X86Sim)
+		assert.Equal(t, "iPhone 17", merged.X86Sim.Model)
+		assert.Equal(t, "24B8117", merged.X86Sim.RuntimeBuild)
 		assert.Equal(t, FidelityHigh, merged.X86Sim.Fidelity)
 		assert.Equal(t, int32(7380), merged.X86Sim.DisplayPort)
 		assert.True(t, *merged.X86Sim.NonRoot)
+		assert.Equal(t, "iPhone Duo", base.X86Sim.Model)
+		assert.Equal(t, "24B91016s", base.X86Sim.RuntimeBuild)
 		assert.Equal(t, FidelityFast, base.X86Sim.Fidelity)
 	})
 

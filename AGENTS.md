@@ -73,6 +73,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/k8s/volumeclaim` | Pure Kubernetes PVC helpers | Working with PersistentVolumeClaims across controllers and CLI |
 | `pkg/filecopy` | Stdlib tar-stream file and directory copy utilities | Streaming files between `rcctl` and `rc-kube` |
 | `pkg/needy` | Runtime environment dependency profile definitions and installers | Managing sandbox toolchain/runtime dependencies |
+| `pkg/x86sim` | Typed CLI command builder, state/cache helpers, and process-boundary client for rootless `x86sim` Apple simulators | Driving `x86sim` CLI operations without raw command assembly or `internal/` coupling |
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
 | `pkg/utils/digest` | Deterministic canonical-JSON SHA-256 helpers (`SHA256JSON`, `SHA256JSONHex`, `SHA256JSONHexPrefix`) | Hashing specs or topologies without hand-rolled `json.Marshal` + `sha256` |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |

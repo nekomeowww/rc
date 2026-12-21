@@ -6,7 +6,9 @@ spec:
   platform: AppleiOS
   driver:
     x86Sim:
-      fidelity: Fast
+      model: "iPhone Duo"
+      runtimeBuild: "24B91016s"
+      fidelity: High
       displayPort: 7380
       nonRoot: true
   displayName: "iPhone Duo (iOS 27.2)"

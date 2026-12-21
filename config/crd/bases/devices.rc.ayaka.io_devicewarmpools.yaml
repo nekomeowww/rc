@@ -149,10 +149,20 @@ spec:
                         - Fast
                         - High
                         type: string
+                      model:
+                        description: |-
+                          Model is the exact x86sim device model name passed to `x86sim device create --model`
+                          (for example "iPhone Duo" or "iPhone 17"). Falls back to DeviceDefinition.spec.model when omitted.
+                        type: string
                       nonRoot:
                         description: NonRoot enforces unprivileged execution (X86SIM_DARLING_MODE=nonroot).
                           Defaults to true.
                         type: boolean
+                      runtimeBuild:
+                        description: |-
+                          RuntimeBuild is the simulator runtime build identifier passed to `x86sim runtime fetch`
+                          (for example "24B91016s"). Falls back to DeviceDefinition.spec.os.build when omitted.
+                        type: string
                     type: object
                 type: object
               gpu:

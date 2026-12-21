@@ -61,23 +61,7 @@ type processEntry struct {
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 }
 
-var _ = Describe("Workspace runtime", Ordered, func() {
-	BeforeAll(func() {
-		By("creating the Workspace namespaces")
-		Expect(utils.CreateNamespace(workspaceNamespace)).To(Succeed())
-		Expect(utils.CreateNamespace(quotaNamespace)).To(Succeed())
-	})
-
-	AfterAll(func() {
-		for _, ns := range []string{workspaceNamespace, quotaNamespace} {
-			By("deleting the Workspaces in " + ns)
-			_, _ = utils.Kubectl("delete", "workspaceexecs", "--all", "-n", ns, "--timeout=2m")
-			_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--timeout=3m")
-			_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
-		}
-		_, _ = utils.Kubectl("delete", "priorityclass", runtimePriorityClass, "--ignore-not-found")
-	})
-
+var _ = Describe("Workspace runtime", func() {
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			utils.DumpNamespaceDiagnostics(namespace, workspaceNamespace, quotaNamespace)

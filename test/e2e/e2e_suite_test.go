@@ -58,7 +58,11 @@ func TestE2E(t *testing.T) {
 	RunSpecs(t, "e2e suite")
 }
 
-var _ = BeforeSuite(func() {
+func skipCleanup() bool {
+	return os.Getenv("E2E_SKIP_CLEANUP") == "1" || os.Getenv("E2E_SKIP_CLEANUP") == "true"
+}
+
+var _ = SynchronizedBeforeSuite(func() []byte {
 	skipBuild := os.Getenv("E2E_SKIP_IMAGE_BUILD") == "1" || os.Getenv("E2E_SKIP_IMAGE_BUILD") == "true"
 
 	if !skipBuild {
@@ -96,9 +100,30 @@ var _ = BeforeSuite(func() {
 	configureKubectlKubeRC()
 	setupCertManager()
 	deployManager()
+
+	By("creating the Workspace namespaces")
+	ExpectWithOffset(1, utils.CreateNamespace(workspaceNamespace)).To(Succeed())
+	ExpectWithOffset(1, utils.CreateNamespace(quotaNamespace)).To(Succeed())
+
+	return nil
+}, func(_ []byte) {
+	configureKubectlKubeRC()
 })
 
-var _ = AfterSuite(func() {
+var _ = SynchronizedAfterSuite(func() {}, func() {
+	if skipCleanup() {
+		_, _ = fmt.Fprintf(GinkgoWriter, "Skipping e2e suite cleanup (E2E_SKIP_CLEANUP)\n")
+		return
+	}
+
+	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
+		By("deleting the Workspaces in " + ns)
+		_, _ = utils.Kubectl("delete", "workspaceexecs", "--all", "-n", ns, "--timeout=2m")
+		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--timeout=3m")
+		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+	}
+	_, _ = utils.Kubectl("delete", "priorityclass", runtimePriorityClass, "--ignore-not-found")
+
 	undeployManager()
 	teardownCertManager()
 })

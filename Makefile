@@ -190,14 +190,18 @@ setup-kwok: ## Install the kwok controller and its fast Node and Pod stages into
 .PHONY: setup-test-e2e
 setup-test-e2e: setup-kind ## Set up a Kind cluster for e2e tests if it does not exist.
 
+E2E_PROCS ?= 3
+
 .PHONY: test-e2e-run
 test-e2e-run: setup-test-e2e ## Run the e2e tests without re-running codegen/vet.
 	@e2e_tmp="$$(mktemp -d)"; \
 	trap 'rm -rf "$$e2e_tmp"' EXIT; \
 	$(KIND) get kubeconfig --name "$(KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
-		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout 45m
-	$(MAKE) cleanup-test-e2e
+		go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(E2E_PROCS) --tags=e2e -v --timeout=45m ./test/e2e/
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+		$(MAKE) cleanup-test-e2e; \
+	fi
 
 .PHONY: test-e2e
 test-e2e: manifests generate fmt vet test-e2e-run ## Run the e2e tests. Expected an isolated environment using Kind.
@@ -213,8 +217,10 @@ test-e2e-kwok-run: setup-test-e2e-kwok ## Run the controller e2e tests on kwok f
 	trap 'rm -rf "$$e2e_tmp"' EXIT; \
 	$(KIND) get kubeconfig --name "$(KWOK_KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND=$(KIND) KIND_CLUSTER=$(KWOK_KIND_CLUSTER) \
-		go test -tags=e2e_kwok ./test/e2e/kwok/ -v -ginkgo.v -timeout 30m
-	$(MAKE) cleanup-test-e2e-kwok
+		go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(E2E_PROCS) --tags=e2e_kwok -v --timeout=30m ./test/e2e/kwok/
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+		$(MAKE) cleanup-test-e2e-kwok; \
+	fi
 
 .PHONY: test-e2e-kwok
 test-e2e-kwok: manifests generate fmt vet test-e2e-kwok-run ## Run the controller e2e tests on kwok fake nodes in an isolated Kind cluster.

@@ -62,90 +62,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           REBUILD_BASE: ${{ inputs.rebuild_base }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag must be a stable v-prefixed semantic version (for example v0.28.0)." >&2
-            exit 1
-          fi
-          version="${TAG#v}"
-          image_root="ghcr.io/${GITHUB_REPOSITORY,,}"
-
-          codex_dockerfile="docker/images/openai-codex-cli-windows/Dockerfile"
-          codex_version="$(sed -n 's/^ARG CODEX_VERSION=\([0-9][0-9.]*\)$/\1/p' "${codex_dockerfile}" | head -n 1)"
-          if [[ -z "${codex_version}" ]]; then
-            echo "Missing pinned CODEX_VERSION in ${codex_dockerfile}." >&2
-            exit 1
-          fi
-
-          runner_base_hash="$(
-            sha256sum \
-              docker/images/runner-windows/.dockerignore \
-              docker/images/runner-windows/Dockerfile \
-              docker/images/runner-windows/entrypoint.ps1 \
-              docker/images/runner-windows/install-tools.ps1 \
-              docker/images/runner-windows/prepare-assets.ps1 \
-              docker/images/runner-windows/prepare-ci-assets.ps1 \
-              docker/images/runner-windows/register-fonts.ps1 \
-              docker/images/runner-windows/verify-toolchain.ps1 \
-            | sha256sum | cut -c1-12
-          )"
-          codex_base_hash="$(
-            {
-              echo "runner_base_hash=${runner_base_hash}"
-              sha256sum \
-                docker/images/openai-codex-cli-windows/.dockerignore \
-                docker/images/openai-codex-cli-windows/Dockerfile
-            } | sha256sum | cut -c1-12
-          )"
-
-          runner_base_ref="${image_root}/runner-windows:base-${runner_base_hash}"
-          codex_base_ref="${image_root}/openai-codex-cli-windows:base-${codex_base_hash}"
-
-          manifest_exists() {
-            local ref="$1"
-            local out
-            if out="$(docker manifest inspect "${ref}" 2>&1)"; then
-              return 0
-            fi
-            if grep -qiE 'manifest unknown|no such manifest|not found' <<<"${out}"; then
-              return 1
-            fi
-            echo "Unexpected error inspecting ${ref}: ${out}" >&2
-            exit 1
-          }
-
-          if [[ "${REBUILD_BASE}" == "true" ]]; then
-            need_runner_base="true"
-            need_codex_base="true"
-          else
-            if manifest_exists "${runner_base_ref}"; then
-              need_runner_base="false"
-            else
-              need_runner_base="true"
-            fi
-
-            if [[ "${need_runner_base}" == "true" ]]; then
-              need_codex_base="true"
-            elif manifest_exists "${codex_base_ref}"; then
-              need_codex_base="false"
-            else
-              need_codex_base="true"
-            fi
-          fi
-
-          echo "Runner base: ${runner_base_ref} (rebuild=${need_runner_base})"
-          echo "Codex base:  ${codex_base_ref} (rebuild=${need_codex_base})"
-
-          {
-            echo "version=${version}"
-            echo "codex_version=${codex_version}"
-            echo "image_root=${image_root}"
-            echo "runner_base_ref=${runner_base_ref}"
-            echo "codex_base_ref=${codex_base_ref}"
-            echo "need_runner_base=${need_runner_base}"
-            echo "need_codex_base=${need_codex_base}"
-          } >> "$GITHUB_OUTPUT"
+        run: ./hack/ci/windows-images/plan.sh
 
   build-base:
     runs-on: windows-2025
@@ -173,70 +90,7 @@ jobs:
           }
 
       - name: Configure and start Windows Docker
-        run: |
-          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run on a disposable GitHub runner' }
-          if ((Get-Service docker).Status -eq 'Running') {
-            Stop-Service docker
-          }
-
-          $dockerRoot = $null
-          $dVol = Get-Volume -DriveLetter D -ErrorAction SilentlyContinue
-          if ($dVol -and $dVol.SizeRemaining -ge 60GB) {
-            if ($dVol.FileSystemType -eq 'NTFS') {
-              $dockerRoot = 'D:\docker'
-            } else {
-              # GitHub windows-2025 runners format D: as ReFS, which Docker's
-              # windowsfilter graphdriver rejects. Mount an expandable NTFS
-              # VHDX on D: in a few seconds instead of deleting 40+ GB from C:.
-              $usedLetters = @(Get-Volume | Where-Object DriveLetter | ForEach-Object { [string]$_.DriveLetter })
-              $driveLetter = [char[]](70..90) | ForEach-Object { [string]$_ } | Where-Object { $_ -notin $usedLetters } | Select-Object -First 1
-              if (-not $driveLetter) { throw 'No free drive letter available for NTFS VHDX' }
-              $vhdxPath = 'D:\docker-data.vhdx'
-              if (Test-Path -LiteralPath $vhdxPath) { Remove-Item -LiteralPath $vhdxPath -Force }
-              $diskpartScript = Join-Path $env:RUNNER_TEMP 'docker-vhdx.diskpart'
-              $diskpartLines = @(
-                "create vdisk file=`"$vhdxPath`" maximum=102400 type=expandable",
-                "select vdisk file=`"$vhdxPath`"",
-                'attach vdisk',
-                'convert gpt',
-                'create partition primary',
-                'format fs=ntfs quick label=docker',
-                "assign letter=$driveLetter"
-              )
-              Set-Content -LiteralPath $diskpartScript -Value ($diskpartLines -join "`r`n") -Encoding Ascii
-              & diskpart.exe /s $diskpartScript
-              if ($LASTEXITCODE -ne 0) { throw "diskpart failed creating NTFS VHDX: $LASTEXITCODE" }
-              $dockerRoot = "${driveLetter}:\docker"
-            }
-          } else {
-            # Fallback if D: does not have enough space: fast cmd rmdir on unused host SDKs.
-            foreach ($path in @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio', 'C:\Program Files (x86)\Windows Kits', 'C:\Program Files\dotnet', 'C:\Android')) {
-              if (Test-Path -LiteralPath $path) {
-                & cmd.exe /c "rmdir /s /q `"$path`""
-              }
-            }
-          }
-
-          if ($dockerRoot) {
-            New-Item -ItemType Directory -Force $dockerRoot | Out-Null
-            $configDir = 'C:\ProgramData\docker\config'
-            $daemonJsonPath = Join-Path $configDir 'daemon.json'
-            New-Item -ItemType Directory -Force $configDir | Out-Null
-            $config = @{}
-            if (Test-Path -LiteralPath $daemonJsonPath -PathType Leaf) {
-              $existing = Get-Content -LiteralPath $daemonJsonPath -Raw
-              if ($existing.Trim()) {
-                $config = $existing | ConvertFrom-Json -AsHashtable
-              }
-            }
-            $config['data-root'] = $dockerRoot
-            $json = $config | ConvertTo-Json -Depth 10
-            [System.IO.File]::WriteAllText($daemonJsonPath, $json, [System.Text.UTF8Encoding]::new($false))
-          }
-
-          Start-Service docker
-          docker info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: ./hack/ci/windows-images/configure-docker.ps1
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -252,26 +106,11 @@ jobs:
           RUNNER_BASE_REF: ${{ needs.plan.outputs.runner_base_ref }}
           CODEX_BASE_REF: ${{ needs.plan.outputs.codex_base_ref }}
         run: |
-          if ($env:NEED_RUNNER_BASE -eq 'true') {
-            docker build --pull -m 4GB --platform windows/amd64 --target runner-base `
-              --tag $env:RUNNER_BASE_REF docker/images/runner-windows
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            docker push $env:RUNNER_BASE_REF
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-          if ($env:NEED_CODEX_BASE -eq 'true') {
-            if ($env:NEED_RUNNER_BASE -ne 'true') {
-              docker pull $env:RUNNER_BASE_REF
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            docker build -m 4GB --platform windows/amd64 --target codex-base `
-              --build-arg "RUNNER_BASE_IMAGE=$env:RUNNER_BASE_REF" `
-              --tag $env:CODEX_BASE_REF docker/images/openai-codex-cli-windows
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            docker push $env:CODEX_BASE_REF
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          ./hack/ci/windows-images/build-base.ps1 `
+            -BuildRunnerBase:($env:NEED_RUNNER_BASE -eq 'true') `
+            -BuildCodexBase:($env:NEED_CODEX_BASE -eq 'true') `
+            -RunnerBaseRef $env:RUNNER_BASE_REF `
+            -CodexBaseRef $env:CODEX_BASE_REF
 
   publish:
     runs-on: ubuntu-latest
@@ -300,27 +139,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CRANE_VERSION="0.22.1"
-          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz" \
             | tar -xz -C /usr/local/bin crane
           crane version
-
-      - name: Build Windows runtime binaries layer
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="${RUNNER_TEMP}/windows-rc-stage"
-          rm -rf "${stage}"
-          mkdir -p "${stage}/rc/bin"
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o "${stage}/rc/bin/rc-kube.exe" ./cmd/rc-kube
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o "${stage}/rc/bin/rcctl.exe" ./cmd/rcctl
-
-          # Windows hcsshim layer extraction requires explicit parent directory
-          # entries (rc/, rc/bin/) before the binary entries inside them.
-          layer="${RUNNER_TEMP}/rc-binaries.tar"
-          tar --format=posix --owner=0 --group=0 --numeric-owner --sort=name \
-            -cf "${layer}" -C "${stage}" rc
-          tar -tf "${layer}"
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -338,62 +159,7 @@ jobs:
           CODEX_VERSION: ${{ needs.plan.outputs.codex_version }}
           RUNNER_BASE_REF: ${{ needs.plan.outputs.runner_base_ref }}
           CODEX_BASE_REF: ${{ needs.plan.outputs.codex_base_ref }}
-        run: |
-          set -euo pipefail
-          layer="${RUNNER_TEMP}/rc-binaries.tar"
-          IFS='.' read -r major minor _patch <<< "${VERSION}"
-          minor_version="${major}.${minor}"
-
-          runner_image="${IMAGE_ROOT}/runner-windows"
-          runner_ref="$(crane append --platform windows/amd64 \
-            -b "${RUNNER_BASE_REF}" \
-            -f "${layer}" \
-            -t "${runner_image}:${VERSION}" | tail -n 1)"
-          runner_digest="${runner_ref#*@}"
-          if [[ -z "${runner_digest}" || "${runner_digest}" != sha256:* ]]; then
-            echo "Published runner image has unexpected digest: ${runner_ref}" >&2
-            exit 1
-          fi
-          crane tag "${runner_image}@${runner_digest}" "${minor_version}"
-          crane tag "${runner_image}@${runner_digest}" "latest"
-          if [[ "${major}" != "0" ]]; then
-            crane tag "${runner_image}@${runner_digest}" "${major}"
-          fi
-
-          codex_image="${IMAGE_ROOT}/openai-codex-cli-windows"
-          codex_ref="$(crane append --platform windows/amd64 \
-            -b "${CODEX_BASE_REF}" \
-            -f "${layer}" \
-            -t "${codex_image}:rc-${VERSION}" | tail -n 1)"
-          codex_digest="${codex_ref#*@}"
-          if [[ -z "${codex_digest}" || "${codex_digest}" != sha256:* ]]; then
-            echo "Published codex image has unexpected digest: ${codex_ref}" >&2
-            exit 1
-          fi
-          crane tag "${codex_image}@${codex_digest}" "${CODEX_VERSION}-rc.${VERSION}"
-          crane tag "${codex_image}@${codex_digest}" "latest"
-
-          # Verify preserved Windows image metadata after crane append.
-          crane config "${runner_image}@${runner_digest}" | jq -e '
-            .os == "windows"
-            and .architecture == "amd64"
-            and .config.User == "ContainerUser"
-            and (.config.Entrypoint | index("C:\\rc\\entrypoint.ps1") != null)
-            and (.config.Env | any(startswith("PATH=C:\\rc\\bin;")))
-          ' >/dev/null
-          crane config "${codex_image}@${codex_digest}" | jq -e --arg cv "${CODEX_VERSION}" '
-            .os == "windows"
-            and .architecture == "amd64"
-            and .config.User == "ContainerUser"
-            and (.config.Entrypoint | index("C:\\rc\\entrypoint.ps1") != null)
-            and (.config.Env | any(contains("C:\\rc\\bin;")))
-            and .config.Labels["org.opencontainers.image.version"] == $cv
-          ' >/dev/null
-
-          {
-            echo "runner_digest=${runner_digest}"
-            echo "codex_digest=${codex_digest}"
-          } >> "$GITHUB_OUTPUT"
+        run: ./hack/ci/windows-images/publish.sh
 
       - name: Attest Windows runner image
         uses: actions/attest@v4

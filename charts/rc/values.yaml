@@ -90,9 +90,9 @@ managerConfig:
   # Structured config.rc.ayaka.io/v1alpha1 payload (apiVersion is added automatically).
   config:
     runtime:
-      runnerImage: ghcr.io/nekomeowww/rc/runner:0.59.4  # x-release-please-version
-      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.59.4  # x-release-please-version
-      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.59.4  # x-release-please-version
+      runnerImage: ghcr.io/nekomeowww/rc/runner:0.60.0  # x-release-please-version
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.60.0  # x-release-please-version
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.60.0  # x-release-please-version
       # Set to true on Kubernetes >= 1.35 with PodLevelResources enabled to let
       # runtime and sidecar containers share a single Pod-level cgroup budget.
       podLevelResources: false

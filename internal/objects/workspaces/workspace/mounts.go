@@ -95,7 +95,7 @@ func AdmitWorktreeMounts(
 func (ws *Workspace) AdmitAllMountClaims(session reconcilex.Session) error {
 	raw := ws.Raw
 
-	err := AdmitWorktreeMounts(session, raw, ws.Plan.WorktreeMounts, ws.WorktreeModes())
+	err := AdmitWorktreeMounts(session, raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		if ok && condErr.Reason == workspaceobj.ReasonWorktreeInUse {
@@ -265,7 +265,7 @@ func ReleaseWorktreeMounts(
 // SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
 // helper Pods (cached), and releases stale Worktree holders once mounted.
 func (ws *Workspace) SyncLinuxHotMounts(session reconcilex.Session, hotMounts *HotMounter, active bool) error {
-	err := AdmitWorktreeMounts(session, ws.Raw, ws.Plan.WorktreeMounts, ws.WorktreeModes())
+	err := AdmitWorktreeMounts(session, ws.Raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (ws *Workspace) ReleaseOldWorktreeMounts(session reconcilex.Session) error 
 		return nil
 	}
 
-	err := ReleaseWorktreeMounts(session, ws.Raw, ws.WorktreeModes())
+	err := ReleaseWorktreeMounts(session, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		return err
 	}

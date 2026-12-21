@@ -41,6 +41,7 @@ const (
 	testBlockEnvBridge       = "rc-mount-env-0"
 	testPrefixRevision       = "py-rev-3"
 	testPrefixEarlier        = "py-rev-2"
+	testToolsRevision        = "tools-rev-1"
 	testEnvToolsImage        = "registry.example.com/rc/env-tools:test"
 	testHomeRevision         = "ubuntu-dev-rev-1"
 	testCapturedImage        = "registry.example.com/envs/node@sha256:0123"
@@ -297,7 +298,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 		})
 		replayed := testPrefixEnvironment(testEnvironmentTools, workspacesv1alpha1.EnvironmentRevision{
 			Revision:   1,
-			EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: "tools-rev-1"},
+			EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: testToolsRevision},
 		})
 		fixture := newEnvironmentsFixture(t,
 			environmentsWorkspace(
@@ -308,7 +309,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			cloned,
 			captured,
 			replayed,
-			envSpecConfigMap("tools-rev-1", testReplayEnvSpec),
+			envSpecConfigMap(testToolsRevision, testReplayEnvSpec),
 		)
 
 		pod := fixture.start()
@@ -1168,7 +1169,7 @@ func TestPrefixEnvironmentBlockMount(t *testing.T) {
 		blockMode := corev1.PersistentVolumeBlock
 		replayed := testPrefixEnvironment(testEnvironmentTools, workspacesv1alpha1.EnvironmentRevision{
 			Revision:   1,
-			EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: "tools-rev-1"},
+			EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: testToolsRevision},
 		})
 		replayed.Spec.Storage.VolumeMode = &blockMode
 
@@ -1176,7 +1177,7 @@ func TestPrefixEnvironmentBlockMount(t *testing.T) {
 			t,
 			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: replayed.Name}),
 			replayed,
-			envSpecConfigMap("tools-rev-1", testReplayEnvSpec),
+			envSpecConfigMap(testToolsRevision, testReplayEnvSpec),
 		)
 
 		pod := fixture.start()
@@ -1202,6 +1203,73 @@ func TestPrefixEnvironmentBlockMount(t *testing.T) {
 			ReadOnly:         false,
 			MountPropagation: &propagation,
 		})
+	})
+
+	// ROOT CAUSE:
+	//
+	// resolvePrefixEnvironment only inspected the existing Workspace-owned PVC's
+	// immutable volumeMode for EnvironmentMaterializationClone and fell back to
+	// environment.Spec.Storage.VolumeMode for EnvironmentMaterializationReplay.
+	// If a WorkspaceEnvironment later switched spec.storage.volumeMode from Block
+	// to Filesystem, Pod planning rebuilt or started the Pod with a direct
+	// Filesystem VolumeMount against the existing Block PVC, causing kubelet
+	// FailedMount.
+	//
+	// Preserving the existing Replay Prefix PVC's immutable volumeMode in
+	// resolvePrefixEnvironment keeps the mount-env-0 sidecar and VolumeDevices
+	// wiring intact after spec.storage.volumeMode changes.
+	t.Run("preserves existing Block volumeMode on a replayed Prefix PVC after environment switches to Filesystem", func(t *testing.T) {
+		t.Parallel()
+
+		blockMode := corev1.PersistentVolumeBlock
+		fsMode := corev1.PersistentVolumeFilesystem
+		replayed := testPrefixEnvironment(testEnvironmentTools, workspacesv1alpha1.EnvironmentRevision{
+			Revision:   1,
+			EnvSpecRef: &workspacesv1alpha1.LocalReference{Name: testToolsRevision},
+		})
+		replayed.Spec.Storage.VolumeMode = &blockMode
+
+		fixture := newEnvironmentsFixture(
+			t,
+			environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: replayed.Name}),
+			replayed,
+			envSpecConfigMap(testToolsRevision, testReplayEnvSpec),
+		)
+
+		initialPod := fixture.start()
+		require.NotNil(t, findInitContainer(initialPod, "mount-env-0"))
+
+		ws := fixture.workspace()
+		require.Len(t, ws.Status.Environments, 1)
+		prefixClaim := fixture.claim(ws.Status.Environments[0].VolumeClaimName)
+		require.NotNil(t, prefixClaim.Spec.VolumeMode)
+		require.Equal(t, corev1.PersistentVolumeBlock, *prefixClaim.Spec.VolumeMode)
+		prefixClaim.Status.Phase = corev1.ClaimBound
+		require.NoError(t, fixture.client.Status().Update(t.Context(), prefixClaim))
+
+		// Change the WorkspaceEnvironment's storage.volumeMode to Filesystem
+		// after the Workspace already owns a Bound Block-mode Replay PVC.
+		currentEnv := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, fixture.client.Get(t.Context(), client.ObjectKeyFromObject(replayed), currentEnv))
+		currentEnv.Spec.Storage.VolumeMode = &fsMode
+		require.NoError(t, fixture.client.Update(t.Context(), currentEnv))
+
+		// Replace the runtime Pod so Pod planning runs from scratch against
+		// the updated WorkspaceEnvironment and existing Bound Block PVC.
+		require.NoError(t, fixture.client.Delete(t.Context(), initialPod))
+		fixture.reconcile()
+
+		rebuiltPod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(t.Context(), client.ObjectKeyFromObject(ws), rebuiltPod))
+		mountSidecar := findInitContainer(rebuiltPod, "mount-env-0")
+		require.NotNil(t, mountSidecar, "existing Block Replay Prefix PVC must keep mount-env-0 sidecar after env switches to Filesystem")
+		assert.Contains(t, mountSidecar.Args, "--mount-path=/opt/rc/envs/tools")
+		require.Len(t, mountSidecar.VolumeDevices, 1)
+		assert.Equal(t, testEnvironmentVolume, mountSidecar.VolumeDevices[0].Name)
+
+		for _, m := range rebuiltPod.Spec.Containers[0].VolumeMounts {
+			assert.NotEqual(t, testEnvironmentVolume, m.Name, "existing Block Replay Prefix PVC must not be mounted directly as a Filesystem VolumeMount")
+		}
 	})
 
 	t.Run("rejects multiple Block-mode Prefix environments sharing the same parent bridge", func(t *testing.T) {

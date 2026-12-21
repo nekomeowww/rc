@@ -23,9 +23,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	testingclock "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -172,4 +174,96 @@ func TestHotMounterReadConsistencySeparation(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, removed, "RemoveAll must observe live helper Pods even when cache is empty")
 	assert.Positive(t, liveCounter.Snapshot().Reads(), "RemoveAll must verify absence via live APIReader")
+}
+
+// ROOT CAUSE:
+//
+// Workspace.StampAdoptedTopology used runtimepods.Patch (non-optimistic merge
+// patch) against a cached ws.Pod snapshot. When another writer advanced the
+// live Pod's resourceVersion concurrently, StampAdoptedTopology blindly applied
+// its merge patch and overwrote newer annotations instead of returning Conflict.
+//
+// Switching StampAdoptedTopology to runtimepods.PatchWithOptimisticLock causes
+// stale snapshots to fail with a Conflict error so the controller requeues with
+// a fresh Pod state, matching SyncPodMetadata and ReleaseOldWorktreeMounts.
+func TestStampAdoptedTopology(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns conflict when live Pod resourceVersion advanced past cached snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := workspacetest.NewScheme(t)
+		raw := &workspacesv1alpha1.Workspace{
+			Name:      "warm-ws",
+			Namespace: testObjNamespace,
+			UID:       types.UID("warm-ws-uid"),
+		}
+		pod := &corev1.Pod{
+			Name:      "warm-pod-1",
+			Namespace: testObjNamespace,
+			Annotations: map[string]string{
+				WarmPoolAdoptedTopologyPendingAnnotation: WarmPoolTopologyPendingValue,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(raw, pod).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		// Simulate a stale cached snapshot of ws.Pod before a concurrent write.
+		staleSnapshot := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), staleSnapshot))
+
+		// Advance the live Pod's ResourceVersion via a concurrent annotation update.
+		concurrent := staleSnapshot.DeepCopy()
+		concurrent.Annotations["example.com/concurrent"] = "v2"
+		concurrent.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = "newer-topo"
+		require.NoError(t, kubeClient.Update(t.Context(), concurrent))
+
+		ws := New(raw)
+		ws.Pod = staleSnapshot
+
+		err := ws.StampAdoptedTopology(session, "stale-topo")
+		require.Error(t, err, "StampAdoptedTopology must reject a stale cached Pod snapshot")
+		assert.True(t, apierrors.IsConflict(err), "expected Conflict error, got: %v", err)
+
+		live := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), live))
+		assert.Equal(t, "newer-topo", live.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
+		assert.Equal(t, "v2", live.Annotations["example.com/concurrent"])
+	})
+
+	t.Run("stamps topology and clears pending annotation when resourceVersion matches", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := workspacetest.NewScheme(t)
+		raw := &workspacesv1alpha1.Workspace{
+			Name:      "warm-ws",
+			Namespace: testObjNamespace,
+			UID:       types.UID("warm-ws-uid"),
+		}
+		pod := &corev1.Pod{
+			Name:      "warm-pod-2",
+			Namespace: testObjNamespace,
+			Annotations: map[string]string{
+				WarmPoolAdoptedTopologyPendingAnnotation: WarmPoolTopologyPendingValue,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(raw, pod).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		current := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), current))
+
+		ws := New(raw)
+		ws.Pod = current
+
+		require.NoError(t, ws.StampAdoptedTopology(session, "expected-topo"))
+
+		live := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), live))
+		assert.Equal(t, "expected-topo", live.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
+		_, stillPending := live.Annotations[WarmPoolAdoptedTopologyPendingAnnotation]
+		assert.False(t, stillPending)
+	})
 }

@@ -36,7 +36,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -84,10 +83,6 @@ func (ws *Workspace) RunnerImage() string {
 	return ws.Plan.ManagerConfig.HotMountImage
 }
 
-func (ws *Workspace) WorktreeModes() map[string]holdset.Mode {
-	return workspaceobj.WorktreeModes(ws.Plan)
-}
-
 func (ws *Workspace) HomeBound() bool {
 	return ws.Home != nil && homeclaims.IsBound(ws.Home)
 }
@@ -116,12 +111,26 @@ func (ws *Workspace) HomeNode() string {
 
 // LoadPod loads the runtime Pod from the informer cache into ws.Pod.
 func (ws *Workspace) LoadPod(session reconcilex.Session) error {
-	return ws.loadPod(session, false)
+	pod, err := runtimepods.FindOneOf(session, ws.Raw)
+	if err != nil {
+		return fmt.Errorf("get Workspace runtime Pod: %w", err)
+	}
+
+	ws.Pod = pod
+
+	return nil
 }
 
 // LoadPodLive loads the runtime Pod directly from the live APIReader into ws.Pod.
 func (ws *Workspace) LoadPodLive(session reconcilex.Session) error {
-	return ws.loadPod(session, true)
+	pod, err := runtimepods.FindOneLiveOf(session, ws.Raw)
+	if err != nil {
+		return fmt.Errorf("get Workspace runtime Pod: %w", err)
+	}
+
+	ws.Pod = pod
+
+	return nil
 }
 
 // LoadHome resolves and loads the Workspace's Home PVC (cached first, falling
@@ -265,7 +274,7 @@ func (ws *Workspace) StampAdoptedTopology(session reconcilex.Session, expectedTo
 	ws.Pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
 	delete(ws.Pod.Annotations, WarmPoolAdoptedTopologyPendingAnnotation)
 
-	err := runtimepods.Patch(session, before, ws.Pod)
+	err := runtimepods.PatchWithOptimisticLock(session, before, ws.Pod)
 	if err != nil {
 		return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
 	}
@@ -349,26 +358,6 @@ func (ws *Workspace) MoveToDesiredImage(session reconcilex.Session, commitImage 
 
 	logf.FromContext(session).Info("Changed Workspace runtime image", "previous", previous, "image", ws.Plan.DesiredImage)
 	ws.Plan.Image = ws.Plan.DesiredImage
-
-	return nil
-}
-
-func (ws *Workspace) loadPod(session reconcilex.Session, live bool) error {
-	var (
-		pod *corev1.Pod
-		err error
-	)
-
-	if live {
-		pod, err = runtimepods.FindOneLiveOf(session, ws.Raw)
-	} else {
-		pod, err = runtimepods.FindOneOf(session, ws.Raw)
-	}
-	if err != nil {
-		return fmt.Errorf("get Workspace runtime Pod: %w", err)
-	}
-
-	ws.Pod = pod
 
 	return nil
 }

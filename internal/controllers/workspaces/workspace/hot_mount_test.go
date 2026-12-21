@@ -4,16 +4,20 @@ import (
 	"context"
 	stderrors "errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -21,9 +25,11 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -580,5 +586,163 @@ func TestHotMount(t *testing.T) {
 		blocked := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
 		require.NotNil(t, blocked)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, blocked.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// suspendWorkspace discarded the released boolean returned by
+	// workspace.ReleaseAllClaims. If a hot-mount cleanup Pod appeared between
+	// the initial hotMounter.RemoveAll check and ReleaseAllClaims,
+	// ReleaseAllClaims returned (false, nil) without releasing Worktree claims,
+	// yet suspendWorkspace fell straight through to archiver.SyncSuspended and
+	// created a hold Pod or push Job while mounts were still stopping.
+	//
+	// Checking if !released in suspendWorkspace returns ReasonUnmounting and
+	// requeues before SyncSuspended can create any archive hold Pod or push Job.
+	t.Run("holds off suspend archive when ReleaseAllClaims reports hot mounts still stopping", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		scheme := newArchiveTestScheme(t)
+		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		clk := testingclock.NewFakeClock(now)
+
+		bindingMode := storagev1.VolumeBindingWaitForFirstConsumer
+		sc := &storagev1.StorageClass{
+			Name:              testArchiveStorageClass,
+			Provisioner:       testArchiveProvisioner,
+			VolumeBindingMode: &bindingMode,
+		}
+
+		wsObj := &workspacesv1alpha1.Workspace{
+			Name:      "suspend-unreleased-ws",
+			Namespace: testNamespace,
+			UID:       types.UID("suspend-unreleased-uid"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: sc.Name,
+					Size:             resource.MustParse("20Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled:        true,
+						AfterSuspended: &metav1.Duration{Duration: time.Hour},
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-suspend-unreleased-ws-home",
+				SuspendedAt:         &metav1.Time{Time: now},
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			UID:       testArchiveHomeUID,
+			Name:      wsObj.Status.HomeVolumeClaimName,
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       wsObj.Name,
+					UID:        wsObj.UID,
+					Controller: new(true),
+				},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: &sc.Name,
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("20Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+
+		cleanupPod := &corev1.Pod{
+			Name:       "late-helper-clean",
+			Namespace:  testNamespace,
+			UID:        types.UID("late-cleanup-uid"),
+			Finalizers: []string{"example.com/keep-cleanup"},
+			Labels: map[string]string{
+				workspaceobj.WorkspaceManagedByLabel: wsObj.Name,
+				hotmountpods.CleanupLabel:            hotmountpods.LabelValue,
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       testArchiveKind,
+					Name:       wsObj.Name,
+					UID:        wsObj.UID,
+					Controller: new(true),
+				},
+			},
+		}
+
+		baseClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
+			WithObjects(sc, wsObj, homePVC).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		// Simulate a hot-mount cleanup Pod appearing right before
+		// suspendWorkspace's ReleaseAllClaims check (after Stage 1's
+		// ReleaseAllClaims [PodList 1-2] and suspendWorkspace's initial
+		// RemoveAll [PodList 3-4]), so ReleaseAllClaims returns released=false.
+		podListCalls := 0
+		cleanupInjected := false
+		wrapped := interceptor.NewClient(baseClient, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, isPodList := list.(*corev1.PodList); isPodList {
+					podListCalls++
+					if !cleanupInjected && podListCalls == 5 {
+						cleanupInjected = true
+
+						require.NoError(t, c.Create(ctx, cleanupPod.DeepCopy()))
+					}
+				}
+
+				return c.List(ctx, list, opts...)
+			},
+		})
+
+		reconciler := &WorkspaceReconciler{
+			Client:    wrapped,
+			APIReader: wrapped,
+			Scheme:    scheme,
+			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = testArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
+			StorageArchive: storagearchive.Config{
+				RepoPasswordSecret: testArchiveHMACSecret,
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wsObj)}
+		res, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.True(t, cleanupInjected, "expected interceptor to inject cleanup Pod before ReleaseAllClaims")
+		assert.Positive(t, res.RequeueAfter)
+
+		persisted := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, baseClient.Get(ctx, req.NamespacedName, persisted))
+		ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, workspaceobj.ReasonUnmounting, ready.Reason)
+		assert.Nil(t, persisted.Status.StorageArchive, "SyncSuspended must not advance archive state before claims are released")
+
+		err = baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(wsObj)}, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "SyncSuspended must not create an archive hold Pod while hot mounts are stopping")
+
+		err = baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(wsObj)}, new(batchv1.Job))
+		assert.True(t, apierrors.IsNotFound(err), "SyncSuspended must not create an archive push Job while hot mounts are stopping")
 	})
 }

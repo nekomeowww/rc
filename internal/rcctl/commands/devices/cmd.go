@@ -70,6 +70,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 		newDetachCommand(kubeconfigFlags),
 		newPortForwardCommand(kubeconfigFlags),
 		newLogsCommand(kubeconfigFlags),
+		newHardwareInfoCommand(kubeconfigFlags),
 		newButtonCommand(kubeconfigFlags),
 		newFoldCommand(kubeconfigFlags),
 		newRotateCommand(kubeconfigFlags),

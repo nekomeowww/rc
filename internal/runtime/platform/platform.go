@@ -199,6 +199,12 @@ func (runtime Runtime) SecretMountPath(name string) string {
 	return runtime.join(runtime.layout.run, "secrets", name)
 }
 
+// DevicesMountPath returns the runtime-owned mount point for hot-synced
+// attached Device manifests and scoped bearer tokens.
+func (runtime Runtime) DevicesMountPath() string {
+	return runtime.join(runtime.layout.run, "devices")
+}
+
 // AgentCredentialMountPath returns the runtime-owned file mount path for one
 // agent credential type (for example "codex" -> "<home>/.codex/auth.json").
 // Returns ok=false for unrecognized agent types.

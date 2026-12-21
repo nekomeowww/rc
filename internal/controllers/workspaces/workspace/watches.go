@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
@@ -86,6 +88,11 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&configsv1alpha1.RuntimeDefinition{},
 			reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(workspaceForDevicesSecret),
+			builder.WithPredicates(predicate.NewPredicateFuncs(hasDeviceWorkspaceLabel)),
 		)
 
 	if reconcilex.HasGVK(mgr, resourcev1.SchemeGroupVersion.WithKind("ResourceClaimTemplate")) {
@@ -115,6 +122,30 @@ func workspaceForProcess(_ context.Context, obj client.Object) []reconcile.Reque
 		{
 			Namespace: exec.Namespace,
 			Name:      exec.Spec.TargetRef.Name,
+		},
+	}
+}
+
+func hasDeviceWorkspaceLabel(obj client.Object) bool {
+	return obj != nil && obj.GetLabels()[metadata.LabelDeviceWorkspace] != ""
+}
+
+func workspaceForDevicesSecret(_ context.Context, obj client.Object) []reconcile.Request {
+	if obj == nil {
+		return nil
+	}
+
+	wsName := obj.GetLabels()[metadata.LabelDeviceWorkspace]
+	if wsName == "" {
+		return nil
+	}
+
+	return []reconcile.Request{
+		{
+			NamespacedName: types.NamespacedName{
+				Namespace: obj.GetNamespace(),
+				Name:      wsName,
+			},
 		},
 	}
 }

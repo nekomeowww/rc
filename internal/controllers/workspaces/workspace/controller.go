@@ -569,8 +569,26 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 	if err != nil {
 		return err
 	}
+
 	if topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources); topologyChanged || resourcesChanged {
-		return r.replaceRunningPod(ctx, ws, resourcesChanged, active)
+		subject := "topology"
+		if resourcesChanged {
+			subject = "resources"
+		}
+
+		return r.replaceRunningPod(ctx, ws, subject, active)
+	}
+
+	devicesMountNeeded, err := ws.PodNeedsDevicesMount(ctx)
+	if err != nil {
+		return err
+	}
+	if devicesMountNeeded {
+		if !active {
+			return r.replaceRunningPod(ctx, ws, "devices mount", false)
+		}
+
+		logf.FromContext(ctx).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
 	}
 
 	err = ws.SyncEnvironmentConfigMap(ctx)
@@ -638,11 +656,7 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 	return nil
 }
 
-func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *workspace.Workspace, resourcesChanged, active bool) error {
-	subject := "topology"
-	if resourcesChanged {
-		subject = "resources"
-	}
+func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *workspace.Workspace, subject string, active bool) error {
 	if active {
 		return reconcilex.PermanentRejection(workspaceobj.ReasonTopologyChangeBlocked, "Workspace "+subject+" changed while processes are active")
 	}

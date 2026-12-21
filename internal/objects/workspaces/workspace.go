@@ -37,6 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -338,6 +339,11 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 
 	resolved.ManagerConfig.AnnotateRollouts(podAnnotations)
 
+	devicesSecretName := ""
+	if platform.OS() != rcplatform.Darwin {
+		devicesSecretName = deviceobj.WorkspaceDevicesSecretName(workspace.Name)
+	}
+
 	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        workspace.Name,
@@ -372,6 +378,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		HomeBlockVolume:       resolved.HomeBlockVolume,
 		AdditionalBlockMounts: resolved.BlockMounts,
 		ActivationFile:        resolved.activationFile,
+		DevicesSecretName:     devicesSecretName,
 	})
 	if err != nil {
 		return nil, err
@@ -426,6 +433,10 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		dockerTopology = &cp
 	}
 
+	// DevicesSecretName is intentionally omitted because it is derived
+	// immutably from workspace.Name; omitting it avoids replacing existing
+	// running Pods on upgrade. WorkspaceReconciler replaces an older or
+	// warm-adopted Pod once idle when a Device attaches to it.
 	topology := struct {
 		RuntimePolicy string
 		OS            corev1.OSName

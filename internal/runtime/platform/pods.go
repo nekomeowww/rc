@@ -315,6 +315,11 @@ type WorkspacePodIntent struct {
 	// Sidecars and guest-tmpfs bridge EmptyDirs. Each entry's PVCVolumeName
 	// must refer to a volume in AdditionalVolumes. Linux only.
 	AdditionalBlockMounts []podvolume.BlockMount
+	// DevicesSecretName, when non-empty on Linux or Windows, mounts the named
+	// same-namespace Secret as an optional read-only Projected volume at
+	// DevicesMountPath() so kubelet hot-syncs attached Device manifests and
+	// scoped tokens without restarting the Workspace Pod. Unsupported on Darwin.
+	DevicesSecretName string
 }
 
 // WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
@@ -333,6 +338,10 @@ type WorkspaceDataPlanePodConfig struct {
 	Insecure             bool
 }
 
+// DevicesVolumeName is the Pod volume name for hot-synced attached Device
+// manifests and scoped bearer tokens.
+const DevicesVolumeName = "rc-devices"
+
 const (
 	spiffeVolumeName                   = "spiffe-workload-api"
 	podCertificateKeyType              = "ECDSAP256"
@@ -344,6 +353,7 @@ const (
 	dataPlanePort                      = int32(49983)
 	sshPortName                        = "ssh"
 	sshPort                            = int32(2222)
+	devicesSecretMode                  = int32(0o440)
 )
 
 // LXCFSVolumePrefix starts the name of every LXCFS volume in a Workspace Pod.
@@ -571,6 +581,11 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	serveArgs = append(serveArgs, dpArgs...)
 	volumes = append(volumes, dpVolumes...)
 	mounts = append(mounts, dpMounts...)
+
+	devVolumes, devMounts := runtime.devicesPodWiring(intent.DevicesSecretName)
+	volumes = append(volumes, devVolumes...)
+	mounts = append(mounts, devMounts...)
+
 	runtimeEnv := append(slices.Clone(intent.ServiceEnvironment), intent.AdditionalEnv...)
 	runtimeEnv = append(runtimeEnv, dockerEnv...)
 
@@ -863,9 +878,45 @@ func dataPlaneSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig) (
 	return vol, mount, args, nil
 }
 
+func (runtime Runtime) devicesPodWiring(secretName string) ([]corev1.Volume, []corev1.VolumeMount) {
+	if secretName == "" {
+		return nil, nil
+	}
+
+	volume := corev1.Volume{
+		Name: DevicesVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{
+				DefaultMode: ptr.To(devicesSecretMode),
+				Sources: []corev1.VolumeProjection{
+					{
+						Secret: &corev1.SecretProjection{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: secretName,
+							},
+							Optional: ptr.To(true),
+						},
+					},
+				},
+			},
+		},
+	}
+	mount := corev1.VolumeMount{
+		Name:      DevicesVolumeName,
+		MountPath: runtime.DevicesMountPath(),
+		ReadOnly:  true,
+	}
+
+	return []corev1.Volume{volume}, []corev1.VolumeMount{mount}
+}
+
 func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
 	if len(intent.Services) > 0 {
 		return nil, errors.New("darwin Workspace runtimes do not support services")
+	}
+
+	if intent.DevicesSecretName != "" {
+		return nil, errors.New("darwin Workspace runtimes do not support device attachments")
 	}
 	// TODO: a Darwin runtime mounts no ConfigMap to read an activation file
 	// from. Pass the activation another way once Darwin Workspaces support

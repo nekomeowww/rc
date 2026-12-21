@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.61.0](https://github.com/nekomeowww/rc/compare/v0.60.0...v0.61.0) (2026-12-21)
+
+
+### Features
+
+* **api:** add VolumeSnapshot archive fields to Workspace CRD ([#588](https://github.com/nekomeowww/rc/issues/588)) ([5459ed5](https://github.com/nekomeowww/rc/commit/5459ed5308237bbbb1ff33102f32343d2f505c17))
+* **config,models:** add VolumeSnapshot managerconfig, codegen, and models ([#589](https://github.com/nekomeowww/rc/issues/589)) ([eef72b9](https://github.com/nekomeowww/rc/commit/eef72b9565122df4fb6a235634f2688def5a9d50))
+* **devices,x86sim:** add pkg/x86sim CLI client, devicedef x86Sim model/runtimeBuild, and ios_x86sim driver ([#585](https://github.com/nekomeowww/rc/issues/585)) ([b2c3922](https://github.com/nekomeowww/rc/commit/b2c39221d22542dc4a3e4dba82a763dd2ef64c7b))
+* **workspaces:** implement CSI VolumeSnapshot archive lifecycle in controller ([#590](https://github.com/nekomeowww/rc/issues/590)) ([b8bd962](https://github.com/nekomeowww/rc/commit/b8bd962124ecd56e1fe02c055a2d8f7af69e1ba1))
+
 ## [0.60.0](https://github.com/nekomeowww/rc/compare/v0.59.4...v0.60.0) (2026-12-21)
 
 

@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
 
 // DockerOptions configures on-demand DinD sidecar support for Workspaces.

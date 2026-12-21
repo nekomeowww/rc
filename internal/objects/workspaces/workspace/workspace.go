@@ -33,7 +33,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"

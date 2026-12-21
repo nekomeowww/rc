@@ -70,7 +70,7 @@ func TestMermaid(t *testing.T) {
 
 	paths := []string{
 		"example.org/project/internal/controllers/workspaces",
-		"example.org/project/internal/objects/workspaces/v1alpha1",
+		"example.org/project/internal/objects/workspaces",
 	}
 	for _, pkg := range paths {
 		for i := range 250 {

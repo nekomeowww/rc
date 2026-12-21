@@ -54,6 +54,13 @@ const (
 	// environmentImageRepositorySuffix is the path under which enva pushes
 	// environment images, see builder.RegistryConfig.Prefix.
 	environmentImageRepositorySuffix = "/envs"
+	// environmentReplayHome is the scratch home of a replay, so steps that
+	// write outside the prefix write nothing that the Workspace keeps.
+	//
+	// NOTICE: it is under /tmp because the runtime container's /tmp is its
+	// own and is not a volume, so what a replay leaves there is gone with the
+	// container; one directory per environment below it keeps replays apart.
+	environmentReplayHome = "/tmp/rc-env"
 	// MaxBuildErrorMessageLength bounds the error of a failed build that the
 	// Built condition repeats.
 	MaxBuildErrorMessageLength = 1024
@@ -216,6 +223,32 @@ func NewEnvironmentBuildConfigs(environment *workspacesv1alpha1.WorkspaceEnviron
 	}
 
 	return apply, build
+}
+
+// NewEnvironmentReplayConfig renders the builder.Config used to replay a
+// Prefix environment inside a Workspace runtime Pod.
+func NewEnvironmentReplayConfig(prefix PrefixEnvironment, runtime rcplatform.Runtime) builder.Config {
+	// TODO: replayed steps cannot read spec.buildSecretRefs, which would
+	// have to be mounted into the replay initializer only, not into the
+	// runtime it shares mounts with. Mount them once an initializer
+	// can have mounts of its own.
+	// TODO: Windows replay takes the overlay tools from PATH until a
+	// Windows tools bundle exists (environments design, section 3).
+	var arch envspec.Arch
+	if prefix.EnvSpec != nil {
+		arch = prefix.EnvSpec.Platform.Arch
+	}
+
+	return builder.Config{
+		EnvSpec: prefix.EnvSpec,
+		Platform: envspec.PlatformSpec{
+			OS:   envspec.OS(runtime.OS()),
+			Arch: arch,
+		},
+		Only:        builder.ApplyPartUser,
+		HomeDir:     runtime.MountPath(path.Join(environmentReplayHome, prefix.Pinned.Name)),
+		ToolDataDir: runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, prefix.Pinned.Name, builder.ToolDataDirName)),
+	}
 }
 
 // NewEnvironmentActivation converts the activation that `rc-kube env

@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )

@@ -689,6 +689,56 @@ func RestoreInitSucceeded(pod *corev1.Pod) bool {
 	return false
 }
 
+// ApplyToSecret encodes credentials, an optional Kopia repository password,
+// and the STS expiry annotation onto secret, clearing any stale StringData or
+// expiry annotation when static credentials are used. When SessionToken is
+// non-empty and Expiration is zero, fallbackExpiry is recorded as the expiry
+// timestamp. It returns the effective UTC expiry timestamp (or zero when no
+// session token is present).
+func (c Credentials) ApplyToSecret(secret *corev1.Secret, repoPassword string, fallbackExpiry time.Time) time.Time {
+	data := map[string][]byte{
+		SecretKeyAccessKey: []byte(c.AccessKeyID),
+		SecretKeySecretKey: []byte(c.SecretAccessKey),
+	}
+	if repoPassword != "" {
+		data[SecretKeyRepoPassword] = []byte(repoPassword)
+	}
+
+	var expiresAt time.Time
+	if c.SessionToken != "" {
+		data[SecretKeySessionToken] = []byte(c.SessionToken)
+
+		expiresAt = c.Expiration.UTC()
+		if expiresAt.IsZero() && !fallbackExpiry.IsZero() {
+			expiresAt = fallbackExpiry.UTC()
+		}
+	}
+
+	if secret == nil {
+		return expiresAt
+	}
+
+	if secret.Type == "" {
+		secret.Type = corev1.SecretTypeOpaque
+	}
+
+	secret.Data = data
+	secret.StringData = nil
+
+	if expiresAt.IsZero() {
+		delete(secret.Annotations, CredsExpiresAtAnnotation)
+		return expiresAt
+	}
+
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+
+	secret.Annotations[CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
+
+	return expiresAt
+}
+
 // CredsExpiresAt parses the STS expiry timestamp annotation from secret.
 func CredsExpiresAt(secret *corev1.Secret) (time.Time, bool) {
 	if secret == nil || secret.Annotations == nil {

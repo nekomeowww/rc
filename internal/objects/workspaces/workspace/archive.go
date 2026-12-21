@@ -34,7 +34,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/archiveartifacts"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -637,24 +637,7 @@ func (a *Archiver) ensureCredsSecret(session reconcilex.Session, ws *workspacesv
 		return time.Time{}, fmt.Errorf("mint scoped archive STS credentials: %w", err)
 	}
 
-	data := map[string][]byte{
-		storagearchive.SecretKeyAccessKey: []byte(creds.AccessKeyID),
-		storagearchive.SecretKeySecretKey: []byte(creds.SecretAccessKey),
-	}
-	if repoPass != "" {
-		data[storagearchive.SecretKeyRepoPassword] = []byte(repoPass)
-	}
-
-	var expiresAt time.Time
-	if creds.SessionToken != "" {
-		data[storagearchive.SecretKeySessionToken] = []byte(creds.SessionToken)
-
-		expiresAt = creds.Expiration.UTC()
-		if expiresAt.IsZero() {
-			expiresAt = a.clk.Now().UTC().Add(sessionDuration)
-		}
-	}
-
+	fallbackExpiry := a.clk.Now().UTC().Add(sessionDuration)
 	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
 
 	existing, err := session.Kube().GetOne[*corev1.Secret](session, key)
@@ -664,19 +647,17 @@ func (a *Archiver) ensureCredsSecret(session reconcilex.Session, ws *workspacesv
 		}
 
 		secret := &corev1.Secret{
-			Name:        key.Name,
-			Namespace:   ws.Namespace,
-			Annotations: applyCredsExpiryAnnotation(nil, expiresAt),
-			Labels:      map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
-			Type:        corev1.SecretTypeOpaque,
-			Data:        data,
+			Name:      key.Name,
+			Namespace: ws.Namespace,
+			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
+			Type:      corev1.SecretTypeOpaque,
 		}
+		expiresAt := creds.ApplyToSecret(secret, repoPass, fallbackExpiry)
 
 		return expiresAt, archiveartifacts.CreateOwned(session, ws, secret, "archive creds Secret")
 	}
 
-	existing.Data, existing.StringData = data, nil
-	existing.Annotations = applyCredsExpiryAnnotation(existing.Annotations, expiresAt)
+	expiresAt := creds.ApplyToSecret(existing, repoPass, fallbackExpiry)
 
 	err = session.Kube().Client().Update(session, existing)
 	if err != nil {
@@ -745,20 +726,6 @@ func launchArchiveJob(
 	ws.Plan.StorageArchiveStatus = archiveStatusWithSnapshot(ws.Raw, state, "")
 
 	return reconcilex.RetryableRejection(reason, message, workspaceobj.DefaultDependencyRequeue)
-}
-
-func applyCredsExpiryAnnotation(annotations map[string]string, expiresAt time.Time) map[string]string {
-	if expiresAt.IsZero() {
-		delete(annotations, storagearchive.CredsExpiresAtAnnotation)
-		return annotations
-	}
-	if annotations == nil {
-		annotations = map[string]string{}
-	}
-
-	annotations[storagearchive.CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
-
-	return annotations
 }
 
 // reconcileHoldBeforeTransition inspects any existing warm-suspend hold Pod

@@ -38,7 +38,7 @@ import (
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 )
 

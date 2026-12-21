@@ -39,7 +39,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
 
 const repositoryTestRunnerImage = "ghcr.io/example/rc/runner:test"

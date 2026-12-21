@@ -180,6 +180,13 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 
 	errs = append(errs, validateKopiaResources(cfg.KopiaResources, fldPath.Child("kopiaResources"))...)
 
+	if cfg.VolumeSnapshot != nil && cfg.VolumeSnapshot.KeepLatest != nil {
+		keep := *cfg.VolumeSnapshot.KeepLatest
+		if keep < 1 || keep > 10 {
+			errs = append(errs, field.Invalid(fldPath.Child("volumeSnapshot", "keepLatest"), keep, "must be between 1 and 10"))
+		}
+	}
+
 	if cfg.Kopia != nil {
 		kopiaPath := fldPath.Child("kopia")
 		errs = append(errs, validateResourceRequirements(cfg.Kopia.Resources, kopiaPath.Child("resources"))...)

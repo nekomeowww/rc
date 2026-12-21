@@ -47,26 +47,7 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, ws *wsdoma
 	}
 
 	if ws.Pod != nil {
-		if !ws.PodOwned() {
-			return reconcilex.PermanentRejection(workspaceobj.ReasonRuntimePodConflict, "A Pod with the Workspace runtime name exists but is not owned by this Workspace")
-		}
-
-		if ws.Pod.DeletionTimestamp.IsZero() {
-			err = r.archiver().EnsureHoldPodForSuspend(ctx, ws)
-			if err != nil {
-				return fmt.Errorf("ensure warm-suspend hold Pod before stopping runtime: %w", err)
-			}
-
-			err = ws.DeletePod(ctx)
-			if err != nil {
-				return fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)
-			}
-
-			logf.FromContext(ctx).Info("Deleted Workspace runtime Pod", "name", ws.Pod.Name)
-		}
-
-		// Owns(&corev1.Pod{}) wakes the Workspace when the Pod finishes terminating.
-		return reconcilex.PermanentRejection(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping")
+		return r.stopRuntimePodForSuspend(ctx, ws)
 	}
 
 	_, err = wsdomain.ReleaseAllClaims(ctx, ws.Raw, r.hotMounter, ws.RunnerImage())
@@ -75,4 +56,36 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, ws *wsdoma
 	}
 
 	return r.archiver().SyncSuspended(ctx, ws, statusCheckpoint(ctx, ws))
+}
+
+func (r *WorkspaceReconciler) stopRuntimePodForSuspend(ctx *workspaceContext, ws *wsdomain.Workspace) error {
+	if !ws.PodOwned() {
+		return reconcilex.PermanentRejection(workspaceobj.ReasonRuntimePodConflict, "A Pod with the Workspace runtime name exists but is not owned by this Workspace")
+	}
+	if !ws.Pod.DeletionTimestamp.IsZero() {
+		// Owns(&corev1.Pod{}) wakes the Workspace when the Pod finishes terminating.
+		return reconcilex.PermanentRejection(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping")
+	}
+
+	holdReady, err := r.archiver().EnsureHoldPodForSuspend(ctx, ws)
+	if err != nil {
+		return fmt.Errorf("ensure warm-suspend hold Pod before stopping runtime: %w", err)
+	}
+	if !holdReady {
+		return reconcilex.RetryableRejection(
+			workspaceobj.ReasonStopping,
+			"Waiting for warm-suspend hold Pod to schedule before stopping runtime",
+			workspaceobj.DefaultDependencyRequeue,
+		)
+	}
+
+	err = ws.DeletePod(ctx)
+	if err != nil {
+		return fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)
+	}
+
+	logf.FromContext(ctx).Info("Deleted Workspace runtime Pod", "name", ws.Pod.Name)
+
+	// Owns(&corev1.Pod{}) wakes the Workspace when the Pod finishes terminating.
+	return reconcilex.PermanentRejection(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping")
 }

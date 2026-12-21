@@ -41,14 +41,15 @@ import (
 )
 
 const (
-	testArchiveStorageClass = "topolvm-thin"
-	testArchiveProvisioner  = "topolvm.io"
-	testArchiveCluster      = "example-cluster"
-	testArchiveRegion       = "us-east-2"
-	testArchiveBucket       = "workspace-archives-bucket"
-	testArchiveHMACSecret   = "test-hmac-secret"
-	testArchiveKind         = "Workspace"
-	testArchiveHomeUID      = "archive-home-uid"
+	testArchiveStorageClass    = "topolvm-thin"
+	testArchiveProvisioner     = "topolvm.io"
+	testArchiveCluster         = "example-cluster"
+	testArchiveRegion          = "us-east-2"
+	testArchiveBucket          = "workspace-archives-bucket"
+	testArchiveHMACSecret      = "test-hmac-secret"
+	testArchiveKind            = "Workspace"
+	testArchiveHomeUID         = "archive-home-uid"
+	testSelectedNodeAnnotation = "volume.kubernetes.io/selected-node"
 )
 
 type fakeStorageArchiveClient struct {
@@ -4136,7 +4137,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 			Namespace: testNamespace,
 			UID:       types.UID("uid-overlap-home-pvc"),
 			Annotations: map[string]string{
-				"volume.kubernetes.io/selected-node": auditTestNodeName,
+				testSelectedNodeAnnotation: auditTestNodeName,
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -4196,9 +4197,10 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 
 		key := client.ObjectKeyFromObject(ws)
 
-		// 1. Suspend while runtime Pod still exists: creates node-pinned hold Pod BEFORE deleting runtime Pod.
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		// 1a. Suspend while runtime Pod still exists: creates node-pinned hold Pod and keeps runtime Pod alive until hold Pod is scheduled.
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
+		assert.Greater(t, res.RequeueAfter, time.Duration(0), "requeues while waiting for hold Pod to schedule")
 
 		holdPod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}, holdPod))
@@ -4206,8 +4208,19 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 		assert.Equal(t, auditTestNodeName, holdPod.Annotations[storagearchive.HoldNodeAnnotation])
 		assert.Equal(t, "true", holdPod.Annotations[storagearchive.KarpenterDoNotDisruptKey])
 
+		liveRuntime := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), liveRuntime))
+		assert.True(t, liveRuntime.DeletionTimestamp.IsZero(), "runtime Pod stays alive until node-pinned hold Pod is scheduled")
+
+		// 1b. Once kube-scheduler binds hold Pod to the node, runtime Pod is deleted with zero disruption-protection gap.
+		holdPod.Spec.NodeName = auditTestNodeName
+		require.NoError(t, kubeClient.Update(ctx, holdPod))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
 		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), new(corev1.Pod))
-		assert.True(t, apierrors.IsNotFound(err), "runtime Pod deleted after hold Pod creation")
+		assert.True(t, apierrors.IsNotFound(err), "runtime Pod deleted once node-pinned hold Pod is scheduled")
 
 		// 2. Advance past archive delay: push Job is created WITHOUT deleting node-pinned hold Pod first.
 		require.NoError(t, kubeClient.Get(ctx, key, ws))
@@ -4278,7 +4291,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 			Name:      "workspace-overlap-wake-ws-home",
 			Namespace: testNamespace,
 			Annotations: map[string]string{
-				"volume.kubernetes.io/selected-node": auditTestNodeName,
+				testSelectedNodeAnnotation: auditTestNodeName,
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -4347,5 +4360,151 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 
 		err = fc.Get(ctx, client.ObjectKeyFromObject(holdPod), new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "node-pinned hold Pod must be deleted once waking Pod is scheduled")
+	})
+
+	t.Run("proceeds with runtime deletion when warm-suspend hold pod is unschedulable or times out", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name   string
+			mutate func(t *testing.T, ctx context.Context, kubeClient client.Client, clk *testingclock.FakeClock, hold *corev1.Pod)
+		}{
+			{
+				name: "unschedulable hold pod",
+				mutate: func(t *testing.T, ctx context.Context, kubeClient client.Client, _ *testingclock.FakeClock, hold *corev1.Pod) {
+					t.Helper()
+
+					hold.Status.Conditions = []corev1.PodCondition{
+						{
+							Type:    corev1.PodScheduled,
+							Status:  corev1.ConditionFalse,
+							Reason:  corev1.PodReasonUnschedulable,
+							Message: "0/1 nodes are available: 1 Too many pods",
+						},
+					}
+					require.NoError(t, kubeClient.Status().Update(ctx, hold))
+				},
+			},
+			{
+				name: "hold pod scheduling timeout",
+				mutate: func(t *testing.T, ctx context.Context, kubeClient client.Client, clk *testingclock.FakeClock, hold *corev1.Pod) {
+					t.Helper()
+
+					hold.CreationTimestamp = metav1.NewTime(clk.Now())
+					require.NoError(t, kubeClient.Update(ctx, hold))
+					clk.Step(20 * time.Second)
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+				scheme := newArchiveTestScheme(t)
+				now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+				clk := testingclock.NewFakeClock(now)
+
+				ws := &workspacesv1alpha1.Workspace{
+					Name:       "suspend-fallback-ws",
+					Namespace:  testNamespace,
+					UID:        types.UID("uid-suspend-fallback"),
+					Finalizers: []string{workspaceFinalizer},
+					Spec: workspacesv1alpha1.WorkspaceSpec{
+						Image:        testRuntimeImage,
+						DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+						Storage: &workspacesv1alpha1.PersistentStorageSpec{
+							StorageClassName: testArchiveStorageClass,
+							Size:             resource.MustParse("10Gi"),
+							Archive: &workspacesv1alpha1.StorageArchiveSpec{
+								Enabled: true,
+							},
+						},
+					},
+					Status: workspacesv1alpha1.WorkspaceStatus{
+						HomeVolumeClaimName: "workspace-suspend-fallback-ws-home",
+						RuntimePodName:      "suspend-fallback-ws",
+					},
+				}
+
+				homePVC := &corev1.PersistentVolumeClaim{
+					Name:      "workspace-suspend-fallback-ws-home",
+					Namespace: testNamespace,
+					Annotations: map[string]string{
+						testSelectedNodeAnnotation: auditTestNodeName,
+					},
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{
+							corev1.ReadWriteOnce,
+						},
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{
+								corev1.ResourceStorage: resource.MustParse("10Gi"),
+							},
+						},
+					},
+					Status: corev1.PersistentVolumeClaimStatus{
+						Phase: corev1.ClaimBound,
+					},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+				runtimePod := &corev1.Pod{
+					Name:      ws.Name,
+					Namespace: testNamespace,
+					Spec: corev1.PodSpec{
+						NodeName: auditTestNodeName,
+						Containers: []corev1.Container{
+							{
+								Name:  "workspace",
+								Image: testRuntimeImage,
+							},
+						},
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+					},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, runtimePod, scheme))
+
+				kubeClient := fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithStatusSubresource(ws, homePVC).
+					WithObjects(ws, homePVC, runtimePod).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+					Build()
+
+				reconciler := &WorkspaceReconciler{
+					Client:    kubeClient,
+					APIReader: kubeClient,
+					Scheme:    scheme,
+					Clock:     clk,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.StorageArchive.ClusterName = testArchiveCluster
+						cfg.StorageArchive.Bucket = auditTestArchiveBucket
+						cfg.StorageArchive.Region = testArchiveRegion
+					}),
+					StorageArchive: storagearchive.Config{
+						RepoPasswordSecret: testArchiveHMACSecret,
+					},
+					StorageArchiveClient: &fakeStorageArchiveClient{},
+				}
+
+				key := client.ObjectKeyFromObject(ws)
+
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				require.NoError(t, err)
+
+				holdPod := new(corev1.Pod)
+				require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}, holdPod))
+
+				tc.mutate(t, ctx, kubeClient, clk, holdPod)
+
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				require.NoError(t, err)
+
+				err = kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), new(corev1.Pod))
+				assert.True(t, apierrors.IsNotFound(err), "runtime Pod must be deleted when hold Pod cannot schedule")
+			})
+		}
 	})
 }

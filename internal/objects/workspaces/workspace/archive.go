@@ -46,8 +46,9 @@ import (
 // consolidate once a dedicated pkg/k8s/jobrun extraction slice is scheduled.
 
 const (
-	archiveFailureRetryDelay = 30 * time.Second
-	archivedHomeMessage      = "Workspace home volume is archived in S3"
+	archiveFailureRetryDelay   = 30 * time.Second
+	suspendHoldScheduleTimeout = 15 * time.Second
+	archivedHomeMessage        = "Workspace home volume is archived in S3"
 )
 
 // Archiver coordinates S3 storage-archive hold Pods, push/restore Jobs, scoped
@@ -129,20 +130,89 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 	return a.syncPushJob(session, ws, now, checkpoint)
 }
 
-// EnsureHoldPodForSuspend creates a node-pinned warm-suspend hold Pod before
-// deleting the runtime Pod so Karpenter never observes a zero-protected-Pod
-// window on a node carrying a local TopoLVM Home PVC.
-func (a *Archiver) EnsureHoldPodForSuspend(session reconcilex.Session, ws *Workspace) error {
-	raw := ws.Raw
+// EnsureHoldPodForSuspend ensures a node-pinned warm-suspend hold Pod is
+// scheduled before the controller deletes the runtime Pod so Karpenter never
+// observes a zero-protected-Pod window on a node carrying a local Home PVC.
+// Returns (false, nil) while waiting for the newly created hold Pod to be
+// scheduled; falls back to (true, nil) if the hold Pod is reported
+// Unschedulable or exceeds suspendHoldScheduleTimeout so suspend never
+// deadlocks on a full node or wedged scheduler.
+func (a *Archiver) EnsureHoldPodForSuspend(session reconcilex.Session, ws *Workspace) (bool, error) {
+	raw, plan := ws.Raw, ws.Plan
 	if !storagearchive.Enabled(raw) || !ws.IsLinux() || !ws.HomeBound() ||
-		storagearchive.IsArchived(raw) || storagearchive.IsRestoring(raw) {
-		return nil
-	}
-	if ws.HomeNode() == "" {
-		return nil
+		storagearchive.IsArchived(raw) || storagearchive.IsRestoring(raw) ||
+		plan == nil || plan.HomeClaimName == "" || ws.HomeNode() == "" {
+		return true, nil
 	}
 
-	return a.ensureHoldPod(session, ws)
+	hold := new(corev1.Pod)
+
+	found, err := archiveartifacts.FindOneLive(session, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)}, hold)
+	if err != nil {
+		return false, fmt.Errorf("get archive hold Pod: %w", err)
+	}
+	if !found {
+		mgrCfg := plan.ManagerConfig
+		built := storagearchive.BuildHoldPod(
+			raw,
+			plan.HomeClaimName,
+			plan.HomeBlockVolume,
+			mgrCfg.StorageArchive,
+			mgrCfg.ArchivePlacement(raw, plan),
+			storagearchive.WithHoldNodeName(ws.HomeNode()),
+		)
+
+		err = archiveartifacts.CreateOwned(session, raw, built, "archive hold Pod")
+		if err != nil {
+			return false, err
+		}
+
+		return false, nil
+	}
+
+	err = archiveartifacts.CheckOwner(raw, hold)
+	if err != nil {
+		return false, err
+	}
+	if !hold.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+
+	return holdPodReadyForSuspend(session, hold, a.clk.Now()), nil
+}
+
+func holdPodReadyForSuspend(session reconcilex.Session, hold *corev1.Pod, now time.Time) bool {
+	if hold.Spec.NodeName != "" {
+		return true
+	}
+
+	for _, cond := range hold.Status.Conditions {
+		if cond.Type == corev1.PodScheduled &&
+			cond.Status == corev1.ConditionFalse &&
+			cond.Reason == corev1.PodReasonUnschedulable {
+			logf.FromContext(session).Info(
+				"Warm-suspend hold Pod is unschedulable; proceeding to stop runtime Pod",
+				"pod", hold.Name,
+				"message", cond.Message,
+			)
+
+			return true
+		}
+	}
+
+	if !hold.CreationTimestamp.IsZero() {
+		if waited := now.Sub(hold.CreationTimestamp.Time); waited >= suspendHoldScheduleTimeout {
+			logf.FromContext(session).Info(
+				"Timed out waiting for warm-suspend hold Pod to schedule; proceeding to stop runtime Pod",
+				"pod", hold.Name,
+				"waited", waited,
+			)
+
+			return true
+		}
+	}
+
+	return false
 }
 
 // CleanupForTerminatingHome removes Workspace-owned archive helper Pods, Jobs,

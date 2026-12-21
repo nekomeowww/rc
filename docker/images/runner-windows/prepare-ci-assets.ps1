@@ -1,6 +1,7 @@
 param(
-    [Parameter(Mandatory=$true)][string]$RCBinaryDirectory,
+    [string]$RCBinaryDirectory = '',
     [switch]$IncludeCodex,
+    [switch]$SkipRunnerAssets,
     # renovate: datasource=node-version depName=node
     [string]$NodeVersion = '26.13.1',
     # renovate: datasource=python-version depName=python
@@ -10,6 +11,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SkipRunnerAssets -and -not $IncludeCodex) {
+    throw '-SkipRunnerAssets requires -IncludeCodex'
+}
 $downloadDirectory = Join-Path $env:RUNNER_TEMP 'rc-windows-runner-assets'
 $nodeFile = "node-v$NodeVersion-win-x64.zip"
 $nodeArchive = Join-Path $downloadDirectory $nodeFile
@@ -20,6 +24,7 @@ $cmakeFile = "cmake-$CMakeVersion-windows-x86_64.msi"
 $cmakeInstaller = Join-Path $downloadDirectory $cmakeFile
 $vsBuildToolsBootstrapper = Join-Path $downloadDirectory 'vs_buildtools.exe'
 $vcRuntimeInstaller = Join-Path $downloadDirectory 'vc_redist.x64.exe'
+$codexImageDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'openai-codex-cli-windows'
 
 New-Item -ItemType Directory -Force $downloadDirectory | Out-Null
 function Get-Sha256FromList([string]$uri, [string]$fileName) {
@@ -63,7 +68,50 @@ Get-VerifiedAsset `
     "https://nodejs.org/dist/v$NodeVersion/$nodeFile" `
     $nodeArchive `
     $nodeSha256
-Expand-Archive -LiteralPath $nodeArchive -DestinationPath $downloadDirectory -Force
+if (Test-Path -LiteralPath $nodeDirectory) {
+    Remove-Item -LiteralPath $nodeDirectory -Recurse -Force
+}
+# .NET ZipFile extracts significantly faster than PowerShell's Expand-Archive.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($nodeArchive, $downloadDirectory)
+
+$codexArguments = @{}
+if ($IncludeCodex) {
+    $codexDockerfilePath = Join-Path $codexImageDirectory 'Dockerfile'
+    $dockerfile = Get-Content $codexDockerfilePath -Raw
+    function Get-ToolVersion([string]$name) {
+        $match = [regex]::Match($dockerfile, "(?m)^ARG ${name}_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\r?$")
+        if (-not $match.Success) { throw "Missing pinned $name version in $codexDockerfilePath" }
+        return $match.Groups[1].Value
+    }
+    $openaiDirectory = Join-Path $downloadDirectory 'openai'
+    if (Test-Path -LiteralPath $openaiDirectory) {
+        Remove-Item -LiteralPath $openaiDirectory -Recurse -Force
+    }
+    # Use the downloaded Node, including for npm lifecycle scripts.
+    $env:PATH = "$nodeDirectory;$env:PATH"
+    & (Join-Path $nodeDirectory 'npm.cmd') install --prefix $openaiDirectory `
+        "@openai/codex@$(Get-ToolVersion 'CODEX')" `
+        "pnpm@$(Get-ToolVersion 'PNPM')" `
+        "bun@$(Get-ToolVersion 'BUN')"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not install Windows Codex tools' }
+    $codexArguments['OpenaiDirectory'] = $openaiDirectory
+}
+
+if ($SkipRunnerAssets) {
+    $codexAssets = Join-Path $codexImageDirectory 'assets'
+    New-Item -ItemType Directory -Force $codexAssets | Out-Null
+    & robocopy.exe $openaiDirectory (Join-Path $codexAssets 'openai') /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+    if ($LASTEXITCODE -ge 8) { throw "Could not stage $openaiDirectory" }
+    if ($RCBinaryDirectory) {
+        $codexRCAssets = Join-Path $codexAssets 'rc'
+        New-Item -ItemType Directory -Force $codexRCAssets | Out-Null
+        Copy-Item (Join-Path $RCBinaryDirectory 'rc-kube.exe'), (Join-Path $RCBinaryDirectory 'rcctl.exe') $codexRCAssets -Force
+    }
+    Write-Output "Prepared Codex image assets in $codexAssets"
+    exit 0
+}
+
 $pythonSha256 = Get-PythonSha256FromSpdx "https://www.python.org/ftp/python/$PythonVersion/$pythonFile.spdx.json"
 Get-VerifiedAsset `
     "https://www.python.org/ftp/python/$PythonVersion/$pythonFile" `
@@ -82,27 +130,12 @@ Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile
 Assert-MicrosoftSignedAsset $vsBuildToolsBootstrapper
 Assert-MicrosoftSignedAsset $vcRuntimeInstaller
 
-$codexArguments = @{}
-if ($IncludeCodex) {
-    $dockerfile = Get-Content (Join-Path $PSScriptRoot 'Dockerfile') -Raw
-    function Get-ToolVersion([string]$name) {
-        $match = [regex]::Match($dockerfile, "(?m)^ARG ${name}_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\r?$")
-        if (-not $match.Success) { throw "Missing pinned $name version in Dockerfile" }
-        return $match.Groups[1].Value
-    }
-    $openaiDirectory = Join-Path $downloadDirectory 'openai'
-    # Use the downloaded Node, including for npm lifecycle scripts.
-    $env:PATH = "$nodeDirectory;$env:PATH"
-    & (Join-Path $nodeDirectory 'npm.cmd') install --prefix $openaiDirectory `
-        "@openai/codex@$(Get-ToolVersion 'CODEX')" `
-        "pnpm@$(Get-ToolVersion 'PNPM')" `
-        "bun@$(Get-ToolVersion 'BUN')"
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install Windows Codex tools' }
-    $codexArguments['OpenaiDirectory'] = $openaiDirectory
+$prepareArguments = @{}
+if ($RCBinaryDirectory) {
+    $prepareArguments['RCBinaryDirectory'] = $RCBinaryDirectory
 }
 
-& (Join-Path $PSScriptRoot 'prepare-assets.ps1') @codexArguments `
-    -RCBinaryDirectory $RCBinaryDirectory `
+& (Join-Path $PSScriptRoot 'prepare-assets.ps1') @prepareArguments @codexArguments `
     -NodeDirectory $nodeDirectory `
     -GitDirectory (Join-Path $env:ProgramFiles 'Git') `
     -PythonInstaller $pythonInstaller `

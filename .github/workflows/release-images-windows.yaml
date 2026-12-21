@@ -6,12 +6,21 @@ on:
       tag:
         required: true
         type: string
+      rebuild_base:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
         description: Existing release tag to build images for (for example v0.28.0)
         required: true
         type: string
+      rebuild_base:
+        description: Force rebuilding the Windows toolchain and Codex base images
+        required: false
+        type: boolean
+        default: false
 
 concurrency: release-images-windows-${{ inputs.tag }}
 
@@ -21,26 +30,94 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      codex_version: ${{ steps.plan.outputs.codex_version }}
+      image_root: ${{ steps.plan.outputs.image_root }}
+      runner_base_ref: ${{ steps.plan.outputs.runner_base_ref }}
+      codex_base_ref: ${{ steps.plan.outputs.codex_base_ref }}
+      need_runner_base: ${{ steps.plan.outputs.need_runner_base }}
+      need_codex_base: ${{ steps.plan.outputs.need_codex_base }}
     steps:
-      - name: Resolve version
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version and base image cache status
         id: plan
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag must be a stable v-prefixed semantic version (for example v0.28.0)." >&2
-            exit 1
-          fi
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          REBUILD_BASE: ${{ inputs.rebuild_base }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: ./hack/ci/windows-images/plan.sh
 
-  docker-windows:
+  build-base:
     runs-on: windows-2025
     needs:
       - plan
+    if: ${{ needs.plan.outputs.need_runner_base == 'true' || needs.plan.outputs.need_codex_base == 'true' }}
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Prepare Windows base assets
+        env:
+          NEED_RUNNER_BASE: ${{ needs.plan.outputs.need_runner_base }}
+        run: |
+          if ($env:NEED_RUNNER_BASE -eq 'true') {
+            ./docker/images/runner-windows/prepare-ci-assets.ps1 -IncludeCodex
+          } else {
+            ./docker/images/runner-windows/prepare-ci-assets.ps1 -SkipRunnerAssets -IncludeCodex
+          }
+
+      - name: Configure and start Windows Docker
+        run: ./hack/ci/windows-images/configure-docker.ps1
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish Windows base images
+        env:
+          NEED_RUNNER_BASE: ${{ needs.plan.outputs.need_runner_base }}
+          NEED_CODEX_BASE: ${{ needs.plan.outputs.need_codex_base }}
+          RUNNER_BASE_REF: ${{ needs.plan.outputs.runner_base_ref }}
+          CODEX_BASE_REF: ${{ needs.plan.outputs.codex_base_ref }}
+        run: |
+          ./hack/ci/windows-images/build-base.ps1 `
+            -BuildRunnerBase:($env:NEED_RUNNER_BASE -eq 'true') `
+            -BuildCodexBase:($env:NEED_CODEX_BASE -eq 'true') `
+            -RunnerBaseRef $env:RUNNER_BASE_REF `
+            -CodexBaseRef $env:CODEX_BASE_REF
+
+  publish:
+    runs-on: ubuntu-latest
+    needs:
+      - plan
+      - build-base
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && (needs.build-base.result == 'success' || needs.build-base.result == 'skipped') }}
     permissions:
       packages: write
       contents: read
@@ -58,37 +135,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build Windows runtime binaries
+      - name: Install crane
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force bin/windows-amd64 | Out-Null
-          go build -trimpath -o bin/windows-amd64/rc-kube.exe ./cmd/rc-kube
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath -o bin/windows-amd64/rcctl.exe ./cmd/rcctl
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Prepare Windows runner assets
-        run: ./docker/images/runner-windows/prepare-ci-assets.ps1 -RCBinaryDirectory bin/windows-amd64 -IncludeCodex
-
-      - name: Free space on the disposable Windows runner
-        run: |
-          # These host SDKs are unused: the image installs its own toolchain.
-          # Keep Git, Go, Node and the Actions tool cache for subsequent steps.
-          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run on a disposable GitHub runner' }
-          Get-PSDrive C, D | Select-Object Name, Used, Free
-          foreach ($path in @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio', 'C:\Program Files (x86)\Windows Kits', 'C:\Program Files\dotnet', 'C:\Android')) {
-            if (Test-Path -LiteralPath $path) {
-              Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
-            }
-          }
-          Get-PSDrive C, D | Select-Object Name, Used, Free
-
-      - name: Start Windows Docker
-        run: |
-          if ((Get-Service docker).Status -ne 'Running') {
-            Start-Service docker
-          }
-          docker info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin crane
+          crane version
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -97,54 +150,27 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish Windows images
+      - name: Append Windows runtime layer and publish release images
         id: push
+        shell: bash
         env:
-          IMAGE_ROOT: ghcr.io/${{ github.repository }}
+          IMAGE_ROOT: ${{ needs.plan.outputs.image_root }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          $version = $env:VERSION
-          $parts = $version.Split('.')
-          $minorVersion = "$($parts[0]).$($parts[1])"
-          $dockerfile = Get-Content docker/images/runner-windows/Dockerfile -Raw
-          $codexVersion = [regex]::Match($dockerfile, '(?m)^ARG CODEX_VERSION=([0-9.]+)').Groups[1].Value
-          if (-not $codexVersion) { throw 'Missing pinned Codex version' }
-
-          foreach ($target in @('runner', 'codex')) {
-            if ($target -eq 'runner') {
-              $image = "$($env:IMAGE_ROOT)/runner-windows"
-              $tags = @($version, $minorVersion, 'latest')
-              if ($parts[0] -ne '0') { $tags += $parts[0] }
-            } else {
-              $image = "$($env:IMAGE_ROOT)/openai-codex-cli-windows"
-              $tags = @("rc-$version", "$codexVersion-rc.$version", 'latest')
-            }
-            $tagArguments = @()
-            foreach ($tag in $tags) { $tagArguments += @('--tag', "${image}:$tag") }
-            # The codex target reuses the freshly built runner layers.
-            docker build --pull --platform windows/amd64 --target $target @tagArguments docker/images/runner-windows
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($tag in $tags) {
-              docker push "${image}:$tag"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $reference = docker image inspect "${image}:$($tags[0])" --format '{{index .RepoDigests 0}}'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $digest = ($reference -split '@', 2)[1]
-            if (-not $digest) { throw "Published $target image has no repository digest" }
-            "${target}_digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
+          CODEX_VERSION: ${{ needs.plan.outputs.codex_version }}
+          RUNNER_BASE_REF: ${{ needs.plan.outputs.runner_base_ref }}
+          CODEX_BASE_REF: ${{ needs.plan.outputs.codex_base_ref }}
+        run: ./hack/ci/windows-images/publish.sh
 
       - name: Attest Windows runner image
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}/runner-windows
+          subject-name: ${{ needs.plan.outputs.image_root }}/runner-windows
           subject-digest: ${{ steps.push.outputs.runner_digest }}
           push-to-registry: true
 
       - name: Attest Windows Codex image
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}/openai-codex-cli-windows
+          subject-name: ${{ needs.plan.outputs.image_root }}/openai-codex-cli-windows
           subject-digest: ${{ steps.push.outputs.codex_digest }}
           push-to-registry: true

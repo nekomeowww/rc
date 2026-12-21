@@ -70,6 +70,10 @@ Remove-Item C:\rc\vs-layout -Recurse -Force
 if (Test-Path 'C:\ProgramData\Package Cache') {
     Remove-Item 'C:\ProgramData\Package Cache' -Recurse -Force
 }
+# Create C:\rc\bin with standard inherited read/execute ACLs so base images
+# already contain the directory before rc binaries are layered in.
+New-Item -ItemType Directory -Force 'C:\rc\bin' | Out-Null
+
 # Keep rebuildable caches off persistent home, with the same ContainerUser
 # permissions as the workspace. Runtime replacement can discard these paths.
 foreach ($path in @('C:\workspace', 'C:\home\agent', 'C:\tmp\cache')) {

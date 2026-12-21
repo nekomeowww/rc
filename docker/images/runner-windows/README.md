@@ -6,17 +6,26 @@ See the
 See the [live experiment results](../../../docs/research/windows-electron-experiment.md)
 for what has actually passed on the Windows node.
 
-The Dockerfile's `runner` target contains the .NET Framework runtime on Windows
-Server Core LTSC 2025, rcctl, rc-kube, Node, Git, Python, CMake, Visual Studio
-2022 Build Tools with the Desktop C++ toolchain and Windows 11 SDK, standard
-Windows fonts, and the Visual C++ runtime. The `codex` target adds Codex CLI,
-pnpm, and Bun. Both start through `entrypoint.ps1`, which loads the Visual Studio
-developer environment and fonts into the container session before invoking the
-supplied command. This makes `cl.exe` and MSBuild available to interactive
-commands while preserving Visual Studio's registered-instance discovery for
-node-gyp. Kubernetes owns the ordinary container's process lifetime. The
-default command is `rc-kube.exe serve`; Windows Pod construction preserves the
-image entrypoint.
+The `runner-windows` Dockerfile's `runner-base` stage contains the .NET
+Framework runtime on Windows Server Core LTSC 2025, Node, Git, Python, CMake,
+Visual Studio 2022 Build Tools with the Desktop C++ toolchain and Windows 11
+SDK, standard Windows fonts, and the Visual C++ runtime; its `runner` target
+adds `rcctl.exe` and `rc-kube.exe`. The sibling
+`../openai-codex-cli-windows/Dockerfile` extends the runner base with Codex
+CLI, pnpm, and Bun (`codex-base` and `codex` targets). Both start through
+`entrypoint.ps1`, which loads the Visual Studio developer environment and fonts
+into the container session before invoking the supplied command. This makes
+`cl.exe` and MSBuild available to interactive commands while preserving Visual
+Studio's registered-instance discovery for node-gyp. Kubernetes owns the
+ordinary container's process lifetime. The default command is `rc-kube.exe
+serve`; Windows Pod construction preserves the image entrypoint.
+
+In CI (`.github/workflows/release-images-windows.yaml`), `runner-base` and
+`codex-base` are cached in GHCR under content-hashed `base-<hash>` tags and
+rebuilt on `windows-2025` only when toolchain or Codex inputs change (or when
+`rebuild_base=true` is dispatched). Routine releases cross-compile
+`rc-kube.exe` and `rcctl.exe` on Linux and append them onto the verified base
+images with `crane append --platform windows/amd64`.
 
 Fonts are copied and registered system-wide during the administrator build step;
 the runtime entrypoint only loads them into the unprivileged user's session.
@@ -132,24 +141,30 @@ The [upstream Windows instructions](https://github.com/moby/buildkit/blob/v0.33.
 describe native service registration. This experiment used
 `npipe:////./pipe/rc-windows-buildkit` and namespace `rc-electron-experiment`.
 
-From this directory on Windows:
+From `docker/images/runner-windows` on Windows:
 
 ```powershell
+buildctl.exe --addr npipe:////./pipe/rc-windows-buildkit build `
+  --frontend dockerfile.v0 --local context=. --local dockerfile=. `
+  --opt platform=windows/amd64 --opt target=runner-base --opt image-resolve-mode=local `
+  --output type=image,name=registry.example.com/rc/runner-windows:base-local,push=false
+
 buildctl.exe --addr npipe:////./pipe/rc-windows-buildkit build `
   --frontend dockerfile.v0 --local context=. --local dockerfile=. `
   --opt platform=windows/amd64 --opt target=runner --opt image-resolve-mode=local `
   --output type=image,name=registry.example.com/rc/runner-windows:integration-20260906,push=false
 
 buildctl.exe --addr npipe:////./pipe/rc-windows-buildkit build `
-  --frontend dockerfile.v0 --local context=. --local dockerfile=. `
+  --frontend dockerfile.v0 --local context=../openai-codex-cli-windows --local dockerfile=../openai-codex-cli-windows `
   --opt platform=windows/amd64 --opt target=codex --opt image-resolve-mode=local `
+  --opt build-arg:RUNNER_BASE_IMAGE=registry.example.com/rc/runner-windows:base-local `
   --output type=image,name=registry.example.com/rc/openai-codex-cli-windows:integration-20260906,push=false
 ```
 
-The context is this directory: every local `COPY` source is here, and the
+Each context is its own image directory (`runner-windows` or
+`openai-codex-cli-windows`): every local `COPY` source is staged there, and each
 `.dockerignore` allows only the Dockerfile, runtime scripts, and prepared assets.
-`FROM runner` refers to the earlier build stage. No remote `ADD`, secret build
-argument, or repository-wide source copy is used.
+No remote `ADD`, secret build argument, or repository-wide source copy is used.
 
 Export a built image and import it into Kubernetes' containerd namespace:
 

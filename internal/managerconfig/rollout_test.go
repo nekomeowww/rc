@@ -743,6 +743,91 @@ rollouts:
 		assert.Empty(t, revertedDec.ActiveDecisions)
 	})
 
+	t.Run("HomeVolumeModeRolloutDoesNotMutateEffectiveOrRuntimeConfigHash", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			modeBlock = string(corev1.PersistentVolumeBlock)
+			modeFS    = string(corev1.PersistentVolumeFilesystem)
+		)
+
+		t.Run("preserves existing storage default and hash across cohort rollout", func(t *testing.T) {
+			t.Parallel()
+
+			baseYAML := []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+defaults:
+  workspace:
+    storage:
+      volumeMode: Filesystem
+`)
+			store, err := NewStore(ManagerConfig{}, baseYAML, "rv-1")
+			require.NoError(t, err)
+
+			canaryCtx := EvalContext{Namespace: testNSCanary, Name: testWSFirst, UID: "u-canary"}
+			prodCtx := EvalContext{Namespace: testNSProd, Name: "ws-prod-mode", UID: "u-prod"}
+
+			beforeCanaryCfg, beforeCanaryDec := store.Current().Config.ResolveForWorkspace(canaryCtx)
+			beforeHash := beforeCanaryCfg.RuntimeConfigHash()
+
+			assert.Equal(t, modeFS, beforeCanaryDec.HomeVolumeMode.ToValue())
+
+			_, err = store.ReloadFromYAML([]byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+defaults:
+  workspace:
+    storage:
+      volumeMode: Filesystem
+rollouts:
+  homeVolumeMode:
+    default: Filesystem
+    rules:
+      - name: canary-block
+        matchNamespaces: ["canary-*"]
+        value: Block
+`), "rv-2")
+			require.NoError(t, err)
+
+			canaryCfg, canaryDec := store.Current().Config.ResolveForWorkspace(canaryCtx)
+			prodCfg, prodDec := store.Current().Config.ResolveForWorkspace(prodCtx)
+
+			assert.Equal(t, modeBlock, canaryDec.HomeVolumeMode.ToValue())
+			assert.Equal(t, cfval.SourceRollout, canaryDec.HomeVolumeMode.Source())
+			assert.Equal(t, "canary-block=Block", canaryDec.ActiveDecisions[string(RolloutFlagHomeVolumeMode)])
+			require.NotNil(t, canaryCfg.Defaults.Workspace.Storage)
+			assert.Equal(t, modeFS, canaryCfg.Defaults.Workspace.Storage.VolumeMode, "rollout must not overwrite effective defaults.workspace.storage.volumeMode")
+			assert.Equal(t, beforeHash, canaryCfg.RuntimeConfigHash(), "homeVolumeMode rollout must not change RuntimeConfigHash")
+			assert.Equal(t, prodCfg.RuntimeConfigHash(), canaryCfg.RuntimeConfigHash(), "matched and unmatched cohorts must share RuntimeConfigHash for homeVolumeMode-only rollouts")
+			assert.Equal(t, modeFS, prodDec.HomeVolumeMode.ToValue())
+			assert.Empty(t, prodDec.ActiveDecisions)
+		})
+
+		t.Run("keeps nil storage defaults and hash when rolling out default mode", func(t *testing.T) {
+			t.Parallel()
+
+			store, err := NewStore(ManagerConfig{}, nil, "rv-1")
+			require.NoError(t, err)
+
+			ctx := EvalContext{Namespace: testNSCanary, Name: testWSFirst, UID: "u-canary"}
+			beforeCfg, _ := store.Current().Config.ResolveForWorkspace(ctx)
+			beforeHash := beforeCfg.RuntimeConfigHash()
+
+			_, err = store.ReloadFromYAML([]byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  homeVolumeMode:
+    default: Block
+`), "rv-2")
+			require.NoError(t, err)
+
+			afterCfg, afterDec := store.Current().Config.ResolveForWorkspace(ctx)
+			assert.Equal(t, modeBlock, afterDec.HomeVolumeMode.ToValue())
+			assert.Equal(t, cfval.SourceRollout, afterDec.HomeVolumeMode.Source())
+			assert.Nil(t, afterCfg.Defaults.Workspace.Storage, "rollout must not synthesize effective defaults.workspace.storage")
+			assert.Equal(t, beforeHash, afterCfg.RuntimeConfigHash(), "homeVolumeMode default flip must not change RuntimeConfigHash")
+		})
+	})
+
 	t.Run("CELMatchesRegexInListAndMissingKeySafety", func(t *testing.T) {
 		t.Parallel()
 

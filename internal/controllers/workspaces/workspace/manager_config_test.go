@@ -251,6 +251,64 @@ rollouts:
 			assert.Empty(t, prodCfg.Rollouts.ActiveDecisions)
 			assert.NotEqual(t, prodCfg.RuntimeConfigHash, canaryCfg.RuntimeConfigHash)
 		})
+
+		t.Run("keeps running Pods current when only homeVolumeMode rolls out", func(t *testing.T) {
+			t.Parallel()
+
+			store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  homeVolumeMode:
+    default: Filesystem
+`), "rv-1")
+			require.NoError(t, err)
+
+			rec := &WorkspaceReconciler{Config: store}
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "ws-home-mode",
+				Namespace: canaryNS,
+				UID:       "uid-home-mode",
+			}
+
+			cfgBefore := resolveTestWorkspaceConfig(t, rec, t.Context(), ws)
+			assert.Equal(t, corev1.PersistentVolumeFilesystem, cfgBefore.HomeVolumeMode().ToValue())
+
+			resolvedBefore := &workspaceobj.ResolvedWorkspace{
+				Runtime:       testRCPlatform(t),
+				Image:         cfgBefore.RunnerImage().ToValue(),
+				RCKubeImage:   cfgBefore.RCKubeImage().ToValue(),
+				HomeClaimName: "ws-home-mode-home",
+				ManagerConfig: cfgBefore,
+			}
+			podBefore, err := workspaceobj.BuildRuntimePod(ws, resolvedBefore)
+			require.NoError(t, err)
+
+			_, err = store.ReloadFromYAML([]byte(`
+apiVersion: config.rc.ayaka.io/v1alpha1
+rollouts:
+  homeVolumeMode:
+    default: Filesystem
+    rules:
+      - name: canary-block
+        matchNamespaces: ["canary-*"]
+        value: Block
+`), "rv-2")
+			require.NoError(t, err)
+
+			cfgAfter := resolveTestWorkspaceConfig(t, rec, t.Context(), ws)
+			assert.Equal(t, corev1.PersistentVolumeBlock, cfgAfter.HomeVolumeMode().ToValue())
+			assert.Equal(t, "canary-block=Block", cfgAfter.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
+			assert.Equal(t, cfgBefore.RuntimeConfigHash, cfgAfter.RuntimeConfigHash, "homeVolumeMode-only rollout must keep RuntimeConfigHash stable")
+			assert.False(t, workspaceobj.PodRuntimeConfigOutdated(podBefore, cfgAfter.RuntimeConfigHash), "existing running Pod must not be marked Outdated on homeVolumeMode rollout")
+
+			newClaim := homeclaims.New(ws, homeclaims.Inputs{
+				Name:    "ws-home-mode-home-new",
+				Storage: workspacesv1alpha1.PersistentStorageSpec{VolumeMode: cfgAfter.HomeVolumeMode().ToPtr()},
+				Image:   cfgAfter.RunnerImage().ToValue(),
+			})
+			require.NotNil(t, newClaim.Spec.VolumeMode)
+			assert.Equal(t, corev1.PersistentVolumeBlock, *newClaim.Spec.VolumeMode, "new home PVC must receive rolled-out Block mode")
+		})
 	})
 
 	t.Run("resolves the effective Docker RuntimeClass for LXCFS", func(t *testing.T) {

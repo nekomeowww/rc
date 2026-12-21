@@ -418,15 +418,15 @@ func TestIsValidSnapshotID(t *testing.T) {
 
 // ROOT CAUSE:
 //
-// PushJobName and RestoreJobName concatenated workspace.Name with
-// "-archive-push" (13 chars) or "-archive-restore" (16 chars) directly without
-// enforcing the 63-character Kubernetes DNS-1123 label limit required for
-// batch/v1 Job names. A 60-character Workspace name produced 73- and
-// 76-character Job names that the Kubernetes API server rejected on Create.
+// Archive helper naming functions concatenated workspace.Name with
+// "-archive-hold" (13 chars), "-archive-creds" (14 chars), "-archive-push"
+// (13 chars), or "-archive-restore" (16 chars) directly without enforcing the
+// 63-character Kubernetes DNS-1123 label limit. A 60-character Workspace name
+// exceeded 63 characters and risked API rejection or label-length violations.
 //
-// Both helpers now delegate to k8sutils.FormatDNS1123LabelWithHash, preserving
-// short names while truncating and hashing oversized names into valid,
-// collision-resistant DNS-1123 labels <= 63 characters.
+// All four helpers now delegate to k8sutils.FormatDNS1123LabelWithHash,
+// preserving short names while truncating and hashing oversized names into
+// valid, collision-resistant DNS-1123 labels <= 63 characters.
 func TestArchiveJobNames(t *testing.T) {
 	t.Parallel()
 
@@ -436,6 +436,8 @@ func TestArchiveJobNames(t *testing.T) {
 		ws := &workspacesv1alpha1.Workspace{}
 		ws.Name = "ws-1"
 
+		assert.Equal(t, "ws-1-archive-hold", HoldPodName(ws))
+		assert.Equal(t, "ws-1-archive-creds", CredsSecretName(ws))
 		assert.Equal(t, "ws-1-archive-push", PushJobName(ws))
 		assert.Equal(t, "ws-1-archive-restore", RestoreJobName(ws))
 	})
@@ -450,12 +452,20 @@ func TestArchiveJobNames(t *testing.T) {
 		wsB := &workspacesv1alpha1.Workspace{}
 		wsB.Name = base + "b"
 
+		holdA := HoldPodName(wsA)
+		holdB := HoldPodName(wsB)
+		credsA := CredsSecretName(wsA)
+		credsB := CredsSecretName(wsB)
 		pushA := PushJobName(wsA)
 		pushB := PushJobName(wsB)
 		restoreA := RestoreJobName(wsA)
 		restoreB := RestoreJobName(wsB)
 
 		for _, name := range []string{
+			holdA,
+			holdB,
+			credsA,
+			credsB,
 			pushA,
 			pushB,
 			restoreA,
@@ -465,9 +475,16 @@ func TestArchiveJobNames(t *testing.T) {
 			assert.Empty(t, validation.IsDNS1123Label(name))
 		}
 
+		assert.NotEqual(t, holdA, holdB)
+		assert.NotEqual(t, credsA, credsB)
 		assert.NotEqual(t, pushA, pushB)
 		assert.NotEqual(t, restoreA, restoreB)
-		assert.NotEqual(t, pushA, restoreA)
+		assert.Len(t, map[string]struct{}{
+			holdA:    {},
+			credsA:   {},
+			pushA:    {},
+			restoreA: {},
+		}, 4)
 	})
 }
 

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -35,10 +35,10 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	warmpoolcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -98,7 +98,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		WithStatusSubresource(pool).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
 		Build()
-	poolController := warmpoolcontroller.WorkspaceWarmPoolReconciler{
+	poolController := warmpoolctrl.WorkspaceWarmPoolReconciler{
 		Client:    kube,
 		APIReader: kube,
 		Scheme:    kube.Scheme(),
@@ -153,7 +153,7 @@ func tryClaimWarmPool(
 
 	wsCtx := newTestWorkspaceContext(t, ctx, r, ws)
 
-	return (&wsdomain.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(wsCtx, commitWarmPoolClaimStatus(wsCtx, ws, resolved))
+	return (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(wsCtx, commitWarmPoolClaimStatus(wsCtx, ws, resolved))
 }
 
 func TestWarmPoolClaim(t *testing.T) {

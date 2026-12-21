@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package environment
+package environmentctrl
 
 // REVIEW: The short-lived build/capture Pod lifecycle in this file shares the
 // same Observe/EnsureStarted/FailureReason/Cleanup pattern as

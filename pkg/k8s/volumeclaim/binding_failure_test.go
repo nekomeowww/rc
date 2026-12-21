@@ -146,6 +146,49 @@ func TestBindsOnFirstConsumer(t *testing.T) {
 	})
 }
 
+func TestIsNodeLocalCloneStorageClass(t *testing.T) {
+	t.Parallel()
+
+	const topolvmProvisioner = "topolvm.io"
+
+	wffc := storagev1.VolumeBindingWaitForFirstConsumer
+	immediate := storagev1.VolumeBindingImmediate
+
+	t.Run("matches node-local CSI provisioners with WaitForFirstConsumer", func(t *testing.T) {
+		t.Parallel()
+
+		for _, provisioner := range []string{
+			topolvmProvisioner,
+			"rancher.io/local-path",
+			"local.csi.openebs.io",
+			"openebs.io/local",
+		} {
+			sc := &storagev1.StorageClass{
+				Provisioner:       provisioner,
+				VolumeBindingMode: &wffc,
+			}
+			assert.True(t, volumeclaim.IsNodeLocalCloneStorageClass(sc), "expected %s to match", provisioner)
+		}
+	})
+
+	t.Run("rejects nil, non-WFFC, and network CSI provisioners", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, volumeclaim.IsNodeLocalCloneStorageClass(nil))
+		assert.False(t, volumeclaim.IsNodeLocalCloneStorageClass(&storagev1.StorageClass{
+			Provisioner:       topolvmProvisioner,
+			VolumeBindingMode: &immediate,
+		}))
+		assert.False(t, volumeclaim.IsNodeLocalCloneStorageClass(&storagev1.StorageClass{
+			Provisioner: topolvmProvisioner,
+		}))
+		assert.False(t, volumeclaim.IsNodeLocalCloneStorageClass(&storagev1.StorageClass{
+			Provisioner:       "ebs.csi.aws.com",
+			VolumeBindingMode: &wffc,
+		}))
+	})
+}
+
 func TestFailureReason(t *testing.T) {
 	t.Parallel()
 

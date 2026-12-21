@@ -20,7 +20,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
-	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -142,7 +142,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		return client.ObjectKeyFromObject(workspace)
 	}
 	reconcileWorkspace := func(key types.NamespacedName) *workspacesv1alpha1.Workspace {
-		reconciler := &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		reconciler := &workspacectrl.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 

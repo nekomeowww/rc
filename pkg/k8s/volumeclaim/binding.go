@@ -23,10 +23,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	storagevolume "k8s.io/component-helpers/storage/volume"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
+	// SelectedNodeAnnotation is the standard Kubernetes PVC annotation written
+	// by kube-scheduler when binding a WaitForFirstConsumer volume to a node.
+	SelectedNodeAnnotation = storagevolume.AnnSelectedNode
+
 	defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
 	// NOTICE: Kubernetes clusters upgraded from older releases may still mark
 	// their default StorageClass using the legacy beta annotation. Keep reading
@@ -41,6 +46,31 @@ func IsWaitForFirstConsumer(class *storagev1.StorageClass) bool {
 	return class != nil &&
 		class.VolumeBindingMode != nil &&
 		*class.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer
+}
+
+// IsNodeLocalCloneStorageClass reports whether class uses WaitForFirstConsumer
+// binding with a node-local CSI provisioner whose volume clones must be
+// provisioned on the same node as the source PVC.
+//
+// Reference (retrieved 2026-12-21; stable Kubernetes StorageClass.provisioner names):
+//   - topolvm.io: https://github.com/topolvm/topolvm
+//   - rancher.io/local-path: https://github.com/rancher/local-path-provisioner
+//   - local.csi.openebs.io: https://github.com/openebs/lvm-localpv
+//   - openebs.io/local: https://github.com/openebs/dynamic-localpv-provisioner
+func IsNodeLocalCloneStorageClass(class *storagev1.StorageClass) bool {
+	if !IsWaitForFirstConsumer(class) {
+		return false
+	}
+
+	switch class.Provisioner {
+	case "topolvm.io",
+		"rancher.io/local-path",
+		"local.csi.openebs.io",
+		"openebs.io/local":
+		return true
+	default:
+		return false
+	}
 }
 
 // BindsOnFirstConsumer reports a Pending claim whose effective StorageClass

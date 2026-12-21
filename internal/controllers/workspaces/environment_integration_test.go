@@ -32,9 +32,9 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	environmentcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
-	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
-	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
@@ -82,7 +82,7 @@ var _ = Describe("Environment clones created through spec.environmentRef", func(
 		}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		key := client.ObjectKeyFromObject(workspace)
-		reconciler := &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		reconciler := &workspacectrl.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		reconcileWorkspace := func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -180,7 +180,7 @@ system:
 // stands in for the kubelet and the volume provisioner, which envtest lacks.
 type environmentFixture struct {
 	namespace  string
-	reconciler *environmentcontroller.WorkspaceEnvironmentReconciler
+	reconciler *environmentctrl.WorkspaceEnvironmentReconciler
 }
 
 func newEnvironmentFixture() *environmentFixture {
@@ -192,7 +192,7 @@ func newEnvironmentFixture() *environmentFixture {
 	// indexes, which only a cache serves; everything else is read directly.
 	informers, err := cache.New(cfg, cache.Options{Scheme: k8sClient.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(environmentcontroller.WorkspaceReferenceIndex.RegisterIndexer(ctx, informers)).To(Succeed())
+	Expect(environmentctrl.WorkspaceReferenceIndex.RegisterIndexer(ctx, informers)).To(Succeed())
 	Expect(informers.IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)).To(Succeed())
 	cacheContext, stop := context.WithCancel(ctx)
 	DeferCleanup(stop)
@@ -208,7 +208,7 @@ func newEnvironmentFixture() *environmentFixture {
 
 	return &environmentFixture{
 		namespace: namespace.Name,
-		reconciler: &environmentcontroller.WorkspaceEnvironmentReconciler{
+		reconciler: &environmentctrl.WorkspaceEnvironmentReconciler{
 			Client: reader,
 			Scheme: k8sClient.Scheme(),
 			Config: mustTestManagerConfigStore(func(cfg *managerconfig.ManagerConfig) {
@@ -221,7 +221,7 @@ func newEnvironmentFixture() *environmentFixture {
 }
 
 func (fixture *environmentFixture) createEnvironment(name string, mutate func(*workspacesv1alpha1.WorkspaceEnvironmentSpec)) *workspacesv1alpha1.WorkspaceEnvironment {
-	environment := &workspacesv1alpha1.WorkspaceEnvironment{
+	env := &workspacesv1alpha1.WorkspaceEnvironment{
 		Name: name, Namespace: fixture.namespace,
 		Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 			Image:   testRuntimeImage,
@@ -229,32 +229,32 @@ func (fixture *environmentFixture) createEnvironment(name string, mutate func(*w
 		},
 	}
 	if mutate != nil {
-		mutate(&environment.Spec)
+		mutate(&env.Spec)
 	}
 
-	Expect(k8sClient.Create(ctx, environment)).To(Succeed())
+	Expect(k8sClient.Create(ctx, env)).To(Succeed())
 
-	return environment
+	return env
 }
 
-func (fixture *environmentFixture) get(environment *workspacesv1alpha1.WorkspaceEnvironment) *workspacesv1alpha1.WorkspaceEnvironment {
+func (fixture *environmentFixture) get(env *workspacesv1alpha1.WorkspaceEnvironment) *workspacesv1alpha1.WorkspaceEnvironment {
 	current := new(workspacesv1alpha1.WorkspaceEnvironment)
-	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(environment), current)).To(Succeed())
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(env), current)).To(Succeed())
 
 	return current
 }
 
-func (fixture *environmentFixture) reconcile(environment *workspacesv1alpha1.WorkspaceEnvironment) *workspacesv1alpha1.WorkspaceEnvironment {
-	_, err := fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(environment)})
+func (fixture *environmentFixture) reconcile(env *workspacesv1alpha1.WorkspaceEnvironment) *workspacesv1alpha1.WorkspaceEnvironment {
+	_, err := fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
 	Expect(err).NotTo(HaveOccurred())
 
-	return fixture.get(environment)
+	return fixture.get(env)
 }
 
 // boundClaim creates a PVC the environment owns and marks it bound.
-func (fixture *environmentFixture) boundClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string) *corev1.PersistentVolumeClaim {
-	claim := environmentVolumeClaim(fixture.get(environment), name, "")
-	Expect(controllerutil.SetControllerReference(fixture.get(environment), claim, k8sClient.Scheme())).To(Succeed())
+func (fixture *environmentFixture) boundClaim(env *workspacesv1alpha1.WorkspaceEnvironment, name string) *corev1.PersistentVolumeClaim {
+	claim := environmentVolumeClaim(fixture.get(env), name, "")
+	Expect(controllerutil.SetControllerReference(fixture.get(env), claim, k8sClient.Scheme())).To(Succeed())
 	Expect(k8sClient.Create(ctx, claim)).To(Succeed())
 	fixture.bind(claim.Name)
 
@@ -270,34 +270,34 @@ func (fixture *environmentFixture) bind(claimName string) {
 
 // readyRevision makes the environment's current revision one bound PVC, as
 // the controller leaves it.
-func (fixture *environmentFixture) readyRevision(environment *workspacesv1alpha1.WorkspaceEnvironment) {
-	fixture.reconcile(environment)
-	fixture.bind(fixture.get(environment).Status.CurrentVolumeClaimName)
-	fixture.reconcile(environment)
+func (fixture *environmentFixture) readyRevision(env *workspacesv1alpha1.WorkspaceEnvironment) {
+	fixture.reconcile(env)
+	fixture.bind(fixture.get(env).Status.CurrentVolumeClaimName)
+	fixture.reconcile(env)
 }
 
 // commit drafts a bound PVC and requests a commit of it, as rcctl env edit
 // and rcctl env commit do.
-func (fixture *environmentFixture) commit(environment *workspacesv1alpha1.WorkspaceEnvironment) string {
-	current := fixture.get(environment)
-	draft := fixture.boundClaim(environment, fmt.Sprintf("%s-draft-%d", environment.Name, current.Status.CurrentRevision+1))
-	current = fixture.get(environment)
+func (fixture *environmentFixture) commit(env *workspacesv1alpha1.WorkspaceEnvironment) string {
+	current := fixture.get(env)
+	draft := fixture.boundClaim(env, fmt.Sprintf("%s-draft-%d", env.Name, current.Status.CurrentRevision+1))
+	current = fixture.get(env)
 	current.Status.DraftVolumeClaimName = draft.Name
 	Expect(k8sClient.Status().Update(ctx, current)).To(Succeed())
-	current = fixture.get(environment)
+	current = fixture.get(env)
 	current.Spec.Commit++
 	Expect(k8sClient.Update(ctx, current)).To(Succeed())
 
 	return draft.Name
 }
 
-func (fixture *environmentFixture) writePendingCommit(environment *workspacesv1alpha1.WorkspaceEnvironment, envSpec string, activation workspacesv1alpha1.EnvironmentActivation) {
+func (fixture *environmentFixture) writePendingCommit(env *workspacesv1alpha1.WorkspaceEnvironment, envSpec string, activation workspacesv1alpha1.EnvironmentActivation) {
 	data, err := json.Marshal(activation)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-		Name:      workspacesv1alpha1.EnvironmentPendingCommitName(environment.Name),
+		Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
 		Namespace: fixture.namespace,
-		Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: environment.Name},
+		Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: env.Name},
 		Data: map[string]string{
 			workspacesv1alpha1.EnvironmentEnvSpecKey:    envSpec,
 			workspacesv1alpha1.EnvironmentActivationKey: string(data),
@@ -314,14 +314,14 @@ func (fixture *environmentFixture) configMap(name string) (*corev1.ConfigMap, er
 
 // finishBuild reports the build Pod as succeeded with the result that
 // `rc-kube env apply` writes to its termination log.
-func (fixture *environmentFixture) finishBuild(environment *workspacesv1alpha1.WorkspaceEnvironment, result any) {
-	fixture.endBuild(environment, corev1.PodSucceeded, encodeTerminationLog(result))
+func (fixture *environmentFixture) finishBuild(env *workspacesv1alpha1.WorkspaceEnvironment, result any) {
+	fixture.endBuild(env, corev1.PodSucceeded, encodeTerminationLog(result))
 }
 
 // failBuild reports the build Pod as failed with the result that `rc-kube
 // env apply` writes to its termination log.
-func (fixture *environmentFixture) failBuild(environment *workspacesv1alpha1.WorkspaceEnvironment, result any) {
-	fixture.endBuild(environment, corev1.PodFailed, encodeTerminationLog(result))
+func (fixture *environmentFixture) failBuild(env *workspacesv1alpha1.WorkspaceEnvironment, result any) {
+	fixture.endBuild(env, corev1.PodFailed, encodeTerminationLog(result))
 }
 
 func encodeTerminationLog(result any) string {
@@ -332,27 +332,27 @@ func encodeTerminationLog(result any) string {
 }
 
 // failBuildAt is failBuild for a build Pod that finished at finishedAt.
-func (fixture *environmentFixture) failBuildAt(environment *workspacesv1alpha1.WorkspaceEnvironment, result any, finishedAt time.Time) {
-	fixture.endBuild(environment, corev1.PodFailed, encodeTerminationLog(result))
+func (fixture *environmentFixture) failBuildAt(env *workspacesv1alpha1.WorkspaceEnvironment, result any, finishedAt time.Time) {
+	fixture.endBuild(env, corev1.PodFailed, encodeTerminationLog(result))
 
 	pod := new(corev1.Pod)
-	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(env.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
 	pod.Status.ContainerStatuses[0].State.Terminated.FinishedAt = metav1.NewTime(finishedAt)
 	Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 }
 
-// buildPod returns the current build Pod of environment.
-func (fixture *environmentFixture) buildPod(environment *workspacesv1alpha1.WorkspaceEnvironment) *corev1.Pod {
+// buildPod returns the current build Pod of env.
+func (fixture *environmentFixture) buildPod(env *workspacesv1alpha1.WorkspaceEnvironment) *corev1.Pod {
 	pod := new(corev1.Pod)
-	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(env.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
 
 	return pod
 }
 
-// awaitNewBuild reconciles environment until a build Pod other than the one
+// awaitNewBuild reconciles env until a build Pod other than the one
 // with uid runs, standing in for the PVC protection controller, which
 // envtest lacks, so the claim of the replaced build goes away.
-func (fixture *environmentFixture) awaitNewBuild(environment *workspacesv1alpha1.WorkspaceEnvironment, uid types.UID) *corev1.Pod {
+func (fixture *environmentFixture) awaitNewBuild(env *workspacesv1alpha1.WorkspaceEnvironment, uid types.UID) *corev1.Pod {
 	Eventually(func() types.UID {
 		claims := new(corev1.PersistentVolumeClaimList)
 		Expect(k8sClient.List(ctx, claims, client.InNamespace(fixture.namespace))).To(Succeed())
@@ -364,11 +364,11 @@ func (fixture *environmentFixture) awaitNewBuild(environment *workspacesv1alpha1
 			}
 		}
 
-		fixture.reconcile(environment)
+		fixture.reconcile(env)
 
 		pod := new(corev1.Pod)
 
-		err := k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)
+		err := k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(env.Name), Namespace: fixture.namespace}, pod)
 		if err != nil {
 			return ""
 		}
@@ -376,14 +376,14 @@ func (fixture *environmentFixture) awaitNewBuild(environment *workspacesv1alpha1
 		return pod.UID
 	}).ShouldNot(BeElementOf(types.UID(""), uid))
 
-	return fixture.buildPod(environment)
+	return fixture.buildPod(env)
 }
 
 // endBuild ends the build Pod in phase with message as the termination
 // message of its apply container.
-func (fixture *environmentFixture) endBuild(environment *workspacesv1alpha1.WorkspaceEnvironment, phase corev1.PodPhase, message string) {
+func (fixture *environmentFixture) endBuild(env *workspacesv1alpha1.WorkspaceEnvironment, phase corev1.PodPhase, message string) {
 	pod := new(corev1.Pod)
-	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(env.Name), Namespace: fixture.namespace}, pod)).To(Succeed())
 
 	exitCode := int32(0)
 	if phase == corev1.PodFailed {
@@ -463,8 +463,8 @@ func revisionNumbers(revisions []workspacesv1alpha1.EnvironmentRevision) []int64
 	return numbers
 }
 
-func buildPodExists(fixture *environmentFixture, environment *workspacesv1alpha1.WorkspaceEnvironment) bool {
-	err := k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(environment.Name), Namespace: fixture.namespace}, new(corev1.Pod))
+func buildPodExists(fixture *environmentFixture, env *workspacesv1alpha1.WorkspaceEnvironment) bool {
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: workspaceobj.EnvironmentBuildName(env.Name), Namespace: fixture.namespace}, new(corev1.Pod))
 	return err == nil
 }
 
@@ -1009,7 +1009,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("failing long enough ago")
 
-		for attempt := int32(2); attempt <= environmentcontroller.MaxBuildAttempts; attempt++ {
+		for attempt := int32(2); attempt <= environmentctrl.MaxBuildAttempts; attempt++ {
 			fixture.failBuildAt(environment, broken, time.Now().Add(-time.Hour))
 			pod := fixture.awaitNewBuild(environment, first.UID)
 			Expect(pod.Annotations[workspaceobj.EnvironmentBuildAttemptAnnotation]).To(Equal(strconv.Itoa(int(attempt))))
@@ -1022,7 +1022,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		exhausted := fixture.reconcile(environment)
 		Expect(fixture.buildPod(environment).UID).To(Equal(first.UID), "the attempts are bounded")
 		Expect(meta.FindStatusCondition(exhausted.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt).Message).To(
-			ContainSubstring(fmt.Sprintf("after %d attempts", environmentcontroller.MaxBuildAttempts)))
+			ContainSubstring(fmt.Sprintf("after %d attempts", environmentctrl.MaxBuildAttempts)))
 	})
 
 	It("keeps the end of a long step log", func() {
@@ -1377,7 +1377,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(k8sClient.Status().Update(ctx, workspace)).To(Succeed())
 		Eventually(func(g Gomega) {
 			workspaces := new(workspacesv1alpha1.WorkspaceList)
-			g.Expect(fixture.reconciler.List(ctx, workspaces, client.InNamespace(fixture.namespace), environmentcontroller.WorkspaceReferenceIndex.Matching(environment.Name))).To(Succeed())
+			g.Expect(fixture.reconciler.List(ctx, workspaces, client.InNamespace(fixture.namespace), environmentctrl.WorkspaceReferenceIndex.Matching(environment.Name))).To(Succeed())
 			g.Expect(workspaces.Items).To(HaveLen(1))
 			g.Expect(workspaces.Items[0].Status.Environments).NotTo(BeEmpty())
 		}).Should(Succeed())
@@ -1525,7 +1525,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		reconciler := &environmentcontroller.WorkspaceEnvironmentReconciler{
+		reconciler := &environmentctrl.WorkspaceEnvironmentReconciler{
 			Client: mgr.GetClient(),
 			Scheme: mgr.GetScheme(),
 			Config: mustTestManagerConfigStore(),
@@ -1571,7 +1571,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			startState:   runningState,
 			inspectState: runningState,
 		}
-		execReconciler := &execcontroller.WorkspaceExecReconciler{
+		execReconciler := &execctrl.WorkspaceExecReconciler{
 			Client:    k8sClient,
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),

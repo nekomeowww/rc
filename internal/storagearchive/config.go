@@ -29,10 +29,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -297,8 +298,7 @@ func LoadConfigFromEnv() (Config, error) {
 // WithManagerConfig takes all non-secret settings from the resolved manager
 // configuration. Only credentials survive a reload that removes a setting.
 func (c Config) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) Config {
-	kopia := lo.FromPtr(cfg.Kopia)
-	legacy := lo.FromPtr(cfg.KopiaResources)
+	kopia := ptr.Deref(cfg.Kopia, managerconfig.KopiaConfig{})
 	out := Config{
 		StaticAccessKeyID:     c.StaticAccessKeyID,
 		StaticSecretAccessKey: c.StaticSecretAccessKey,
@@ -308,25 +308,28 @@ func (c Config) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) Config
 		DefaultBucket:         cfg.Bucket,
 		DefaultRegion:         cfg.Region,
 		Endpoint:              cfg.Endpoint,
-		DisableTLS:            lo.FromPtr(cfg.DisableTLS),
+		DisableTLS:            ptr.Deref(cfg.DisableTLS, false),
 		AccessRoleARN:         cfg.AccessRoleARN,
-		DefaultAfterSuspended: lo.FromPtr(cfg.AfterSuspended).Duration,
-		SessionDuration:       lo.FromPtr(cfg.SessionDuration).Duration,
+		DefaultAfterSuspended: ptr.Deref(cfg.AfterSuspended, metav1.Duration{}).Duration,
+		SessionDuration:       ptr.Deref(cfg.SessionDuration, metav1.Duration{}).Duration,
 		BlockArchiveImage:     cfg.BlockArchiveImage,
 		HoldImage:             cfg.HoldImage,
 		Format:                cfg.Format,
-		RestoreParallel:       lo.FromPtr(cfg.RestoreParallel),
+		RestoreParallel:       ptr.Deref(cfg.RestoreParallel, 0),
 		RestoreMode:           cfg.RestoreMode,
 
 		KopiaImage:           cfg.ResolveKopiaImage(),
-		KopiaCPURequest:      legacy.CPURequest,
-		KopiaMemoryRequest:   legacy.MemoryRequest,
-		KopiaCPULimit:        legacy.CPULimit,
-		KopiaMemoryLimit:     legacy.MemoryLimit,
 		KopiaResources:       kopia.Resources.DeepCopy(),
-		KopiaContentCacheMB:  lo.FromPtr(kopia.ContentCacheMB),
-		KopiaMetadataCacheMB: lo.FromPtr(kopia.MetadataCacheMB),
+		KopiaContentCacheMB:  ptr.Deref(kopia.ContentCacheMB, 0),
+		KopiaMetadataCacheMB: ptr.Deref(kopia.MetadataCacheMB, 0),
 		KopiaTmpfsSize:       kopia.TmpfsSize,
+	}
+
+	if cfg.KopiaResources != nil {
+		out.KopiaCPURequest = cfg.KopiaResources.CPURequest
+		out.KopiaMemoryRequest = cfg.KopiaResources.MemoryRequest
+		out.KopiaCPULimit = cfg.KopiaResources.CPULimit
+		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
 	}
 
 	if len(kopia.ExtraArgs) > 0 {
@@ -419,9 +422,9 @@ func ValidateTarget(target Target) error {
 // ResolveTarget resolves the effective bucket, region, prefix, endpoint, and
 // snapshot ID for workspace.
 func (c Config) ResolveTarget(workspace *workspacesv1alpha1.Workspace) Target {
-	storage := lo.FromPtr(workspace.Spec.Storage)
-	spec := lo.FromPtr(storage.Archive)
-	s3 := lo.FromPtr(spec.S3)
+	storage := ptr.Deref(workspace.Spec.Storage, workspacesv1alpha1.PersistentStorageSpec{})
+	spec := ptr.Deref(storage.Archive, workspacesv1alpha1.StorageArchiveSpec{})
+	s3 := ptr.Deref(spec.S3, workspacesv1alpha1.S3ArchiveTarget{})
 	prefix := strings.Trim(spec.Prefix, "/")
 	if prefix == "" {
 		prefix = fmt.Sprintf("%s/%s/%s", cmp.Or(c.ClusterName, "default"), workspace.Namespace, workspace.Name)
@@ -433,7 +436,7 @@ func (c Config) ResolveTarget(workspace *workspacesv1alpha1.Workspace) Target {
 		Prefix:     prefix,
 		Endpoint:   c.Endpoint,
 		DisableTLS: c.DisableTLS,
-		SnapshotID: lo.FromPtr(workspace.Status.StorageArchive).SnapshotID,
+		SnapshotID: ptr.Deref(workspace.Status.StorageArchive, workspacesv1alpha1.WorkspaceStorageArchiveStatus{}).SnapshotID,
 	}
 }
 
@@ -637,7 +640,7 @@ func IsNodePinnedHoldPod(pod *corev1.Pod, homeClaimName string) bool {
 
 // HoldPodName returns the warm-suspend hold Pod name for workspace.
 func HoldPodName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + HoldPodSuffix
+	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, HoldPodSuffix)
 }
 
 // PushJobName returns the archive push Job name for workspace.
@@ -652,7 +655,7 @@ func RestoreJobName(workspace *workspacesv1alpha1.Workspace) string {
 
 // CredsSecretName returns the scoped archive credentials Secret name for workspace.
 func CredsSecretName(workspace *workspacesv1alpha1.Workspace) string {
-	return workspace.Name + CredsSecretSuffix
+	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, CredsSecretSuffix)
 }
 
 // PodHasRestoreInitContainer reports whether pod includes the Kopia restore initContainer.

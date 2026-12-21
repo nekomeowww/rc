@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package exec
+package execctrl
 
 import (
 	"context"
@@ -157,12 +157,12 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 					Name: workspace.Name,
 				},
 				Command: []string{
-					workspaceobj.AgentTypeCodex,
+					string(configsv1alpha1.AgentTypeCodex),
 					"implement the task",
 				},
 				TTY:          true,
 				DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
-				AgentType:    workspaceobj.AgentTypeCodex,
+				AgentType:    string(configsv1alpha1.AgentTypeCodex),
 				EnvSecretRef: &workspacesv1alpha1.LocalReference{
 					Name: testProcessEnvSecret,
 				},
@@ -379,7 +379,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 							Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
 							Name: testWorkspaceName,
 						},
-						Command: []string{workspaceobj.AgentTypeCodex},
+						Command: []string{string(configsv1alpha1.AgentTypeCodex)},
 						EnvSecretRef: &workspacesv1alpha1.LocalReference{
 							Name: testProcessEnvSecret,
 						},
@@ -440,7 +440,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
 					Name: testWorkspaceName,
 				},
-				Command:      []string{workspaceobj.AgentTypeCodex},
+				Command:      []string{string(configsv1alpha1.AgentTypeCodex)},
 				DesiredState: workspacesv1alpha1.WorkspaceExecDesiredStateRunning,
 			},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{
@@ -585,7 +585,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 							Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
 							Name: testWorkspaceName,
 						},
-						Command: []string{workspaceobj.AgentTypeCodex},
+						Command: []string{string(configsv1alpha1.AgentTypeCodex)},
 					},
 					Status: workspacesv1alpha1.WorkspaceExecStatus{
 						Phase:          phase,

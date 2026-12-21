@@ -267,7 +267,7 @@ func PlanLifecycle(spec *workspacesv1alpha1.WorkspaceLifecycle, image string) ([
 		initializers = append(initializers, WorkspaceInitializer{
 			Name:   fmt.Sprintf("rc-initialize-%d", index),
 			Image:  image,
-			Action: resolvedAction,
+			Action: *resolvedAction,
 		})
 	}
 
@@ -277,7 +277,7 @@ func PlanLifecycle(spec *workspacesv1alpha1.WorkspaceLifecycle, image string) ([
 			return nil, nil, fmt.Errorf("resolve Workspace beforeStop action %d: %w", index+1, err)
 		}
 
-		beforeStop = append(beforeStop, resolvedAction)
+		beforeStop = append(beforeStop, *resolvedAction)
 	}
 
 	return initializers, beforeStop, nil

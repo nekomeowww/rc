@@ -344,48 +344,6 @@ func WithHoldNodeName(nodeName string) HoldPodOption {
 	}
 }
 
-func pinAffinityToNode(affinity *corev1.Affinity, nodeName string) *corev1.Affinity {
-	var out *corev1.Affinity
-	if affinity != nil {
-		out = affinity.DeepCopy()
-	} else {
-		out = new(corev1.Affinity)
-	}
-
-	if out.NodeAffinity == nil {
-		out.NodeAffinity = new(corev1.NodeAffinity)
-	}
-
-	req := corev1.NodeSelectorRequirement{
-		Key:      corev1.LabelHostname,
-		Operator: corev1.NodeSelectorOpIn,
-		Values: []string{
-			nodeName,
-		},
-	}
-
-	selector := out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
-	if selector == nil || len(selector.NodeSelectorTerms) == 0 {
-		out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{
-				{
-					MatchExpressions: []corev1.NodeSelectorRequirement{
-						req,
-					},
-				},
-			},
-		}
-
-		return out
-	}
-
-	for i := range selector.NodeSelectorTerms {
-		selector.NodeSelectorTerms[i].MatchExpressions = append(selector.NodeSelectorTerms[i].MatchExpressions, req)
-	}
-
-	return out
-}
-
 func mergeEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {
 	if len(overrides) == 0 {
 		return base
@@ -563,7 +521,7 @@ func BuildHoldPod(
 		hasHomeAttach bool
 	)
 	if options.nodeName != "" {
-		effectivePlacement.Affinity = pinAffinityToNode(placement.Affinity, options.nodeName)
+		effectivePlacement.Affinity = k8sutils.PinAffinityToNode(placement.Affinity, options.nodeName)
 	} else {
 		hasHomeAttach = true
 		homeVol := podspec.PVC(HomeVolumeName, homeClaimName)

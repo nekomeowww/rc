@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -29,7 +29,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -90,9 +90,9 @@ func TestCompileWorkspaceServices(t *testing.T) {
 	t.Run("inherits the Workspace environment", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := serviceWorkspace()
+		ws := serviceWorkspace()
 
-		services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(workspace)
+		services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(ws)
 
 		require.Empty(t, reason)
 		require.Len(t, services, 1)
@@ -110,20 +110,20 @@ func TestCompileWorkspaceServices(t *testing.T) {
 		assert.Equal(t, processruntime.ServiceEnvironmentPrefix+"1", environment[1].Name)
 		assert.Equal(t, testServiceSecret, environment[1].ValueFrom.SecretKeyRef.Name, "Kubernetes reads the Secret; rc never copies its value")
 
-		again, _, _, _ := workspaceobj.CompileWorkspaceServices(workspace)
+		again, _, _, _ := workspaceobj.CompileWorkspaceServices(ws)
 		assert.Equal(t, services, again, "the compiled form is deterministic because it is hashed")
 	})
 
 	t.Run("rejects field references", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := serviceWorkspace()
-		workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{
+		ws := serviceWorkspace()
+		ws.Spec.Env = append(ws.Spec.Env, corev1.EnvVar{
 			Name:      "NODE",
 			ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"}},
 		})
 
-		_, _, reason, message := workspaceobj.CompileWorkspaceServices(workspace)
+		_, _, reason, message := workspaceobj.CompileWorkspaceServices(ws)
 
 		assert.Equal(t, workspaceobj.ReasonInvalidServiceEnvironment, reason, "a WorkspaceExec cannot read field references either")
 		assert.Contains(t, message, "NODE")
@@ -147,7 +147,7 @@ func TestResolveWorkspaceServices(t *testing.T) {
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
 
-		domainWS := &wsdomain.Workspace{Raw: ws, Plan: resolved}
+		domainWS := &workspace.Workspace{Raw: ws, Plan: resolved}
 
 		err := domainWS.ResolveServices(newTestSession(ctx, reconciler))
 		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
@@ -170,26 +170,26 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	workspace := serviceWorkspace()
-	workspace.Spec.Services = nil
+	ws := serviceWorkspace()
+	ws.Spec.Services = nil
 	plain := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testLinuxImage}
-	withoutServices, err := workspaceobj.ComputeTopologyHash(workspace, plain)
+	withoutServices, err := workspaceobj.ComputeTopologyHash(ws, plain)
 	require.NoError(t, err)
 
-	workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
-	changedEnv, err := workspaceobj.ComputeTopologyHash(workspace, plain)
+	ws.Spec.Env = append(ws.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
+	changedEnv, err := workspaceobj.ComputeTopologyHash(ws, plain)
 	require.NoError(t, err)
 	assert.Equal(t, withoutServices, changedEnv, "without services, env is read per execution and needs no new runtime")
 
-	workspace = serviceWorkspace()
-	services, environment, _, _ := workspaceobj.CompileWorkspaceServices(workspace)
+	ws = serviceWorkspace()
+	services, environment, _, _ := workspaceobj.CompileWorkspaceServices(ws)
 	withServices := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testLinuxImage, Services: services, ServiceEnvironment: environment}
-	first, err := workspaceobj.ComputeTopologyHash(workspace, withServices)
+	first, err := workspaceobj.ComputeTopologyHash(ws, withServices)
 	require.NoError(t, err)
 	assert.NotEqual(t, withoutServices, first, "adding a service takes a new runtime")
 
-	workspace.Spec.Env = append(workspace.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
-	services, environment, _, _ = workspaceobj.CompileWorkspaceServices(workspace)
+	ws.Spec.Env = append(ws.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
+	services, environment, _, _ = workspaceobj.CompileWorkspaceServices(ws)
 	withServices = &workspaceobj.ResolvedWorkspace{
 		Runtime:            platform,
 		Image:              testLinuxImage,
@@ -197,11 +197,11 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 		ServiceEnvironment: environment,
 		RCKubeImage:        testRCKubeImage,
 	}
-	second, err := workspaceobj.ComputeTopologyHash(workspace, withServices)
+	second, err := workspaceobj.ComputeTopologyHash(ws, withServices)
 	require.NoError(t, err)
 	assert.NotEqual(t, first, second, "a service sees the Workspace env, so a change takes a new runtime")
 
-	pod, err := workspaceobj.BuildRuntimePod(workspace, withServices)
+	pod, err := workspaceobj.BuildRuntimePod(ws, withServices)
 	require.NoError(t, err)
 	assert.Equal(t, second, pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
 	assert.Contains(t, pod.Spec.Containers[0].Args, "--services")

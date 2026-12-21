@@ -28,7 +28,6 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +39,8 @@ import (
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
@@ -64,7 +65,6 @@ const (
 	ReasonStarting                    = "Starting"
 	ReasonInitializationFailed        = "InitializationFailed"
 	ReasonSuspended                   = "Suspended"
-	AgentTypeCodex                    = "codex"
 )
 
 type ResolvedWorkspace struct {
@@ -108,8 +108,11 @@ type ResolvedWorkspace struct {
 	// PinnedCloneNode is the node name required by a node-local
 	// WaitForFirstConsumer clone source PVC (such as TopoLVM), merged into the
 	// runtime Pod's required NodeAffinity to avoid cross-node split-brain
-	// scheduling deadlocks.
+	// scheduling deadlocks. PinnedCloneNodeSource records the
+	// WorkspaceEnvironment name that established PinnedCloneNode for conflict
+	// diagnostics.
 	PinnedCloneNode       string
+	PinnedCloneNodeSource string
 	HotMounts             []HotWorktreeMount
 	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	Outdated              bool
@@ -257,20 +260,20 @@ func NamedList(names []string) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(sorted[:shown], ", "), len(sorted)-shown)
 }
 
-func resolveLifecycleAction(action workspacesv1alpha1.WorkspaceLifecycleAction) (lifecycle.Action, error) {
+func resolveLifecycleAction(action workspacesv1alpha1.WorkspaceLifecycleAction) (*lifecycle.Action, error) {
 	hasCommand := len(action.Command) > 0
 
 	hasScript := action.Script != ""
 
 	if hasCommand == hasScript {
-		return lifecycle.Action{}, stderrors.New("exactly one of command or script must be set")
+		return nil, stderrors.New("exactly one of command or script must be set")
 	}
 
 	if hasCommand && action.Command[0] == "" {
-		return lifecycle.Action{}, stderrors.New("command executable must not be empty")
+		return nil, stderrors.New("command executable must not be empty")
 	}
 
-	return lifecycle.Action{
+	return &lifecycle.Action{
 		Command:          append([]string(nil), action.Command...),
 		Script:           action.Script,
 		WorkingDirectory: action.WorkingDirectory,
@@ -296,20 +299,22 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		return nil, err
 	}
 
-	writeWorktrees := make([]string, 0, len(resolved.WriteClaims))
-	for _, claim := range resolved.WriteClaims {
-		writeWorktrees = append(writeWorktrees, claim.Worktree)
-	}
+	writeWorktrees := lo.Map(resolved.WriteClaims, func(claim WorkspaceWriteClaim, _ int) string {
+		return claim.Worktree
+	})
 
 	writeClaims, err := json.Marshal(writeWorktrees)
 	if err != nil {
 		return nil, fmt.Errorf("marshal Workspace write Worktrees: %w", err)
 	}
 
-	initializers := make([]rcplatform.Initializer, 0, len(resolved.Initializers))
-	for _, initializer := range resolved.Initializers {
-		initializers = append(initializers, rcplatform.Initializer{Name: initializer.Name, Image: initializer.Image, Action: initializer.Action})
-	}
+	initializers := lo.Map(resolved.Initializers, func(initializer WorkspaceInitializer, _ int) rcplatform.Initializer {
+		return rcplatform.Initializer{
+			Name:   initializer.Name,
+			Image:  initializer.Image,
+			Action: initializer.Action,
+		}
+	})
 
 	hotMountRoot := ""
 	if platform.OS() == corev1.Linux {
@@ -372,7 +377,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	}
 
 	if resolved.PinnedCloneNode != "" {
-		pod.Spec.Affinity = mergeRequiredHostnameAffinity(pod.Spec.Affinity, resolved.PinnedCloneNode)
+		pod.Spec.Affinity = k8sutils.PinAffinityToNode(pod.Spec.Affinity, resolved.PinnedCloneNode)
 	}
 
 	ApplyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata)
@@ -380,71 +385,16 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	return pod, nil
 }
 
-// mergeRequiredHostnameAffinity intersects a required kubernetes.io/hostname
-// match for nodeName with affinity without mutating the input.
-func mergeRequiredHostnameAffinity(affinity *corev1.Affinity, nodeName string) *corev1.Affinity {
-	var out *corev1.Affinity
-	if affinity != nil {
-		out = affinity.DeepCopy()
-	} else {
-		out = new(corev1.Affinity)
-	}
-
-	if out.NodeAffinity == nil {
-		out.NodeAffinity = new(corev1.NodeAffinity)
-	}
-
-	requirement := corev1.NodeSelectorRequirement{
-		Key:      corev1.LabelHostname,
-		Operator: corev1.NodeSelectorOpIn,
-		Values:   []string{nodeName},
-	}
-
-	required := out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
-	if required == nil || len(required.NodeSelectorTerms) == 0 {
-		out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{
-				{
-					MatchExpressions: []corev1.NodeSelectorRequirement{
-						requirement,
-					},
-				},
-			},
-		}
-
-		return out
-	}
-
-	// NodeSelectorTerms are OR-ed by kube-scheduler, so intersecting with an
-	// additional requirement appends it to every term.
-	for i := range required.NodeSelectorTerms {
-		term := &required.NodeSelectorTerms[i]
-		alreadyPinned := slices.ContainsFunc(term.MatchExpressions, func(expr corev1.NodeSelectorRequirement) bool {
-			return expr.Key == requirement.Key &&
-				expr.Operator == requirement.Operator &&
-				slices.Equal(expr.Values, requirement.Values)
-		})
-		if !alreadyPinned {
-			term.MatchExpressions = append(term.MatchExpressions, requirement)
-		}
-	}
-
-	return out
-}
-
 //nolint:tagliatelle // topology hash preserves existing Go field names
 func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (string, error) {
 	mounts := workspace.Spec.Mounts
 	if resolved.Runtime.OS() == corev1.Linux {
-		mounts = make([]workspacesv1alpha1.WorkspaceMount, 0, len(workspace.Spec.Mounts))
-
-		for _, mount := range workspace.Spec.Mounts {
-			if mount.WorktreeRef == nil {
-				mounts = append(mounts, mount)
-			}
-		}
-
-		mounts = append(mounts, resolved.StaticWorktreeMounts...)
+		mounts = append(
+			lo.Filter(workspace.Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) bool {
+				return mount.WorktreeRef == nil
+			}),
+			resolved.StaticWorktreeMounts...,
+		)
 	}
 
 	byName := lo.SliceToMap(resolved.Environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) (string, workspacesv1alpha1.WorkspaceEnvironment) {
@@ -577,6 +527,10 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 }
 
 func RuntimePlatformCondition(err error) (string, string) {
+	if err == nil {
+		return "", ""
+	}
+
 	switch {
 	case stderrors.Is(err, rcplatform.ErrUnsupportedOS):
 		return "UnsupportedOS", "Workspace OS must be linux, windows, or darwin"
@@ -608,23 +562,12 @@ func StorageClassNamePointer(name string) *string {
 func ApplyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace, generation int64) {
 	if resolved.ResourcesResizingChecked {
 		current.Status.AllocatedResources = resolved.AllocatedResources
-		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionResourcesResizing, resolved.ResourcesResizing, generation)
+		conditions.Sync(&current.Status.Conditions, generation, workspacesv1alpha1.WorkspaceConditionResourcesResizing, resolved.ResourcesResizing)
 	}
 
 	if resolved.StorageResizingEvaluated {
-		setOrRemoveWorkspaceCondition(&current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing, resolved.StorageResizing, generation)
+		conditions.Sync(&current.Status.Conditions, generation, workspacesv1alpha1.WorkspaceConditionStorageResizing, resolved.StorageResizing)
 	}
-}
-
-func setOrRemoveWorkspaceCondition(conditions *[]metav1.Condition, conditionType string, condition *metav1.Condition, generation int64) {
-	if condition == nil {
-		meta.RemoveStatusCondition(conditions, conditionType)
-		return
-	}
-
-	updated := *condition
-	updated.ObservedGeneration = generation
-	meta.SetStatusCondition(conditions, updated)
 }
 
 // ImageChangePending reports whether the runtime uses an image other than the

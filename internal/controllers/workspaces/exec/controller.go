@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package exec reconciles WorkspaceExec resources against Workspace and
+// Package execctrl reconciles WorkspaceExec resources against Workspace and
 // WorkspaceEnvironment runtime Pods.
-package exec
+package execctrl
 
 import (
 	"context"

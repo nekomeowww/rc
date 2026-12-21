@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
@@ -398,7 +398,7 @@ rollouts:
 	t.Run("keeps the topology hash when Docker lazy toggles", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := &workspacesv1alpha1.Workspace{
+		wsObj := &workspacesv1alpha1.Workspace{
 			Name:      "ws-docker",
 			Namespace: "tenant-a",
 		}
@@ -421,10 +421,10 @@ rollouts:
 			},
 		}
 
-		hashOff, err := workspaceobj.ComputeTopologyHash(workspace, resolvedLazyOff)
+		hashOff, err := workspaceobj.ComputeTopologyHash(wsObj, resolvedLazyOff)
 		require.NoError(t, err)
 
-		hashOn, err := workspaceobj.ComputeTopologyHash(workspace, resolvedLazyOn)
+		hashOn, err := workspaceobj.ComputeTopologyHash(wsObj, resolvedLazyOn)
 		require.NoError(t, err)
 
 		assert.Equal(t, hashOff, hashOn, "toggling docker.lazy must not change workspaceTopologyHash or replace running Pods")
@@ -566,7 +566,7 @@ func TestDockerDefaults(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, r, t.Context(), ws),
 			}
 
-			require.NoError(t, (&wsdomain.Workspace{
+			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
 			}).SyncDocker(newTestSession(t.Context(), r)))

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -36,7 +36,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	warmpoolcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
+	"github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -588,7 +588,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				WithStatusSubresource(pool).
 				Build()
 
-			r := &warmpoolcontroller.WorkspaceWarmPoolReconciler{
+			r := &warmpoolctrl.WorkspaceWarmPoolReconciler{
 				Client:    kube,
 				APIReader: kube,
 				Scheme:    kube.Scheme(),

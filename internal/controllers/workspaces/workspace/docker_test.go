@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -41,7 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -84,7 +84,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		resolved := newBaseResolved(t, r, ws)
 		resolved.RuntimeDef = new(workspaceobj.PlannedRuntimeDefinition)
 
-		err := (&wsdomain.Workspace{
+		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(newTestSession(context.Background(), r))
@@ -161,7 +161,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		resolved := newBaseResolved(t, r, ws)
 		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
-		err := (&wsdomain.Workspace{
+		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(newTestSession(context.Background(), r))
@@ -179,7 +179,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		resolved = newBaseResolved(t, r, ws)
 		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
-		require.NoError(t, (&wsdomain.Workspace{
+		require.NoError(t, (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(newTestSession(context.Background(), r)))
@@ -381,7 +381,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				RuntimeDef:    new(workspaceobj.PlannedRuntimeDefinition),
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
-			require.NoError(t, (&wsdomain.Workspace{
+			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
 			}).SyncDocker(newTestSession(ctx, reconciler)))
@@ -492,7 +492,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 
-			require.NoError(t, (&wsdomain.Workspace{
+			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
 			}).SyncDocker(newTestSession(ctx, reconciler)))
@@ -568,7 +568,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 
-			require.NoError(t, (&wsdomain.Workspace{
+			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
 			}).SyncDocker(newTestSession(ctx, reconciler)))
@@ -628,7 +628,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			RuntimeDef:    &workspaceobj.PlannedRuntimeDefinition{},
 		}
 
-		err := (&wsdomain.Workspace{
+		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(session)

@@ -1,4 +1,4 @@
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -23,7 +23,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -39,25 +39,25 @@ func TestHotMount(t *testing.T) {
 			secondMount = "second"
 		)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: firstMount, Path: firstMount}},
 			},
 		}
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
-		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		baseHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, "00a91221ed6ed3c1fa84ea61df8776d479c0b230f8c903495aed55a13bc0c386", baseHash, "controller upgrade changes the runtime topology")
 
-		workspace.Spec.Mounts = append(workspace.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{
+		ws.Spec.Mounts = append(ws.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{
 			Name: secondMount, Path: secondMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: secondMount},
 		})
-		afterMountHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		afterMountHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 		require.NoError(t, err)
 		assert.Equal(t, baseHash, afterMountHash)
 
-		resolved.StaticWorktreeMounts = []workspacesv1alpha1.WorkspaceMount{workspace.Spec.Mounts[1]}
-		deferredHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		resolved.StaticWorktreeMounts = []workspacesv1alpha1.WorkspaceMount{ws.Spec.Mounts[1]}
+		deferredHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, baseHash, deferredHash)
 	})
@@ -68,7 +68,7 @@ func TestHotMount(t *testing.T) {
 		ctx := context.Background()
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "upgrade", Namespace: testNamespace, UID: types.UID("upgrade-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image:   testRunnerImage,
@@ -76,17 +76,17 @@ func TestHotMount(t *testing.T) {
 			},
 		}
 		home := &corev1.PersistentVolumeClaim{
-			Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+			Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		}
 		oldPod := &corev1.Pod{
-			Name: workspace.Name, Namespace: workspace.Namespace, Annotations: map[string]string{workspaceobj.WorkspaceTopologyAnnotation: "platform-v2"},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: workspace.Name, UID: workspace.UID, Controller: new(true)}},
+			Name: ws.Name, Namespace: ws.Namespace, Annotations: map[string]string{workspaceobj.WorkspaceTopologyAnnotation: "platform-v2"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: ws.Name, UID: ws.UID, Controller: new(true)}},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-			WithStatusSubresource(workspace, home, oldPod).WithObjects(workspace, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+			WithStatusSubresource(ws, home, oldPod).WithObjects(ws, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := client.ObjectKeyFromObject(workspace)
+		key := client.ObjectKeyFromObject(ws)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 		require.Error(t, kubeClient.Get(ctx, key, new(corev1.Pod)), "replace the old runtime Pod")
@@ -108,7 +108,7 @@ func TestHotMount(t *testing.T) {
 		ctx := context.Background()
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "hot-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRunnerImage,
@@ -118,14 +118,14 @@ func TestHotMount(t *testing.T) {
 			},
 		}
 		home := &corev1.PersistentVolumeClaim{
-			Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+			Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-			WithStatusSubresource(workspace, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}, &repositoriesv1alpha1.Worktree{}).
-			WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+			WithStatusSubresource(ws, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}, &repositoriesv1alpha1.Worktree{}).
+			WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := client.ObjectKeyFromObject(workspace)
+		key := client.ObjectKeyFromObject(ws)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 
@@ -142,9 +142,9 @@ func TestHotMount(t *testing.T) {
 		require.NoError(t, kubeClient.Status().Update(ctx, runtimePod))
 
 		process := &workspacesv1alpha1.WorkspaceExec{
-			Name: "active", Namespace: workspace.Namespace,
+			Name: "active", Namespace: ws.Namespace,
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
-				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: ws.Name},
 				Command:   []string{"sleep", "3600"},
 			},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
@@ -152,7 +152,7 @@ func TestHotMount(t *testing.T) {
 		require.NoError(t, kubeClient.Create(ctx, process))
 		require.NoError(t, kubeClient.Status().Update(ctx, process))
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "new-worktree", Namespace: workspace.Namespace, UID: types.UID("worktree-uid"),
+			Name: "new-worktree", Namespace: ws.Namespace, UID: types.UID("worktree-uid"),
 			Status: repositoriesv1alpha1.WorktreeStatus{
 				VolumeClaimName: "new-worktree", WorktreePath: repositoryRootMountPath,
 				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: "Ready"}},
@@ -160,9 +160,9 @@ func TestHotMount(t *testing.T) {
 		}
 		require.NoError(t, kubeClient.Create(ctx, worktree))
 		require.NoError(t, kubeClient.Status().Update(ctx, worktree))
-		require.NoError(t, kubeClient.Get(ctx, key, workspace))
-		workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: mountName, Path: mountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}
-		require.NoError(t, kubeClient.Update(ctx, workspace))
+		require.NoError(t, kubeClient.Get(ctx, key, ws))
+		ws.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: mountName, Path: mountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}
+		require.NoError(t, kubeClient.Update(ctx, ws))
 
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
@@ -171,7 +171,7 @@ func TestHotMount(t *testing.T) {
 
 		mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: worktree.Name, Path: mountName, ClaimName: worktree.Name}
 		helper := new(corev1.Pod)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: workspaceobj.HotMountHelperName(workspace, mount), Namespace: workspace.Namespace}, helper))
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: workspaceobj.HotMountHelperName(ws, mount), Namespace: ws.Namespace}, helper))
 		assert.Equal(t, "node-a", helper.Spec.NodeName)
 		assert.Equal(t, worktree.Name, helper.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
 		assert.True(t, *helper.Spec.Containers[0].SecurityContext.Privileged)
@@ -180,7 +180,7 @@ func TestHotMount(t *testing.T) {
 		state, err := worktrees.Decode(worktree)
 		require.NoError(t, err)
 		require.Len(t, state.Holders, 1)
-		assert.Equal(t, workspace.UID, state.Holders[0].UID)
+		assert.Equal(t, ws.UID, state.Holders[0].UID)
 		assert.Equal(t, worktrees.Write, state.Holders[0].Mode, "a writable hot mount holds the Worktree writer")
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(process), process))
 		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseRunning, process.Status.Phase)
@@ -190,8 +190,8 @@ func TestHotMount(t *testing.T) {
 		require.NoError(t, kubeClient.Status().Update(ctx, helper))
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
-		require.NoError(t, kubeClient.Get(ctx, key, workspace))
-		ready := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NoError(t, kubeClient.Get(ctx, key, ws))
+		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
 		require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
@@ -204,23 +204,23 @@ func TestHotMount(t *testing.T) {
 		ctx := context.Background()
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "mount-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 		}
 		mount := workspaceobj.HotWorktreeMount{Name: "code", Worktree: "worktree", Path: "code", ClaimName: "worktree"}
 		helper := &corev1.Pod{
-			Name: workspaceobj.HotMountHelperName(workspace, mount), Namespace: testNamespace,
+			Name: workspaceobj.HotMountHelperName(ws, mount), Namespace: testNamespace,
 			UID: types.UID("helper-uid"),
 			Labels: map[string]string{
-				workspaceobj.WorkspaceManagedByLabel: workspace.Name,
+				workspaceobj.WorkspaceManagedByLabel: ws.Name,
 				hotmountpods.HelperLabel:             hotmountpods.LabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{
 					APIVersion: workspacesv1alpha1.GroupVersion.String(),
 					Kind:       testArchiveKind,
-					Name:       workspace.Name,
-					UID:        workspace.UID,
+					Name:       ws.Name,
+					UID:        ws.UID,
 					Controller: new(true),
 				},
 			},
@@ -234,17 +234,17 @@ func TestHotMount(t *testing.T) {
 			Status: corev1.PodStatus{Phase: corev1.PodFailed},
 		}
 		runtimePod := &corev1.Pod{
-			Name: workspace.Name, Namespace: testNamespace, UID: types.UID("runtime-uid"),
+			Name: ws.Name, Namespace: testNamespace, UID: types.UID("runtime-uid"),
 			Status: corev1.PodStatus{
 				Phase:      corev1.PodRunning,
 				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(workspace, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(ws, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		reconciler.ensureCollaborators()
 
-		err := reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err := reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountCleanup", rej.Reason)
@@ -261,7 +261,7 @@ func TestHotMount(t *testing.T) {
 
 		cleaner.Status.Phase = corev1.PodSucceeded
 		require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-		err = reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err = reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountFailed", rej.Reason)
@@ -558,7 +558,7 @@ func TestHotMount(t *testing.T) {
 		}
 		require.NoError(t, fixture.client.Create(fixture.ctx, cleanupPod))
 
-		gone, err := wsdomain.CheckHotMountsGone(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace)
+		gone, err := workspace.CheckHotMountsGone(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace)
 		require.NoError(t, err)
 		assert.False(t, gone, "hotMountsGone must return false while a hot-mount cleanup Pod still exists")
 

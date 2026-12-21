@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -26,7 +26,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -96,7 +96,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, fmt.Sprintf("Waiting for runtime Pod %s to terminate", pod.Name))
 	}
 
-	gone, err := wsdomain.CheckHotMountsGone(session, ws)
+	gone, err := workspace.CheckHotMountsGone(session, ws)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
 	}
 
-	released, err := wsdomain.ReleaseAllClaims(session, ws, r.hotMounter, mgrCfg.HotMountImage)
+	released, err := workspace.ReleaseAllClaims(session, ws, r.hotMounter, mgrCfg.HotMountImage)
 	if err != nil {
 		return err
 	}

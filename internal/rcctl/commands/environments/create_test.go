@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -81,6 +82,7 @@ func TestCreateEnvironment(t *testing.T) {
 		assert.Empty(t, created.Spec.Image)
 		assert.Equal(t, testCSIClass, created.Spec.Storage.StorageClassName)
 		assert.Equal(t, resource.MustParse("20Gi"), created.Spec.Storage.Size)
+		assert.Nil(t, created.Spec.Storage.VolumeMode)
 		assert.Equal(t, workspacesv1alpha1.EnvironmentScopeHome, created.Spec.Scope)
 		assert.Contains(t, test.status.String(), "Using StorageClass "+testCSIClass)
 		assert.Contains(t, test.status.String(), "workspaceenvironment.workspaces.rc.ayaka.io/py created")
@@ -132,11 +134,71 @@ func TestCreateEnvironment(t *testing.T) {
 		}, environment.Spec.ShellHooks)
 	})
 
+	// ROOT CAUSE:
+	//
+	// rcctl env create previously lacked --volume-mode, forcing users on Block
+	// CSI clusters to hand-edit WorkspaceEnvironment manifests when overriding
+	// cluster defaults.
+	//
+	// env create must accept Filesystem or Block (case-insensitively), leave
+	// VolumeMode nil when omitted, and reject invalid values before creation.
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  corev1.PersistentVolumeMode
+	}{
+		{
+			name:  "sets Filesystem volumeMode",
+			input: "Filesystem",
+			want:  corev1.PersistentVolumeFilesystem,
+		},
+		{
+			name:  "sets Block volumeMode",
+			input: "Block",
+			want:  corev1.PersistentVolumeBlock,
+		},
+		{
+			name:  "normalizes case-insensitive volumeMode",
+			input: "block",
+			want:  corev1.PersistentVolumeBlock,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			test := newCreateTest(t)
+			options := defaultCreateOptions()
+			options.volumeMode = tc.input
+
+			environment, err := test.run(options)
+
+			require.NoError(t, err)
+			require.NotNil(t, environment.Spec.Storage.VolumeMode)
+			assert.Equal(t, tc.want, *environment.Spec.Storage.VolumeMode)
+		})
+	}
+
+	t.Run("exposes --volume-mode flag on env create command", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := newCreateCommand(nil)
+		flag := cmd.Flags().Lookup("volume-mode")
+		require.NotNil(t, flag)
+		assert.Empty(t, flag.DefValue)
+	})
+
 	for _, scenario := range []struct {
 		name   string
 		change func(t *testing.T, options *createOptions)
 		error  string
 	}{
+		{
+			name: "rejects an invalid volume-mode",
+			change: func(_ *testing.T, options *createOptions) {
+				options.volumeMode = "Raw"
+			},
+			error: "invalid --volume-mode",
+		},
 		{
 			name: "rejects an unknown scope",
 			change: func(_ *testing.T, options *createOptions) {

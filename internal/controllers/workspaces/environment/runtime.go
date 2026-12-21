@@ -407,8 +407,8 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 
 	cfg := r.environmentConfig(ctx, env)
 
-	draftName, err := ensureDraftVolume(ctx, env, cfg)
-	if err != nil || draftName == "" {
+	draftClaim, err := ensureDraftVolume(ctx, env, cfg)
+	if err != nil || draftClaim == nil {
 		return err
 	}
 
@@ -417,13 +417,13 @@ func (r *WorkspaceEnvironmentReconciler) stepDraftEditor(ctx *environmentContext
 		return err
 	}
 
-	return ensureEditorPod(ctx, env, draftName, cfg)
+	return ensureEditorPod(ctx, env, draftClaim, cfg)
 }
 
-func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvironment, cfg managerconfig.ResolvedEnvironmentConfig) (string, error) {
-	notReady := func(reason, message string) (string, error) {
+func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvironment, cfg managerconfig.ResolvedEnvironmentConfig) (*corev1.PersistentVolumeClaim, error) {
+	notReady := func(reason, message string) (*corev1.PersistentVolumeClaim, error) {
 		workspaceobj.ApplyEnvironmentDraftCondition(env, reason, message)
-		return "", nil
+		return nil, nil
 	}
 
 	draftName, draft, err := volumeclaim.Resolve(ctx, ctx.Kube().Client(), env, volumeclaim.EnvironmentDraft, env.Status.CurrentRevision+1, env.Status.DraftVolumeClaimName)
@@ -432,7 +432,7 @@ func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.Workspac
 			return notReady(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 		}
 
-		return "", fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+		return nil, fmt.Errorf("get WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
 	}
 
 	if draft == nil {
@@ -440,7 +440,7 @@ func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.Workspac
 
 		sourceClaim, findErr := environmentclaims.FindOneLive(ctx, env.Namespace, source)
 		if findErr != nil {
-			return "", fmt.Errorf("get source PVC %s: %w", source, findErr)
+			return nil, fmt.Errorf("get source PVC %s: %w", source, findErr)
 		}
 
 		mode, valErr := environmentclaims.ValidateCloneSource(env, source, sourceClaim, workspaceobj.DefaultDependencyRequeue)
@@ -454,7 +454,7 @@ func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.Workspac
 		}
 
 		if valErr != nil {
-			return "", valErr
+			return nil, valErr
 		}
 
 		draft = environmentclaims.New(env, environmentclaims.Inputs{
@@ -466,7 +466,7 @@ func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.Workspac
 
 		err = environmentclaims.Create(ctx, env, draft)
 		if err != nil {
-			return "", fmt.Errorf("create WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
+			return nil, fmt.Errorf("create WorkspaceEnvironment draft PersistentVolumeClaim: %w", err)
 		}
 
 		logf.FromContext(ctx).Info("Created WorkspaceEnvironment draft PersistentVolumeClaim", "name", draft.Name)
@@ -486,20 +486,27 @@ func ensureDraftVolume(ctx *environmentContext, env *workspacesv1alpha1.Workspac
 	if !environmentclaims.IsBound(draft) {
 		cond, condErr := unboundClaimCondition(ctx, draft, "Environment draft volume is provisioning")
 		if condErr != nil {
-			return "", condErr
+			return nil, condErr
 		}
 
 		return notReady(cond.Reason, cond.Message)
 	}
 
-	return draft.Name, nil
+	return draft, nil
 }
 
-func ensureEditorPod(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvironment, draftName string, cfg managerconfig.ResolvedEnvironmentConfig) error {
+func ensureEditorPod(ctx *environmentContext, env *workspacesv1alpha1.WorkspaceEnvironment, draftClaim *corev1.PersistentVolumeClaim, cfg managerconfig.ResolvedEnvironmentConfig) error {
 	editor, err := ctx.GetCachedOne[*corev1.Pod](envKey(env.Namespace, env.Name+"-editor"))
 	switch {
 	case apierrors.IsNotFound(err):
-		editor, err = workspaceobj.NewEditorPod(env, draftName, cfg.EditorImage().ToValue(), cfg.RCKubeImage().ToValue())
+		draftBlockVolume := environmentclaims.VolumeMode(draftClaim) == corev1.PersistentVolumeBlock
+		editor, err = workspaceobj.NewEditorPod(
+			env,
+			draftClaim.Name,
+			cfg.EditorImage().ToValue(),
+			cfg.RCKubeImage().ToValue(),
+			workspaceobj.WithEditorBlockVolume(draftBlockVolume),
+		)
 		if err != nil {
 			return fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
 		}

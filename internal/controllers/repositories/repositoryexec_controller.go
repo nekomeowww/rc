@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -136,6 +137,14 @@ func (r *RepositoryExecReconciler) prepareCreate(
 		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, reconcilex.RequeueAfter(2 * time.Second)
 	}
 
+	// Ensure Repository ownership even for manifests applied directly without
+	// rcctl so deleting the Repository garbage-collects this exec and its
+	// Job/Pods before PVC protection can stall deletion.
+	err = ensureParentOwnerReference(ctx, r.Client, r.Scheme, repository, exec)
+	if err != nil {
+		return oneShotPreparedJob[*repositoriesv1alpha1.RepositoryExec]{}, fmt.Errorf("ensure Repository owner on RepositoryExec: %w", err)
+	}
+
 	holder := repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, exec, repositoryaccess.Write)
 
 	admission, err := (repositoryaccess.Gate{Client: r.Client, Reader: r.APIReader}).Acquire(ctx, repository, holder, true)
@@ -170,4 +179,39 @@ func (r *RepositoryExecReconciler) setSucceeded(
 	jobName string,
 ) error {
 	return repositoryExecStatus.set(ctx, r.Client, client.ObjectKeyFromObject(exec), status, reason, message, jobName)
+}
+
+func ensureParentOwnerReference(
+	ctx context.Context,
+	kubeClient client.Client,
+	scheme *runtime.Scheme,
+	owner client.Object,
+	dependent client.Object,
+) error {
+	if owner.GetUID() == "" {
+		return nil
+	}
+
+	for _, existing := range dependent.GetOwnerReferences() {
+		if existing.UID == owner.GetUID() {
+			return nil
+		}
+	}
+
+	before, ok := dependent.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("deep copy %T for owner reference patch", dependent)
+	}
+
+	err := controllerutil.SetOwnerReference(owner, dependent, scheme)
+	if err != nil {
+		return fmt.Errorf("set owner reference: %w", err)
+	}
+
+	err = kubeClient.Patch(ctx, dependent, client.MergeFrom(before))
+	if err != nil {
+		return fmt.Errorf("patch owner references on %s/%s: %w", dependent.GetNamespace(), dependent.GetName(), err)
+	}
+
+	return nil
 }

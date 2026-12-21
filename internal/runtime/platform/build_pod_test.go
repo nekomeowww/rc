@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -124,7 +125,7 @@ func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 	require.NoError(t, err)
 
 	names := lo.Map(pod.Spec.InitContainers, func(container corev1.Container, _ int) string { return container.Name })
-	require.Equal(t, []string{"prepare", "run", BuildPublishContainerName}, names)
+	require.Equal(t, []string{buildPrepareContainerName, buildRunContainerName, BuildPublishContainerName}, names)
 
 	prepare, run, publish := pod.Spec.InitContainers[0], pod.Spec.InitContainers[1], pod.Spec.InitContainers[2]
 
@@ -222,4 +223,79 @@ func TestEnvironmentBuildPodReportsTheEndOfALogWithoutATerminationLog(t *testing
 
 		assert.Positive(t, checked, "%s build Pod must have at least one checked build container", os)
 	}
+}
+
+func TestEnvironmentBuildPodBlockVolume(t *testing.T) {
+	t.Parallel()
+
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	t.Run("prepends mount-home sidecar and uses bridge mount for home replay without memory limit", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testBuildIntent()
+		intent.BlockVolume = true
+
+		pod, err := runtime.EnvironmentBuildPod(intent)
+		require.NoError(t, err)
+
+		require.Len(t, pod.Spec.InitContainers, 1)
+		mountHome := pod.Spec.InitContainers[0]
+		assert.Equal(t, "mount-home", mountHome.Name)
+		require.NotNil(t, mountHome.RestartPolicy)
+		assert.Equal(t, corev1.ContainerRestartPolicyAlways, *mountHome.RestartPolicy)
+		assert.Contains(t, mountHome.Args, "--mount-path="+testLinuxHome)
+		assert.Empty(t, mountHome.Resources.Limits, "mount-home must omit memory limit when build Pod has no memory limit")
+		require.Len(t, mountHome.VolumeDevices, 1)
+		assert.Equal(t, homeVolumeName, mountHome.VolumeDevices[0].Name)
+
+		apply := pod.Spec.Containers[0]
+		assert.Equal(t, "rc-mount-home", apply.VolumeMounts[0].Name)
+		assert.Equal(t, "/home", apply.VolumeMounts[0].MountPath)
+		require.NotNil(t, apply.VolumeMounts[0].MountPropagation)
+		assert.Equal(t, corev1.MountPropagationHostToContainer, *apply.VolumeMounts[0].MountPropagation)
+		assert.Empty(t, apply.VolumeDevices)
+
+		bridge, found := lo.Find(pod.Spec.Volumes, func(v corev1.Volume) bool {
+			return v.Name == "rc-mount-home"
+		})
+		require.True(t, found)
+		require.NotNil(t, bridge.EmptyDir)
+		assert.Equal(t, corev1.StorageMediumMemory, bridge.EmptyDir.Medium)
+	})
+
+	t.Run("prepends mount-home before capture stages for prefix build with memory limit", func(t *testing.T) {
+		t.Parallel()
+
+		intent := testBuildIntent()
+		intent.MountPath = testPrefixPath
+		intent.BlockVolume = true
+		intent.Capture = &BuildCapture{PushSecret: testBuildPushSecret}
+		intent.Resources = corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{
+				corev1.ResourceMemory: resource.MustParse("4Gi"),
+			},
+		}
+
+		pod, err := runtime.EnvironmentBuildPod(intent)
+		require.NoError(t, err)
+
+		names := lo.Map(pod.Spec.InitContainers, func(c corev1.Container, _ int) string { return c.Name })
+		require.Equal(t, []string{
+			"mount-home",
+			buildPrepareContainerName,
+			buildRunContainerName,
+			BuildPublishContainerName,
+		}, names)
+
+		mountHome := pod.Spec.InitContainers[0]
+		assert.Contains(t, mountHome.Args, "--mount-path="+testPrefixPath)
+		assert.Equal(t, resource.MustParse("128Mi"), mountHome.Resources.Limits[corev1.ResourceMemory])
+
+		apply := pod.Spec.Containers[0]
+		assert.Equal(t, "rc-mount-home", apply.VolumeMounts[0].Name)
+		assert.Equal(t, "/opt/rc/envs", apply.VolumeMounts[0].MountPath)
+		assert.Contains(t, mountPaths(apply.VolumeMounts), testLinuxHome, "scratch home emptyDir remains mounted")
+	})
 }

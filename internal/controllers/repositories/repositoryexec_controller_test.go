@@ -267,6 +267,71 @@ var _ = Describe("RepositoryExec Controller", func() {
 		Expect(condition).NotTo(BeNil())
 		Expect(condition.Reason).To(Equal("JobLost"))
 	})
+
+	// ROOT CAUSE:
+	//
+	// RepositoryExec objects applied directly without rcctl lacked an
+	// OwnerReference to their parent Repository. Deleting the Repository left
+	// the exec and its Job/Pods running or orphaned, which could strand the
+	// parent PVC in Terminating under kubernetes.io/pvc-protection.
+	//
+	// RepositoryExecReconciler.prepareCreate now patches a non-controller
+	// OwnerReference to the parent Repository when absent and leaves existing
+	// ownership untouched on re-reconcile.
+	It("attaches a non-controller OwnerReference to the parent Repository idempotently", func() {
+		const (
+			execName       = "repository-exec-owner-ref"
+			repositoryName = "repository-for-owner-ref"
+		)
+
+		ctx := context.Background()
+		repository := readyRepository(repositoryName)
+		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
+		repository.Status = readyRepositoryStatus(repositoryName)
+		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
+
+		exec := &repositoriesv1alpha1.RepositoryExec{
+			Name:      execName,
+			Namespace: testNamespace,
+			Spec: repositoriesv1alpha1.RepositoryExecSpec{
+				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
+				Command:       []string{testGitExecutable, testStatusArgument},
+			},
+		}
+		Expect(k8sClient.Create(ctx, exec)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, exec))).To(Succeed()) })
+
+		reconciler := &RepositoryExecReconciler{
+			Client:      k8sClient,
+			APIReader:   k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			RunnerImage: testRunnerImage,
+		}
+		execKey := client.ObjectKeyFromObject(exec)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
+		Expect(err).NotTo(HaveOccurred())
+
+		persisted := new(repositoriesv1alpha1.RepositoryExec)
+		Expect(k8sClient.Get(ctx, execKey, persisted)).To(Succeed())
+		Expect(persisted.OwnerReferences).To(HaveLen(1))
+
+		owner := persisted.OwnerReferences[0]
+		Expect(owner.APIVersion).To(Equal(repositoriesv1alpha1.GroupVersion.String()))
+		Expect(owner.Kind).To(Equal("Repository"))
+		Expect(owner.Name).To(Equal(repository.Name))
+		Expect(owner.UID).To(Equal(repository.UID))
+		Expect(owner.Controller).To(BeNil())
+		Expect(owner.BlockOwnerDeletion).To(BeNil())
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(k8sClient.Get(ctx, execKey, persisted)).To(Succeed())
+		Expect(persisted.OwnerReferences).To(HaveLen(1))
+		Expect(persisted.OwnerReferences[0].UID).To(Equal(repository.UID))
+	})
 })
 
 type failingJobCreateClient struct {

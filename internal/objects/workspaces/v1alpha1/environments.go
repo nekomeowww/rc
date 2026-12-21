@@ -30,7 +30,9 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -51,6 +53,7 @@ const (
 	ReasonEnvironmentOSMismatch    = "EnvironmentOSMismatch"
 	ReasonMultipleHomeEnvironments = "MultipleHomeEnvironments"
 	ReasonDefaultHomeEnvironment   = "DefaultHomeEnvironment"
+	ReasonEnvironmentNodeConflict  = "EnvironmentNodeConflict"
 )
 
 // PrefixEnvironment is a Prefix environment that a Workspace mounts.
@@ -185,6 +188,8 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 	}
 
 	runtime := resolved.Runtime
+	blockParentDirs := make(map[string]string)
+
 	for index, prefix := range resolved.Prefixes {
 		name := prefix.Pinned.Name
 		volume := corev1.Volume{Name: fmt.Sprintf("rc-env-%d", index)}
@@ -193,12 +198,15 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			MountPath: runtime.EnvironmentMountPath(name),
 			ReadOnly:  true,
 		}
+		isBlock := (prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone ||
+			prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationReplay) &&
+			prefix.Storage.VolumeModeOrDefault() == corev1.PersistentVolumeBlock
 
 		switch prefix.Pinned.Materialization {
 		case workspacesv1alpha1.EnvironmentMaterializationClone:
 			volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{
 				ClaimName: prefix.Pinned.VolumeClaimName,
-				ReadOnly:  true,
+				ReadOnly:  !isBlock,
 			}
 		case workspacesv1alpha1.EnvironmentMaterializationImage:
 			volume.Image = &corev1.ImageVolumeSource{
@@ -235,6 +243,50 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 		}
 
 		resolved.Volumes = append(resolved.Volumes, volume)
+
+		if isBlock {
+			if runtime.OS() != corev1.Linux {
+				return reconcilex.PermanentRejection(
+					ReasonIncompatibleRuntimeCapabilities,
+					fmt.Sprintf("WorkspaceEnvironment %s uses Block volumeMode, which requires a Linux runtime", name),
+				)
+			}
+
+			blockMount := podvolume.BlockMount{
+				Name:          fmt.Sprintf("env-%d", index),
+				PVCVolumeName: volume.Name,
+				MountPath:     runtime.EnvironmentMountPath(name),
+				RCKubeImage:   resolved.RCKubeImage,
+				UID:           rcplatform.AgentUserID,
+				GID:           rcplatform.AgentUserID,
+				ReadOnly:      prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone,
+			}
+
+			// TODO: mounting more than one Block-mode Prefix environment under
+			// the same parent directory (/opt/rc/envs) emits duplicate
+			// container VolumeMounts for that parent bridge. Support multiple
+			// Block Prefix environments once mount-* sidecars can share one
+			// Bidirectional bridge EmptyDir.
+			parentDir := blockMount.ParentDir()
+			if previous, exists := blockParentDirs[parentDir]; exists {
+				return reconcilex.PermanentRejection(
+					ReasonEnvironmentMountPathConflict,
+					fmt.Sprintf(
+						"WorkspaceEnvironments %s and %s both use Block volumeMode under %s; a Workspace supports at most one Block-mode Prefix environment",
+						previous,
+						name,
+						parentDir,
+					),
+				)
+			}
+
+			blockParentDirs[parentDir] = name
+
+			resolved.BlockMounts = append(resolved.BlockMounts, blockMount)
+
+			continue
+		}
+
 		resolved.VolumeMounts = append(resolved.VolumeMounts, mount)
 	}
 

@@ -17,6 +17,7 @@ limitations under the License.
 package rckube
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -200,6 +201,21 @@ func (supervisor *Supervisor) prepareCredentialMounts(processID string, processD
 			return nil, fmt.Errorf("credential mount target %q must be a clean absolute file path", mount.Target)
 		}
 
+		sourceData, err := os.ReadFile(source)
+		if err != nil {
+			return nil, fmt.Errorf("read credential mount source %s: %w", mount.Target, err)
+		}
+
+		if supervisor.aliases[mount.Target] == nil {
+			info, statErr := os.Lstat(mount.Target)
+			if statErr == nil && info.Mode().IsRegular() {
+				existingData, readErr := os.ReadFile(mount.Target)
+				if readErr == nil && bytes.Equal(existingData, sourceData) {
+					continue
+				}
+			}
+		}
+
 		err = os.MkdirAll(filepath.Dir(mount.Target), 0o700)
 		if err != nil {
 			return nil, fmt.Errorf("create credential mount directory: %w", err)
@@ -214,17 +230,12 @@ func (supervisor *Supervisor) prepareCredentialMounts(processID string, processD
 		}
 
 		err = supervisor.claimCredentialAliasLocked(processID, mount.Target, target, func() error {
-			data, err := os.ReadFile(source)
-			if err != nil {
-				return fmt.Errorf("read file: %w", err)
-			}
-
 			err = os.MkdirAll(filepath.Dir(target), 0o700)
 			if err != nil {
 				return fmt.Errorf("mkdir all: %w", err)
 			}
 
-			return os.WriteFile(target, data, 0o600)
+			return os.WriteFile(target, sourceData, 0o600)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("project credential file to %s: %w", mount.Target, err)

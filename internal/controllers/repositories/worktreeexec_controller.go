@@ -214,6 +214,14 @@ func (r *WorktreeExecReconciler) prepareCreate(
 		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, r.setSucceeded(ctx, exec, metav1.ConditionFalse, "WorktreeUnavailable", err.Error(), "")
 	}
 
+	// Ensure Worktree ownership even for manifests applied directly without
+	// rcctl so deleting the Worktree garbage-collects this exec and its
+	// Job/Pods before PVC protection can stall deletion.
+	err = ensureParentOwnerReference(ctx, r.Client, r.Scheme, worktree, exec)
+	if err != nil {
+		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, fmt.Errorf("ensure Worktree owner on WorktreeExec: %w", err)
+	}
+
 	acquired, err := r.acquireClaim(ctx, exec, worktree)
 	if err != nil {
 		return oneShotPreparedJob[*repositoriesv1alpha1.WorktreeExec]{}, err

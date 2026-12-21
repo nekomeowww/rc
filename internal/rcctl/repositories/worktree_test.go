@@ -61,17 +61,97 @@ func TestWorktreeExecClientStartPreservesArgv(t *testing.T) {
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	worktree := &repositoriesv1alpha1.Worktree{
+		Name:      execTestWorktree,
+		Namespace: execTestNamespace,
+		UID:       execTestWorktreeUID,
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 	execClient := &WorktreeExecClient{Client: kubeClient}
 
 	exec, err := execClient.Start(context.Background(), WorktreeExecRequest{
-		Namespace: execTestNamespace, Worktree: execTestWorktree, Command: []string{execTestGit, execTestStatus, execTestShort},
+		Namespace: execTestNamespace,
+		Worktree:  execTestWorktree,
+		Command:   []string{execTestGit, execTestStatus, execTestShort},
 	})
 
 	require.NoError(t, err)
 	assert.NotEmpty(t, exec.Name)
 	assert.Equal(t, execTestWorktree, exec.Spec.WorktreeRef.Name)
 	assert.Equal(t, []string{execTestGit, execTestStatus, execTestShort}, exec.Spec.Command)
+}
+
+// ROOT CAUSE:
+//
+// WorktreeExecClient.Start created WorktreeExec objects without an
+// OwnerReference to the parent Worktree. Deleting the Worktree left
+// WorktreeExec objects and their Jobs/Pods behind, which could strand the
+// child PVC in Terminating under kubernetes.io/pvc-protection.
+//
+// WorktreeExecClient.Start now fetches the parent Worktree and attaches a
+// non-controller OwnerReference before creating the WorktreeExec, failing fast
+// when the parent Worktree does not exist.
+func TestWorktreeExecClientStart(t *testing.T) {
+	t.Parallel()
+
+	t.Run("attaches non-controller OwnerReference to parent Worktree", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name:      execTestWorktree,
+			Namespace: execTestNamespace,
+			UID:       execTestWorktreeUID,
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
+		execClient := &WorktreeExecClient{Client: kubeClient}
+
+		exec, err := execClient.Start(t.Context(), WorktreeExecRequest{
+			Namespace: execTestNamespace,
+			Worktree:  worktree.Name,
+			Command:   []string{execTestGit, execTestStatus},
+		})
+		require.NoError(t, err)
+
+		persisted := new(repositoriesv1alpha1.WorktreeExec)
+		require.NoError(t, kubeClient.Get(t.Context(), types.NamespacedName{
+			Name:      exec.Name,
+			Namespace: exec.Namespace,
+		}, persisted))
+		require.Len(t, persisted.OwnerReferences, 1, "deleting the Worktree must garbage-collect its exec requests")
+
+		owner := persisted.OwnerReferences[0]
+		assert.Equal(t, repositoriesv1alpha1.GroupVersion.String(), owner.APIVersion)
+		assert.Equal(t, "Worktree", owner.Kind)
+		assert.Equal(t, worktree.Name, owner.Name)
+		assert.Equal(t, worktree.UID, owner.UID)
+		assert.Nil(t, owner.Controller)
+		assert.Nil(t, owner.BlockOwnerDeletion)
+	})
+
+	t.Run("fails fast without creating WorktreeExec when parent Worktree is missing", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		execClient := &WorktreeExecClient{Client: kubeClient}
+
+		_, err := execClient.Start(t.Context(), WorktreeExecRequest{
+			Namespace: execTestNamespace,
+			Worktree:  execTestWorktree,
+			Command:   []string{execTestGit, execTestStatus},
+		})
+		require.ErrorContains(t, err, `get Worktree "feature"`)
+
+		execs := new(repositoriesv1alpha1.WorktreeExecList)
+		require.NoError(t, kubeClient.List(t.Context(), execs))
+		assert.Empty(t, execs.Items, "an exec request for a missing Worktree must not be left behind")
+	})
 }
 
 func TestWorktreeExecClientWaitPreservesJobLostConditionWhenLogsAreGone(t *testing.T) {

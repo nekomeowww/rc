@@ -10,6 +10,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/podvolume"
 )
 
 const (
@@ -143,6 +144,10 @@ type BuildPodIntent struct {
 	// Capture, when non-nil, adds the prepare, run, and publish stages.
 	// They run only on Linux.
 	Capture *BuildCapture
+	// BlockVolume attaches VolumeClaim as a raw block device (virtio-blk under
+	// Kata) and mounts ext4 inside the Pod via a mount-home Native Sidecar.
+	// Linux only.
+	BlockVolume bool
 }
 
 // EnvironmentBuildPod compiles the Pod that builds a WorkspaceEnvironment
@@ -252,6 +257,22 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	volumes = append(volumes, rcKubeVolume)
 
 	var initContainers []corev1.Container
+
+	if intent.BlockVolume && runtime.os == corev1.Linux {
+		bm := podvolume.BlockMount{
+			Name:          homeVolumeName,
+			PVCVolumeName: homeVolumeName,
+			MountPath:     mountPath,
+			RCKubeImage:   intent.RCKubeImage,
+			UID:           AgentUserID,
+			GID:           AgentUserID,
+			Resources:     ptr.To(podvolume.SidecarResourcesForPod(intent.Resources, false)),
+		}
+		mountSidecar, bridgeVol := bm.Sidecar()
+		initContainers = append(initContainers, mountSidecar)
+		volumes = append(volumes, bridgeVol)
+		applyMounts[0] = bm.ConsumerMount(false)
+	}
 
 	applyMounts = append(applyMounts, rcKubeMount)
 

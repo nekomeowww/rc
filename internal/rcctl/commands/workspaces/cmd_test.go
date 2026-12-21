@@ -17,12 +17,14 @@ limitations under the License.
 package workspaces
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -54,6 +56,7 @@ const (
 	testWorkspaceUID            = "workspace-uid"
 	testWorktreeUID             = "worktree-uid"
 	testWorktreeReadyReason     = "WorktreeReady"
+	testWorkspaceReadyReason    = "WorkspaceReady"
 	testReadyWorktreeName       = "ready"
 	testReadyPVCName            = "ready-pvc"
 )
@@ -373,7 +376,7 @@ func TestWorkspaceReadyForGenerationRejectsStaleReadyCondition(t *testing.T) {
 			ObservedGeneration: 1,
 			Conditions: []metav1.Condition{{
 				Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue,
-				ObservedGeneration: 1, Reason: "WorkspaceReady",
+				ObservedGeneration: 1, Reason: testWorkspaceReadyReason,
 			}},
 		},
 	}
@@ -911,7 +914,7 @@ func TestWaitWarnsOnceAndKeepsWaitingWhileTheRuntimePodCannotBeScheduled(t *test
 	current := new(workspacesv1alpha1.Workspace)
 	require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), current))
 	current.Status.Conditions[0].Status = metav1.ConditionTrue
-	current.Status.Conditions[0].Reason = "WorkspaceReady"
+	current.Status.Conditions[0].Reason = testWorkspaceReadyReason
 	require.NoError(t, kubeClient.Status().Update(t.Context(), current))
 
 	select {
@@ -998,4 +1001,159 @@ func TestWorkspaceReadinessTransientReasons(t *testing.T) {
 	}
 
 	assert.False(t, workspaceReadinessTransient("DockerUnavailable"))
+}
+
+// ROOT CAUSE:
+//
+// workspaceReadinessTransient omitted HotMountCleanup, so `rcctl workspace unmount`
+// aborted with "runtime failed" as soon as the controller entered the transitional
+// HotMountCleanup phase while detaching a hot-mounted volume.
+//
+// Treating HotMountCleanup as transient keeps waitWorkspaceGenerationReady polling
+// until the Workspace transitions back to Ready=True.
+func TestWaitWorkspaceGenerationReady(t *testing.T) {
+	t.Parallel()
+
+	t.Run("treats HotMountCleanup as transient and waits until Ready", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, workspaceReadinessTransient("HotMountCleanup"), "expected HotMountCleanup to be transient")
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       testWorkspaceName,
+			Namespace:  testWorkspaceNamespace,
+			UID:        testWorkspaceUID,
+			Generation: 2,
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				ObservedGeneration: 2,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						ObservedGeneration: 2,
+						Reason:             "HotMountCleanup",
+						Message:            "detaching hot-mounted volume",
+					},
+				},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).WithStatusSubresource(workspace).Build()
+		done := make(chan error, 1)
+
+		go func() {
+			done <- waitWorkspaceGenerationReady(t.Context(), kubeClient, workspace, 2, nil)
+		}()
+
+		time.Sleep(300 * time.Millisecond)
+
+		select {
+		case err := <-done:
+			t.Fatalf("waitWorkspaceGenerationReady failed during transient HotMountCleanup: %v", err)
+		default:
+		}
+
+		current := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), current))
+		current.Status.Conditions[0].Status = metav1.ConditionTrue
+		current.Status.Conditions[0].Reason = "WorkspaceReady"
+		require.NoError(t, kubeClient.Status().Update(t.Context(), current))
+
+		select {
+		case err := <-done:
+			require.NoError(t, err, "wait should succeed once Workspace becomes Ready")
+		case <-time.After(5 * time.Second):
+			t.Fatal("wait did not complete after Workspace became Ready")
+		}
+	})
+}
+
+// ROOT CAUSE:
+//
+// finishTopologyChange unconditionally returned fmt.Errorf("fprintf: %w", err)
+// whenever waitWorkspaceGenerationReady failed, which both wrapped terminal
+// readiness errors with a misleading "fprintf:" prefix and returned
+// "fprintf: %!w(<nil>)" when fmt.Fprintf succeeded for a WorktreeInUse notice.
+//
+// The fix checks the fmt.Fprintf error separately for WorktreeInUse (returning
+// nil on success) and returns non-WorktreeInUse wait errors directly.
+func TestFinishTopologyChange(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns raw wait error without fprintf prefix on terminal failure", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       testWorkspaceName,
+			Namespace:  testWorkspaceNamespace,
+			UID:        testWorkspaceUID,
+			Generation: 2,
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				ObservedGeneration: 2,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						ObservedGeneration: 2,
+						Reason:             "RuntimeFailed",
+						Message:            "pod crashed",
+					},
+				},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
+		var stderr bytes.Buffer
+
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		cmd.SetErr(&stderr)
+
+		err := finishTopologyChange(cmd, kubeClient, workspaceMountResult{workspace: workspace}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `workspace "dev" runtime failed for generation 2: pod crashed`)
+		assert.NotContains(t, err.Error(), "fprintf:")
+	})
+
+	t.Run("prints WorktreeInUse message and returns nil", func(t *testing.T) {
+		t.Parallel()
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:       testWorkspaceName,
+			Namespace:  testWorkspaceNamespace,
+			UID:        testWorkspaceUID,
+			Generation: 2,
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				ObservedGeneration: 2,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceConditionReady,
+						Status:             metav1.ConditionFalse,
+						ObservedGeneration: 2,
+						Reason:             reasonWorktreeInUse,
+						Message:            "Worktree code is held for writing by WorktreeExec/build",
+					},
+				},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
+		var stderr bytes.Buffer
+
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		cmd.SetErr(&stderr)
+
+		err := finishTopologyChange(cmd, kubeClient, workspaceMountResult{workspace: workspace}, false)
+		require.NoError(t, err)
+		assert.Contains(t, stderr.String(), "workspace/dev topology updated; Worktree code is held for writing by WorktreeExec/build (check: rcctl workspace get dev)\n")
+	})
 }

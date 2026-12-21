@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/internal/podvolume"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
@@ -17,10 +18,10 @@ const (
 	// DockerContainerName is the Kubernetes Native Sidecar running dockerd
 	// inside a Linux Workspace Pod when spec.docker.enabled is true.
 	DockerContainerName = "docker"
-	// DockerFormatContainerName is the one-shot initContainer that formats a
-	// blank Block-mode /var/lib/docker volume as ext4 using the rc-kube image
-	// (which ships e2fsprogs) before the DinD sidecar starts.
-	DockerFormatContainerName = "format-docker-data"
+	// DockerMountContainerName is the Kubernetes Native Sidecar that formats
+	// (if blank), resizes, mounts, and holds a Block-mode Docker storage PVC
+	// via guest-tmpfs mount propagation before the DinD sidecar starts.
+	DockerMountContainerName = "mount-docker-data"
 	// DockerSocketDir is the guest tmpfs directory shared between dockerd and
 	// the Workspace runtime container.
 	DockerSocketDir = "/run/rc/docker"
@@ -38,7 +39,9 @@ const (
 	dockerSocketVolumeName = "rc-docker-sock"
 	dockerDataVolumeName   = DockerDataVolumeName
 	dockerDataMountPath    = "/var/lib/docker"
-	dockerBlockDevicePath  = "/dev/docker-data"
+	dockerBlockMountName   = "docker-data"
+	dockerBlockParentDir   = "/run/rc/docker-storage"
+	dockerBlockDataRoot    = dockerBlockParentDir + "/data"
 	dockerSocketSizeBytes  = 64 << 20
 )
 
@@ -165,6 +168,10 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 		return errors.New("block-mode home volumes require a Linux runtime")
 	}
 
+	if len(intent.AdditionalBlockMounts) > 0 {
+		return errors.New("additional block mounts require a Linux runtime")
+	}
+
 	if intent.HostUsers != nil {
 		return errors.New("hostUsers requires a Linux runtime")
 	}
@@ -222,6 +229,7 @@ func buildDockerSidecarAttachment(
 		intent,
 		homeDir,
 		dockerResources,
+		usePodLevel,
 		sharedMounts,
 		rcKubeMounts,
 	)
@@ -234,6 +242,7 @@ func dockerSidecarWiring(
 	intent WorkspacePodIntent,
 	homeDir string,
 	dockerResources corev1.ResourceRequirements,
+	usePodLevel bool,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
 ) dockerSidecarAttachment {
@@ -320,14 +329,34 @@ func dockerSidecarWiring(
 	sidecarMounts := make([]corev1.VolumeMount, 0, len(sharedMounts)+len(rcKubeMounts)+2)
 	sidecarMounts = append(sidecarMounts, socketMount)
 
-	var volumeDevices []corev1.VolumeDevice
+	volumes := []corev1.Volume{
+		socketVolume,
+		dataVolume,
+	}
+	initContainers := make([]corev1.Container, 0, 2)
+
 	if useBlockMode {
-		volumeDevices = []corev1.VolumeDevice{
-			{
-				Name:       dockerDataVolumeName,
-				DevicePath: dockerBlockDevicePath,
-			},
+		// NOTICE: Only mount-docker-data attaches the raw Block PVC via
+		// VolumeDevices, formatting (if blank), resizing, and mounting ext4 at
+		// /run/rc/docker-storage/data over a guest-tmpfs Bidirectional bridge.
+		// Keeping the block device exclusively on one Native Sidecar avoids
+		// Cloud Hypervisor flock / VirtioBlkPciMatcher races between a one-shot
+		// formatter initContainer and the docker sidecar.
+		blockSidecarResources := podvolume.SidecarResourcesForPod(intent.Resources, usePodLevel)
+		bm := podvolume.BlockMount{
+			Name:           dockerBlockMountName,
+			PVCVolumeName:  dockerDataVolumeName,
+			MountPath:      dockerBlockDataRoot,
+			MountParentDir: dockerBlockParentDir,
+			RCKubeImage:    intent.RCKubeImage,
+			UID:            -1,
+			GID:            -1,
+			Resources:      ptr.To(blockSidecarResources),
 		}
+		mountSidecar, bridgeVol := bm.Sidecar()
+		initContainers = append(initContainers, mountSidecar)
+		volumes = append(volumes, bridgeVol)
+		sidecarMounts = append(sidecarMounts, bm.ConsumerMount(false))
 	} else {
 		sidecarMounts = append(sidecarMounts, corev1.VolumeMount{
 			Name:      dockerDataVolumeName,
@@ -352,13 +381,6 @@ func dockerSidecarWiring(
 			fmt.Sprintf("--group=%d", AgentUserID),
 		}
 
-		if useBlockMode {
-			args = append(args,
-				"--block-device="+dockerBlockDevicePath,
-				"--mount-path="+dockerDataMountPath,
-			)
-		}
-
 		// WORKAROUND: Invoke `docker-init -- dockerd` directly instead of
 		// `dockerd-entrypoint.sh`. Inside a Kata microVM, dockerd-entrypoint.sh
 		// spends ~16s in shell dind/modprobe/iptables probes and also binds an
@@ -373,6 +395,10 @@ func dockerSidecarWiring(
 			"--host=unix://"+DockerUpstreamSocketPath,
 			fmt.Sprintf("--group=%d", AgentUserID),
 		)
+
+		if useBlockMode {
+			args = append(args, "--data-root="+dockerBlockDataRoot)
+		}
 
 		if cfg.RegistryMirror != "" {
 			args = append(args, "--registry-mirror="+cfg.RegistryMirror)
@@ -392,25 +418,15 @@ func dockerSidecarWiring(
 			"--host=" + DockerHostEnvValue,
 			fmt.Sprintf("--group=%d", AgentUserID),
 		}
+		if useBlockMode {
+			dockerdArgs = append(dockerdArgs, "--data-root="+dockerBlockDataRoot)
+		}
+
 		if cfg.RegistryMirror != "" {
 			dockerdArgs = append(dockerdArgs, "--registry-mirror="+cfg.RegistryMirror)
 		}
 
-		if useBlockMode {
-			command = []string{"sh", "-ec"}
-
-			args = append(
-				[]string{
-					`mkdir -p "$1"; if ! blkid "$2" 2>/dev/null | grep -q TYPE=; then mkfs.ext4 -F -q -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 "$2"; fi; mount -t ext4 "$2" "$1"; shift 2; exec docker-init -- dockerd "$@"`,
-					"rc-docker-block",
-					dockerDataMountPath,
-					dockerBlockDevicePath,
-				},
-				dockerdArgs...,
-			)
-		} else {
-			args = dockerdArgs
-		}
+		args = dockerdArgs
 
 		startupProbe = &corev1.Probe{
 			Exec: &corev1.ExecAction{
@@ -455,7 +471,6 @@ func dockerSidecarWiring(
 		Resources:       dockerResources,
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		VolumeMounts:    sidecarMounts,
-		VolumeDevices:   volumeDevices,
 		StartupProbe:    startupProbe,
 		SecurityContext: sidecarSecurityContext,
 	}
@@ -475,39 +490,11 @@ func dockerSidecarWiring(
 		},
 	}
 
-	initContainers := make([]corev1.Container, 0, 2)
-	if useBlockMode {
-		// NOTICE: Upstream Alpine-based DinD images (such as docker:29-dind)
-		// do not ship e2fsprogs (mkfs.ext4). Formatting the raw block device
-		// in a one-shot initContainer backed by the rc-kube image ensures the
-		// device already carries an ext4 filesystem before the docker sidecar
-		// starts, so docker-lazy only needs to probe and mount it via syscalls.
-		initContainers = append(initContainers, corev1.Container{
-			Name:    DockerFormatContainerName,
-			Image:   intent.RCKubeImage,
-			Command: []string{rcKubeImageExecutable},
-			Args: []string{
-				"format-block",
-				"--block-device=" + dockerBlockDevicePath,
-			},
-			VolumeDevices: slices.Clone(volumeDevices),
-			SecurityContext: &corev1.SecurityContext{
-				Privileged:   ptr.To(true),
-				RunAsNonRoot: ptr.To(false),
-				RunAsUser:    ptr.To[int64](0),
-				RunAsGroup:   ptr.To[int64](0),
-			},
-		})
-	}
-
 	initContainers = append(initContainers, sidecar)
 
 	return dockerSidecarAttachment{
 		initContainers: initContainers,
-		volumes: []corev1.Volume{
-			socketVolume,
-			dataVolume,
-		},
+		volumes:        volumes,
 		mounts: []corev1.VolumeMount{
 			socketMount,
 		},

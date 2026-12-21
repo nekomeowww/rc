@@ -378,6 +378,82 @@ func TestSupervisorDoesNotReplaceExistingCredentialMountTarget(t *testing.T) {
 	requirements.ErrorIs(err, os.ErrNotExist, "clean temporary credential data after rejection")
 }
 
+// ROOT CAUSE:
+//
+// When a Process Credential is referenced in Workspace.spec.credentialRefs,
+// the Workspace Pod already mounts the Secret at file.MountPath as a read-only
+// regular file (SubPath volumeMount, not a symlink). Passing --credential to
+// rcctl exec sends a CredentialMount for the same path, and
+// prepareCredentialMounts unconditionally called claimCredentialAliasLocked,
+// which rejected any existing non-symlink target with exit 125.
+//
+// The fix reuses an untracked regular file at mount.Target when its bytes
+// match the credential source and leaves cleanup untouched so the Pod-mounted
+// file stays intact.
+func TestCredentialMount(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reuses identical pre-existing read-only regular file", func(t *testing.T) {
+		t.Parallel()
+
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		mountPath := filepath.Join(t.TempDir(), "credentials.json")
+		requirements.NoError(os.WriteFile(mountPath, []byte("pod-secret"), 0o444), "create pre-existing read-only credential file")
+
+		runtimeRoot := t.TempDir()
+		runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-pod-mounted")
+		supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
+		request := processruntime.StartRequest{
+			ID:      "credential-pod-mounted",
+			UID:     testProcessUID,
+			Command: []string{"sh", "-c", "cat \"$CREDENTIAL_FILE\""},
+			Environment: map[string]string{
+				"CREDENTIAL_FILE": mountPath,
+			},
+			CredentialFiles: map[string][]byte{
+				testCredentialDataPath: []byte("pod-secret"),
+			},
+			CredentialMounts: []processruntime.CredentialMount{
+				{
+					Source: testCredentialDataPath,
+					Target: mountPath,
+				},
+			},
+		}
+
+		_, err := supervisor.Start(t.Context(), request)
+		requirements.NoError(err, "start process with pre-existing identical credential file")
+		requirements.Eventually(func() bool {
+			state, inspectErr := supervisor.Inspect(request.ID)
+			return inspectErr == nil && state.Phase == phaseExited
+		}, 3*time.Second, 10*time.Millisecond, "wait for process exit")
+
+		finished, err := supervisor.Inspect(request.ID)
+		requirements.NoError(err, "inspect exited process")
+		requirements.NotNil(finished.ExitCode, "record exit code")
+		assertions.Equal(int32(0), *finished.ExitCode, "process should succeed without credential conflict")
+		assertions.Empty(finished.Reason, "no start failure reason expected")
+
+		var transcript bytes.Buffer
+
+		requirements.NoError(supervisor.Logs(request.ID, &transcript), "read process output")
+		assertions.Equal("pod-secret", transcript.String(), "process reads pre-existing credential file")
+
+		info, err := os.Lstat(mountPath)
+		requirements.NoError(err, "pre-existing credential file must remain after exit")
+		assertions.True(info.Mode().IsRegular(), "pre-existing file remains a regular file")
+
+		data, err := os.ReadFile(mountPath)
+		requirements.NoError(err, "read preserved credential file")
+		assertions.Equal([]byte("pod-secret"), data, "preserve pre-existing credential file contents")
+
+		_, err = os.Stat(runtimeDirectory)
+		requirements.ErrorIs(err, os.ErrNotExist, "clean temporary process credential data after exit")
+	})
+}
+
 func TestSharedCredentialProjectionSurvivesAnotherProcessExit(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)

@@ -1635,6 +1635,7 @@ func workspaceReadinessTransient(reason string) bool {
 		"Stopping",
 		"Mounting",
 		"Unmounting",
+		"HotMountCleanup",
 		"WorktreeNotReady",
 		"RepositoryNotReady",
 		reasonWorktreeInUse:
@@ -1693,10 +1694,15 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 		if inUse, ok := errors.AsType[*worktreeInUseError](err); ok {
 			indicator.Stop()
 
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated; %s (check: rcctl workspace get %s)\n", result.workspace.Name, inUse.message, result.workspace.Name)
+			_, printErr := fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated; %s (check: rcctl workspace get %s)\n", result.workspace.Name, inUse.message, result.workspace.Name)
+			if printErr != nil {
+				return fmt.Errorf("fprintf: %w", printErr)
+			}
+
+			return nil
 		}
 
-		return fmt.Errorf("fprintf: %w", err)
+		return err
 	}
 
 	current := new(workspacesv1alpha1.Workspace)

@@ -45,17 +45,38 @@ type WorktreeExecClient struct {
 	Kubernetes kubernetes.Interface
 }
 
-// Start creates a WorktreeExec request.
+// Start creates a WorktreeExec request owned by its Worktree so deleting the
+// Worktree garbage-collects finished and pending execs along with their Jobs
+// and Pods.
 func (c *WorktreeExecClient) Start(ctx context.Context, request WorktreeExecRequest) (*repositoriesv1alpha1.WorktreeExec, error) {
+	parent := new(repositoriesv1alpha1.Worktree)
+
+	err := c.Get(ctx, client.ObjectKey{
+		Namespace: request.Namespace,
+		Name:      request.Worktree,
+	}, parent)
+	if err != nil {
+		return nil, fmt.Errorf("get Worktree %q: %w", request.Worktree, err)
+	}
+
 	exec := &repositoriesv1alpha1.WorktreeExec{
-		GenerateName: request.Worktree + "-", Namespace: request.Namespace,
+		GenerateName: request.Worktree + "-",
+		Namespace:    request.Namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: repositoriesv1alpha1.GroupVersion.String(),
+				Kind:       "Worktree",
+				Name:       parent.Name,
+				UID:        parent.UID,
+			},
+		},
 		Spec: repositoriesv1alpha1.WorktreeExecSpec{
 			WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: request.Worktree},
 			Command:     append([]string(nil), request.Command...),
 		},
 	}
 
-	err := c.Create(ctx, exec)
+	err = c.Create(ctx, exec)
 	if err != nil {
 		return nil, fmt.Errorf("create WorktreeExec: %w", err)
 	}

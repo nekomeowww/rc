@@ -45,17 +45,16 @@ main() {
     exit 1
   fi
 
-  local metadata_file
-  metadata_file="$(mktemp)"
-  trap 'rm -f "${metadata_file}"' EXIT
+  METADATA_FILE="$(mktemp)"
+  trap 'rm -f "${METADATA_FILE:-}"' EXIT
 
   docker buildx imagetools create \
-    --metadata-file "${metadata_file}" \
+    --metadata-file "${METADATA_FILE}" \
     "${tag_args[@]}" \
     "${source_refs[@]}"
 
   local index_digest
-  index_digest="$(jq -r '.["containerimage.digest"] // empty' "${metadata_file}")"
+  index_digest="$(jq -r '.["containerimage.digest"] // empty' "${METADATA_FILE}")"
   if [[ -z "${index_digest}" ]]; then
     index_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${first_tag}")"
   fi

@@ -11,11 +11,13 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Download, verify, and extract the upstream x86sim AppImage without FUSE
 # ------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM debian:trixie-slim AS x86sim-extract
-
 # renovate: datasource=github-releases depName=x86sim/x86sim extractVersion=^v(?<version>.*)$
 ARG X86SIM_VERSION=0.18.0
-ARG X86SIM_SHA256=64bc07a8d1a887876b0814e8fee9350ed1f80aa4d06b5284c179dc64f74247bc
+
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS x86sim-extract
+
+ARG X86SIM_VERSION
+ARG X86SIM_SHA256=""
 ARG X86SIM_DOWNLOAD_URL=""
 
 RUN apt-get update \
@@ -28,9 +30,22 @@ RUN apt-get update \
 
 RUN <<'EOF'
 set -eu
-url="${X86SIM_DOWNLOAD_URL:-https://github.com/x86sim/x86sim/releases/download/v${X86SIM_VERSION}/x86sim-${X86SIM_VERSION}-x86_64.AppImage}"
+asset="x86sim-${X86SIM_VERSION}-x86_64.AppImage"
+release_base="https://github.com/x86sim/x86sim/releases/download/v${X86SIM_VERSION}"
+url="${X86SIM_DOWNLOAD_URL:-${release_base}/${asset}}"
 curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/x86sim.AppImage "${url}"
-echo "${X86SIM_SHA256}  /tmp/x86sim.AppImage" | sha256sum --check --strict
+
+expected_sha256="${X86SIM_SHA256}"
+if [ -z "${expected_sha256}" ]; then
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/SHA256SUMS "${release_base}/SHA256SUMS"
+  expected_sha256="$(awk -v file="${asset}" '$2 == file { print $1; exit }' /tmp/SHA256SUMS)"
+  rm -f /tmp/SHA256SUMS
+  if ! printf '%s\n' "${expected_sha256}" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "failed to resolve SHA-256 for ${asset} from ${release_base}/SHA256SUMS" >&2
+    exit 1
+  fi
+fi
+echo "${expected_sha256}  /tmp/x86sim.AppImage" | sha256sum --check --strict
 
 # Type 2 AppImages store the SquashFS payload immediately after the ELF section
 # header table (e_shoff + e_shnum * e_shentsize). Extracting with unsquashfs
@@ -60,7 +75,7 @@ EOF
 FROM debian:trixie-slim AS device-x86sim
 
 ARG TARGETARCH
-ARG X86SIM_VERSION=0.18.0
+ARG X86SIM_VERSION
 
 LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
       org.opencontainers.image.title="rc Device x86sim runtime" \

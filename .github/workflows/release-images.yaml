@@ -61,7 +61,8 @@ jobs:
             {"component":"runner","platforms":["linux/amd64","linux/arm64"]}
           ]'
           extra='[
-            {"component":"runner-wayland","platforms":["linux/amd64"]}
+            {"component":"runner-wayland","platforms":["linux/amd64"]},
+            {"component":"device-x86sim","platforms":["linux/amd64"]}
           ]'
           case "${SET}" in
             core) items="${core}" ;;

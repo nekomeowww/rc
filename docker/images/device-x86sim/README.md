@@ -72,7 +72,8 @@ make docker-build-device-x86sim DEVICE_X86SIM_IMG=registry.example.com/rc/device
 make docker-push-device-x86sim DEVICE_X86SIM_IMG=registry.example.com/rc/device-x86sim:0.18.0
 ```
 
-Override the upstream version or checksum with build arguments:
+Override the upstream version or pin an explicit checksum (by default the
+Dockerfile fetches and verifies against the upstream release `SHA256SUMS`):
 
 ```bash
 docker buildx build \
@@ -84,6 +85,9 @@ docker buildx build \
   --push \
   docker/images/device-x86sim
 ```
+
+Release CI (`release-images.yaml`, `extra` set) publishes `linux/amd64` images
+to `ghcr.io/nekomeowww/rc/device-x86sim`.
 
 ## Packaging Apple simulator assets as an OCI ImageVolume
 

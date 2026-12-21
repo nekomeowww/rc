@@ -59,23 +59,35 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	By("building the manager and rc-kube images")
-	cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("RC_KUBE_IMG=%s", rcKubeImage))
-	_, err := utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager image")
+	skipBuild := os.Getenv("E2E_SKIP_IMAGE_BUILD") == "1" || os.Getenv("E2E_SKIP_IMAGE_BUILD") == "true"
+
+	if !skipBuild {
+		By("building the manager and rc-kube images")
+		cmd := exec.Command(
+			"make",
+			"docker-build-controller",
+			"docker-build-rc-kube",
+			fmt.Sprintf("IMG=%s", managerImage),
+			fmt.Sprintf("RC_KUBE_IMG=%s", rcKubeImage),
+		)
+		_, err := utils.Run(cmd)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager and rc-kube images")
+	}
 
 	// TODO(user): If you want to change the e2e test vendor from Kind,
 	// ensure the image is built and available, then remove the following block.
 	By("loading the manager and rc-kube images on Kind")
-	err = utils.LoadImageToKindClusterWithName(managerImage)
+	err := utils.LoadImageToKindClusterWithName(managerImage)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind")
 	err = utils.LoadImageToKindClusterWithName(rcKubeImage)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the rc-kube image into Kind")
 
-	By("building the e2e runner image")
-	cmd = exec.Command("make", "docker-build-e2e-runner", fmt.Sprintf("E2E_RUNNER_IMG=%s", runnerImage))
-	_, err = utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the e2e runner image")
+	if !skipBuild {
+		By("building the e2e runner image")
+		cmd := exec.Command("make", "docker-build-e2e-runner", fmt.Sprintf("E2E_RUNNER_IMG=%s", runnerImage))
+		_, err = utils.Run(cmd)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the e2e runner image")
+	}
 
 	By("loading the e2e runner image on Kind")
 	err = utils.LoadImageToKindClusterWithName(runnerImage)

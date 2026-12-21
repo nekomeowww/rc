@@ -2,7 +2,13 @@ name: Lint
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -22,6 +28,17 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Cache golangci-lint binary and analysis cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            bin
+            ~/.cache/golangci-lint
+          key: lint-${{ runner.os }}-${{ hashFiles('Makefile', '.golangci.yml', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            lint-${{ runner.os }}-${{ hashFiles('Makefile', '.golangci.yml', 'go.sum') }}-
+            lint-${{ runner.os }}-${{ hashFiles('Makefile') }}-
 
       - name: Check linter configuration
         run: make lint-config

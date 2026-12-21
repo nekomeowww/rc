@@ -102,9 +102,12 @@ test: ## Run ordinary tests without Kubernetes binaries or a cluster.
 	go test ./... -coverprofile cover.out
 	cd enva && go test ./... -coverprofile cover.out
 
-.PHONY: test-integration
-test-integration: manifests generate fmt vet setup-envtest ## Run controller integration tests with envtest.
+.PHONY: test-integration-run
+test-integration-run: setup-envtest ## Run controller integration tests with envtest without re-running codegen/vet.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -tags=integration ./internal/controllers/... -coverprofile cover-integration.out
+
+.PHONY: test-integration
+test-integration: manifests generate fmt vet test-integration-run ## Run controller integration tests with envtest.
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
@@ -187,8 +190,8 @@ setup-kwok: ## Install the kwok controller and its fast Node and Pod stages into
 .PHONY: setup-test-e2e
 setup-test-e2e: setup-kind ## Set up a Kind cluster for e2e tests if it does not exist.
 
-.PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
+.PHONY: test-e2e-run
+test-e2e-run: setup-test-e2e ## Run the e2e tests without re-running codegen/vet.
 	@e2e_tmp="$$(mktemp -d)"; \
 	trap 'rm -rf "$$e2e_tmp"' EXIT; \
 	$(KIND) get kubeconfig --name "$(KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
@@ -196,19 +199,25 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout 45m
 	$(MAKE) cleanup-test-e2e
 
+.PHONY: test-e2e
+test-e2e: manifests generate fmt vet test-e2e-run ## Run the e2e tests. Expected an isolated environment using Kind.
+
 .PHONY: setup-test-e2e-kwok
 setup-test-e2e-kwok: ## Set up a Kind cluster with kwok fake nodes if it does not exist.
 	@$(MAKE) setup-kind-cluster KIND_CLUSTER="$(KWOK_KIND_CLUSTER)"
 	@$(MAKE) setup-kwok KIND_CLUSTER="$(KWOK_KIND_CLUSTER)"
 
-.PHONY: test-e2e-kwok
-test-e2e-kwok: setup-test-e2e-kwok manifests generate fmt vet ## Run the controller e2e tests on kwok fake nodes in an isolated Kind cluster.
+.PHONY: test-e2e-kwok-run
+test-e2e-kwok-run: setup-test-e2e-kwok ## Run the controller e2e tests on kwok fake nodes without re-running codegen/vet.
 	@e2e_tmp="$$(mktemp -d)"; \
 	trap 'rm -rf "$$e2e_tmp"' EXIT; \
 	$(KIND) get kubeconfig --name "$(KWOK_KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND=$(KIND) KIND_CLUSTER=$(KWOK_KIND_CLUSTER) \
 		go test -tags=e2e_kwok ./test/e2e/kwok/ -v -ginkgo.v -timeout 30m
 	$(MAKE) cleanup-test-e2e-kwok
+
+.PHONY: test-e2e-kwok
+test-e2e-kwok: manifests generate fmt vet test-e2e-kwok-run ## Run the controller e2e tests on kwok fake nodes in an isolated Kind cluster.
 
 .PHONY: cleanup-test-e2e-kwok
 cleanup-test-e2e-kwok: ## Tear down the Kind cluster used for kwok e2e tests.
@@ -283,9 +292,12 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
-.PHONY: docker-build
-docker-build: docker-build-rc-kube docker-build-env-tools ## Build docker images with the manager, the rc-kube it injects, and the env-tools its builds mount.
+.PHONY: docker-build-controller
+docker-build-controller: ## Build only the controller manager Docker image.
 	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f docker/images/controller/Dockerfile -t ${IMG} .
+
+.PHONY: docker-build
+docker-build: docker-build-controller docker-build-rc-kube docker-build-env-tools ## Build docker images with the manager, the rc-kube it injects, and the env-tools its builds mount.
 
 .PHONY: docker-push
 docker-push: docker-push-rc-kube docker-push-env-tools ## Push docker images with the manager, the rc-kube it injects, and the env-tools its builds mount.

@@ -24,6 +24,7 @@ package kwok
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -63,16 +64,20 @@ func TestKwok(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	By("building the manager image")
-	cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("RC_KUBE_IMG=%s", rcKubeImage))
-	_, err := utils.Run(cmd)
-	Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image")
+	skipBuild := os.Getenv("E2E_SKIP_IMAGE_BUILD") == "1" || os.Getenv("E2E_SKIP_IMAGE_BUILD") == "true"
+
+	if !skipBuild {
+		By("building the manager image")
+		cmd := exec.Command("make", "docker-build-controller", fmt.Sprintf("IMG=%s", managerImage))
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image")
+	}
 
 	By("loading the manager image on Kind")
 	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed())
 
 	By("checking that kwok is installed")
-	_, err = utils.Kubectl("rollout", "status", "deployment/kwok-controller", "-n", "kube-system", "--timeout=2m")
+	_, err := utils.Kubectl("rollout", "status", "deployment/kwok-controller", "-n", "kube-system", "--timeout=2m")
 	Expect(err).NotTo(HaveOccurred(), "kwok is not installed; run make setup-kwok")
 
 	By("creating a fake Node")

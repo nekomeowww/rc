@@ -356,11 +356,14 @@ docker-buildx-runner: ## Build and push the shared runner image for cross-platfo
 	$(CONTAINER_TOOL) buildx build --push --platform=$(RUNNER_PLATFORMS) --tag ${RUNNER_IMG} -f docker/images/runner/Dockerfile .
 	- $(CONTAINER_TOOL) buildx rm rc-builder
 
-.PHONY: build-installer
-build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
+.PHONY: render-installer
+render-installer: kustomize ## Render the consolidated installer YAML from committed manifests without re-running codegen.
 	mkdir -p "$(dir $(INSTALLER_OUTPUT))"
 	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} env-tools=${ENV_TOOLS_IMG}
 	"$(KUSTOMIZE)" build config/default > "$(INSTALLER_OUTPUT)"
+
+.PHONY: build-installer
+build-installer: manifests generate render-installer ## Generate a consolidated YAML with CRDs and deployment.
 
 ##@ Deployment
 

@@ -15,18 +15,21 @@
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.27.5 AS builder
 
-ARG TARGETOS
-ARG TARGETARCH
-ARG VERSION=""
-
 WORKDIR /workspace
 COPY go.mod go.sum ./
 # rc requires the enva module through a replace directive.
 COPY enva/go.mod enva/go.sum ./enva/
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 COPY . .
-RUN <<'EOF'
+
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=""
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build <<'EOF'
 set -eu
 CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
   go build -trimpath \
@@ -39,13 +42,13 @@ EOF
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tini-downloader
 
-ARG TARGETARCH
-# renovate: datasource=github-releases depName=krallin/tini extractVersion=^v(?<version>.*)$
-ARG TINI_VERSION=0.19.0
-
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=krallin/tini extractVersion=^v(?<version>.*)$
+ARG TINI_VERSION=0.19.0
 
 RUN <<'EOF'
 set -eu

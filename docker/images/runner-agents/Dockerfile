@@ -8,14 +8,14 @@ ARG RUNNER_IMAGE=ghcr.io/nekomeowww/rc/runner:latest
 # ------------------------------------------------------------------------------
 FROM node:26.15.1-trixie-slim AS agents-tools
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
 ARG TARGETARCH
 ARG AGY_VERSION=""
 ARG CLAUDE_CODE_VERSION=""
 ARG CODEX_VERSION=""
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=bind,source=docker/packages/bun,target=/tmp/rc-pkg-bun,readonly \
     PREFIX=/opt/agents /tmp/rc-pkg-bun/install.sh
@@ -61,13 +61,15 @@ USER root
 # older or custom Debian-compatible runner images.
 RUN <<'EOF'
 set -eu
-apt-get update
-apt-get install -y --no-install-recommends \
-  build-essential \
-  cmake \
-  pkg-config \
-  python3
-rm -rf /var/lib/apt/lists/*
+if ! dpkg -s build-essential cmake pkg-config python3 >/dev/null 2>&1; then
+  apt-get update
+  apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    pkg-config \
+    python3
+  rm -rf /var/lib/apt/lists/*
+fi
 ln -sfn /opt/agents/bin/agy /usr/local/bin/agy
 ln -sfn /opt/agents/bin/bun /usr/local/bin/bun
 ln -sfn /opt/agents/bin/bunx /usr/local/bin/bunx

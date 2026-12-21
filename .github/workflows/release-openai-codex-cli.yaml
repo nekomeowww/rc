@@ -26,7 +26,124 @@ permissions:
   packages: write
 
 jobs:
-  docker:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      codex_version: ${{ steps.versions.outputs.codex_version }}
+      image: ${{ steps.versions.outputs.image }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate versions
+        id: versions
+        env:
+          REQUESTED_CODEX_VERSION: ${{ inputs.codex_version }}
+          RUNNER_VERSION: ${{ inputs.runner_version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${REQUESTED_CODEX_VERSION:-$(sed -n 's/^DEFAULT_CODEX_VERSION="\([^"]*\)"/\1/p' docker/packages/codex/install.sh | head -1)}"
+          semver='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "${version}" =~ ${semver} ]]; then
+            echo "codex_version must be a semantic version without a leading v." >&2
+            exit 1
+          fi
+          if [[ ! "${RUNNER_VERSION}" =~ ${semver} ]]; then
+            echo "runner_version must be a semantic version without a leading v." >&2
+            exit 1
+          fi
+          {
+            echo "codex_version=${version}"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/openai-codex-cli"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs:
+      - plan
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      packages: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Generate image metadata
+        uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ needs.plan.outputs.image }}
+          flavor: |
+            latest=true
+          tags: |
+            type=raw,value=rc-${{ inputs.runner_version }}
+            type=raw,value=${{ needs.plan.outputs.codex_version }}-rc.${{ inputs.runner_version }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push OpenAI Codex CLI (${{ matrix.arch }})
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/images/openai-codex-cli/Dockerfile
+          platforms: ${{ matrix.platform }}
+          pull: true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CODEX_VERSION=${{ needs.plan.outputs.codex_version }}
+            RUNNER_IMAGE=ghcr.io/${{ github.repository }}/runner:${{ inputs.runner_version }}
+          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ needs.plan.outputs.image }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ needs.plan.outputs.image }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true
+
+      - name: Save architecture digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p /tmp/digests
+          printf '%s\n' "${DIGEST}" > "/tmp/digests/${ARCH}"
+
+      - name: Upload architecture digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-openai-codex-cli-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
+  merge:
+    needs:
+      - plan
+      - build
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -39,48 +156,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve Codex version
-        id: versions
-        env:
-          REQUESTED_CODEX_VERSION: ${{ inputs.codex_version }}
-        shell: bash
-        run: |
-          version="${REQUESTED_CODEX_VERSION:-$(sed -n 's/^DEFAULT_CODEX_VERSION="\([^"]*\)"/\1/p' docker/packages/codex/install.sh | head -1)}"
-          echo "codex_version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Validate Codex version
-        env:
-          CODEX_VERSION: ${{ steps.versions.outputs.codex_version }}
-        shell: bash
-        run: |
-          if [[ ! "${CODEX_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "codex_version must be a semantic version without a leading v." >&2
-            exit 1
-          fi
-
-      - name: Validate runner version
-        env:
-          RUNNER_VERSION: ${{ inputs.runner_version }}
-        shell: bash
-        run: |
-          if [[ ! "${RUNNER_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "runner_version must be a semantic version without a leading v." >&2
-            exit 1
-          fi
+      - name: Download architecture digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: digest-openai-codex-cli-*
+          path: /tmp/digests
+          merge-multiple: true
 
       - name: Generate image metadata
         uses: docker/metadata-action@v6
         id: meta
         with:
-          images: ghcr.io/${{ github.repository }}/openai-codex-cli
+          images: ${{ needs.plan.outputs.image }}
           flavor: |
             latest=true
           tags: |
             type=raw,value=rc-${{ inputs.runner_version }}
-            type=raw,value=${{ steps.versions.outputs.codex_version }}-rc.${{ inputs.runner_version }}
-
-      - name: Setup QEMU
-        uses: docker/setup-qemu-action@v4
+            type=raw,value=${{ needs.plan.outputs.codex_version }}-rc.${{ inputs.runner_version }}
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -92,25 +184,18 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish OpenAI Codex CLI
-        id: push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/images/openai-codex-cli/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          pull: true
-          no-cache: true
-          push: true
-          build-args: |
-            CODEX_VERSION=${{ steps.versions.outputs.codex_version }}
-            RUNNER_IMAGE=ghcr.io/${{ github.repository }}/runner:${{ inputs.runner_version }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Merge manifests and push release tags
+        id: merge
+        shell: bash
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST_DIR: /tmp/digests
+        run: ./hack/ci/linux-images/merge-manifest.sh
 
       - name: Attest the OpenAI Codex CLI image
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}/openai-codex-cli
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-name: ${{ steps.merge.outputs.image }}
+          subject-digest: ${{ steps.merge.outputs.digest }}
           push-to-registry: true

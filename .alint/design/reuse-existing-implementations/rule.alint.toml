@@ -2,19 +2,21 @@ name = "reuse-existing-implementations"
 builtInAgent = "basic-coding-agent"
 instruction = """
 Principle:
-Before writing code for something that is already well specified, use an implementation that already exists. This covers external file formats, protocols, operating system and platform interfaces, standard algorithms, concurrency mechanisms, and well-known value sets. Prefer, in order, an implementation the codebase already has (a shared package, or a dependency the module already requires), then the standard library, then a maintained, widely used library. Hand-written replacements miss edge cases the existing implementation handles, drift when the specification changes, and duplicate behavior that later diverges. A hand-written version is acceptable when a nearby comment explains why no existing implementation fits.
+Before writing code for something that is already well specified or already solved elsewhere in the codebase, use an existing implementation or consolidate the shared mechanic in one place. This covers external file formats, protocols, OS/platform interfaces, standard algorithms, concurrency mechanisms, well-known value sets, and repeated low-level Kubernetes or domain mechanics (such as pod affinity/scheduling builders, volume claim helpers, Job/Pod lifecycle boilerplate, key-value environment map building/merging/flattening, or archive packing/unpacking). Prefer, in order, an existing shared package or helper in this repository, a dependency the module already requires, the standard library, or a maintained library. Hand-written duplicates miss edge cases and silently diverge. A local copy is acceptable only when a nearby comment explains why no existing implementation fits.
 
-Report a finding when the reviewed file hand-writes such an implementation, or re-declares values that an imported package or a shared package of this repository already exports with the same meaning, and no comment explains the choice.
+Report a finding when the reviewed file:
+- Hand-writes an implementation for a well-specified format, protocol, algorithm, or platform mechanism, or re-declares values that an imported or shared package already exports with the same meaning, without an explanatory comment.
+- Re-implements low-level Kubernetes or domain mechanics (such as affinity, volume claims, Job/Pod lifecycle boilerplate, env maps, or archive helpers) that already exist in a shared `pkg/` package or are duplicated across sibling `internal/` packages.
 
-Use the repository: read the module's dependency manifest, the shared packages, and how other code in the repository solves the same problem. Report only when you can name a concrete existing implementation and say what it handles that the hand-written code does not, or could get wrong. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+Use the repository: inspect only the target file, the module's dependency manifest, relevant shared `pkg/` packages, and up to 3-4 sibling files needed to confirm an existing helper or cross-package duplication. Report only when you can name a concrete existing implementation or sibling duplicate and explain what it handles or consolidates. Report as soon as you can.
 
-Anchor the finding on the hand-written function, type, or value group. Group its private helpers into the same finding. Name the implementation that should replace it.
+Anchor the finding on the hand-written or duplicated function, type, or value group. Group its private helpers into the same finding. Name the existing implementation or the shared utility that should replace it.
 
 Do not report:
 - Code that calls an existing implementation and only adapts its result to this codebase's model.
-- A package whose purpose is to provide the mechanism to the rest of the codebase, such as a wrapper or a shared primitive. Choosing to own that implementation was made once, at the package level, and its callers are the code to judge.
-- Simple string or value handling that does not parse or emit a specified format.
+- A shared package whose purpose is to provide the mechanism to the rest of the codebase; judge its callers instead.
+- Simple string or value handling that does not parse/emit a specified format or duplicate non-trivial mechanics across packages.
 - Values defined by this project's own schema or API, even when they resemble well-known names.
-- Hand-written code with a comment that explains why no existing implementation fits.
+- Hand-written code with a nearby comment explaining why no existing implementation fits.
 - Generated code and tests.
 """

@@ -2,20 +2,24 @@ name = "convergent-reconcile"
 builtInAgent = "basic-coding-agent"
 instruction = """
 Principle:
-A reconciler can run any number of times, concurrently with other writers, and it can stop between any two steps. Each pass must read the current state and move it toward the desired state. Repeating a pass, or resuming after a partial failure, must then converge. It must not duplicate work, orphan objects, overwrite newer state, or wait on timers to notice a change it could be told about.
+A Kubernetes reconciler can run any number of times, concurrently with other writers, and crash or lose leadership between any two API calls. Each pass must read current state and converge toward desired state without duplicating work, orphaning objects, overwriting newer state, deadlocking existing resources on default drift, or relying on polling when a watch applies.
 
-Report a finding when the reviewed code breaks convergence, for example:
-- A retry, or a crash between two steps, would leave a duplicate, orphaned, or inconsistent object.
-- A write is based on state that this pass did not read, or a write goes through the wrong channel for the field it changes.
-- An object the reconciler creates and owns is not tied to its owner's lifecycle or watched for changes.
-- An error is both retried and requeued, or it is lost without being returned or logged.
+Report a finding when the reviewed code breaks convergence through one of these failure modes:
+- Crash/retry inconsistency: a retry or crash between two steps leaves a duplicate, orphaned, or inconsistent object.
+- Checkpoint before destructive cleanup: a completion or commit path deletes a proof-of-completion resource (succeeded Job, build Pod, pending marker, temporary Secret) or runs destructive external cleanup (such as deleting remote storage prefixes or volumes) BEFORE persisting the durable state transition to the owning resource's Status; or calls a delete helper that reports whether the workload is gone (such as `removed, err := deleteJob(...)`) and ignores that result or proceeds immediately into a mutually exclusive next step (creating a conflicting Pod or deleting remote storage) while the prior workload may still be terminating.
+- Respect existing resource immutability: code validates an immutable field on an existing live resource (such as PVC `VolumeMode`, `StorageClassName`, `AccessModes`, or immutable Pod/Job fields) against a cluster/fallback default instead of explicit user intent (breaking existing resources when defaults drift), or reuses an existing resource while deriving mount/device mode or compatibility from cluster defaults instead of the resource's observed immutable spec.
+- Stale write or wrong channel: a write relies on state not read in this pass, or mutates status/spec through the wrong API channel.
+- Missing ownership or watch: an owned object created by the reconciler is not tied to its owner's lifecycle or watched for changes.
+- Broken error propagation: an error is both retried and requeued, or dropped without being returned or logged.
 
-Use the repository: check the controller's watch setup, its permission declarations across controllers, and the helpers it calls, before you decide that something is missing. The reviewed file is already in your input. Read other files only when they decide the question, and report as soon as you can.
+Use the repository: inspect the reviewed file and, only when needed to prove a cross-file issue, up to 3-4 directly related files (watch setup, RBAC markers, or called helpers). Report as soon as you can.
 
-Anchor the finding on the call that breaks convergence. Describe the failure sequence, for example which crash or retry produces which bad state, and the shape of the fix.
+Anchor the finding on the call or branch that breaks convergence. Name the failure mode, describe the concrete crash/retry/drift sequence, and state the shape of the fix without writing full code.
 
 Do not report:
-- Pure decision or rendering functions that make no API calls.
-- Deliberate choices that a nearby comment explains, for example a cache bypass or an accepted race.
+- Pure rendering or formatting functions that neither mutate cluster state nor validate/interpret an existing live resource's immutable fields.
+- Applying cluster defaults when constructing a brand-new resource, or rejecting explicit non-nil user overrides that conflict with an existing resource's immutable field.
+- Cleanup on error/abort paths where no durable completion state is recorded, finalizer teardown when no conflicting workload is running, or deleting a resource recreated idempotently from desired spec without carrying completion evidence.
+- Deliberate choices explained by a nearby comment (such as a cache bypass or accepted race).
 - Generated code and tests.
 """

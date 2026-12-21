@@ -9,33 +9,32 @@ Write tests that fail at the first broken prerequisite, report useful diffs, and
 
 ## Start Each Test Deliberately
 
-Create test-local assertion objects when a test has several assertions:
+Prefer package-level `require.X(t, ...)` and `assert.X(t, ...)` calls:
 
 ```go
 func TestConvertCommentTree(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
 	node, err := convertCommentNode(root)
-	require.NoError(err, "convert a valid comment tree")
-	require.NotNil(node, "valid input produces a node")
+	require.NoError(t, err, "convert a valid comment tree")
+	require.NotNil(t, node, "valid input produces a node")
 
-	assert.Equal(int64(100), node.GetComment().GetReplyId(), "preserve root reply ID")
+	assert.Equal(t, int64(100), node.GetComment().GetReplyId(), "preserve root reply ID")
 }
 ```
 
+Avoid `assert := assert.New(t)` and `require := require.New(t)` (as well as ad-hoc `assertions` or `requirements` aliases): this repository enables `revive: import-shadowing`, which forbids shadowing imported package names, and package-level calls keep `t` explicit and consistent across tests and subtests.
+
 Use `require` for prerequisites: an unexpected error, a required non-nil value, a successful type assertion, or any condition whose failure would make later checks meaningless or unsafe. Use `assert` for independent properties so one test run exposes all mismatches. `require` calls `FailNow`; call it only from the test goroutine, never from a goroutine started by the test.
 
-For an expected error, use `require.Error(err)` first, then use `assert.EqualError(err, want)` to check its message. Usually compare a returned error with the error constructed by the relevant `pkg/apierrors/errors.go` constructor, for example `assert.EqualError(err, apierrors.NewErrNotFound().Error())`; do not inspect an error's internal structure unless its structured representation is the public behaviour under test.
+For an expected error, use `require.Error(t, err)` first, then use `assert.EqualError(t, err, want)` to check its message. Usually compare a returned error with the error constructed by the relevant `pkg/apierrors/errors.go` constructor, for example `assert.EqualError(t, err, apierrors.NewErrNotFound().Error())`; do not inspect an error's internal structure unless its structured representation is the public behaviour under test.
 
 Pass `msgAndArgs` to explain a case or assertion region when the reason is not obvious, especially for many equality checks. Prefer a short semantic message over restating expected and actual values.
 
 ## Required Rules
 
-1. Replace ad-hoc `if err != nil { t.Fatalf(...) }` with `require.NoError(err)`. When an error is expected, use `require.Error(err)` and `assert.EqualError` for its message.
-2. Assert collection sizes with `assert.Len` or `require.Len`, not `assert.Equal(want, len(got))`; length assertions produce better diagnostics for the actual collection.
+1. Replace ad-hoc `if err != nil { t.Fatalf(...) }` with `require.NoError(t, err)`. When an error is expected, use `require.Error(t, err)` and `assert.EqualError` for its message.
+2. Assert collection sizes with `assert.Len` or `require.Len`, not `assert.Equal(t, want, len(got))`; length assertions produce better diagnostics for the actual collection.
 3. Use `msgAndArgs` (the optional final arguments accepted by Testify assertions) to identify the case or reason for long or repeated assertion sequences.
-4. Avoid type assertions by avoiding unnecessary `any`. When one is genuinely required, use the two-value form, `require.True(ok)`, then assert on the typed value; do not branch defensively around it.
+4. Avoid type assertions by avoiding unnecessary `any`. When one is genuinely required, use the two-value form, `require.True(t, ok)`, then assert on the typed value; do not branch defensively around it.
 5. Use `assert.Nil`, `assert.NotNil`, `require.Nil`, and `require.NotNil` for nilness. Choose `require` when the next operation needs the value.
 6. Do not assert panics casually. Test a panic only for an intentional, unacceptable condition such as a security invariant or impossible/out-of-range calculation; prefer `assert.PanicsWithError` or the appropriate `assert.Panics*` variant, never `require`.
 7. Do not add `if`/`else` control flow inside a unit test as a fallback. Record branch execution with booleans or counters and assert the expected branch coverage after exercising the code.

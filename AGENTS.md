@@ -10,6 +10,7 @@ cmd/rcctl/main.go              CLI entry
 apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
 pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
 internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
+internal/objects/*             Domain object logic & lifecycle helpers scoped by API group and object
 internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (Session-backed)
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
@@ -24,6 +25,11 @@ config/samples/*               Example CRs (edit these)
 Makefile                       Build/test/deploy commands
 PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 ```
+
+**Package naming across the three internal tiers:**
+- `internal/controllers/<group>/<obj>` uses `package <obj>ctrl` (for example `workspacectrl`, `environmentctrl`, `execctrl`, `warmpoolctrl`) so callers import controllers without ad-hoc aliases and exported reconciler names do not stutter.
+- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`) for domain objects and lifecycle logic.
+- `internal/models/<objs>` uses plural `package <objs>` (for example `package homeclaims`, `package runtimepods`) for stateless Kubernetes data access and builders.
 
 **Multi-group layout** (for projects with multiple API groups):
 ```
@@ -422,7 +428,7 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 
 ## Go API Design
 
-Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape`, `responsibility-boundaries`, and `readable-flow` alint rules review this; revive's `exported` check rejects stutter.
+Exported Go APIs follow the shape of [grpc-go](https://pkg.go.dev/google.golang.org/grpc#NewClient): `grpc.NewClient(target, grpc.WithTransportCredentials(creds))`. The `api-shape`, `responsibility-boundaries`, and `idiomatic-go-taste` alint rules review this; revive's `exported` check rejects stutter.
 
 - **Nouns are cheap getters; everything else is a verb.** A noun name (`Name()`, `Kind()`) returns state the value already holds and cannot fail. A function that computes, hashes, validates, does I/O, or returns an error names the action: `ComputeBuildKey`, `ResolveImageRef`, `FetchImageLabels`.
 - **Constructors are `New`, `NewX`, or `NewXFromY`.** They take required inputs as parameters and optional configuration as `opts ...Option`, with `WithX(...)` functions declared next to the type. Do not add positional booleans, long parameter lists, or exported mutable package variables for configuration. **Exception:** plain data or config structs (including CRD and Protobuf-shaped value structs) do not need `With*` functional options—construct them with composite literals and `new(T)` for empty struct pointers.

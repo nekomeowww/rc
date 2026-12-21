@@ -498,4 +498,82 @@ fi
 		assert.NoDirExists(t, prefixDir)
 		assert.FileExists(t, filepath.Join(aotDir, "profile"))
 	})
+
+	// ROOT CAUSE:
+	//
+	// WarmPool Pods launch with --auto-start --pause-when-ready. If a Device
+	// claimed the warm Pod and invoked Resume() while WaitReady was still in
+	// flight, Resume() succeeded as a no-op and the standby goroutine later
+	// called Pause(), freezing the already-claimed guest.
+	//
+	// Resume() now marks the driver claimed and PauseIfUnclaimed skips pausing
+	// once claimed.
+	t.Run("suppresses standby PauseIfUnclaimed after Resume claims a running warm guest", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath: bin,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		// Device adoption calls Resume while the warm Pod is still running.
+		state, err := drv.Resume(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		// Standby goroutine finishes WaitReady and calls PauseIfUnclaimed -> must stay RUNNING.
+		state, err = drv.PauseIfUnclaimed(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+	})
+
+	// ROOT CAUSE:
+	//
+	// reapCompanion previously discarded the exit status of `x86sim serve run`,
+	// leaving the guest reported as RUNNING even when the display server exited
+	// immediately (e.g. port bind error).
+	//
+	// Unexpected display server exits now mark the guest FAILED and tear down
+	// the orphaned simulator process.
+	t.Run("marks guest failed when display server exits unexpectedly", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, _ := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
+    sleep 0.05
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`)
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath:  bin,
+			DisplayPort: 7380,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			cur, msg := drv.State()
+
+			return cur == devicev1alpha1.GuestState_GUEST_STATE_FAILED && strings.Contains(msg, "display server exited")
+		}, 3*time.Second, 20*time.Millisecond)
+	})
 }

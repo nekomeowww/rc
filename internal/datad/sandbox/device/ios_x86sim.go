@@ -87,6 +87,7 @@ type X86SimDriver struct {
 	serveCmd    *exec.Cmd
 	serveDone   chan struct{}
 	stopping    bool
+	claimed     bool
 	posture     devicev1alpha1.FoldPosture
 	hingeAngle  int32
 	orientation devicev1alpha1.Orientation
@@ -181,44 +182,17 @@ func (d *X86SimDriver) Pause(_ context.Context) (devicev1alpha1.GuestState, erro
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 
-	d.mu.Lock()
-	if d.state == devicev1alpha1.GuestState_GUEST_STATE_PAUSED && d.cmd != nil {
-		state := d.state
-		d.mu.Unlock()
+	return d.pauseLocked(false)
+}
 
-		return state, nil
-	}
+// PauseIfUnclaimed freezes the guest for WarmPool standby unless Resume has
+// already been called (indicating a Device claimed the warm Pod while WaitReady
+// was still in flight).
+func (d *X86SimDriver) PauseIfUnclaimed(_ context.Context) (devicev1alpha1.GuestState, error) {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 
-	if d.state != devicev1alpha1.GuestState_GUEST_STATE_RUNNING || d.cmd == nil || d.cmd.Process == nil {
-		state := d.state
-		d.mu.Unlock()
-
-		return state, fmt.Errorf("cannot pause guest in state %s: %w", state, ErrFailedPrecondition)
-	}
-
-	pid := d.cmd.Process.Pid
-	servePID := processPID(d.serveCmd)
-	d.mu.Unlock()
-
-	err := pauseProcessGroup(pid)
-	if err != nil {
-		return d.currentState(), err
-	}
-
-	if servePID > 0 {
-		_ = pauseProcessGroup(servePID)
-	}
-
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	if d.cmd == nil || d.cmd.Process == nil || d.cmd.Process.Pid != pid || d.state != devicev1alpha1.GuestState_GUEST_STATE_RUNNING {
-		return d.state, fmt.Errorf("guest process exited during pause: %w", ErrGuestNotRunning)
-	}
-
-	d.state = devicev1alpha1.GuestState_GUEST_STATE_PAUSED
-
-	return d.state, nil
+	return d.pauseLocked(true)
 }
 
 func (d *X86SimDriver) Resume(_ context.Context) (devicev1alpha1.GuestState, error) {
@@ -226,6 +200,8 @@ func (d *X86SimDriver) Resume(_ context.Context) (devicev1alpha1.GuestState, err
 	defer d.opMu.Unlock()
 
 	d.mu.Lock()
+	d.claimed = true
+
 	if d.state == devicev1alpha1.GuestState_GUEST_STATE_RUNNING && d.cmd != nil && d.cmd.Process != nil {
 		state := d.state
 		d.mu.Unlock()
@@ -361,6 +337,54 @@ func (d *X86SimDriver) SetOrientation(ctx context.Context, orientation devicev1a
 // ctx is canceled. Used by WarmPool replicas before freezing with Pause.
 func (d *X86SimDriver) WaitReady(ctx context.Context, timeout time.Duration) error {
 	return mapX86SimError(d.client.WaitHome(ctx, timeout))
+}
+
+func (d *X86SimDriver) pauseLocked(skipIfClaimed bool) (devicev1alpha1.GuestState, error) {
+	d.mu.Lock()
+	if skipIfClaimed && d.claimed {
+		state := d.state
+		d.mu.Unlock()
+
+		return state, nil
+	}
+
+	if d.state == devicev1alpha1.GuestState_GUEST_STATE_PAUSED && d.cmd != nil {
+		state := d.state
+		d.mu.Unlock()
+
+		return state, nil
+	}
+
+	if d.state != devicev1alpha1.GuestState_GUEST_STATE_RUNNING || d.cmd == nil || d.cmd.Process == nil {
+		state := d.state
+		d.mu.Unlock()
+
+		return state, fmt.Errorf("cannot pause guest in state %s: %w", state, ErrFailedPrecondition)
+	}
+
+	pid := d.cmd.Process.Pid
+	servePID := processPID(d.serveCmd)
+	d.mu.Unlock()
+
+	err := pauseProcessGroup(pid)
+	if err != nil {
+		return d.currentState(), err
+	}
+
+	if servePID > 0 {
+		_ = pauseProcessGroup(servePID)
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.cmd == nil || d.cmd.Process == nil || d.cmd.Process.Pid != pid || d.state != devicev1alpha1.GuestState_GUEST_STATE_RUNNING {
+		return d.state, fmt.Errorf("guest process exited during pause: %w", ErrGuestNotRunning)
+	}
+
+	d.state = devicev1alpha1.GuestState_GUEST_STATE_PAUSED
+
+	return d.state, nil
 }
 
 func (d *X86SimDriver) setStatus(state devicev1alpha1.GuestState, message string) {
@@ -563,14 +587,31 @@ func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan s
 }
 
 func (d *X86SimDriver) reapCompanion(watched *exec.Cmd, watchedDone chan struct{}) {
-	_ = watched.Wait()
+	waitErr := watched.Wait()
+
+	var killGuest *exec.Cmd
 
 	d.mu.Lock()
 	if d.serveCmd == watched {
 		d.serveCmd = nil
 		d.serveDone = nil
+
+		if !d.stopping && (d.state == devicev1alpha1.GuestState_GUEST_STATE_RUNNING || d.state == devicev1alpha1.GuestState_GUEST_STATE_PAUSED) {
+			d.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
+			if waitErr != nil {
+				d.message = fmt.Sprintf("display server exited: %v", waitErr)
+			} else {
+				d.message = "display server exited unexpectedly"
+			}
+
+			killGuest = d.cmd
+		}
 	}
 	d.mu.Unlock()
+
+	if killGuest != nil && killGuest.Process != nil {
+		_ = terminateProcessGroup(killGuest.Process, true)
+	}
 
 	close(watchedDone)
 }
@@ -586,7 +627,7 @@ func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 		if d.stopping {
 			d.state = devicev1alpha1.GuestState_GUEST_STATE_STOPPED
 			d.message = ""
-		} else {
+		} else if d.state != devicev1alpha1.GuestState_GUEST_STATE_FAILED {
 			d.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
 			if waitErr != nil {
 				d.message = fmt.Sprintf("guest process exited: %v", waitErr)

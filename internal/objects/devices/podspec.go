@@ -48,8 +48,8 @@ const (
 	RcKubeVolumeName           = "rc-kube-bin"
 	RcKubeMountPath            = "/var/lib/rc-kube/bin"
 	rcKubeBinSubPath           = "usr/local/bin"
-	DefaultHardwarePort      = 44775
-	defaultX86SimDisplayPort = x86sim.DefaultDisplayPort
+	DefaultHardwarePort        = 44775
+	defaultX86SimDisplayPort   = x86sim.DefaultDisplayPort
 )
 
 func BuildPVC(namespace, name string, plan *RuntimePlan, labels map[string]string) *corev1.PersistentVolumeClaim {

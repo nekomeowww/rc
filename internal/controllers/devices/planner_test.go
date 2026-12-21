@@ -480,14 +480,25 @@ func TestDeviceDefaults(t *testing.T) {
 //
 // The pool key is persisted on warm Pods. Grouping the storage fields or
 // serializing resolution sources changes its JSON, invalidating compatible Pods.
-// Pin the digest produced by the previous planner for the same definition.
+// Pin the digest produced by the planner (including OSBuild so changing
+// DeviceDefinition.spec.os.build invalidates incompatible warm replicas).
 func TestDevicePoolKey(t *testing.T) {
 	t.Parallel()
 
+	def := sampleDeviceDefinition()
 	plan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
-		Definition: sampleDeviceDefinition(),
+		Definition: def,
 		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "b00ddcfcdbb7c321449e2f84fcef365d524d21769728584a3fe88c9ef80e4275", plan.PoolKeyDigest)
+	assert.Equal(t, "32da1a4df7dcdc6d4372aedc915c2efa1fbff495d4f72539ee01c4f6759d9b87", plan.PoolKeyDigest)
+
+	defNextBuild := sampleDeviceDefinition()
+	defNextBuild.Spec.OS.Build = "24C9999"
+	nextPlan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
+		Definition: defNextBuild,
+		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, plan.PoolKeyDigest, nextPlan.PoolKeyDigest)
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1240,25 +1241,28 @@ func TestDeviceReconcilerGuestBootStates(t *testing.T) {
 		require.NotNil(t, readyCond)
 		assert.Contains(t, readyCond.Message, "Fetching iOS simulator runtime")
 
-		// Reconcile 4: guest is RUNNING -> transitions to Running and Ready=True.
+		// Reconcile 4: guest is RUNNING -> transitions to Running, Ready=True, and keeps health polling enabled even without idleTimeout.
 		lc.mu.Lock()
 		lc.statusResp = &devicev1alpha1.GetStatusResponse{
 			State: devicev1alpha1.GuestState_GUEST_STATE_RUNNING,
 		}
 		lc.mu.Unlock()
 
-		_, err = reconciler.Reconcile(ctx, req)
+		res, err = reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
+		assert.Equal(t, idlePollInterval, res.RequeueAfter)
 
 		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
 		assert.Equal(t, devicesv1alpha1.DevicePhaseRunning, updated.Status.Phase)
 		assert.True(t, meta.IsStatusConditionTrue(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady))
 
-		// Reconcile 5: guest crashes -> transitions to Failed with error message.
+		// Reconcile 5: guest crashes with oversized 40 KiB error -> transitions to Failed with bounded condition message preserving tail.
+		oversizedErr := strings.Repeat("A", 40*1024) + "guest process exited: exit status 1"
+
 		lc.mu.Lock()
 		lc.statusResp = &devicev1alpha1.GetStatusResponse{
 			State:   devicev1alpha1.GuestState_GUEST_STATE_FAILED,
-			Message: "guest process exited: exit status 1",
+			Message: oversizedErr,
 		}
 		lc.mu.Unlock()
 
@@ -1271,6 +1275,7 @@ func TestDeviceReconcilerGuestBootStates(t *testing.T) {
 		readyCond = meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
 		require.NotNil(t, readyCond)
 		assert.Equal(t, "GuestFailed", readyCond.Reason)
-		assert.Contains(t, readyCond.Message, "guest process exited")
+		assert.LessOrEqual(t, len(readyCond.Message), maxConditionMessageBytes)
+		assert.Contains(t, readyCond.Message, "guest process exited: exit status 1")
 	})
 }

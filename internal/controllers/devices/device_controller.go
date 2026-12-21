@@ -635,6 +635,7 @@ func (r *DeviceReconciler) reconcileRunningGuestState(
 			msg = "Device guest process failed"
 		}
 
+		logger.Info("Device guest reported failure", "device", dev.Name, "message", msg)
 		r.setDeviceGuestFailed(ctx, dev, state.plan.Endpoints, msg)
 
 		return nil, true, reconcilex.Stop()
@@ -659,18 +660,33 @@ func (r *DeviceReconciler) reconcileRunningGuestState(
 	return statusResp, false, nil
 }
 
+const maxConditionMessageBytes = 16 * 1024
+
+func truncateConditionMessage(msg string) string {
+	if len(msg) <= maxConditionMessageBytes {
+		return msg
+	}
+
+	const ellipsis = "..."
+
+	tail := msg[len(msg)-(maxConditionMessageBytes-len(ellipsis)):]
+
+	return ellipsis + tail
+}
+
 func (r *DeviceReconciler) setDeviceBooting(
 	ctx *reconcilex.Context[*devicesv1alpha1.Device],
 	dev *devicesv1alpha1.Device,
 	endpoints []devicedef.EndpointSpec,
 	message string,
 ) {
+	bounded := truncateConditionMessage(message)
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseBooting
 	dev.Status.SuspendedAt = nil
 	dev.Status.Endpoints = deviceobj.BuildEndpointStatuses(dev, endpoints, false)
-	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Booting", message)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "Booting", bounded)
 	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "Booting", "Waiting for Device guest to finish booting")
-	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Booting", message)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "Booting", bounded)
 }
 
 func (r *DeviceReconciler) setDeviceGuestFailed(
@@ -679,12 +695,13 @@ func (r *DeviceReconciler) setDeviceGuestFailed(
 	endpoints []devicedef.EndpointSpec,
 	message string,
 ) {
+	bounded := truncateConditionMessage(message)
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseFailed
 	dev.Status.SuspendedAt = nil
 	dev.Status.Endpoints = deviceobj.BuildEndpointStatuses(dev, endpoints, false)
-	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "GuestFailed", message)
-	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "GuestFailed", message)
-	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "GuestFailed", message)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionRuntimeReady, metav1.ConditionFalse, "GuestFailed", bounded)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionEndpointsReady, metav1.ConditionFalse, "GuestFailed", bounded)
+	conditions.Set(&dev.Status.Conditions, ctx.Generation(), devicesv1alpha1.DeviceConditionReady, metav1.ConditionFalse, "GuestFailed", bounded)
 }
 
 func (r *DeviceReconciler) reconcilePaused(
@@ -722,7 +739,9 @@ func (r *DeviceReconciler) evaluateIdleTimeout(
 	now time.Time,
 ) (time.Duration, bool) {
 	if idleTimeout <= 0 {
-		return 0, false
+		// Continue periodic guest health polling even when idle suspension is disabled
+		// so unexpected guest or display server crashes surface on Device.status.
+		return idlePollInterval, false
 	}
 
 	if statusResp == nil {

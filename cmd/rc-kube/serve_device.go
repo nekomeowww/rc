@@ -343,7 +343,7 @@ func runDeviceAutoStart(ctx context.Context, drv *sandboxdevice.X86SimDriver, pa
 		return
 	}
 
-	_, pauseErr := drv.Pause(ctx)
+	_, pauseErr := drv.PauseIfUnclaimed(ctx)
 	if pauseErr != nil {
 		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: pause-when-ready failed: %v\n", pauseErr)
 	}

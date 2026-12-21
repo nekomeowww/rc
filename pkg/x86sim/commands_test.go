@@ -17,6 +17,7 @@ limitations under the License.
 package x86sim
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -195,8 +196,8 @@ func TestCLI(t *testing.T) {
 		link, err := ParseAssetLink("/mnt/applesim=" + legacyDataPrefix + "/applesim")
 		require.NoError(t, err)
 		assert.Equal(t, AssetLink{
-			SourcePath: "/mnt/applesim",
-			TargetPath: legacyDataPrefix + "/applesim",
+			SourcePath: filepath.FromSlash("/mnt/applesim"),
+			TargetPath: filepath.FromSlash(legacyDataPrefix + "/applesim"),
 		}, link)
 
 		_, err = ParseAssetLink("/mnt/applesim")

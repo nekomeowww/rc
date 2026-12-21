@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.4](https://github.com/nekomeowww/rc/compare/v0.59.3...v0.59.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ci:** avoid unbound local variable in merge-manifest.sh EXIT trap ([#576](https://github.com/nekomeowww/rc/issues/576)) ([4e73b76](https://github.com/nekomeowww/rc/commit/4e73b768707c44cb58d0ad2cedeeb532bba1313f))
+
 ## [0.59.3](https://github.com/nekomeowww/rc/compare/v0.59.2...v0.59.3) (2026-12-21)
 
 

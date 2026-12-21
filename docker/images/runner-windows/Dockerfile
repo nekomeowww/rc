@@ -6,7 +6,7 @@
 # than bare Server Core. This remains a Windows Server Core LTSC 2025 image.
 ARG WINDOWS_IMAGE=mcr.microsoft.com/dotnet/framework/runtime:4.8.1-windowsservercore-ltsc2025
 
-FROM ${WINDOWS_IMAGE} AS runner
+FROM ${WINDOWS_IMAGE} AS runner-base
 
 USER ContainerAdministrator
 
@@ -27,8 +27,6 @@ RUN powershell.exe -NoProfile -File C:\rc\install-tools.ps1
 
 COPY entrypoint.ps1 register-fonts.ps1 verify-toolchain.ps1 C:/rc/
 RUN & C:\rc\register-fonts.ps1 -Install
-
-COPY assets/rc/ C:/rc/bin/
 
 ENV APPDATA="C:\home\agent\AppData\Roaming" `
     HOME="C:\home\agent" `
@@ -56,38 +54,8 @@ ENTRYPOINT ["powershell.exe", "-NoLogo", "-NoProfile", `
     "-ExecutionPolicy", "Bypass", "-File", "C:\\rc\\entrypoint.ps1"]
 CMD ["rc-kube.exe", "serve"]
 
-FROM runner AS codex
-
-# renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.179.0
-# renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.30.1
-# renovate: datasource=npm depName=bun
-ARG BUN_VERSION=1.4.5
+FROM runner-base AS runner
 
 USER ContainerAdministrator
-
-COPY assets/openai/ C:/rc/openai/
-
-ENV PATH="C:\rc\openai\node_modules\.bin;${PATH}" `
-    pnpm_config_store_dir="C:\tmp\cache\pnpm\store"
-
-LABEL org.opencontainers.image.title="Windows Codex Workspace runtime" `
-    org.opencontainers.image.version="${CODEX_VERSION}"
-
-# Use the native Codex executable so process commands preserve their arguments.
-# Batch shims require cmd.exe and cannot preserve arbitrary arguments safely.
-RUN $codex = @(Get-ChildItem C:\rc\openai\node_modules\@openai -Recurse -Filter codex.exe); `
-    if ($codex.Count -ne 1) { throw 'Expected one Windows Codex executable' }; `
-    Copy-Item (Join-Path $codex[0].DirectoryName '*') C:\rc\bin -Recurse -Force; `
-    $ripgrep = @(Get-ChildItem C:\rc\openai\node_modules\@openai -Recurse -Filter rg.exe); `
-    if ($ripgrep.Count -eq 1) { Copy-Item $ripgrep[0].FullName C:\rc\bin\rg.exe }
-
-RUN if ((& codex.exe --version) -ne ('codex-cli ' + $env:CODEX_VERSION)) { throw 'Unexpected Codex version' }; `
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; `
-    if ((& pnpm.cmd --version) -ne $env:PNPM_VERSION) { throw 'Unexpected pnpm version' }; `
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; `
-    if ((& bun.cmd --version) -ne $env:BUN_VERSION) { throw 'Unexpected Bun version' }; `
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+COPY assets/rc/ C:/rc/bin/
 USER ContainerUser

@@ -6,12 +6,21 @@ on:
       tag:
         required: true
         type: string
+      rebuild_base:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
         description: Existing release tag to build images for (for example v0.28.0)
         required: true
         type: string
+      rebuild_base:
+        description: Force rebuilding the Windows toolchain and Codex base images
+        required: false
+        type: boolean
+        default: false
 
 concurrency: release-images-windows-${{ inputs.tag }}
 
@@ -21,26 +30,255 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      codex_version: ${{ steps.plan.outputs.codex_version }}
+      image_root: ${{ steps.plan.outputs.image_root }}
+      runner_base_ref: ${{ steps.plan.outputs.runner_base_ref }}
+      codex_base_ref: ${{ steps.plan.outputs.codex_base_ref }}
+      need_runner_base: ${{ steps.plan.outputs.need_runner_base }}
+      need_codex_base: ${{ steps.plan.outputs.need_codex_base }}
     steps:
-      - name: Resolve version
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version and base image cache status
         id: plan
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
+          REBUILD_BASE: ${{ inputs.rebuild_base }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "tag must be a stable v-prefixed semantic version (for example v0.28.0)." >&2
             exit 1
           fi
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          version="${TAG#v}"
+          image_root="ghcr.io/${GITHUB_REPOSITORY,,}"
 
-  docker-windows:
+          codex_dockerfile="docker/images/openai-codex-cli-windows/Dockerfile"
+          codex_version="$(sed -n 's/^ARG CODEX_VERSION=\([0-9][0-9.]*\)$/\1/p' "${codex_dockerfile}" | head -n 1)"
+          if [[ -z "${codex_version}" ]]; then
+            echo "Missing pinned CODEX_VERSION in ${codex_dockerfile}." >&2
+            exit 1
+          fi
+
+          runner_base_hash="$(
+            sha256sum \
+              docker/images/runner-windows/.dockerignore \
+              docker/images/runner-windows/Dockerfile \
+              docker/images/runner-windows/entrypoint.ps1 \
+              docker/images/runner-windows/install-tools.ps1 \
+              docker/images/runner-windows/prepare-assets.ps1 \
+              docker/images/runner-windows/prepare-ci-assets.ps1 \
+              docker/images/runner-windows/register-fonts.ps1 \
+              docker/images/runner-windows/verify-toolchain.ps1 \
+            | sha256sum | cut -c1-12
+          )"
+          codex_base_hash="$(
+            {
+              echo "runner_base_hash=${runner_base_hash}"
+              sha256sum \
+                docker/images/openai-codex-cli-windows/.dockerignore \
+                docker/images/openai-codex-cli-windows/Dockerfile
+            } | sha256sum | cut -c1-12
+          )"
+
+          runner_base_ref="${image_root}/runner-windows:base-${runner_base_hash}"
+          codex_base_ref="${image_root}/openai-codex-cli-windows:base-${codex_base_hash}"
+
+          manifest_exists() {
+            local ref="$1"
+            local out
+            if out="$(docker manifest inspect "${ref}" 2>&1)"; then
+              return 0
+            fi
+            if grep -qiE 'manifest unknown|no such manifest|not found' <<<"${out}"; then
+              return 1
+            fi
+            echo "Unexpected error inspecting ${ref}: ${out}" >&2
+            exit 1
+          }
+
+          if [[ "${REBUILD_BASE}" == "true" ]]; then
+            need_runner_base="true"
+            need_codex_base="true"
+          else
+            if manifest_exists "${runner_base_ref}"; then
+              need_runner_base="false"
+            else
+              need_runner_base="true"
+            fi
+
+            if [[ "${need_runner_base}" == "true" ]]; then
+              need_codex_base="true"
+            elif manifest_exists "${codex_base_ref}"; then
+              need_codex_base="false"
+            else
+              need_codex_base="true"
+            fi
+          fi
+
+          echo "Runner base: ${runner_base_ref} (rebuild=${need_runner_base})"
+          echo "Codex base:  ${codex_base_ref} (rebuild=${need_codex_base})"
+
+          {
+            echo "version=${version}"
+            echo "codex_version=${codex_version}"
+            echo "image_root=${image_root}"
+            echo "runner_base_ref=${runner_base_ref}"
+            echo "codex_base_ref=${codex_base_ref}"
+            echo "need_runner_base=${need_runner_base}"
+            echo "need_codex_base=${need_codex_base}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-base:
     runs-on: windows-2025
     needs:
       - plan
+    if: ${{ needs.plan.outputs.need_runner_base == 'true' || needs.plan.outputs.need_codex_base == 'true' }}
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Prepare Windows base assets
+        env:
+          NEED_RUNNER_BASE: ${{ needs.plan.outputs.need_runner_base }}
+        run: |
+          if ($env:NEED_RUNNER_BASE -eq 'true') {
+            ./docker/images/runner-windows/prepare-ci-assets.ps1 -IncludeCodex
+          } else {
+            ./docker/images/runner-windows/prepare-ci-assets.ps1 -SkipRunnerAssets -IncludeCodex
+          }
+
+      - name: Configure and start Windows Docker
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run on a disposable GitHub runner' }
+          if ((Get-Service docker).Status -eq 'Running') {
+            Stop-Service docker
+          }
+
+          $dockerRoot = $null
+          $dVol = Get-Volume -DriveLetter D -ErrorAction SilentlyContinue
+          if ($dVol -and $dVol.SizeRemaining -ge 60GB) {
+            if ($dVol.FileSystemType -eq 'NTFS') {
+              $dockerRoot = 'D:\docker'
+            } else {
+              # GitHub windows-2025 runners format D: as ReFS, which Docker's
+              # windowsfilter graphdriver rejects. Mount an expandable NTFS
+              # VHDX on D: in a few seconds instead of deleting 40+ GB from C:.
+              $usedLetters = @(Get-Volume | Where-Object DriveLetter | ForEach-Object { [string]$_.DriveLetter })
+              $driveLetter = [char[]](70..90) | ForEach-Object { [string]$_ } | Where-Object { $_ -notin $usedLetters } | Select-Object -First 1
+              if (-not $driveLetter) { throw 'No free drive letter available for NTFS VHDX' }
+              $vhdxPath = 'D:\docker-data.vhdx'
+              if (Test-Path -LiteralPath $vhdxPath) { Remove-Item -LiteralPath $vhdxPath -Force }
+              $diskpartScript = Join-Path $env:RUNNER_TEMP 'docker-vhdx.diskpart'
+              $diskpartLines = @(
+                "create vdisk file=`"$vhdxPath`" maximum=102400 type=expandable",
+                "select vdisk file=`"$vhdxPath`"",
+                'attach vdisk',
+                'convert gpt',
+                'create partition primary',
+                'format fs=ntfs quick label=docker',
+                "assign letter=$driveLetter"
+              )
+              Set-Content -LiteralPath $diskpartScript -Value ($diskpartLines -join "`r`n") -Encoding Ascii
+              & diskpart.exe /s $diskpartScript
+              if ($LASTEXITCODE -ne 0) { throw "diskpart failed creating NTFS VHDX: $LASTEXITCODE" }
+              $dockerRoot = "${driveLetter}:\docker"
+            }
+          } else {
+            # Fallback if D: does not have enough space: fast cmd rmdir on unused host SDKs.
+            foreach ($path in @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio', 'C:\Program Files (x86)\Windows Kits', 'C:\Program Files\dotnet', 'C:\Android')) {
+              if (Test-Path -LiteralPath $path) {
+                & cmd.exe /c "rmdir /s /q `"$path`""
+              }
+            }
+          }
+
+          if ($dockerRoot) {
+            New-Item -ItemType Directory -Force $dockerRoot | Out-Null
+            $configDir = 'C:\ProgramData\docker\config'
+            $daemonJsonPath = Join-Path $configDir 'daemon.json'
+            New-Item -ItemType Directory -Force $configDir | Out-Null
+            $config = @{}
+            if (Test-Path -LiteralPath $daemonJsonPath -PathType Leaf) {
+              $existing = Get-Content -LiteralPath $daemonJsonPath -Raw
+              if ($existing.Trim()) {
+                $config = $existing | ConvertFrom-Json -AsHashtable
+              }
+            }
+            $config['data-root'] = $dockerRoot
+            $json = $config | ConvertTo-Json -Depth 10
+            [System.IO.File]::WriteAllText($daemonJsonPath, $json, [System.Text.UTF8Encoding]::new($false))
+          }
+
+          Start-Service docker
+          docker info
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish Windows base images
+        env:
+          NEED_RUNNER_BASE: ${{ needs.plan.outputs.need_runner_base }}
+          NEED_CODEX_BASE: ${{ needs.plan.outputs.need_codex_base }}
+          RUNNER_BASE_REF: ${{ needs.plan.outputs.runner_base_ref }}
+          CODEX_BASE_REF: ${{ needs.plan.outputs.codex_base_ref }}
+        run: |
+          if ($env:NEED_RUNNER_BASE -eq 'true') {
+            docker build --pull -m 4GB --platform windows/amd64 --target runner-base `
+              --tag $env:RUNNER_BASE_REF docker/images/runner-windows
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            docker push $env:RUNNER_BASE_REF
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          if ($env:NEED_CODEX_BASE -eq 'true') {
+            if ($env:NEED_RUNNER_BASE -ne 'true') {
+              docker pull $env:RUNNER_BASE_REF
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            docker build -m 4GB --platform windows/amd64 --target codex-base `
+              --build-arg "RUNNER_BASE_IMAGE=$env:RUNNER_BASE_REF" `
+              --tag $env:CODEX_BASE_REF docker/images/openai-codex-cli-windows
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            docker push $env:CODEX_BASE_REF
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+  publish:
+    runs-on: ubuntu-latest
+    needs:
+      - plan
+      - build-base
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && (needs.build-base.result == 'success' || needs.build-base.result == 'skipped') }}
     permissions:
       packages: write
       contents: read
@@ -58,37 +296,35 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build Windows runtime binaries
+      - name: Install crane
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force bin/windows-amd64 | Out-Null
-          go build -trimpath -o bin/windows-amd64/rc-kube.exe ./cmd/rc-kube
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath -o bin/windows-amd64/rcctl.exe ./cmd/rcctl
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          CRANE_VERSION="0.22.1"
+          CRANE_SHA256="0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"
+          archive="${RUNNER_TEMP}/go-containerregistry.tar.gz"
+          curl -fsSL -o "${archive}" \
+            "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C /usr/local/bin crane
+          crane version
 
-      - name: Prepare Windows runner assets
-        run: ./docker/images/runner-windows/prepare-ci-assets.ps1 -RCBinaryDirectory bin/windows-amd64 -IncludeCodex
-
-      - name: Free space on the disposable Windows runner
+      - name: Build Windows runtime binaries layer
+        shell: bash
         run: |
-          # These host SDKs are unused: the image installs its own toolchain.
-          # Keep Git, Go, Node and the Actions tool cache for subsequent steps.
-          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Only run on a disposable GitHub runner' }
-          Get-PSDrive C, D | Select-Object Name, Used, Free
-          foreach ($path in @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio', 'C:\Program Files (x86)\Windows Kits', 'C:\Program Files\dotnet', 'C:\Android')) {
-            if (Test-Path -LiteralPath $path) {
-              Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Continue
-            }
-          }
-          Get-PSDrive C, D | Select-Object Name, Used, Free
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/windows-rc-stage"
+          rm -rf "${stage}"
+          mkdir -p "${stage}/rc/bin"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o "${stage}/rc/bin/rc-kube.exe" ./cmd/rc-kube
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o "${stage}/rc/bin/rcctl.exe" ./cmd/rcctl
 
-      - name: Start Windows Docker
-        run: |
-          if ((Get-Service docker).Status -ne 'Running') {
-            Start-Service docker
-          }
-          docker info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Windows hcsshim layer extraction requires explicit parent directory
+          # entries (rc/, rc/bin/) before the binary entries inside them.
+          layer="${RUNNER_TEMP}/rc-binaries.tar"
+          tar --format=posix --owner=0 --group=0 --numeric-owner --sort=name \
+            -cf "${layer}" -C "${stage}" rc
+          tar -tf "${layer}"
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -97,54 +333,82 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish Windows images
+      - name: Append Windows runtime layer and publish release images
         id: push
+        shell: bash
         env:
-          IMAGE_ROOT: ghcr.io/${{ github.repository }}
+          IMAGE_ROOT: ${{ needs.plan.outputs.image_root }}
           VERSION: ${{ needs.plan.outputs.version }}
+          CODEX_VERSION: ${{ needs.plan.outputs.codex_version }}
+          RUNNER_BASE_REF: ${{ needs.plan.outputs.runner_base_ref }}
+          CODEX_BASE_REF: ${{ needs.plan.outputs.codex_base_ref }}
         run: |
-          $version = $env:VERSION
-          $parts = $version.Split('.')
-          $minorVersion = "$($parts[0]).$($parts[1])"
-          $dockerfile = Get-Content docker/images/runner-windows/Dockerfile -Raw
-          $codexVersion = [regex]::Match($dockerfile, '(?m)^ARG CODEX_VERSION=([0-9.]+)').Groups[1].Value
-          if (-not $codexVersion) { throw 'Missing pinned Codex version' }
+          set -euo pipefail
+          layer="${RUNNER_TEMP}/rc-binaries.tar"
+          IFS='.' read -r major minor _patch <<< "${VERSION}"
+          minor_version="${major}.${minor}"
 
-          foreach ($target in @('runner', 'codex')) {
-            if ($target -eq 'runner') {
-              $image = "$($env:IMAGE_ROOT)/runner-windows"
-              $tags = @($version, $minorVersion, 'latest')
-              if ($parts[0] -ne '0') { $tags += $parts[0] }
-            } else {
-              $image = "$($env:IMAGE_ROOT)/openai-codex-cli-windows"
-              $tags = @("rc-$version", "$codexVersion-rc.$version", 'latest')
-            }
-            $tagArguments = @()
-            foreach ($tag in $tags) { $tagArguments += @('--tag', "${image}:$tag") }
-            # The codex target reuses the freshly built runner layers.
-            docker build --pull --platform windows/amd64 --target $target @tagArguments docker/images/runner-windows
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($tag in $tags) {
-              docker push "${image}:$tag"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $reference = docker image inspect "${image}:$($tags[0])" --format '{{index .RepoDigests 0}}'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $digest = ($reference -split '@', 2)[1]
-            if (-not $digest) { throw "Published $target image has no repository digest" }
-            "${target}_digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
+          runner_image="${IMAGE_ROOT}/runner-windows"
+          runner_ref="$(crane append --platform windows/amd64 \
+            -b "${RUNNER_BASE_REF}" \
+            -f "${layer}" \
+            -t "${runner_image}:${VERSION}" | tail -n 1)"
+          runner_digest="${runner_ref#*@}"
+          if [[ -z "${runner_digest}" || "${runner_digest}" != sha256:* ]]; then
+            echo "Published runner image has unexpected digest: ${runner_ref}" >&2
+            exit 1
+          fi
+          crane tag "${runner_image}@${runner_digest}" "${minor_version}"
+          crane tag "${runner_image}@${runner_digest}" "latest"
+          if [[ "${major}" != "0" ]]; then
+            crane tag "${runner_image}@${runner_digest}" "${major}"
+          fi
+
+          codex_image="${IMAGE_ROOT}/openai-codex-cli-windows"
+          codex_ref="$(crane append --platform windows/amd64 \
+            -b "${CODEX_BASE_REF}" \
+            -f "${layer}" \
+            -t "${codex_image}:rc-${VERSION}" | tail -n 1)"
+          codex_digest="${codex_ref#*@}"
+          if [[ -z "${codex_digest}" || "${codex_digest}" != sha256:* ]]; then
+            echo "Published codex image has unexpected digest: ${codex_ref}" >&2
+            exit 1
+          fi
+          crane tag "${codex_image}@${codex_digest}" "${CODEX_VERSION}-rc.${VERSION}"
+          crane tag "${codex_image}@${codex_digest}" "latest"
+
+          # Verify preserved Windows image metadata after crane append.
+          crane config "${runner_image}@${runner_digest}" | jq -e '
+            .os == "windows"
+            and .architecture == "amd64"
+            and .config.User == "ContainerUser"
+            and (.config.Entrypoint | index("C:\\rc\\entrypoint.ps1") != null)
+            and (.config.Env | any(startswith("PATH=C:\\rc\\bin;")))
+          ' >/dev/null
+          crane config "${codex_image}@${codex_digest}" | jq -e --arg cv "${CODEX_VERSION}" '
+            .os == "windows"
+            and .architecture == "amd64"
+            and .config.User == "ContainerUser"
+            and (.config.Entrypoint | index("C:\\rc\\entrypoint.ps1") != null)
+            and (.config.Env | any(contains("C:\\rc\\bin;")))
+            and .config.Labels["org.opencontainers.image.version"] == $cv
+          ' >/dev/null
+
+          {
+            echo "runner_digest=${runner_digest}"
+            echo "codex_digest=${codex_digest}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Attest Windows runner image
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}/runner-windows
+          subject-name: ${{ needs.plan.outputs.image_root }}/runner-windows
           subject-digest: ${{ steps.push.outputs.runner_digest }}
           push-to-registry: true
 
       - name: Attest Windows Codex image
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}/openai-codex-cli-windows
+          subject-name: ${{ needs.plan.outputs.image_root }}/openai-codex-cli-windows
           subject-digest: ${{ steps.push.outputs.codex_digest }}
           push-to-registry: true

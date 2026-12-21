@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.3](https://github.com/nekomeowww/rc/compare/v0.59.2...v0.59.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* **workspaces,managerconfig:** lock adopted topology patch and add convergence/rollout TDD regression tests ([#573](https://github.com/nekomeowww/rc/issues/573)) ([a4a1abb](https://github.com/nekomeowww/rc/commit/a4a1abb45182404d3a232df920ea333d1d05261b))
+
 ## [0.59.2](https://github.com/nekomeowww/rc/compare/v0.59.1...v0.59.2) (2026-12-21)
 
 

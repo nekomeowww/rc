@@ -50,6 +50,8 @@ const (
 	testArchiveKind            = "Workspace"
 	testArchiveHomeUID         = "archive-home-uid"
 	testSelectedNodeAnnotation = "volume.kubernetes.io/selected-node"
+	testPVCProtectionFinalizer = "kubernetes.io/pvc-protection"
+	testRuntimeContainerName   = "rc-kube"
 )
 
 type fakeStorageArchiveClient struct {
@@ -3891,7 +3893,7 @@ func TestStorageArchiveTerminatingHomeDeadlock(t *testing.T) {
 			Namespace:         testNamespace,
 			DeletionTimestamp: &deletedAt,
 			Finalizers: []string{
-				"kubernetes.io/pvc-protection",
+				testPVCProtectionFinalizer,
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -4025,7 +4027,7 @@ func TestStorageArchiveTerminatingHomeDeadlock(t *testing.T) {
 			Namespace:         testNamespace,
 			DeletionTimestamp: &deletedAt,
 			Finalizers: []string{
-				"kubernetes.io/pvc-protection",
+				testPVCProtectionFinalizer,
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -4722,5 +4724,554 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 				assert.True(t, apierrors.IsNotFound(err), "runtime Pod must be deleted when hold Pod cannot schedule")
 			})
 		}
+	})
+
+	// ROOT CAUSE:
+	// holdPodReadyForSuspend treated any hold Pod with a non-empty Spec.NodeName
+	// as ready without checking whether the hold Pod is terminal (e.g. PodFailed
+	// after eviction) or pinned to a different node than ws.HomeNode(). Likewise,
+	// ensureHoldPod accepted any existing owned hold Pod without checking phase
+	// or node, and ReleaseHoldOnScheduledPod skipped cleanup when archive was
+	// disabled before Status.StorageArchive was populated.
+	t.Run("replaces terminal or wrong-node hold pod before deleting runtime pod on suspend", func(t *testing.T) {
+		t.Parallel()
+
+		const staleNode = "node-stale-old"
+
+		for _, tc := range []struct {
+			name      string
+			holdNode  string
+			holdPhase corev1.PodPhase
+		}{
+			{
+				name:      "evicted terminal hold pod on same node",
+				holdNode:  auditTestNodeName,
+				holdPhase: corev1.PodFailed,
+			},
+			{
+				name:      "running hold pod pinned to stale node",
+				holdNode:  staleNode,
+				holdPhase: corev1.PodRunning,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+				scheme := newArchiveTestScheme(t)
+				now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+				clk := testingclock.NewFakeClock(now)
+
+				ws := &workspacesv1alpha1.Workspace{
+					Name:       "stale-hold-suspend-ws",
+					Namespace:  testNamespace,
+					UID:        types.UID("uid-stale-hold-suspend"),
+					Finalizers: []string{workspaceFinalizer},
+					Spec: workspacesv1alpha1.WorkspaceSpec{
+						Image:        testRuntimeImage,
+						DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+						Storage: &workspacesv1alpha1.PersistentStorageSpec{
+							StorageClassName: testArchiveStorageClass,
+							Size:             resource.MustParse("10Gi"),
+							Archive: &workspacesv1alpha1.StorageArchiveSpec{
+								Enabled: true,
+							},
+						},
+					},
+					Status: workspacesv1alpha1.WorkspaceStatus{
+						HomeVolumeClaimName: "workspace-stale-hold-suspend-ws-home",
+						RuntimePodName:      "stale-hold-suspend-ws",
+					},
+				}
+
+				homePVC := &corev1.PersistentVolumeClaim{
+					Name:      ws.Status.HomeVolumeClaimName,
+					Namespace: testNamespace,
+					Annotations: map[string]string{
+						testSelectedNodeAnnotation: auditTestNodeName,
+					},
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+						},
+					},
+					Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+				runtimePod := &corev1.Pod{
+					Name:      ws.Name,
+					Namespace: testNamespace,
+					UID:       types.UID("uid-stale-hold-runtime"),
+					Spec: corev1.PodSpec{
+						NodeName:   auditTestNodeName,
+						Containers: []corev1.Container{{Name: testRuntimeContainerName, Image: testRuntimeImage}},
+					},
+					Status: corev1.PodStatus{Phase: corev1.PodRunning},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, runtimePod, scheme))
+
+				staleHold := storagearchive.BuildHoldPod(
+					ws,
+					homePVC.Name,
+					false,
+					storagearchive.Config{},
+					rcplatform.Placement{},
+					storagearchive.WithHoldNodeName(tc.holdNode),
+				)
+				staleHold.UID = types.UID("uid-stale-hold-pod")
+				staleHold.Spec.NodeName = tc.holdNode
+				staleHold.Status.Phase = tc.holdPhase
+				require.NoError(t, controllerutil.SetControllerReference(ws, staleHold, scheme))
+
+				kubeClient := fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithStatusSubresource(ws, homePVC).
+					WithObjects(ws, homePVC, runtimePod, staleHold).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+					Build()
+
+				reconciler := &WorkspaceReconciler{
+					Client:    kubeClient,
+					APIReader: kubeClient,
+					Scheme:    scheme,
+					Clock:     clk,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.StorageArchive.ClusterName = testArchiveCluster
+						cfg.StorageArchive.Bucket = auditTestArchiveBucket
+						cfg.StorageArchive.Region = testArchiveRegion
+					}),
+					StorageArchive: storagearchive.Config{
+						RepoPasswordSecret: testArchiveHMACSecret,
+					},
+					StorageArchiveClient: &fakeStorageArchiveClient{},
+				}
+
+				key := client.ObjectKeyFromObject(ws)
+
+				// First reconcile must delete the dead/wrong-node hold Pod and keep the runtime Pod alive.
+				res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				require.NoError(t, err)
+				assert.Greater(t, res.RequeueAfter, time.Duration(0), "must requeue after deleting stale hold Pod")
+
+				liveRuntime := new(corev1.Pod)
+				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), liveRuntime))
+				assert.True(t, liveRuntime.DeletionTimestamp.IsZero(), "runtime Pod must NOT be deleted while hold Pod is dead or on the wrong node")
+
+				err = kubeClient.Get(ctx, client.ObjectKeyFromObject(staleHold), new(corev1.Pod))
+				assert.True(t, apierrors.IsNotFound(err), "stale or terminal hold Pod must be deleted for replacement")
+			})
+		}
+	})
+
+	t.Run("replaces evicted terminal hold pod during warm-suspend", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		clk := testingclock.NewFakeClock(now)
+		suspendedAt := metav1.NewTime(now.Add(-5 * time.Minute))
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "warm-evicted-hold-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-warm-evicted-hold"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testArchiveStorageClass,
+					Size:             resource.MustParse("10Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-warm-evicted-hold-ws-home",
+				SuspendedAt:         &suspendedAt,
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
+				},
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      ws.Status.HomeVolumeClaimName,
+			Namespace: testNamespace,
+			Annotations: map[string]string{
+				testSelectedNodeAnnotation: auditTestNodeName,
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+		evictedHold := storagearchive.BuildHoldPod(
+			ws,
+			homePVC.Name,
+			false,
+			storagearchive.Config{},
+			rcplatform.Placement{},
+			storagearchive.WithHoldNodeName(auditTestNodeName),
+		)
+		evictedHold.UID = types.UID("uid-evicted-hold")
+		evictedHold.Spec.NodeName = auditTestNodeName
+		evictedHold.Status.Phase = corev1.PodFailed
+		require.NoError(t, controllerutil.SetControllerReference(ws, evictedHold, scheme))
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, homePVC).
+			WithObjects(ws, homePVC, evictedHold).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = auditTestArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
+			StorageArchive: storagearchive.Config{
+				RepoPasswordSecret: testArchiveHMACSecret,
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+
+		key := client.ObjectKeyFromObject(ws)
+
+		// First reconcile deletes the failed hold Pod and requeues promptly (not after the full archive delay).
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		assert.Equal(t, workspaceobj.DefaultDependencyRequeue, res.RequeueAfter, "must requeue promptly to recreate replaced hold Pod")
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(evictedHold), new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "evicted terminal hold Pod must be deleted")
+
+		// Next reconcile creates a fresh hold Pod pinned to the home node.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		freshHold := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}, freshHold))
+		assert.Equal(t, auditTestNodeName, freshHold.Annotations[storagearchive.HoldNodeAnnotation])
+		assert.Empty(t, freshHold.Status.Phase)
+	})
+
+	t.Run("releases orphaned hold pod when suspend is cancelled and archive disabled before Status.StorageArchive is set", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newWarmWakeTestScheme(t)
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "orphan-hold-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-orphan-hold"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-orphan-hold-ws-home",
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      ws.Status.HomeVolumeClaimName,
+			Namespace: testNamespace,
+			Annotations: map[string]string{
+				testSelectedNodeAnnotation: auditTestNodeName,
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeMode:  ptr.To(corev1.PersistentVolumeFilesystem),
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, homePVC).
+			WithObjects(ws, homePVC).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RunnerImage = testWarmWakeRunnerImage
+				cfg.Runtime.RCKubeImage = testWarmWakeRCKubeImage
+			}),
+		}
+
+		key := client.ObjectKeyFromObject(ws)
+
+		// 1. Start the Workspace and schedule its runtime Pod on auditTestNodeName.
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		runtimePod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
+		runtimePod.Spec.NodeName = auditTestNodeName
+		require.NoError(t, kubeClient.Update(ctx, runtimePod))
+
+		// 2. Request suspend: EnsureHoldPodForSuspend creates the node-pinned hold Pod while Status.StorageArchive is still nil.
+		require.NoError(t, kubeClient.Get(ctx, key, ws))
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		require.NoError(t, kubeClient.Update(ctx, ws))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		holdKey := client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}
+		require.NoError(t, kubeClient.Get(ctx, holdKey, new(corev1.Pod)), "suspend must create hold Pod")
+		require.NoError(t, kubeClient.Get(ctx, key, ws))
+		require.Nil(t, ws.Status.StorageArchive, "Status.StorageArchive is still nil before runtime Pod stops")
+
+		// 3. Cancel suspend and disable archive simultaneously: syncRunningPod must still clean up the orphaned hold Pod.
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
+		ws.Spec.Storage.Archive.Enabled = false
+		require.NoError(t, kubeClient.Update(ctx, ws))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, holdKey, new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "orphaned hold Pod must be deleted even when archive was disabled before Status.StorageArchive was populated")
+	})
+
+	// ROOT CAUSE:
+	// handleHomeLoadError only ran archive cleanup for a Terminating Home PVC
+	// when ws.DesiredSuspended() was true. If a user wakes (DesiredState=Running)
+	// an Archiving/WarmSuspended Workspace while its Home PVC is still
+	// Terminating, archive Jobs and hold Pods holding pvc-protection are never
+	// deleted and a succeeded push Job is never checkpointed into Archived,
+	// causing a permanent VolumeClaimConflict deadlock.
+	t.Run("waking an Archiving workspace with a Terminating home PVC checkpoints Archived and releases archive artifacts", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		clk := testingclock.NewFakeClock(now)
+		delTime := metav1.NewTime(now.Add(-time.Minute))
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "wake-terminating-archiving-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-wake-term-archiving"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-wake-terminating-archiving-ws-home",
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+				},
+			},
+		}
+
+		terminatingHome := &corev1.PersistentVolumeClaim{
+			Name:              ws.Status.HomeVolumeClaimName,
+			Namespace:         testNamespace,
+			UID:               types.UID("uid-wake-term-home-pvc"),
+			DeletionTimestamp: &delTime,
+			Finalizers:        []string{testPVCProtectionFinalizer},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, terminatingHome, scheme))
+
+		pushJob := &batchv1.Job{
+			Name:      storagearchive.PushJobName(ws),
+			Namespace: testNamespace,
+			UID:       types.UID("uid-wake-term-push-job"),
+			Spec: batchv1.JobSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{Name: storagearchive.BlockPushContainerName, Image: storagearchive.Config{}.BlockArchiveImageOrDefault()},
+						},
+					},
+				},
+			},
+			Status: batchv1.JobStatus{
+				Succeeded: 1,
+				Conditions: []batchv1.JobCondition{
+					{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+				},
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, pushJob, scheme))
+
+		holdPod := storagearchive.BuildHoldPod(ws, terminatingHome.Name, false, storagearchive.Config{}, rcplatform.Placement{})
+		holdPod.UID = types.UID("uid-wake-term-hold")
+		require.NoError(t, controllerutil.SetControllerReference(ws, holdPod, scheme))
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, terminatingHome, pushJob).
+			WithObjects(ws, terminatingHome, pushJob, holdPod).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = auditTestArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
+		}
+
+		key := client.ObjectKeyFromObject(ws)
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, key, updated))
+		require.NotNil(t, updated.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, updated.Status.StorageArchive.State, "succeeded push Job must be checkpointed into Archived even when waking")
+		assert.Equal(t, storagearchive.Ext4BlockSnapshotPrefix+"latest", updated.Status.StorageArchive.SnapshotID)
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(pushJob), new(batchv1.Job))
+		assert.True(t, apierrors.IsNotFound(err), "push Job holding terminating PVC must be deleted")
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(holdPod), new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "hold Pod holding terminating PVC must be deleted")
+	})
+
+	t.Run("waking a WarmSuspended workspace with a Terminating home PVC releases legacy hold pod without deleting any live runtime pod", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		delTime := metav1.NewTime(now.Add(-time.Minute))
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "wake-terminating-warm-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-wake-term-warm"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-wake-terminating-warm-ws-home",
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
+				},
+			},
+		}
+
+		terminatingHome := &corev1.PersistentVolumeClaim{
+			Name:              ws.Status.HomeVolumeClaimName,
+			Namespace:         testNamespace,
+			UID:               types.UID("uid-wake-term-warm-pvc"),
+			DeletionTimestamp: &delTime,
+			Finalizers:        []string{testPVCProtectionFinalizer},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, terminatingHome, scheme))
+
+		legacyHold := storagearchive.BuildHoldPod(ws, terminatingHome.Name, false, storagearchive.Config{}, rcplatform.Placement{})
+		legacyHold.UID = types.UID("uid-wake-term-warm-hold")
+		require.NoError(t, controllerutil.SetControllerReference(ws, legacyHold, scheme))
+
+		runtimePod := &corev1.Pod{
+			Name:      ws.Name,
+			Namespace: testNamespace,
+			UID:       types.UID("uid-wake-term-warm-runtime"),
+			Spec: corev1.PodSpec{
+				NodeName:   auditTestNodeName,
+				Containers: []corev1.Container{{Name: testRuntimeContainerName, Image: testRuntimeImage}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, runtimePod, scheme))
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, terminatingHome).
+			WithObjects(ws, terminatingHome, legacyHold, runtimePod).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			Build()
+
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = auditTestArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
+		}
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+		require.NoError(t, err)
+
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(legacyHold), new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "legacy PVC-mounting hold Pod holding terminating PVC must be deleted even when waking")
+
+		liveRuntime := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), liveRuntime))
+		assert.True(t, liveRuntime.DeletionTimestamp.IsZero(), "live runtime Pod must not be deleted when DesiredState is Running")
 	})
 }

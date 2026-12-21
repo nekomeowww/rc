@@ -677,8 +677,16 @@ func (r *WorkspaceReconciler) handleHomeLoadError(ctx *workspaceContext, ws *wor
 		return reconcilex.RetryableRejection("VolumeSnapshotFallback", msg, workspaceobj.DefaultDependencyRequeue)
 	}
 
-	if volumeclaim.IsTerminating(loadErr) && ws.DesiredSuspended() {
-		archived, cleanupErr := r.releaseTerminatingHomeConsumers(ctx, ws)
+	if volumeclaim.IsTerminating(loadErr) {
+		var (
+			archived   bool
+			cleanupErr error
+		)
+		if ws.DesiredSuspended() {
+			archived, cleanupErr = r.releaseTerminatingHomeConsumers(ctx, ws)
+		} else {
+			archived, cleanupErr = r.archiver().CleanupForTerminatingHome(ctx, ws, statusCheckpoint(ctx, ws))
+		}
 		if cleanupErr != nil {
 			return cleanupErr
 		}

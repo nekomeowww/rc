@@ -15,8 +15,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -1335,6 +1337,8 @@ func TestNodeLocalCloneAffinityPinning(t *testing.T) {
 		selectedNode   = "volume.kubernetes.io/selected-node"
 		nodeA          = "ip-10-0-1-10.ec2.internal"
 		nodeB          = "ip-10-0-1-20.ec2.internal"
+		homeRev1       = "home-rev-1"
+		homeRev2       = "home-rev-2"
 		zoneLabelKey   = "topology.kubernetes.io/zone"
 		zoneLabelValue = "us-east-1a"
 	)
@@ -1524,5 +1528,161 @@ func TestNodeLocalCloneAffinityPinning(t *testing.T) {
 		assert.Equal(t, workspaceobj.ReasonEnvironmentNodeConflict, ready.Reason)
 		assert.Contains(t, ready.Message, nodeA)
 		assert.Contains(t, ready.Message, nodeB)
+	})
+
+	// ROOT CAUSE:
+	// ResolveHomeEnvironment always records the Home environment's current
+	// revision PVC in resolved.SourceClaimName, even for an existing Workspace
+	// whose Home PVC is already Bound (or Pending with an explicit DataSource)
+	// from an older revision on another node. Pinning the runtime Pod to the
+	// newer revision's node causes an unschedulable deadlock against the bound
+	// node-local Home PVC and triggers false EnvironmentNodeConflict against
+	// co-located Prefix clones on the Home PVC's real node.
+	t.Run("pins existing bound Home PVC to its own node instead of newer Home environment revision on another node", func(t *testing.T) {
+		t.Parallel()
+
+		homeEnv := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: homeRev1,
+		})
+		homeEnv.Spec.Storage.StorageClassName = topoLVMClass
+		homeEnv.Status.CurrentRevision = 2
+		homeEnv.Status.CurrentVolumeClaimName = homeRev2
+		homeEnv.Status.Revisions = append(homeEnv.Status.Revisions, workspacesv1alpha1.EnvironmentRevision{
+			Revision:        2,
+			VolumeClaimName: homeRev2,
+		})
+
+		py := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: "py-bound-home-rev-1",
+		})
+		py.Spec.Storage.StorageClassName = topoLVMClass
+
+		ws := environmentsWorkspace(
+			workspacesv1alpha1.WorkspaceEnvironmentReference{Name: homeEnv.Name},
+			workspacesv1alpha1.WorkspaceEnvironmentReference{Name: py.Name},
+		)
+		ws.Status.RuntimeImage = testLinuxImage
+		ws.Status.HomeVolumeClaimName = "workspace-" + ws.Name + "-home"
+		ws.Status.Environments = []workspacesv1alpha1.PinnedEnvironment{
+			{
+				Name:            homeEnv.Name,
+				Revision:        1,
+				Image:           testLinuxImage,
+				VolumeClaimName: ws.Status.HomeVolumeClaimName,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+			},
+		}
+
+		fixture := newEnvironmentsFixture(t, ws, homeEnv, py, newTopoLVM())
+		markSourceBoundOnNode(t, fixture, homeRev1, nodeA)
+		markSourceBoundOnNode(t, fixture, homeRev2, nodeB)
+		markSourceBoundOnNode(t, fixture, "py-bound-home-rev-1", nodeA)
+
+		// Create the already-Bound Home PVC on nodeA (cloned earlier from home-rev-1).
+		scheme := newTestScheme(t)
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      ws.Status.HomeVolumeClaimName,
+			Namespace: testNamespace,
+			Annotations: map[string]string{
+				selectedNode: nodeA,
+				workspacesv1alpha1.WorkspaceEnvironmentAnnotation: homeEnv.Name,
+				workspacesv1alpha1.WorkspaceRevisionAnnotation:    "1",
+				workspacesv1alpha1.WorkspaceImageAnnotation:       testLinuxImage,
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				StorageClassName: ptr.To(topoLVMClass),
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+		require.NoError(t, fixture.client.Create(t.Context(), homePVC))
+		homePVC.Status.Phase = corev1.ClaimBound
+		require.NoError(t, fixture.client.Status().Update(t.Context(), homePVC))
+
+		fixture.reconcile()
+
+		ready := fixture.ready()
+		assert.NotEqual(t, workspaceobj.ReasonEnvironmentNodeConflict, ready.Reason, "newer Home revision on nodeB must not conflict with Bound Home and Prefix on nodeA")
+
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(t.Context(), fixture.key, pod))
+		require.NotNil(t, pod.Spec.Affinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution)
+		assert.Equal(t, []corev1.NodeSelectorTerm{
+			{
+				MatchExpressions: []corev1.NodeSelectorRequirement{
+					{
+						Key:      corev1.LabelHostname,
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{nodeA},
+					},
+				},
+			},
+		}, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms)
+	})
+
+	t.Run("pins Pending Home clone PVC to its own DataSource node instead of newer Home environment revision", func(t *testing.T) {
+		t.Parallel()
+
+		homeEnv := testHomeEnvironmentWith(workspacesv1alpha1.EnvironmentRevision{
+			Revision:        1,
+			VolumeClaimName: homeRev1,
+		})
+		homeEnv.Spec.Storage.StorageClassName = topoLVMClass
+
+		ws := environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: homeEnv.Name})
+
+		fixture := newEnvironmentsFixture(t, ws, homeEnv, newTopoLVM())
+		markSourceBoundOnNode(t, fixture, homeRev1, nodeA)
+
+		// First reconcile creates the Pending WaitForFirstConsumer Home PVC cloned from home-rev-1.
+		fixture.reconcile()
+		home := fixture.claim(fixture.workspace().Status.HomeVolumeClaimName)
+		home.Status.Phase = corev1.ClaimPending
+		require.NoError(t, fixture.client.Status().Update(t.Context(), home))
+
+		// Before the Pod is created, the Home environment publishes revision 2 on nodeB.
+		scheme := newTestScheme(t)
+		rev2PVC := revisionPVC(t, scheme, homeEnv, homeRev2)
+		rev2PVC.Spec.StorageClassName = ptr.To(topoLVMClass)
+		require.NoError(t, fixture.client.Create(t.Context(), rev2PVC))
+		markSourceBoundOnNode(t, fixture, homeRev2, nodeB)
+
+		env := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, fixture.client.Get(t.Context(), client.ObjectKeyFromObject(homeEnv), env))
+		env.Status.CurrentRevision = 2
+		env.Status.CurrentVolumeClaimName = homeRev2
+		env.Status.Revisions = append(env.Status.Revisions, workspacesv1alpha1.EnvironmentRevision{
+			Revision:        2,
+			VolumeClaimName: homeRev2,
+		})
+		require.NoError(t, fixture.client.Status().Update(t.Context(), env))
+
+		// Second reconcile creates the runtime Pod: it must pin to nodeA (home-rev-1), not nodeB (home-rev-2).
+		fixture.reconcile()
+
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(t.Context(), fixture.key, pod))
+		require.NotNil(t, pod.Spec.Affinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity)
+		require.NotNil(t, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution)
+		assert.Equal(t, []corev1.NodeSelectorTerm{
+			{
+				MatchExpressions: []corev1.NodeSelectorRequirement{
+					{
+						Key:      corev1.LabelHostname,
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{nodeA},
+					},
+				},
+			},
+		}, pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms)
 	})
 }

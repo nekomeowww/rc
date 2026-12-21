@@ -17,6 +17,7 @@ limitations under the License.
 package workspace
 
 import (
+	"cmp"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -88,16 +89,9 @@ func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
 		return reconcilex.PermanentRejection(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
 	}
 
-	if resolved.SourceClaimName != "" && resolved.SourceEnvironment != nil && !homeclaims.RecoverableFromArchive(raw) {
-		sourceClaim, findErr := environmentclaims.FindOneLive(session, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
-		if findErr != nil {
-			return fmt.Errorf("get source PVC %s: %w", resolved.SourceClaimName, findErr)
-		}
-
-		err = ws.pinCloneSourceNode(session, resolved.SourceEnvironment.Name, sourceClaim)
-		if err != nil {
-			return err
-		}
+	err = ws.pinHomeNode(session)
+	if err != nil {
+		return err
 	}
 
 	for index := range environments {
@@ -230,10 +224,12 @@ func (ws *Workspace) resolvePrefixCloneMode(
 	switch {
 	case existing != nil:
 		mode = environmentclaims.VolumeMode(existing)
-		if revision.VolumeClaimName != "" {
-			sourceClaim, err = environmentclaims.FindOneLive(session, environment.Namespace, revision.VolumeClaimName)
+		if environmentclaims.IsBound(existing) {
+			sourceClaim = existing
+		} else if cloneSource := cmp.Or(cloneDataSourceClaimName(existing), revision.VolumeClaimName); cloneSource != "" {
+			sourceClaim, err = environmentclaims.FindOneLive(session, environment.Namespace, cloneSource)
 			if err != nil {
-				return "", fmt.Errorf("get source PVC %s: %w", revision.VolumeClaimName, err)
+				return "", fmt.Errorf("get source PVC %s: %w", cloneSource, err)
 			}
 		}
 	case revision.VolumeClaimName == "":
@@ -514,6 +510,62 @@ func fetchEnvSpec(session reconcilex.Session, namespace, environment string, rev
 	}
 
 	return spec, nil
+}
+
+func (ws *Workspace) pinHomeNode(session reconcilex.Session) error {
+	resolved := ws.Plan
+
+	if homeclaims.RecoverableFromArchive(ws.Raw) {
+		return nil
+	}
+
+	if ws.Home != nil {
+		if len(resolved.Environments) == 0 {
+			return nil
+		}
+
+		sourceLabel := cmp.Or(resolved.Environment, ws.Home.Name)
+		if ws.HomeBound() {
+			return ws.pinCloneSourceNode(session, sourceLabel, ws.Home)
+		}
+
+		cloneSource := cloneDataSourceClaimName(ws.Home)
+		if cloneSource == "" {
+			return nil
+		}
+
+		sourceClaim, err := environmentclaims.FindOneLive(session, ws.Raw.Namespace, cloneSource)
+		if err != nil {
+			return fmt.Errorf("get source PVC %s: %w", cloneSource, err)
+		}
+
+		return ws.pinCloneSourceNode(session, sourceLabel, sourceClaim)
+	}
+
+	if resolved.SourceClaimName == "" || resolved.SourceEnvironment == nil {
+		return nil
+	}
+
+	sourceClaim, err := environmentclaims.FindOneLive(session, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
+	if err != nil {
+		return fmt.Errorf("get source PVC %s: %w", resolved.SourceClaimName, err)
+	}
+
+	return ws.pinCloneSourceNode(session, resolved.SourceEnvironment.Name, sourceClaim)
+}
+
+func cloneDataSourceClaimName(claim *corev1.PersistentVolumeClaim) string {
+	if claim == nil {
+		return ""
+	}
+	if claim.Spec.DataSource != nil && claim.Spec.DataSource.Kind == "PersistentVolumeClaim" {
+		return claim.Spec.DataSource.Name
+	}
+	if claim.Spec.DataSourceRef != nil && claim.Spec.DataSourceRef.Kind == "PersistentVolumeClaim" {
+		return claim.Spec.DataSourceRef.Name
+	}
+
+	return ""
 }
 
 func (ws *Workspace) pinCloneSourceNode(

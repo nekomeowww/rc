@@ -352,14 +352,19 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 			return reconcilex.RetryableRejection(workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before VolumeSnapshot archive", after-elapsed)
 		}
 
-		err := a.ensureHoldPod(session, ws)
+		holdReady, err := a.ensureHoldPod(session, ws)
 		if err != nil {
 			return err
 		}
 
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "")
 
-		return reconcilex.RetryableRejection(workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before S3 archive", after-elapsed)
+		requeue := after - elapsed
+		if !holdReady && (requeue <= 0 || workspaceobj.DefaultDependencyRequeue < requeue) {
+			requeue = workspaceobj.DefaultDependencyRequeue
+		}
+
+		return reconcilex.RetryableRejection(workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before S3 archive", requeue)
 	}
 
 	if useVolSnap {
@@ -402,8 +407,29 @@ func (a *Archiver) EnsureHoldPodForSuspend(session reconcilex.Session, ws *Works
 	if !hold.DeletionTimestamp.IsZero() {
 		return false, nil
 	}
+	if !holdPodValidForNode(hold, ws.HomeNode()) {
+		_, err = archiveartifacts.DeleteObservedOwned(session, raw, hold, "archive hold Pod")
+		return false, err
+	}
 
 	return holdPodReadyForSuspend(session, hold, a.clk.Now()), nil
+}
+
+func holdPodValidForNode(hold *corev1.Pod, homeNode string) bool {
+	if hold == nil || conditions.IsPodTerminal(hold) {
+		return false
+	}
+	if homeNode == "" {
+		return true
+	}
+	if pinned := strings.TrimSpace(hold.Annotations[storagearchive.HoldNodeAnnotation]); pinned != "" && pinned != homeNode {
+		return false
+	}
+	if hold.Spec.NodeName != "" && hold.Spec.NodeName != homeNode {
+		return false
+	}
+
+	return true
 }
 
 func holdPodReadyForSuspend(session reconcilex.Session, hold *corev1.Pod, now time.Time) bool {
@@ -532,7 +558,7 @@ func (a *Archiver) FinalizeSucceededPushWithMissingHome(
 // reconciles issue no extra live API calls.
 func (a *Archiver) ReleaseHoldOnScheduledPod(session reconcilex.Session, ws *Workspace) error {
 	raw := ws.Raw
-	if !ws.IsLinux() || (!storagearchive.Enabled(raw) && raw.Status.StorageArchive == nil) {
+	if !ws.IsLinux() {
 		return nil
 	}
 
@@ -1050,6 +1076,15 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 	archiveCfg := plan.ManagerConfig.StorageArchive
 
 	if remaining, pending := a.pendingFailureBackoff(raw.UID, archiveRetryPhasePush); pending {
+		// Repair the hold without starting another push during backoff.
+		holdReady, err := a.ensureHoldPod(session, ws)
+		if err != nil {
+			return err
+		}
+		if !holdReady {
+			remaining = min(remaining, workspaceobj.DefaultDependencyRequeue)
+		}
+
 		return reconcilex.RequeueAfter(remaining)
 	}
 
@@ -1122,12 +1157,17 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 			return err
 		}
 
-		err = a.ensureHoldPod(session, ws)
+		holdReady, err := a.ensureHoldPod(session, ws)
 		if err != nil {
 			return fmt.Errorf("restore archive hold Pod after failed archive Job: %w", err)
 		}
 
-		return reconcilex.RequeueAfter(a.recordFailureBackoff(raw.UID, archiveRetryPhasePush))
+		requeue := a.recordFailureBackoff(raw.UID, archiveRetryPhasePush)
+		if !holdReady {
+			requeue = workspaceobj.DefaultDependencyRequeue
+		}
+
+		return reconcilex.RequeueAfter(requeue)
 
 	default:
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
@@ -1203,23 +1243,37 @@ func (a *Archiver) syncObservedRestoreJob(session reconcilex.Session, ws *Worksp
 	}
 }
 
-func (a *Archiver) ensureHoldPod(session reconcilex.Session, ws *Workspace) error {
+func (a *Archiver) ensureHoldPod(session reconcilex.Session, ws *Workspace) (bool, error) {
 	raw, plan := ws.Raw, ws.Plan
 	if plan == nil || plan.HomeClaimName == "" {
-		return nil
+		return true, nil
 	}
 
 	pod := new(corev1.Pod)
 
 	found, err := archiveartifacts.FindOneLive(session, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)}, pod)
 	if err != nil {
-		return fmt.Errorf("get archive hold Pod: %w", err)
+		return false, fmt.Errorf("get archive hold Pod: %w", err)
 	}
 	if found {
-		return archiveartifacts.CheckOwner(raw, pod)
+		err = archiveartifacts.CheckOwner(raw, pod)
+		if err != nil {
+			return false, err
+		}
+		if !pod.DeletionTimestamp.IsZero() {
+			return false, nil
+		}
+		if !holdPodValidForNode(pod, ws.HomeNode()) {
+			_, err = archiveartifacts.DeleteObservedOwned(session, raw, pod, "archive hold Pod")
+			return false, err
+		}
+
+		return true, nil
 	}
 
-	return createHoldPod(session, ws)
+	err = createHoldPod(session, ws)
+
+	return err == nil, err
 }
 
 func createHoldPod(session reconcilex.Session, ws *Workspace) error {
@@ -1361,7 +1415,7 @@ func reconcileHoldBeforeTransition(session reconcilex.Session, ws *Workspace, ke
 	if !holdFound {
 		return true, nil
 	}
-	if keepNodePinned && storagearchive.IsNodePinnedHoldPod(holdPod, plan.HomeClaimName) {
+	if keepNodePinned && storagearchive.IsNodePinnedHoldPod(holdPod, plan.HomeClaimName) && holdPodValidForNode(holdPod, ws.HomeNode()) {
 		err = archiveartifacts.CheckOwner(raw, holdPod)
 		if err != nil {
 			return false, err

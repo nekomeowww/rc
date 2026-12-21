@@ -17,19 +17,22 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 
-	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	sandboxdevice "github.com/nekomeowww/rc/internal/datad/sandbox/device"
+	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
 const (
@@ -38,173 +41,247 @@ const (
 	deviceShutdownTimeout    = 5 * time.Second
 )
 
+type fidelityFlag x86sim.Fidelity
+
+func (f *fidelityFlag) String() string {
+	return string(*f)
+}
+
+func (f *fidelityFlag) Set(value string) error {
+	if strings.TrimSpace(value) == "" {
+		*f = ""
+
+		return nil
+	}
+
+	parsed, err := x86sim.ParseFidelity(value)
+	if err != nil {
+		return fmt.Errorf("parse --fidelity: %w", err)
+	}
+
+	*f = fidelityFlag(parsed)
+
+	return nil
+}
+
+func (*fidelityFlag) Type() string {
+	return "fidelity"
+}
+
+type serveDeviceOptions struct {
+	internalListen       string
+	internalTokenFile    string
+	hardwareListen       string
+	hardwareTokenFile    string
+	model                string
+	x86simBin            string
+	runtimeBuild         string
+	fidelity             fidelityFlag
+	displayPort          int32
+	assetLinksRaw        []string
+	foldable             bool
+	autoStart            bool
+	pauseWhenReady       bool
+	allowUnauthenticated bool
+}
+
+func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
+	defaultInternalListen := fmt.Sprintf("0.0.0.0:%d", sandboxdevice.DefaultInternalLifecyclePort)
+
+	fs.StringVar(&o.internalListen, "internal-listen", defaultInternalListen, "Listen address for controller-only DeviceLifecycleService gRPC")
+	fs.StringVar(&o.internalTokenFile, "internal-token-file", defaultInternalTokenFile, "Bearer token file for DeviceLifecycleService")
+	fs.StringVar(&o.hardwareListen, "hardware-listen", defaultHardwareListen, "Listen address for DeviceHardwareService gRPC (empty to disable)")
+	fs.StringVar(&o.hardwareTokenFile, "token-file", "", "Bearer token file for DeviceHardwareService (defaults to RC_DEVICE_TOKEN_FILE)")
+	fs.StringVar(&o.model, "model", "", "Device model identifier (defaults to RC_DEVICE_MODEL)")
+	fs.StringVar(&o.x86simBin, "x86sim-bin", "", "Path to x86sim binary (defaults to RC_X86SIM_BIN)")
+	fs.StringVar(&o.runtimeBuild, "runtime-build", "", "Optional simulator runtime build for x86sim runtime fetch (defaults to RC_DEVICE_RUNTIME_BUILD)")
+	fs.Var(&o.fidelity, "fidelity", "Optional graphics rendering quality: Fast or High (defaults to RC_DEVICE_FIDELITY)")
+	fs.Int32Var(&o.displayPort, "display-port", 0, "TCP port for x86sim interactive display stream server (0 disables x86sim serve)")
+	fs.StringArrayVar(&o.assetLinksRaw, "asset-link", nil, "Repeatable <source>=<target> symlink prepared before guest boot")
+	fs.BoolVar(&o.foldable, "foldable", false, "Enable foldable hinge hardware controls")
+	fs.BoolVar(&o.autoStart, "auto-start", false, "Automatically boot the guest emulator on startup")
+	fs.BoolVar(&o.pauseWhenReady, "pause-when-ready", false, "Pause the guest emulator once home screen is ready (WarmPool standby)")
+	fs.BoolVar(&o.allowUnauthenticated, "allow-unauthenticated", false, "Allow serving without bearer token authentication")
+}
+
+func (o *serveDeviceOptions) applyEnvDefaults(cmd *cobra.Command) error {
+	flags := cmd.Flags()
+
+	if !flags.Changed("internal-listen") {
+		if port := strings.TrimSpace(os.Getenv("RC_DEVICE_INTERNAL_PORT")); port != "" {
+			o.internalListen = net.JoinHostPort("0.0.0.0", port)
+		}
+	}
+
+	if !flags.Changed("internal-token-file") {
+		if envPath := strings.TrimSpace(os.Getenv("RC_DEVICE_INTERNAL_TOKEN_FILE")); envPath != "" {
+			o.internalTokenFile = envPath
+		}
+	}
+
+	if !flags.Changed("token-file") {
+		if envPath := strings.TrimSpace(os.Getenv("RC_DEVICE_TOKEN_FILE")); envPath != "" {
+			o.hardwareTokenFile = envPath
+		}
+	}
+
+	o.model = cmp.Or(strings.TrimSpace(o.model), strings.TrimSpace(os.Getenv("RC_DEVICE_MODEL")))
+	o.x86simBin = cmp.Or(strings.TrimSpace(o.x86simBin), strings.TrimSpace(os.Getenv("RC_X86SIM_BIN")))
+	o.runtimeBuild = cmp.Or(strings.TrimSpace(o.runtimeBuild), strings.TrimSpace(os.Getenv("RC_DEVICE_RUNTIME_BUILD")))
+
+	if o.fidelity == "" {
+		if envFidelity := strings.TrimSpace(os.Getenv("RC_DEVICE_FIDELITY")); envFidelity != "" {
+			err := o.fidelity.Set(envFidelity)
+			if err != nil {
+				return fmt.Errorf("invalid RC_DEVICE_FIDELITY: %w", err)
+			}
+		}
+	}
+
+	if !flags.Changed("pause-when-ready") {
+		o.pauseWhenReady = strings.EqualFold(strings.TrimSpace(os.Getenv("RC_DEVICE_PAUSE_WHEN_READY")), "true")
+	}
+
+	return nil
+}
+
 func newServeDeviceCommand() *cobra.Command {
-	var (
-		internalListen       string
-		internalTokenFile    string
-		hardwareListen       string
-		hardwareTokenFile    string
-		model                string
-		x86simBin            string
-		foldable             bool
-		allowUnauthenticated bool
-	)
+	var opts serveDeviceOptions
 
 	cmd := &cobra.Command{
 		Use:   "serve-device",
 		Short: "Serve internal DeviceLifecycleService and optional DeviceHardwareService gRPC endpoints",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			err := ensureContainerInit()
-			if err != nil {
-				return err
-			}
-
-			if !cmd.Flags().Changed("internal-listen") {
-				if port := strings.TrimSpace(os.Getenv("RC_DEVICE_INTERNAL_PORT")); port != "" {
-					internalListen = net.JoinHostPort("0.0.0.0", port)
-				}
-			}
-
-			if !cmd.Flags().Changed("internal-token-file") {
-				if envPath := strings.TrimSpace(os.Getenv("RC_DEVICE_INTERNAL_TOKEN_FILE")); envPath != "" {
-					internalTokenFile = envPath
-				}
-			}
-
-			if !cmd.Flags().Changed("token-file") {
-				if envPath := strings.TrimSpace(os.Getenv("RC_DEVICE_TOKEN_FILE")); envPath != "" {
-					hardwareTokenFile = envPath
-				}
-			}
-
-			if strings.TrimSpace(model) == "" {
-				model = strings.TrimSpace(os.Getenv("RC_DEVICE_MODEL"))
-			}
-
-			if strings.TrimSpace(x86simBin) == "" {
-				x86simBin = strings.TrimSpace(os.Getenv("RC_X86SIM_BIN"))
-			}
-
-			internalToken, err := readTokenFile(internalTokenFile, allowUnauthenticated)
-			if err != nil {
-				return fmt.Errorf("read internal token file: %w", err)
-			}
-
-			var hardwareToken string
-			if hardwareListen != "" {
-				if strings.TrimSpace(hardwareTokenFile) == "" && !allowUnauthenticated && !cmd.Flags().Changed("hardware-listen") {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "rc-kube serve-device: hardware listener disabled because --token-file / RC_DEVICE_TOKEN_FILE is not set\n")
-					hardwareListen = ""
-				} else {
-					hardwareToken, err = readTokenFile(hardwareTokenFile, allowUnauthenticated)
-					if err != nil {
-						return fmt.Errorf("read hardware token file: %w", err)
-					}
-				}
-			}
-
-			drvCfg := sandboxdevice.X86SimDriverConfig{
-				Model:      model,
-				BinaryPath: x86simBin,
-				Foldable:   foldable,
-				SupportedButtons: []devicev1alpha1.HardwareButton{
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_LOCK,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_DOWN,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_ACTION,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_MUTE,
-					devicev1alpha1.HardwareButton_HARDWARE_BUTTON_BACK,
-				},
-			}
-			if foldable {
-				drvCfg.HingeMinAngle = 0
-				drvCfg.HingeMaxAngle = 180
-			}
-
-			tracker := sandboxdevice.NewActivityTracker()
-			drv := sandboxdevice.NewX86SimDriver(drvCfg)
-
-			lifecycleOpts := buildDeviceServerOptions(internalToken, allowUnauthenticated, tracker)
-			lifecycleSrv, err := sandboxdevice.NewLifecycleServer(drv, lifecycleOpts...)
-			if err != nil {
-				return fmt.Errorf("create lifecycle gRPC server: %w", err)
-			}
-
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
-
-			lifecycleLis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", internalListen)
-			if err != nil {
-				return fmt.Errorf("listen internal lifecycle gRPC %s: %w", internalListen, err)
-			}
-
-			defer func() { _ = lifecycleLis.Close() }()
-
-			errCh := make(chan error, 2)
-
-			go func() {
-				errCh <- lifecycleSrv.Serve(lifecycleLis)
-			}()
-
-			var hardwareSrv *grpc.Server
-
-			if hardwareListen != "" {
-				hwOpts := buildDeviceServerOptions(hardwareToken, allowUnauthenticated, tracker)
-				srv, srvErr := sandboxdevice.NewHardwareServer(drv, hwOpts...)
-				if srvErr != nil {
-					stopGRPCServer(lifecycleSrv)
-
-					return fmt.Errorf("create hardware gRPC server: %w", srvErr)
-				}
-
-				hwLis, listenErr := (&net.ListenConfig{}).Listen(ctx, "tcp", hardwareListen)
-				if listenErr != nil {
-					stopGRPCServer(lifecycleSrv)
-
-					return fmt.Errorf("listen hardware gRPC %s: %w", hardwareListen, listenErr)
-				}
-
-				defer func() { _ = hwLis.Close() }()
-
-				hardwareSrv = srv
-
-				go func() {
-					errCh <- srv.Serve(hwLis)
-				}()
-			}
-
-			select {
-			case <-ctx.Done():
-				stopGRPCServer(lifecycleSrv)
-				stopGRPCServer(hardwareSrv)
-
-				return nil
-			case serveErr := <-errCh:
-				stopGRPCServer(lifecycleSrv)
-				stopGRPCServer(hardwareSrv)
-
-				return serveErr
-			}
+			return runServeDevice(cmd, &opts)
 		},
 	}
 
-	defaultInternalListen := fmt.Sprintf("0.0.0.0:%d", sandboxdevice.DefaultInternalLifecyclePort)
-
-	cmd.Flags().StringVar(&internalListen, "internal-listen", defaultInternalListen, "Listen address for controller-only DeviceLifecycleService gRPC")
-	cmd.Flags().StringVar(&internalTokenFile, "internal-token-file", defaultInternalTokenFile, "Bearer token file for DeviceLifecycleService")
-	cmd.Flags().StringVar(&hardwareListen, "hardware-listen", defaultHardwareListen, "Listen address for DeviceHardwareService gRPC (empty to disable)")
-	cmd.Flags().StringVar(&hardwareTokenFile, "token-file", "", "Bearer token file for DeviceHardwareService (defaults to RC_DEVICE_TOKEN_FILE)")
-	cmd.Flags().StringVar(&model, "model", "", "Device model identifier (defaults to RC_DEVICE_MODEL)")
-	cmd.Flags().StringVar(&x86simBin, "x86sim-bin", "", "Path to x86sim binary (defaults to RC_X86SIM_BIN)")
-	cmd.Flags().BoolVar(&foldable, "foldable", false, "Enable foldable hinge hardware controls")
-	cmd.Flags().BoolVar(&allowUnauthenticated, "allow-unauthenticated", false, "Allow serving without bearer token authentication")
+	opts.AddFlags(cmd.Flags())
 
 	return cmd
+}
+
+func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
+	err := ensureContainerInit()
+	if err != nil {
+		return err
+	}
+
+	err = opts.applyEnvDefaults(cmd)
+	if err != nil {
+		return err
+	}
+
+	assetLinks, err := parseAssetLinks(opts.assetLinksRaw)
+	if err != nil {
+		return err
+	}
+
+	internalToken, err := readTokenFile(opts.internalTokenFile, opts.allowUnauthenticated)
+	if err != nil {
+		return fmt.Errorf("read internal token file: %w", err)
+	}
+
+	hardwareListen := opts.hardwareListen
+
+	var hardwareToken string
+	if hardwareListen != "" {
+		if strings.TrimSpace(opts.hardwareTokenFile) == "" && !opts.allowUnauthenticated && !cmd.Flags().Changed("hardware-listen") {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "rc-kube serve-device: hardware listener disabled because --token-file / RC_DEVICE_TOKEN_FILE is not set\n")
+			hardwareListen = ""
+		} else {
+			hardwareToken, err = readTokenFile(opts.hardwareTokenFile, opts.allowUnauthenticated)
+			if err != nil {
+				return fmt.Errorf("read hardware token file: %w", err)
+			}
+		}
+	}
+
+	drvCfg := sandboxdevice.X86SimDriverConfig{
+		Model:        opts.model,
+		BinaryPath:   opts.x86simBin,
+		RuntimeBuild: opts.runtimeBuild,
+		Fidelity:     x86sim.Fidelity(opts.fidelity),
+		DisplayPort:  opts.displayPort,
+		AssetLinks:   assetLinks,
+		Output:       cmd.ErrOrStderr(),
+		Foldable:     opts.foldable,
+	}
+
+	tracker := sandboxdevice.NewActivityTracker()
+	drv := sandboxdevice.NewX86SimDriver(drvCfg)
+
+	lifecycleOpts := buildDeviceServerOptions(internalToken, opts.allowUnauthenticated, tracker)
+	lifecycleSrv, err := sandboxdevice.NewLifecycleServer(drv, lifecycleOpts...)
+	if err != nil {
+		return fmt.Errorf("create lifecycle gRPC server: %w", err)
+	}
+
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	lifecycleLis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", opts.internalListen)
+	if err != nil {
+		return fmt.Errorf("listen internal lifecycle gRPC %s: %w", opts.internalListen, err)
+	}
+
+	defer func() { _ = lifecycleLis.Close() }()
+
+	errCh := make(chan error, 2)
+
+	go func() {
+		errCh <- lifecycleSrv.Serve(lifecycleLis)
+	}()
+
+	var hardwareSrv *grpc.Server
+
+	if hardwareListen != "" {
+		hwOpts := buildDeviceServerOptions(hardwareToken, opts.allowUnauthenticated, tracker)
+		srv, srvErr := sandboxdevice.NewHardwareServer(drv, hwOpts...)
+		if srvErr != nil {
+			stopGRPCServer(lifecycleSrv)
+
+			return fmt.Errorf("create hardware gRPC server: %w", srvErr)
+		}
+
+		hwLis, listenErr := (&net.ListenConfig{}).Listen(ctx, "tcp", hardwareListen)
+		if listenErr != nil {
+			stopGRPCServer(lifecycleSrv)
+
+			return fmt.Errorf("listen hardware gRPC %s: %w", hardwareListen, listenErr)
+		}
+
+		defer func() { _ = hwLis.Close() }()
+
+		hardwareSrv = srv
+
+		go func() {
+			errCh <- srv.Serve(hwLis)
+		}()
+	}
+
+	autoCtx, cancelAuto := context.WithCancel(ctx)
+	defer cancelAuto()
+
+	if opts.autoStart {
+		go runDeviceAutoStart(autoCtx, drv, opts.pauseWhenReady, cmd.ErrOrStderr())
+	}
+
+	select {
+	case <-ctx.Done():
+		cancelAuto()
+		shutdownDeviceServer(drv, lifecycleSrv, hardwareSrv)
+
+		return nil
+	case serveErr := <-errCh:
+		cancelAuto()
+		shutdownDeviceServer(drv, lifecycleSrv, hardwareSrv)
+
+		return serveErr
+	}
 }
 
 func buildDeviceServerOptions(token string, allowUnauthenticated bool, tracker *sandboxdevice.ActivityTracker) []sandboxdevice.ServerOption {
@@ -245,6 +322,56 @@ func readTokenFile(path string, allowUnauthenticated bool) (string, error) {
 	}
 
 	return token, nil
+}
+
+func runDeviceAutoStart(ctx context.Context, drv *sandboxdevice.X86SimDriver, pauseWhenReady bool, errOut io.Writer) {
+	_, startErr := drv.Start(ctx)
+	if startErr != nil {
+		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: auto-start failed: %v\n", startErr)
+
+		return
+	}
+
+	if !pauseWhenReady {
+		return
+	}
+
+	waitErr := drv.WaitReady(ctx, x86sim.DefaultWaitHomeTimeout)
+	if waitErr != nil {
+		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: wait home before pause failed: %v\n", waitErr)
+
+		return
+	}
+
+	_, pauseErr := drv.PauseIfUnclaimed(ctx)
+	if pauseErr != nil {
+		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: pause-when-ready failed: %v\n", pauseErr)
+	}
+}
+
+func parseAssetLinks(rawLinks []string) ([]x86sim.AssetLink, error) {
+	links := make([]x86sim.AssetLink, 0, len(rawLinks))
+	for _, raw := range rawLinks {
+		link, err := x86sim.ParseAssetLink(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		links = append(links, link)
+	}
+
+	return links, nil
+}
+
+func shutdownDeviceServer(drv *sandboxdevice.X86SimDriver, lifecycleSrv, hardwareSrv *grpc.Server) {
+	// Stop gRPC servers first so no concurrent Start/hardware RPCs can race with guest teardown.
+	stopGRPCServer(hardwareSrv)
+	stopGRPCServer(lifecycleSrv)
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), deviceShutdownTimeout)
+	defer stopCancel()
+
+	_, _ = drv.Stop(stopCtx)
 }
 
 func stopGRPCServer(srv *grpc.Server) {

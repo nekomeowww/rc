@@ -222,6 +222,10 @@ func TestPlanDeviceRuntime(t *testing.T) {
 			},
 		})
 		require.Error(t, err)
+
+		explicitCondErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, explicitCondErr.Reason)
 	})
 }
 
@@ -382,6 +386,48 @@ func TestBuildDevicePod(t *testing.T) {
 		assert.Contains(t, main.Command, "serve-device")
 		assert.Contains(t, main.Command, "--token-file")
 		assert.Contains(t, main.Command, "--foldable")
+		assert.Contains(t, main.Command, "--auto-start")
+		assert.Contains(t, main.Command, "--display-port")
+		assert.Contains(t, main.Command, "7380")
+		assert.Contains(t, main.Command, "--runtime-build")
+		assert.Contains(t, main.Command, "24B91016s")
+
+		// Verify explicit driver.x86Sim.model and runtimeBuild override spec.model and spec.os.build.
+		planWithDriverFields := *plan
+		x86Copy := *plan.Driver.X86Sim
+		x86Copy.Model = "iPhone Duo"
+		x86Copy.RuntimeBuild = "24C9999"
+		planWithDriverFields.Driver.X86Sim = &x86Copy
+
+		overridePod, overrideErr := deviceobj.BuildPod(
+			testNamespace,
+			"rc-device-ios-override",
+			"rc-device-ios-override-state",
+			"rc-device-ios-override-internal-token",
+			"",
+			&planWithDriverFields,
+			nil,
+			nil,
+			true,
+		)
+		require.NoError(t, overrideErr)
+		assert.Contains(t, overridePod.Spec.Containers[0].Command, "iPhone Duo")
+		assert.Contains(t, overridePod.Spec.Containers[0].Command, "24C9999")
+		assert.Contains(t, overridePod.Spec.Containers[0].Command, "--pause-when-ready")
+		assert.NotContains(t, overridePod.Spec.Containers[0].Command, "--token-file")
+
+		hwIdx := -1
+		for i, arg := range overridePod.Spec.Containers[0].Command {
+			if arg == "--hardware-listen" {
+				hwIdx = i
+
+				break
+			}
+		}
+
+		require.GreaterOrEqual(t, hwIdx, 0)
+		require.Less(t, hwIdx+1, len(overridePod.Spec.Containers[0].Command))
+		assert.Empty(t, overridePod.Spec.Containers[0].Command[hwIdx+1])
 
 		var hasRCKubeVol bool
 		for _, vol := range pod.Spec.Volumes {
@@ -434,14 +480,25 @@ func TestDeviceDefaults(t *testing.T) {
 //
 // The pool key is persisted on warm Pods. Grouping the storage fields or
 // serializing resolution sources changes its JSON, invalidating compatible Pods.
-// Pin the digest produced by the previous planner for the same definition.
+// Pin the digest produced by the planner (including OSBuild so changing
+// DeviceDefinition.spec.os.build invalidates incompatible warm replicas).
 func TestDevicePoolKey(t *testing.T) {
 	t.Parallel()
 
+	def := sampleDeviceDefinition()
 	plan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
-		Definition: sampleDeviceDefinition(),
+		Definition: def,
 		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "b00ddcfcdbb7c321449e2f84fcef365d524d21769728584a3fe88c9ef80e4275", plan.PoolKeyDigest)
+	assert.Equal(t, "32da1a4df7dcdc6d4372aedc915c2efa1fbff495d4f72539ee01c4f6759d9b87", plan.PoolKeyDigest)
+
+	defNextBuild := sampleDeviceDefinition()
+	defNextBuild.Spec.OS.Build = "24C9999"
+	nextPlan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
+		Definition: defNextBuild,
+		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, plan.PoolKeyDigest, nextPlan.PoolKeyDigest)
 }

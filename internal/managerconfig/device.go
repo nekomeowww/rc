@@ -65,6 +65,7 @@ type ResolvedDeviceConfig struct {
 	DefinitionName   string
 	Driver           devicedef.DriverConfig
 	Model            string
+	OSBuild          string
 	Foldable         bool
 	Image            string
 	RCKubeImage      string
@@ -123,6 +124,7 @@ func (c ResolvedConfig) ForDevice(in DeviceInput) (*ResolvedDeviceConfig, error)
 		DefinitionName:   in.Definition.Name,
 		Driver:           driver,
 		Model:            def.Model,
+		OSBuild:          def.OS.Build,
 		Foldable:         def.FormFactor.Foldable,
 		Image:            cmp.Or(spec.Image, def.Image),
 		RCKubeImage:      in.StaticRCKubeImage,

@@ -106,6 +106,7 @@ func (p *RuntimePlan) computePoolKey() (string, error) {
 		DefinitionName   string
 		Driver           devicedef.DriverConfig
 		Model            string
+		OSBuild          string
 		Foldable         bool
 		Image            string
 		RCKubeImage      string
@@ -128,6 +129,7 @@ func (p *RuntimePlan) computePoolKey() (string, error) {
 		DefinitionName:   p.DefinitionName,
 		Driver:           p.Driver,
 		Model:            p.Model,
+		OSBuild:          p.OSBuild,
 		Foldable:         p.Foldable,
 		Image:            p.Image,
 		RCKubeImage:      p.RCKubeImage,

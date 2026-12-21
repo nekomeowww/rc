@@ -17,6 +17,7 @@ limitations under the License.
 package devices
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net"
@@ -31,6 +32,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
+	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
 const (
@@ -47,6 +49,7 @@ const (
 	RcKubeMountPath            = "/var/lib/rc-kube/bin"
 	rcKubeBinSubPath           = "usr/local/bin"
 	DefaultHardwarePort        = 44775
+	defaultX86SimDisplayPort   = x86sim.DefaultDisplayPort
 )
 
 func BuildPVC(namespace, name string, plan *RuntimePlan, labels map[string]string) *corev1.PersistentVolumeClaim {
@@ -143,11 +146,16 @@ func BuildPod(
 		})
 	}
 
+	resolvedModel := plan.Model
+	if plan.Driver.X86Sim != nil && plan.Driver.X86Sim.Model != "" {
+		resolvedModel = plan.Driver.X86Sim.Model
+	}
+
 	env := make([]corev1.EnvVar, 0, len(plan.Env)+7)
 	env = append(env,
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_MODEL",
-			Value: plan.Model,
+			Value: resolvedModel,
 		},
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_DRIVER",
@@ -226,26 +234,7 @@ func BuildPod(
 
 		podSpec.Container(DeviceRuntimeContainerName, plan.Image, func(container *podspec.Container) {
 			if plan.RCKubeImage != "" && plan.Driver.X86Sim != nil {
-				cmd := []string{
-					RcKubeMountPath + "/rc-kube",
-					"serve-device",
-					"--internal-listen",
-					fmt.Sprintf(":%d", devicesv1.DefaultInternalLifecyclePort),
-					"--internal-token-file",
-					internalTokenMountPath + "/" + InternalTokenSecretKey,
-					"--hardware-listen",
-					fmt.Sprintf(":%d", DefaultHardwarePort),
-					"--model",
-					plan.Model,
-				}
-				if accessTokenSecretName != "" {
-					cmd = append(cmd, "--token-file", accessTokenMountPath+"/"+DeviceTokenSecretKey)
-				}
-				if plan.Foldable {
-					cmd = append(cmd, "--foldable")
-				}
-
-				container.Command(cmd...)
+				container.Command(buildServeDeviceCommand(plan, accessTokenSecretName, pauseWhenReady)...)
 			}
 
 			container.Ports(ports...)
@@ -286,6 +275,64 @@ func BuildPod(
 	plan.PodPlan.ApplyToPod(pod, DeviceRuntimeContainerName)
 
 	return pod, nil
+}
+
+func buildServeDeviceCommand(plan *RuntimePlan, accessTokenSecretName string, pauseWhenReady bool) []string {
+	displayPort := plan.Driver.X86Sim.DisplayPort
+	if displayPort <= 0 {
+		displayPort = defaultX86SimDisplayPort
+	}
+
+	model := cmp.Or(plan.Driver.X86Sim.Model, plan.Model)
+	runtimeBuild := cmp.Or(plan.Driver.X86Sim.RuntimeBuild, plan.OSBuild)
+
+	cmd := []string{
+		RcKubeMountPath + "/rc-kube",
+		"serve-device",
+		"--internal-listen",
+		fmt.Sprintf(":%d", devicesv1.DefaultInternalLifecyclePort),
+		"--internal-token-file",
+		internalTokenMountPath + "/" + InternalTokenSecretKey,
+		"--model",
+		model,
+		"--display-port",
+		strconv.Itoa(int(displayPort)),
+		"--auto-start",
+	}
+	if accessTokenSecretName != "" {
+		cmd = append(cmd,
+			"--hardware-listen",
+			fmt.Sprintf(":%d", DefaultHardwarePort),
+			"--token-file",
+			accessTokenMountPath+"/"+DeviceTokenSecretKey,
+		)
+	} else {
+		cmd = append(cmd, "--hardware-listen", "")
+	}
+
+	if runtimeBuild != "" {
+		cmd = append(cmd, "--runtime-build", runtimeBuild)
+	}
+
+	if plan.Driver.X86Sim.Fidelity != "" {
+		cmd = append(cmd, "--fidelity", string(plan.Driver.X86Sim.Fidelity))
+	}
+
+	if plan.Foldable {
+		cmd = append(cmd, "--foldable")
+	}
+
+	if pauseWhenReady {
+		cmd = append(cmd, "--pause-when-ready")
+	}
+
+	for _, asset := range plan.Assets {
+		if asset.MountPath != "" && asset.TargetPath != "" {
+			cmd = append(cmd, "--asset-link", asset.MountPath+"="+asset.TargetPath)
+		}
+	}
+
+	return cmd
 }
 
 // BuildService builds the ClusterIP Service exposing ONLY the Device's

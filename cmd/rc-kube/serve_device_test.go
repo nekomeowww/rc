@@ -168,6 +168,21 @@ func TestServeDeviceCommand(t *testing.T) {
 		}
 
 		assert.Contains(t, errBuf.String(), "hardware listener disabled")
+
+		// Verify --fidelity rejects invalid presets up front without binding listeners.
+		badCtx, badCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer badCancel()
+
+		badCmd := newServeDeviceCommand()
+		badCmd.SetArgs([]string{
+			flagInternalListen, testLoopbackAddr,
+			flagInternalTokenFile, internalTokenPath,
+			flagHardwareListen, "",
+			"--fidelity", "ultra",
+		})
+		badErr := badCmd.ExecuteContext(badCtx)
+		require.Error(t, badErr)
+		assert.Contains(t, badErr.Error(), "unsupported x86sim fidelity")
 	})
 }
 

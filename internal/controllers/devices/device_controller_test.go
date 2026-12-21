@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,10 +64,13 @@ type fakeLifecycleClient struct {
 
 	mu          sync.Mutex
 	statusCalls int
+	startCalls  int
 	pauseCalls  int
 	resumeCalls int
 	stopCalls   int
 	statusResp  *devicev1alpha1.GetStatusResponse
+	startResp   *devicev1alpha1.StartResponse
+	startErr    error
 	resumeErr   error
 	stopErr     error
 	lastAuthTok string
@@ -94,6 +98,24 @@ func (f *fakeLifecycleClient) GetStatus(context.Context, *devicev1alpha1.GetStat
 
 	return &devicev1alpha1.GetStatusResponse{
 		State: devicev1alpha1.GuestState_GUEST_STATE_RUNNING,
+	}, nil
+}
+
+func (f *fakeLifecycleClient) Start(context.Context, *devicev1alpha1.StartRequest, ...grpc.CallOption) (*devicev1alpha1.StartResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.startCalls++
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+
+	if f.startResp != nil {
+		return f.startResp, nil
+	}
+
+	return &devicev1alpha1.StartResponse{
+		State: devicev1alpha1.GuestState_GUEST_STATE_BOOTING,
 	}, nil
 }
 
@@ -235,6 +257,8 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		assert.Equal(t, deviceobj.DeviceServiceName(testDeviceOne), updated.Status.ServiceName)
 		assert.Equal(t, deviceobj.DeviceTokenSecretName(testDeviceOne), updated.Status.AccessTokenSecretName)
 		assert.True(t, controllerutil.ContainsFinalizer(&updated, deviceFinalizer))
+
+		require.NotEmpty(t, updated.Status.Endpoints)
 
 		for _, ep := range updated.Status.Endpoints {
 			assert.NotEqual(t, int32(devicesv1.DefaultInternalLifecyclePort), ep.Port)
@@ -1134,5 +1158,124 @@ func TestDeviceReconcilerWarmAdoptionTokenAndRetry(t *testing.T) {
 		var checkSec corev1.Secret
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: foreignSecret.Name}, &checkSec))
 		assert.True(t, metav1.IsControlledBy(&checkSec, otherDev), "foreign Secret must remain owned by original controller")
+	})
+}
+
+func TestDeviceReconcilerGuestBootStates(t *testing.T) {
+	t.Parallel()
+
+	t.Run("tracks guest Stopped -> Start -> Booting -> Running -> Failed transitions", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		def := sampleDeviceDefinition()
+		dev := &devicesv1alpha1.Device{
+			Name:       "duo-guest-states",
+			Namespace:  testNamespace,
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+			},
+		}
+
+		fakeClient := k8stest.NewFakeClient(t, def, dev)
+		lc := &fakeLifecycleClient{
+			statusResp: &devicev1alpha1.GetStatusResponse{
+				State: devicev1alpha1.GuestState_GUEST_STATE_STOPPED,
+			},
+		}
+		reconciler := &DeviceReconciler{
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
+		}
+		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
+
+		// Reconcile 1: creates cold Pod.
+		_, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		var updated devicesv1alpha1.Device
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+
+		var pod corev1.Pod
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: updated.Status.RuntimePodName}, &pod))
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.PodIP = "10.0.0.77"
+		pod.Status.Conditions = []corev1.PodCondition{
+			{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			},
+		}
+		require.NoError(t, fakeClient.Status().Update(ctx, &pod))
+
+		// Reconcile 2: guest is STOPPED -> calls Start and reports Booting.
+		res, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, bootPollInterval, res.RequeueAfter)
+		assert.Equal(t, 1, lc.startCalls)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseBooting, updated.Status.Phase)
+		assert.False(t, meta.IsStatusConditionTrue(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady))
+
+		// Reconcile 3: guest is BOOTING -> stays Booting with progress message.
+		lc.mu.Lock()
+		lc.statusResp = &devicev1alpha1.GetStatusResponse{
+			State:   devicev1alpha1.GuestState_GUEST_STATE_BOOTING,
+			Message: "Fetching iOS simulator runtime 24B91016s",
+		}
+		lc.mu.Unlock()
+
+		res, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, bootPollInterval, res.RequeueAfter)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseBooting, updated.Status.Phase)
+		readyCond := meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
+		require.NotNil(t, readyCond)
+		assert.Contains(t, readyCond.Message, "Fetching iOS simulator runtime")
+
+		// Reconcile 4: guest is RUNNING -> transitions to Running, Ready=True, and keeps health polling enabled even without idleTimeout.
+		lc.mu.Lock()
+		lc.statusResp = &devicev1alpha1.GetStatusResponse{
+			State: devicev1alpha1.GuestState_GUEST_STATE_RUNNING,
+		}
+		lc.mu.Unlock()
+
+		res, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, idlePollInterval, res.RequeueAfter)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseRunning, updated.Status.Phase)
+		assert.True(t, meta.IsStatusConditionTrue(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady))
+
+		// Reconcile 5: guest crashes with oversized 40 KiB error -> transitions to Failed with bounded condition message preserving tail.
+		oversizedErr := strings.Repeat("A", 40*1024) + "guest process exited: exit status 1"
+
+		lc.mu.Lock()
+		lc.statusResp = &devicev1alpha1.GetStatusResponse{
+			State:   devicev1alpha1.GuestState_GUEST_STATE_FAILED,
+			Message: oversizedErr,
+		}
+		lc.mu.Unlock()
+
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseFailed, updated.Status.Phase)
+		assert.False(t, meta.IsStatusConditionTrue(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady))
+		readyCond = meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
+		require.NotNil(t, readyCond)
+		assert.Equal(t, "GuestFailed", readyCond.Reason)
+		assert.LessOrEqual(t, len(readyCond.Message), maxConditionMessageBytes)
+		assert.Contains(t, readyCond.Message, "guest process exited: exit status 1")
 	})
 }

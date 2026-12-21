@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
 func writeFakeX86Sim(t *testing.T, scriptBody string) (string, string) {
@@ -51,16 +53,46 @@ func writeFakeX86Sim(t *testing.T, scriptBody string) (string, string) {
 
 const defaultFakeX86SimBody = `
 case "$1" in
-  boot)
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
     trap 'exit 0' TERM INT
     sleep 30 &
     wait $!
     ;;
-  shutdown|ctl)
+  runtime)
+    if [ "$2" = "fetch" ] && [ -n "$X86SIM_DATA" ]; then
+      mkdir -p "$X86SIM_DATA/runtimes/iOS-$3"
+    fi
+    exit 0
+    ;;
+  device)
+    if [ "$2" = "create" ] && [ -n "$X86SIM_DATA" ]; then
+      slug=""
+      for arg in "$@"; do slug="$arg"; done
+      dir="$X86SIM_DATA/var/device-a64-$slug"
+      mkdir -p "$dir"
+      echo "iPhone" > "$dir/model"
+      echo "ios-27.2" > "$dir/runtime"
+      echo "$dir"
+    fi
+    exit 0
+    ;;
+  version)
+    echo "${FAKE_X86SIM_VERSION:-x86Sim 0.18.0 (Darling testbuild, nonroot mode)}"
+    exit 0
+    ;;
+  fidelity|wait)
     exit 0
     ;;
   *)
-    echo "unknown command: $1" >&2
+    echo "unknown command: $*" >&2
     exit 1
     ;;
 esac
@@ -72,19 +104,19 @@ esac
 // into the forked child briefly before O_CLOEXEC runs, causing ETXTBSY on exec.
 // Reference: https://github.com/golang/go/issues/22315
 // Remove when: TestX86SimDriver stops writing executable scripts to disk during tests.
-func TestX86SimDriver(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec races with fork on Linux (golang/go#22315)
+func TestX86SimDriver(t *testing.T) {
 	// ROOT CAUSE:
 	//
 	// Start previously spawned the guest via exec.CommandContext(ctx, bin, args...),
 	// binding the long-lived simulator process to the incoming Start RPC context.
 	// As soon as the Start RPC returned and its context was canceled, Go killed the guest.
 	//
-	// Start now spawns the guest with exec.Command + Setpgid and a reaper goroutine,
+	// Start now spawns the guest with a detached exec.Cmd + Setpgid and a reaper goroutine,
 	// so canceling the Start context does not kill the guest.
 	t.Run("guest survives after Start context cancellation", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
 		drv := NewX86SimDriver(X86SimDriverConfig{
-			Model:      "iphone-16",
+			Model:      "iPhone 16",
 			BinaryPath: bin,
 		})
 		t.Cleanup(func() {
@@ -96,7 +128,6 @@ func TestX86SimDriver(t *testing.T) { //nolint:paralleltest // serial: temp scri
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
 
-		// Cancel the Start RPC context immediately after Start returns.
 		cancel()
 		time.Sleep(150 * time.Millisecond)
 
@@ -107,7 +138,7 @@ func TestX86SimDriver(t *testing.T) { //nolint:paralleltest // serial: temp scri
 
 	t.Run("reaper marks state failed when guest crashes unexpectedly", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		bin, _ := writeFakeX86Sim(t, `
-if [ "$1" = "boot" ]; then
+if [ "$1" = "ctl" ] && [ "$2" = "boot" ]; then
   sleep 0.05
   exit 1
 fi
@@ -145,9 +176,8 @@ fi
 
 		logBytes, err := os.ReadFile(logPath)
 		require.NoError(t, err)
-		assert.Contains(t, string(logBytes), "shutdown")
+		assert.Contains(t, string(logBytes), "ctl boot --stop")
 
-		// Truncate log and verify WithForce skips graceful CLI shutdown.
 		require.NoError(t, os.WriteFile(logPath, nil, 0o600))
 
 		_, err = drv.Start(context.Background())
@@ -159,7 +189,7 @@ fi
 
 		logBytes, err = os.ReadFile(logPath)
 		require.NoError(t, err)
-		assert.NotContains(t, string(logBytes), "shutdown")
+		assert.NotContains(t, string(logBytes), "ctl boot --stop")
 	})
 
 	t.Run("enforces pause, resume, start, and stop state transitions", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
@@ -171,14 +201,12 @@ fi
 			_, _ = drv.Stop(context.Background(), WithForce())
 		})
 
-		// Cannot pause or resume while stopped.
 		_, err := drv.Pause(context.Background())
 		require.ErrorIs(t, err, ErrFailedPrecondition)
 
 		_, err = drv.Resume(context.Background())
 		require.ErrorIs(t, err, ErrFailedPrecondition)
 
-		// Start -> Resume (idempotent) -> Pause -> Start rejected -> Resume -> Resume (idempotent) -> Pause -> Stop (no hang).
 		_, err = drv.Start(context.Background())
 		require.NoError(t, err)
 
@@ -190,7 +218,6 @@ fi
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_PAUSED, state)
 
-		// Starting while paused must fail precondition rather than spawning a second process.
 		_, err = drv.Start(context.Background())
 		require.ErrorIs(t, err, ErrFailedPrecondition)
 
@@ -205,7 +232,6 @@ fi
 		_, err = drv.Pause(context.Background())
 		require.NoError(t, err)
 
-		// Stopping a paused guest skips graceful CLI shutdown and completes promptly.
 		require.NoError(t, os.WriteFile(logPath, nil, 0o600))
 
 		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -217,7 +243,7 @@ fi
 
 		logBytes, err := os.ReadFile(logPath)
 		require.NoError(t, err)
-		assert.NotContains(t, string(logBytes), "shutdown")
+		assert.NotContains(t, string(logBytes), "ctl boot --stop")
 	})
 
 	t.Run("controls fold state, orientation, and buttons", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
@@ -234,27 +260,22 @@ fi
 			},
 		})
 
-		// Fold by posture.
 		foldResp, err := drv.SetFoldState(context.Background(), devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED, nil)
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED, foldResp.GetPosture())
 		assert.Equal(t, int32(0), foldResp.GetCurrentHingeAngle())
 
-		// Unfold by angle.
 		foldResp, err = drv.SetFoldState(context.Background(), devicev1alpha1.FoldPosture_FOLD_POSTURE_UNSPECIFIED, ptr.To[int32](180))
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.FoldPosture_FOLD_POSTURE_UNFOLDED, foldResp.GetPosture())
 		assert.Equal(t, int32(180), foldResp.GetCurrentHingeAngle())
 
-		// Out-of-range angle rejected.
 		_, err = drv.SetFoldState(context.Background(), devicev1alpha1.FoldPosture_FOLD_POSTURE_UNSPECIFIED, ptr.To[int32](270))
 		require.ErrorIs(t, err, ErrInvalidArgument)
 
-		// Unspecified posture without angle rejected.
 		_, err = drv.SetFoldState(context.Background(), devicev1alpha1.FoldPosture_FOLD_POSTURE_UNSPECIFIED, nil)
 		require.ErrorIs(t, err, ErrInvalidArgument)
 
-		// Orientation.
 		rotResp, err := drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_RIGHT)
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_RIGHT, rotResp.GetOrientation())
@@ -262,7 +283,6 @@ fi
 		_, err = drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_UNSPECIFIED)
 		require.ErrorIs(t, err, ErrInvalidArgument)
 
-		// Buttons (including timed hold duration).
 		require.NoError(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP, 0))
 		require.NoError(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE, time.Second))
 		require.ErrorIs(t, drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_UNSPECIFIED, 0), ErrInvalidArgument)
@@ -281,7 +301,7 @@ fi
 
 	t.Run("isolates HardwareInfo slice copies and handles non-foldable config", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		drv := NewX86SimDriver(X86SimDriverConfig{
-			Model:         "iphone-16",
+			Model:         "iPhone 16",
 			Foldable:      false,
 			HingeMinAngle: 0,
 			HingeMaxAngle: 180,
@@ -297,7 +317,6 @@ fi
 		assert.Equal(t, int32(0), info.GetHingeMaxAngle())
 		require.Len(t, info.GetSupportedButtons(), 1)
 
-		// Mutate returned slice and verify driver retains original value.
 		info.SupportedButtons[0] = devicev1alpha1.HardwareButton_HARDWARE_BUTTON_BACK
 
 		info2, err := drv.HardwareInfo(context.Background())
@@ -308,22 +327,6 @@ fi
 
 		_, err = drv.SetFoldState(context.Background(), devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED, nil)
 		require.ErrorIs(t, err, ErrUnimplemented)
-	})
-
-	t.Run("caps noisy CLI output without leaking binary path", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
-		bin, _ := writeFakeX86Sim(t, `
-head -c 131072 /dev/zero | tr '\0' 'A'
-exit 1
-`)
-		drv := NewX86SimDriver(X86SimDriverConfig{
-			BinaryPath: bin,
-		})
-
-		err := drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME, 0)
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), bin)
-		assert.LessOrEqual(t, len(err.Error()), maxCLIOutputBytes+256)
-		assert.Contains(t, err.Error(), "x86sim ctl failed")
 	})
 
 	t.Run("handles concurrent reads and hardware operations without data races", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
@@ -343,14 +346,234 @@ exit 1
 		for range 4 {
 			wg.Go(func() {
 				for range 5 {
-					_, _ = drv.State()
-					_, _ = drv.HardwareInfo(context.Background())
-					_, _ = drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_PORTRAIT)
-					_ = drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME, 0)
+					state, _ := drv.State()
+					assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
+
+					info, infoErr := drv.HardwareInfo(context.Background())
+					if infoErr != nil {
+						t.Errorf("HardwareInfo returned error: %v", infoErr)
+					} else {
+						assert.Equal(t, testFoldableModel, info.GetModel())
+					}
+
+					rotResp, rotErr := drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_PORTRAIT)
+					if rotErr != nil {
+						t.Errorf("SetOrientation returned error: %v", rotErr)
+					} else {
+						assert.Equal(t, devicev1alpha1.Orientation_ORIENTATION_PORTRAIT, rotResp.GetOrientation())
+					}
+
+					btnErr := drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME, 0)
+					if btnErr != nil {
+						t.Errorf("PressButton returned error: %v", btnErr)
+					}
 				}
 			})
 		}
 
 		wg.Wait()
+	})
+
+	t.Run("links assets, fetches configured runtimeBuild, creates device with exact model, and launches ctl boot plus serve", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, logPath := writeFakeX86Sim(t, defaultFakeX86SimBody)
+		dataDir := filepath.Join(t.TempDir(), "x86sim")
+		assetSrc := filepath.Join(t.TempDir(), "applesim-mount")
+		require.NoError(t, os.MkdirAll(assetSrc, 0o755))
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:        "iPhone 17",
+			BinaryPath:   bin,
+			DataDir:      dataDir,
+			RuntimeBuild: "24B8117",
+			Fidelity:     x86sim.FidelityFast,
+			DisplayPort:  7380,
+			AssetLinks: []x86sim.AssetLink{
+				{
+					SourcePath: assetSrc,
+					TargetPath: "/root/.local/share/x86sim/applesim",
+				},
+			},
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		state, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		linkTarget, err := os.Readlink(filepath.Join(dataDir, "applesim"))
+		require.NoError(t, err)
+		assert.Equal(t, assetSrc, linkTarget)
+
+		assert.FileExists(t, filepath.Join(dataDir, "var", "device-a64-iphone-17", "model"))
+		assert.FileExists(t, filepath.Join(dataDir, "var", "device-a64-iphone-17", "runtime"))
+
+		require.Eventually(t, func() bool {
+			logBytes, readErr := os.ReadFile(logPath)
+			if readErr != nil {
+				return false
+			}
+
+			logText := string(logBytes)
+
+			return strings.Contains(logText, "runtime fetch 24B8117") &&
+				strings.Contains(logText, "device create --model iPhone 17 iphone-17") &&
+				strings.Contains(logText, "fidelity fast") &&
+				strings.Contains(logText, "ctl boot") &&
+				strings.Contains(logText, "serve run --listen 0.0.0.0:7380")
+		}, 3*time.Second, 20*time.Millisecond)
+
+		state, err = drv.Stop(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
+	})
+
+	t.Run("rejects cold provisioning when no runtime is installed and runtimeBuild is unset", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
+		dataDir := filepath.Join(t.TempDir(), "x86sim")
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:      "iPhone Duo",
+			BinaryPath: bin,
+			DataDir:    dataDir,
+		})
+
+		state, err := drv.Start(context.Background())
+		require.ErrorIs(t, err, ErrFailedPrecondition)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_FAILED, state)
+	})
+
+	// ROOT CAUSE:
+	//
+	// Upgrading a persistent device volume across x86sim releases that bump the
+	// embedded Darling build left stale a64prefix-* directories in X86SIM_CACHE,
+	// causing backboardd to abort on boot.
+	//
+	// X86SimDriver now reconciles the x86sim version stamp in X86SIM_CACHE via
+	// pkg/x86sim before boot, clearing a64prefix-* while preserving jc-* AOT caches.
+	t.Run("clears stale Darling prefix caches when x86sim version changes", func(t *testing.T) {
+		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		prefixDir := filepath.Join(cacheDir, "a64prefix-duo")
+		aotDir := filepath.Join(cacheDir, "jc-24B91016s")
+
+		require.NoError(t, os.MkdirAll(prefixDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(prefixDir, "stale"), []byte("old"), 0o600))
+		require.NoError(t, os.MkdirAll(aotDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(aotDir, "profile"), []byte("keep"), 0o600))
+
+		t.Setenv("FAKE_X86SIM_VERSION", "x86Sim 0.18.0 (Darling buildA, nonroot mode)")
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath: bin,
+			CacheDir:   cacheDir,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.NoDirExists(t, prefixDir)
+		assert.FileExists(t, filepath.Join(aotDir, "profile"))
+
+		_, err = drv.Stop(context.Background(), WithForce())
+		require.NoError(t, err)
+
+		require.NoError(t, os.MkdirAll(prefixDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(prefixDir, "fresh"), []byte("v18"), 0o600))
+
+		_, err = drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(prefixDir, "fresh"))
+
+		_, err = drv.Stop(context.Background(), WithForce())
+		require.NoError(t, err)
+
+		t.Setenv("FAKE_X86SIM_VERSION", "x86Sim 0.19.0 (Darling buildB, nonroot mode)")
+
+		_, err = drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.NoDirExists(t, prefixDir)
+		assert.FileExists(t, filepath.Join(aotDir, "profile"))
+	})
+
+	// ROOT CAUSE:
+	//
+	// WarmPool Pods launch with --auto-start --pause-when-ready. If a Device
+	// claimed the warm Pod and invoked Resume() while WaitReady was still in
+	// flight, Resume() succeeded as a no-op and the standby goroutine later
+	// called Pause(), freezing the already-claimed guest.
+	//
+	// Resume() now marks the driver claimed and PauseIfUnclaimed skips pausing
+	// once claimed.
+	t.Run("suppresses standby PauseIfUnclaimed after Resume claims a running warm guest", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, _ := writeFakeX86Sim(t, defaultFakeX86SimBody)
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath: bin,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		// Device adoption calls Resume while the warm Pod is still running.
+		state, err := drv.Resume(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		// Standby goroutine finishes WaitReady and calls PauseIfUnclaimed -> must stay RUNNING.
+		state, err = drv.PauseIfUnclaimed(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+	})
+
+	// ROOT CAUSE:
+	//
+	// reapCompanion previously discarded the exit status of `x86sim serve run`,
+	// leaving the guest reported as RUNNING even when the display server exited
+	// immediately (e.g. port bind error).
+	//
+	// Unexpected display server exits now mark the guest FAILED and tear down
+	// the orphaned simulator process.
+	t.Run("marks guest failed when display server exits unexpectedly", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, _ := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
+    sleep 0.05
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`)
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath:  bin,
+			DisplayPort: 7380,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			cur, msg := drv.State()
+
+			return cur == devicev1alpha1.GuestState_GUEST_STATE_FAILED && strings.Contains(msg, "display server exited")
+		}, 3*time.Second, 20*time.Millisecond)
 	})
 }

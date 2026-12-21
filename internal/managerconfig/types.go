@@ -80,6 +80,10 @@ const (
 	// directly from/to raw Block PVCs, achieving O(allocated blocks) restore time
 	// independent of inode count.
 	ArchiveFormatExt4Block = "ext4-block"
+	// ArchiveFormatVolumeSnapshot archives suspended home volumes via CSI
+	// VolumeSnapshots (such as AWS EBS incremental snapshots) and restores via
+	// PVC DataSource lazy-loading without S3 transfer Jobs or hold Pods.
+	ArchiveFormatVolumeSnapshot = "volume-snapshot"
 
 	// DefaultDockerDinDImage is the default Docker-in-Docker sidecar image.
 	DefaultDockerDinDImage = "docker:28-dind"
@@ -174,7 +178,17 @@ type StorageArchiveConfig struct {
 	Format            string                   `json:"format,omitempty"`
 	RestoreParallel   *int                     `json:"restoreParallel,omitempty"`
 	RestoreMode       string                   `json:"restoreMode,omitempty"`
+	VolumeSnapshot    *VolumeSnapshotConfig    `json:"volumeSnapshot,omitempty"`
 	KopiaResources    *KopiaResourceQuantities `json:"kopiaResources,omitempty"` // Deprecated: use Kopia.Resources.
+}
+
+// VolumeSnapshotConfig configures cluster-level defaults for CSI
+// VolumeSnapshot home-volume archiving.
+type VolumeSnapshotConfig struct {
+	SnapshotClassName        string `json:"snapshotClassName,omitempty"`
+	KeepLatest               *int   `json:"keepLatest,omitempty"`
+	RestoreStorageClassName  string `json:"restoreStorageClassName,omitempty"`
+	FallbackStorageClassName string `json:"fallbackStorageClassName,omitempty"`
 }
 
 // KopiaConfig configures Kopia-specific image, resource, cache, tmpfs, and

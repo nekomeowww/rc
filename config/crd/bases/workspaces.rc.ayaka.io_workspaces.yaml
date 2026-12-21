@@ -1468,6 +1468,41 @@ spec:
                                   AWS region for the archive bucket.
                                 type: string
                             type: object
+                          volumeSnapshot:
+                            description: |-
+                              volumeSnapshot configures CSI VolumeSnapshot archiving (for example AWS
+                              EBS incremental snapshots with lazy-loading restores) instead of
+                              streaming home volume contents to S3.
+                            properties:
+                              fallbackStorageClassName:
+                                description: |-
+                                  fallbackStorageClassName optionally names a StorageClass to fall back to
+                                  when restoring a PVC from a VolumeSnapshot fails provisioning (for
+                                  example when EBS PRVI volumeInitializationRate hits account concurrency
+                                  limits).
+                                type: string
+                              keepLatest:
+                                description: |-
+                                  keepLatest overrides how many ready VolumeSnapshots are retained per
+                                  Workspace after each archive completes. Defaults to 2 when omitted.
+                                format: int32
+                                maximum: 10
+                                minimum: 1
+                                type: integer
+                              restoreStorageClassName:
+                                description: |-
+                                  restoreStorageClassName optionally overrides storageClassName only when
+                                  provisioning a Home PVC from a VolumeSnapshot DataSource. This lets
+                                  brand-new volumes use a standard StorageClass (such as gp3-wffc) while
+                                  snapshot restores use a pre-warmed StorageClass (such as EBS PRVI
+                                  volumeInitializationRate, which EC2 rejects on non-snapshot volumes).
+                                type: string
+                              snapshotClassName:
+                                description: |-
+                                  snapshotClassName overrides the controller default VolumeSnapshotClass.
+                                  When omitted, the cluster default VolumeSnapshotClass is used.
+                                type: string
+                            type: object
                         type: object
                       size:
                         anyOf:
@@ -2751,6 +2786,41 @@ spec:
                           region:
                             description: region overrides the controller default AWS
                               region for the archive bucket.
+                            type: string
+                        type: object
+                      volumeSnapshot:
+                        description: |-
+                          volumeSnapshot configures CSI VolumeSnapshot archiving (for example AWS
+                          EBS incremental snapshots with lazy-loading restores) instead of
+                          streaming home volume contents to S3.
+                        properties:
+                          fallbackStorageClassName:
+                            description: |-
+                              fallbackStorageClassName optionally names a StorageClass to fall back to
+                              when restoring a PVC from a VolumeSnapshot fails provisioning (for
+                              example when EBS PRVI volumeInitializationRate hits account concurrency
+                              limits).
+                            type: string
+                          keepLatest:
+                            description: |-
+                              keepLatest overrides how many ready VolumeSnapshots are retained per
+                              Workspace after each archive completes. Defaults to 2 when omitted.
+                            format: int32
+                            maximum: 10
+                            minimum: 1
+                            type: integer
+                          restoreStorageClassName:
+                            description: |-
+                              restoreStorageClassName optionally overrides storageClassName only when
+                              provisioning a Home PVC from a VolumeSnapshot DataSource. This lets
+                              brand-new volumes use a standard StorageClass (such as gp3-wffc) while
+                              snapshot restores use a pre-warmed StorageClass (such as EBS PRVI
+                              volumeInitializationRate, which EC2 rejects on non-snapshot volumes).
+                            type: string
+                          snapshotClassName:
+                            description: |-
+                              snapshotClassName overrides the controller default VolumeSnapshotClass.
+                              When omitted, the cluster default VolumeSnapshotClass is used.
                             type: string
                         type: object
                     type: object

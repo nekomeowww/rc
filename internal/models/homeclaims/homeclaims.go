@@ -34,16 +34,21 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-const persistentVolumeClaimKind = "PersistentVolumeClaim"
+const (
+	persistentVolumeClaimKind = "PersistentVolumeClaim"
+	volumeSnapshotAPIGroup    = "snapshot.storage.k8s.io"
+	volumeSnapshotKind        = "VolumeSnapshot"
+)
 
 // Inputs holds the resolved fields required to build a Workspace home PVC.
 type Inputs struct {
-	Name            string
-	Storage         workspacesv1alpha1.PersistentStorageSpec
-	Image           string
-	Revision        int64
-	Environment     string
-	SourceClaimName string
+	Name               string
+	Storage            workspacesv1alpha1.PersistentStorageSpec
+	Image              string
+	Revision           int64
+	Environment        string
+	SourceClaimName    string
+	SourceSnapshotName string
 }
 
 // FindOneOf resolves ws's home PVC name and reads the claim from the informer
@@ -150,7 +155,15 @@ func New(ws *workspacesv1alpha1.Workspace, in Inputs) *corev1.PersistentVolumeCl
 			},
 		},
 	}
-	if in.SourceClaimName != "" {
+	switch {
+	case in.SourceSnapshotName != "":
+		apiGroup := volumeSnapshotAPIGroup
+		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{
+			APIGroup: &apiGroup,
+			Kind:     volumeSnapshotKind,
+			Name:     in.SourceSnapshotName,
+		}
+	case in.SourceClaimName != "":
 		claim.Spec.DataSource = &corev1.TypedLocalObjectReference{
 			Kind: persistentVolumeClaimKind,
 			Name: in.SourceClaimName,
@@ -158,6 +171,21 @@ func New(ws *workspacesv1alpha1.Workspace, in Inputs) *corev1.PersistentVolumeCl
 	}
 
 	return claim
+}
+
+// SourceSnapshot returns the VolumeSnapshot name referenced by claim.Spec.DataSource,
+// if any.
+func SourceSnapshot(claim *corev1.PersistentVolumeClaim) (string, bool) {
+	if claim == nil || claim.Spec.DataSource == nil {
+		return "", false
+	}
+
+	ds := claim.Spec.DataSource
+	if ds.Kind != volumeSnapshotKind || ptr.Deref(ds.APIGroup, "") != volumeSnapshotAPIGroup || ds.Name == "" {
+		return "", false
+	}
+
+	return ds.Name, true
 }
 
 // IsBound reports whether claim is in the Bound phase.

@@ -28,7 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -77,12 +79,19 @@ type WorkspaceReconciler struct {
 	// ConfigReloadEvents wakes the reconciler to re-evaluate Outdated on config reload.
 	ConfigReloadEvents <-chan event.GenericEvent
 
-	collabOnce       sync.Once
-	clock            clock.PassiveClock
-	admissionRetries *reconcilex.AdmissionRetries
-	hotMounter       *workspace.HotMounter
-	storageArchiver  *workspace.Archiver
-	metricsTracker   workspaceMetricsTracker
+	collabOnce         sync.Once
+	clock              clock.PassiveClock
+	admissionRetries   *reconcilex.AdmissionRetries
+	hotMounter         *workspace.HotMounter
+	storageArchiver    *workspace.Archiver
+	metricsTracker     workspaceMetricsTracker
+	snapshotFallbackMu sync.Mutex
+	snapshotFallbacks  map[types.UID]snapshotFallbackEntry
+}
+
+type snapshotFallbackEntry struct {
+	snapshotName     string
+	storageClassName string
 }
 
 type workspaceContext = reconcilex.Context[*workspacesv1alpha1.Workspace]
@@ -104,6 +113,7 @@ type workspacePassState struct {
 // +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
@@ -310,13 +320,30 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 			claimName = volumeclaim.Name(volumeclaim.WorkspaceHome, ws.Raw.Name, 0)
 		}
 
+		storageSpec := ws.Plan.Storage
+		sourceClaimName := ws.Plan.SourceClaimName
+		sourceSnapshotName := ""
+		if homeclaims.RecoverableFromArchive(ws.Raw) {
+			if snapName, ok := storagearchive.VolumeSnapshotNameFromID(ws.Raw.Status.StorageArchive.SnapshotID); ok {
+				sourceSnapshotName = snapName
+				sourceClaimName = ""
+
+				if fallbackSC := r.getSnapshotFallback(ws.Raw.UID, snapName); fallbackSC != "" {
+					storageSpec.StorageClassName = fallbackSC
+				} else if restoreSC := ws.Plan.ManagerConfig.StorageArchive.ResolveVolumeSnapshotRestoreStorageClass(ws.Raw); restoreSC != "" {
+					storageSpec.StorageClassName = restoreSC
+				}
+			}
+		}
+
 		claim := homeclaims.New(ws.Raw, homeclaims.Inputs{
-			Name:            claimName,
-			Storage:         ws.Plan.Storage,
-			Image:           ws.Plan.Image,
-			Revision:        ws.Plan.Revision,
-			Environment:     ws.Plan.Environment,
-			SourceClaimName: ws.Plan.SourceClaimName,
+			Name:               claimName,
+			Storage:            storageSpec,
+			Image:              ws.Plan.Image,
+			Revision:           ws.Plan.Revision,
+			Environment:        ws.Plan.Environment,
+			SourceClaimName:    sourceClaimName,
+			SourceSnapshotName: sourceSnapshotName,
 		})
 
 		err := homeclaims.Create(ctx, ws.Raw, claim)
@@ -342,7 +369,13 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 
 	case ws.Home == nil && homeclaims.RecoverableFromArchive(ws.Raw):
 		ws.Plan.HomeClaimMissing = true
-		ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+
+		msg := "Workspace home volume is archived in S3"
+		if ws.Raw.Status.StorageArchive != nil && storagearchive.IsVolumeSnapshot(ws.Raw.Status.StorageArchive.SnapshotID) {
+			msg = "Workspace home volume is archived as a VolumeSnapshot"
+		}
+
+		ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", msg)
 
 		return nil
 
@@ -368,7 +401,15 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 			return err
 		}
 		if failureReason != "" {
+			if failureReason == volumeclaim.ReasonProvisioningFailed {
+				handled, fbErr := r.tryVolumeSnapshotFallback(ctx, ws)
+				if handled || fbErr != nil {
+					return fbErr
+				}
+			}
+
 			ws.Plan.SetStorage(metav1.ConditionFalse, failureReason, failureMessage)
+
 			return reconcilex.PermanentRejection(failureReason, failureMessage)
 		}
 
@@ -385,9 +426,81 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 		return nil
 
 	default:
+		r.clearSnapshotFallback(ws.Raw.UID)
 		ws.Plan.SetStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", ws.Home.Name))
+
 		return ws.SyncHomeSize(ctx)
 	}
+}
+
+func (r *WorkspaceReconciler) getSnapshotFallback(uid types.UID, snapName string) string {
+	r.snapshotFallbackMu.Lock()
+	defer r.snapshotFallbackMu.Unlock()
+
+	if entry, ok := r.snapshotFallbacks[uid]; ok && entry.snapshotName == snapName {
+		return entry.storageClassName
+	}
+
+	return ""
+}
+
+func (r *WorkspaceReconciler) setSnapshotFallback(uid types.UID, snapName, storageClassName string) {
+	r.snapshotFallbackMu.Lock()
+	defer r.snapshotFallbackMu.Unlock()
+
+	if r.snapshotFallbacks == nil {
+		r.snapshotFallbacks = map[types.UID]snapshotFallbackEntry{}
+	}
+
+	r.snapshotFallbacks[uid] = snapshotFallbackEntry{
+		snapshotName:     snapName,
+		storageClassName: storageClassName,
+	}
+}
+
+func (r *WorkspaceReconciler) clearSnapshotFallback(uid types.UID) {
+	r.snapshotFallbackMu.Lock()
+	defer r.snapshotFallbackMu.Unlock()
+
+	delete(r.snapshotFallbacks, uid)
+}
+
+func (r *WorkspaceReconciler) tryVolumeSnapshotFallback(ctx *workspaceContext, ws *workspace.Workspace) (bool, error) {
+	snapName, ok := homeclaims.SourceSnapshot(ws.Home)
+	if !ok {
+		return false, nil
+	}
+
+	fallbackSC := ws.Plan.ManagerConfig.StorageArchive.ResolveVolumeSnapshotFallbackStorageClass(ws.Raw)
+	currentSC := ptr.Deref(ws.Home.Spec.StorageClassName, "")
+	if fallbackSC == "" || fallbackSC == currentSC {
+		return false, nil
+	}
+
+	r.setSnapshotFallback(ws.Raw.UID, snapName, fallbackSC)
+
+	if ws.Pod != nil && ws.PodOwned() && !k8sconditions.IsPodReady(ws.Pod) && ws.Pod.DeletionTimestamp.IsZero() {
+		err := ws.DeletePod(ctx)
+		if err != nil {
+			return true, fmt.Errorf("delete Workspace runtime Pod for VolumeSnapshot fallback: %w", err)
+		}
+	}
+
+	_, err := homeclaims.DeleteWithUID(ctx, ws.Raw.Namespace, ws.Home.Name, ws.Home.UID)
+	if err != nil {
+		return true, err
+	}
+
+	msg := "Retrying VolumeSnapshot restore with fallback StorageClass " + fallbackSC
+	logf.FromContext(ctx).Info("Falling back to secondary StorageClass after VolumeSnapshot provisioning failure",
+		"pvc", ws.Home.Name,
+		"snapshot", snapName,
+		"fromStorageClass", currentSC,
+		"fallbackStorageClass", fallbackSC,
+	)
+	ws.Plan.SetStorage(metav1.ConditionFalse, "VolumeSnapshotFallback", msg)
+
+	return true, reconcilex.RetryableRejection("VolumeSnapshotFallback", msg, workspaceobj.DefaultDependencyRequeue)
 }
 
 func checkpointHomeProvisioning(ctx *workspaceContext, ws *workspace.Workspace) error {

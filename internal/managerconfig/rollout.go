@@ -585,7 +585,7 @@ func validateArchiveRestoreModeValue(p *field.Path, value string) field.ErrorLis
 }
 
 func validateArchiveFormatValue(p *field.Path, value string) field.ErrorList {
-	return validateOptionalEnum(p, value, ArchiveFormatKopia, ArchiveFormatExt4Block)
+	return validateOptionalEnum(p, value, ArchiveFormatKopia, ArchiveFormatExt4Block, ArchiveFormatVolumeSnapshot)
 }
 
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {

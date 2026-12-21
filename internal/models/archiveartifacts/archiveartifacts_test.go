@@ -140,11 +140,13 @@ func TestArchiveArtifacts(t *testing.T) {
 		assert.True(t, removed)
 	})
 
-	t.Run("deletes creds secret and finds terminated Job Pod status", func(t *testing.T) {
+	t.Run("deletes owned creds secret with UID precondition, rejects foreign secret, and finds terminated Job Pod status", func(t *testing.T) {
 		t.Parallel()
 
+		ws := baseWS.DeepCopy()
 		scheme := newTestScheme(t)
-		secret := &corev1.Secret{Name: "ws-arch-creds", Namespace: testNamespace}
+		ownedSecret := &corev1.Secret{Name: "ws-arch-creds", Namespace: testNamespace, UID: "secret-uid-1"}
+		foreignSecret := &corev1.Secret{Name: "ws-arch-foreign-creds", Namespace: testNamespace, UID: "secret-uid-foreign"}
 		job := &batchv1.Job{Name: testPushJobName, Namespace: testNamespace}
 		pod := &corev1.Pod{
 			Name:      "ws-arch-push-pod",
@@ -163,8 +165,28 @@ func TestArchiveArtifacts(t *testing.T) {
 				},
 			},
 		}
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, job, pod).Build()
+
+		var gotSecretUID types.UID
+
+		cl := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(ws, foreignSecret, job, pod).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*corev1.Secret); ok {
+						delOpts := new(client.DeleteOptions).ApplyOptions(opts)
+						if delOpts.Preconditions != nil && delOpts.Preconditions.UID != nil {
+							gotSecretUID = *delOpts.Preconditions.UID
+						}
+					}
+
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).
+			Build()
 		session := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl), reconcilex.WithScheme(scheme)))
+
+		require.NoError(t, archiveartifacts.CreateOwned(session, ws, ownedSecret, "archive creds Secret"))
 
 		term := archiveartifacts.FindJobTerminatedStatusLive(session, job, func(s *corev1.ContainerStateTerminated) bool {
 			return s.ExitCode == 0
@@ -172,7 +194,20 @@ func TestArchiveArtifacts(t *testing.T) {
 		require.NotNil(t, term)
 		assert.Equal(t, "snap-abc", term.Message)
 
-		require.NoError(t, archiveartifacts.DeleteSecret(session, testNamespace, secret.Name))
-		require.NoError(t, archiveartifacts.DeleteSecret(session, testNamespace, secret.Name))
+		// Owned Secret is deleted with UID precondition; repeat delete is a no-op.
+		require.NoError(t, archiveartifacts.DeleteSecret(session, ws, ownedSecret.Name))
+		assert.Equal(t, types.UID("secret-uid-1"), gotSecretUID)
+		require.NoError(t, archiveartifacts.DeleteSecret(session, ws, ownedSecret.Name))
+
+		// Foreign Secret errors while Workspace is live and is not deleted.
+		err := archiveartifacts.DeleteSecret(session, ws, foreignSecret.Name)
+		require.ErrorContains(t, err, "not controlled by Workspace")
+		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(foreignSecret), new(corev1.Secret)))
+
+		// During Workspace deletion, a foreign Secret is left untouched and does not block finalization.
+		now := metav1.Now()
+		ws.DeletionTimestamp = &now
+		require.NoError(t, archiveartifacts.DeleteSecret(session, ws, foreignSecret.Name))
+		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(foreignSecret), new(corev1.Secret)))
 	})
 }

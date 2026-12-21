@@ -675,7 +675,9 @@ func TestStorageArchive(t *testing.T) {
 			credsSecret := &corev1.Secret{
 				Name:      storagearchive.CredsSecretName(wsObj),
 				Namespace: testNamespace,
+				UID:       types.UID("uid-restoring-bound-creds"),
 			}
+			require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -774,7 +776,9 @@ func TestStorageArchive(t *testing.T) {
 			credsSecret := &corev1.Secret{
 				Name:      storagearchive.CredsSecretName(wsObj),
 				Namespace: testNamespace,
+				UID:       types.UID("uid-restoring-missing-pvc-creds"),
 			}
+			require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -1697,7 +1701,9 @@ func TestStorageArchiveWake(t *testing.T) {
 		credsSecret := &corev1.Secret{
 			Name:      storagearchive.CredsSecretName(wsObj),
 			Namespace: testNamespace,
+			UID:       types.UID("uid-in-flight-creds"),
 		}
+		require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -3021,12 +3027,19 @@ rollouts:
 				}
 				require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
+				credsSecret := &corev1.Secret{
+					Name:      storagearchive.CredsSecretName(ws),
+					Namespace: testNamespace,
+					UID:       types.UID("uid-ws-ready-creds"),
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, credsSecret, scheme))
+
 				secretDeletes := 0
 				baseClient := fake.NewClientBuilder().
 					WithScheme(scheme).
 					WithStatusSubresource(ws, homePVC).
 					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-					WithObjects(ws, homePVC).
+					WithObjects(ws, homePVC, credsSecret).
 					WithInterceptorFuncs(interceptor.Funcs{
 						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 							if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == storagearchive.CredsSecretName(ws) {
@@ -5273,5 +5286,435 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 		liveRuntime := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), liveRuntime))
 		assert.True(t, liveRuntime.DeletionTimestamp.IsZero(), "live runtime Pod must not be deleted when DesiredState is Running")
+	})
+
+	// ROOT CAUSE:
+	// archiveartifacts.DeleteSecret deleted <workspace>-archive-creds by
+	// namespace and name without checking controller ownership or pinning a UID
+	// precondition. A Running archive-enabled Workspace encountering a
+	// terminating Home PVC (or completing a push Job) could delete an unrelated
+	// Secret occupying that name.
+	t.Run("verifies archive creds Secret ownership and UID precondition during terminating-home wake cleanup", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name        string
+			ownedSecret bool
+		}{
+			{
+				name:        "does not delete unrelated Secret when archive creds were never created",
+				ownedSecret: false,
+			},
+			{
+				name:        "deletes owned Secret with UID precondition",
+				ownedSecret: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+				scheme := newArchiveTestScheme(t)
+				now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+				delTime := metav1.NewTime(now.Add(-time.Minute))
+
+				ws := &workspacesv1alpha1.Workspace{
+					Name:       "wake-secret-owner-ws",
+					Namespace:  testNamespace,
+					UID:        types.UID("uid-wake-secret-owner"),
+					Finalizers: []string{workspaceFinalizer},
+					Spec: workspacesv1alpha1.WorkspaceSpec{
+						Image:        testRuntimeImage,
+						DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+						Storage: &workspacesv1alpha1.PersistentStorageSpec{
+							Size: resource.MustParse("10Gi"),
+							Archive: &workspacesv1alpha1.StorageArchiveSpec{
+								Enabled: true,
+							},
+						},
+					},
+					Status: workspacesv1alpha1.WorkspaceStatus{
+						HomeVolumeClaimName: "workspace-wake-secret-owner-ws-home",
+					},
+				}
+
+				terminatingHome := &corev1.PersistentVolumeClaim{
+					Name:              ws.Status.HomeVolumeClaimName,
+					Namespace:         testNamespace,
+					UID:               types.UID("uid-wake-secret-owner-pvc"),
+					DeletionTimestamp: &delTime,
+					Finalizers:        []string{testPVCProtectionFinalizer},
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+						},
+					},
+					Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, terminatingHome, scheme))
+
+				credsSecret := &corev1.Secret{
+					Name:      storagearchive.CredsSecretName(ws),
+					Namespace: testNamespace,
+					UID:       types.UID("uid-archive-creds-secret"),
+					Data:      map[string][]byte{"key": []byte("unrelated-data")},
+				}
+				if tc.ownedSecret {
+					require.NoError(t, controllerutil.SetControllerReference(ws, credsSecret, scheme))
+				}
+
+				var deletedSecretUID types.UID
+
+				kubeClient := fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithStatusSubresource(ws, terminatingHome).
+					WithObjects(ws, terminatingHome, credsSecret).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+							if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == credsSecret.Name {
+								delOpts := new(client.DeleteOptions).ApplyOptions(opts)
+								if delOpts.Preconditions != nil && delOpts.Preconditions.UID != nil {
+									deletedSecretUID = *delOpts.Preconditions.UID
+								}
+							}
+
+							return c.Delete(ctx, obj, opts...)
+						},
+					}).
+					Build()
+
+				reconciler := &WorkspaceReconciler{
+					Client:    kubeClient,
+					APIReader: kubeClient,
+					Scheme:    scheme,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.StorageArchive.ClusterName = testArchiveCluster
+						cfg.StorageArchive.Bucket = auditTestArchiveBucket
+						cfg.StorageArchive.Region = testArchiveRegion
+					}),
+				}
+
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+				if tc.ownedSecret {
+					require.NoError(t, err)
+					assert.Equal(t, credsSecret.UID, deletedSecretUID, "owned creds Secret deletion must pass UID precondition")
+					err = kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), new(corev1.Secret))
+					assert.True(t, apierrors.IsNotFound(err), "owned archive creds Secret must be deleted")
+				} else {
+					require.ErrorContains(t, err, "not controlled by Workspace")
+
+					got := new(corev1.Secret)
+					require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), got), "unrelated Secret must never be deleted")
+					assert.Equal(t, credsSecret.UID, got.UID)
+				}
+			})
+		}
+	})
+
+	t.Run("verifies archive creds Secret ownership and UID precondition during succeeded-push cleanup", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name        string
+			ownedSecret bool
+		}{
+			{
+				name:        "does not delete unrelated Secret after succeeded push",
+				ownedSecret: false,
+			},
+			{
+				name:        "deletes owned Secret with UID precondition after succeeded push",
+				ownedSecret: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+				scheme := newArchiveTestScheme(t)
+				now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+				clk := testingclock.NewFakeClock(now)
+				delTime := metav1.NewTime(now.Add(-time.Minute))
+
+				ws := &workspacesv1alpha1.Workspace{
+					Name:       "push-secret-owner-ws",
+					Namespace:  testNamespace,
+					UID:        types.UID("uid-push-secret-owner"),
+					Finalizers: []string{workspaceFinalizer},
+					Spec: workspacesv1alpha1.WorkspaceSpec{
+						Image:        testRuntimeImage,
+						DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+						Storage: &workspacesv1alpha1.PersistentStorageSpec{
+							Size: resource.MustParse("10Gi"),
+							Archive: &workspacesv1alpha1.StorageArchiveSpec{
+								Enabled: true,
+							},
+						},
+					},
+					Status: workspacesv1alpha1.WorkspaceStatus{
+						HomeVolumeClaimName: "workspace-push-secret-owner-ws-home",
+						StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+							State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+						},
+					},
+				}
+
+				terminatingHome := &corev1.PersistentVolumeClaim{
+					Name:              ws.Status.HomeVolumeClaimName,
+					Namespace:         testNamespace,
+					UID:               types.UID("uid-push-secret-owner-pvc"),
+					DeletionTimestamp: &delTime,
+					Finalizers:        []string{testPVCProtectionFinalizer},
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+						},
+					},
+					Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, terminatingHome, scheme))
+
+				pushJob := &batchv1.Job{
+					Name:      storagearchive.PushJobName(ws),
+					Namespace: testNamespace,
+					UID:       types.UID("uid-push-secret-owner-job"),
+					Spec: batchv1.JobSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: storagearchive.BlockPushContainerName, Image: storagearchive.Config{}.BlockArchiveImageOrDefault()},
+								},
+							},
+						},
+					},
+					Status: batchv1.JobStatus{
+						Succeeded: 1,
+						Conditions: []batchv1.JobCondition{
+							{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+						},
+					},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, pushJob, scheme))
+
+				credsSecret := &corev1.Secret{
+					Name:      storagearchive.CredsSecretName(ws),
+					Namespace: testNamespace,
+					UID:       types.UID("uid-push-creds-secret"),
+				}
+				if tc.ownedSecret {
+					require.NoError(t, controllerutil.SetControllerReference(ws, credsSecret, scheme))
+				}
+
+				var deletedSecretUID types.UID
+
+				kubeClient := fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithStatusSubresource(ws, terminatingHome, pushJob).
+					WithObjects(ws, terminatingHome, pushJob, credsSecret).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+							if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == credsSecret.Name {
+								delOpts := new(client.DeleteOptions).ApplyOptions(opts)
+								if delOpts.Preconditions != nil && delOpts.Preconditions.UID != nil {
+									deletedSecretUID = *delOpts.Preconditions.UID
+								}
+							}
+
+							return c.Delete(ctx, obj, opts...)
+						},
+					}).
+					Build()
+
+				reconciler := &WorkspaceReconciler{
+					Client:    kubeClient,
+					APIReader: kubeClient,
+					Scheme:    scheme,
+					Clock:     clk,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.StorageArchive.ClusterName = testArchiveCluster
+						cfg.StorageArchive.Bucket = auditTestArchiveBucket
+						cfg.StorageArchive.Region = testArchiveRegion
+					}),
+				}
+
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+				if tc.ownedSecret {
+					require.NoError(t, err)
+					assert.Equal(t, credsSecret.UID, deletedSecretUID, "owned creds Secret deletion must pass UID precondition")
+					err = kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), new(corev1.Secret))
+					assert.True(t, apierrors.IsNotFound(err), "owned archive creds Secret must be deleted")
+				} else {
+					require.ErrorContains(t, err, "not controlled by Workspace")
+
+					got := new(corev1.Secret)
+					require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(credsSecret), got), "unrelated Secret must never be deleted")
+					assert.Equal(t, credsSecret.UID, got.UID)
+				}
+			})
+		}
+	})
+
+	// ROOT CAUSE:
+	// Removing the archive guard from ReleaseHoldOnScheduledPod made every
+	// scheduled Linux Workspace call DeleteObservedOwned for its derived hold
+	// Pod name. When archiving is disabled and Status.StorageArchive is nil, an
+	// unrelated Pod occupying <workspace>-archive-hold (for example the runtime
+	// Pod of another Workspace literally named <workspace>-archive-hold) caused
+	// CheckOwner to error and blocked syncRunningPod from updating readiness.
+	t.Run("ignores unrelated hold-name Pod when archiving is disabled and preserves strict ownership check when enabled", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name           string
+			archiveEnabled bool
+			expectConflict bool
+		}{
+			{
+				name:           "archiving disabled with no archive status skips foreign hold-name Pod and marks Ready",
+				archiveEnabled: false,
+				expectConflict: false,
+			},
+			{
+				name:           "archiving enabled keeps strict ownership conflict check",
+				archiveEnabled: true,
+				expectConflict: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+				scheme := newWarmWakeTestScheme(t)
+
+				ws := &workspacesv1alpha1.Workspace{
+					Name:       "foreign-hold-name-ws",
+					Namespace:  testNamespace,
+					UID:        types.UID("uid-foreign-hold-name"),
+					Finalizers: []string{workspaceFinalizer},
+					Spec: workspacesv1alpha1.WorkspaceSpec{
+						DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+						Storage: &workspacesv1alpha1.PersistentStorageSpec{
+							Size: resource.MustParse("10Gi"),
+						},
+					},
+					Status: workspacesv1alpha1.WorkspaceStatus{
+						HomeVolumeClaimName: "workspace-foreign-hold-name-ws-home",
+					},
+				}
+				if tc.archiveEnabled {
+					ws.Spec.Storage.Archive = &workspacesv1alpha1.StorageArchiveSpec{Enabled: true}
+				}
+
+				homePVC := &corev1.PersistentVolumeClaim{
+					Name:      ws.Status.HomeVolumeClaimName,
+					Namespace: testNamespace,
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						VolumeMode:  ptr.To(corev1.PersistentVolumeFilesystem),
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+						},
+					},
+					Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+				// Simulate another Workspace literally named "<ws>-archive-hold" whose runtime Pod has that name.
+				otherWS := &workspacesv1alpha1.Workspace{
+					Name:      storagearchive.HoldPodName(ws),
+					Namespace: testNamespace,
+					UID:       types.UID("uid-other-ws-hold-name"),
+				}
+				foreignPod := &corev1.Pod{
+					Name:      storagearchive.HoldPodName(ws),
+					Namespace: testNamespace,
+					UID:       types.UID("uid-foreign-hold-name-pod"),
+					Spec: corev1.PodSpec{
+						NodeName:   auditTestNodeName,
+						Containers: []corev1.Container{{Name: testRuntimeContainerName, Image: testRuntimeImage}},
+					},
+					Status: corev1.PodStatus{Phase: corev1.PodRunning},
+				}
+				require.NoError(t, controllerutil.SetControllerReference(otherWS, foreignPod, scheme))
+
+				kubeClient := fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithStatusSubresource(ws, homePVC).
+					WithObjects(ws, homePVC, otherWS, foreignPod).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+					Build()
+
+				reconciler := &WorkspaceReconciler{
+					Client:    kubeClient,
+					APIReader: kubeClient,
+					Scheme:    scheme,
+					Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+						cfg.Runtime.RunnerImage = testWarmWakeRunnerImage
+						cfg.Runtime.RCKubeImage = testWarmWakeRCKubeImage
+					}),
+				}
+
+				key := client.ObjectKeyFromObject(ws)
+
+				if tc.expectConflict {
+					// Create an already-scheduled, Ready runtime Pod so we directly exercise ReleaseHoldOnScheduledPod.
+					// First reconcile without the foreign Pod so the controller builds a topology-matching runtime Pod.
+					require.NoError(t, kubeClient.Delete(ctx, foreignPod))
+					_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+					require.NoError(t, err)
+
+					runtimePod := new(corev1.Pod)
+					require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
+					runtimePod.Spec.NodeName = auditTestNodeName
+					require.NoError(t, kubeClient.Update(ctx, runtimePod))
+					runtimePod.Status.Phase = corev1.PodRunning
+					runtimePod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+					require.NoError(t, kubeClient.Status().Update(ctx, runtimePod))
+
+					foreignPod.ResourceVersion = ""
+					require.NoError(t, kubeClient.Create(ctx, foreignPod))
+
+					_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+					require.ErrorContains(t, err, "not controlled by Workspace")
+
+					gotForeign := new(corev1.Pod)
+					require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(foreignPod), gotForeign), "foreign Pod must never be deleted")
+					assert.Equal(t, foreignPod.UID, gotForeign.UID)
+
+					return
+				}
+
+				// First reconcile creates the runtime Pod despite the unrelated Pod named <ws>-archive-hold.
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				require.NoError(t, err)
+
+				runtimePod := new(corev1.Pod)
+				require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
+				runtimePod.Spec.NodeName = auditTestNodeName
+				require.NoError(t, kubeClient.Update(ctx, runtimePod))
+				runtimePod.Status.Phase = corev1.PodRunning
+				runtimePod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+				require.NoError(t, kubeClient.Status().Update(ctx, runtimePod))
+
+				// Second reconcile runs syncRunningPod -> ReleaseHoldOnScheduledPod and must mark Workspace Ready.
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				require.NoError(t, err)
+
+				updated := new(workspacesv1alpha1.Workspace)
+				require.NoError(t, kubeClient.Get(ctx, key, updated))
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+				require.NotNil(t, readyCond)
+				assert.Equal(t, metav1.ConditionTrue, readyCond.Status, "Workspace must become Ready when archiving is disabled")
+				assert.Equal(t, workspaceobj.ReasonWorkspaceReady, readyCond.Reason)
+
+				gotForeign := new(corev1.Pod)
+				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(foreignPod), gotForeign), "foreign Pod must remain untouched")
+				assert.Equal(t, foreignPod.UID, gotForeign.UID)
+			})
+		}
 	})
 }

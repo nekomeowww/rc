@@ -576,6 +576,10 @@ func (a *Archiver) ReleaseHoldOnScheduledPod(session reconcilex.Session, ws *Wor
 		return fmt.Errorf("get archive hold Pod: %w", err)
 	}
 
+	if !storagearchive.Enabled(raw) && raw.Status.StorageArchive == nil && !metav1.IsControlledBy(hold, raw) {
+		return nil
+	}
+
 	_, err = archiveartifacts.DeleteObservedOwned(session, raw, hold, "archive hold Pod")
 
 	return err
@@ -726,7 +730,7 @@ func (a *Archiver) MarkActive(session reconcilex.Session, ws *Workspace) error {
 		return nil
 	}
 	if storagearchive.IsRestoring(raw) || storagearchive.IsArchiving(raw) {
-		err := archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+		err := archiveartifacts.DeleteSecret(session, raw, storagearchive.CredsSecretName(raw))
 		if err != nil {
 			return err
 		}
@@ -1147,7 +1151,7 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 			return err
 		}
 
-		err = archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+		err = archiveartifacts.DeleteSecret(session, raw, storagearchive.CredsSecretName(raw))
 		if err != nil {
 			logf.FromContext(session).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
 		}
@@ -1201,7 +1205,7 @@ func (a *Archiver) syncObservedRestoreJob(session reconcilex.Session, ws *Worksp
 			return err
 		}
 
-		err = archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+		err = archiveartifacts.DeleteSecret(session, raw, storagearchive.CredsSecretName(raw))
 		if err != nil {
 			return err
 		}
@@ -1415,6 +1419,9 @@ func reconcileHoldBeforeTransition(session reconcilex.Session, ws *Workspace, ke
 	if !holdFound {
 		return true, nil
 	}
+	if !storagearchive.Enabled(raw) && raw.Status.StorageArchive == nil && !metav1.IsControlledBy(holdPod, raw) {
+		return true, nil
+	}
 	if keepNodePinned && storagearchive.IsNodePinnedHoldPod(holdPod, plan.HomeClaimName) && holdPodValidForNode(holdPod, ws.HomeNode()) {
 		err = archiveartifacts.CheckOwner(raw, holdPod)
 		if err != nil {
@@ -1438,7 +1445,7 @@ func cancelJobBeforeWake(session reconcilex.Session, raw *workspacesv1alpha1.Wor
 		return err
 	}
 
-	err = archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+	err = archiveartifacts.DeleteSecret(session, raw, storagearchive.CredsSecretName(raw))
 	if err != nil {
 		return err
 	}
@@ -1539,7 +1546,7 @@ func deleteArchiveArtifacts(session reconcilex.Session, ws *workspacesv1alpha1.W
 		allRemoved = allRemoved && removed
 	}
 
-	err = archiveartifacts.DeleteSecret(session, ws.Namespace, storagearchive.CredsSecretName(ws))
+	err = archiveartifacts.DeleteSecret(session, ws, storagearchive.CredsSecretName(ws))
 
 	return allRemoved, err
 }
@@ -1600,7 +1607,7 @@ func (a *Archiver) completePushJob(
 
 	a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 
-	err := archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+	err := archiveartifacts.DeleteSecret(session, raw, storagearchive.CredsSecretName(raw))
 	if err != nil {
 		return err
 	}

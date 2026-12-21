@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	repoobj "github.com/nekomeowww/rc/internal/objects/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )

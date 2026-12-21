@@ -42,7 +42,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )

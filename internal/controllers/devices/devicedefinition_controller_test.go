@@ -28,7 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	deviceobj "github.com/nekomeowww/rc/internal/objects/devices/v1alpha1"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 )

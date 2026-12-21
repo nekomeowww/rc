@@ -38,7 +38,7 @@ import (
 	"github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 

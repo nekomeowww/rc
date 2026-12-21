@@ -22,7 +22,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )

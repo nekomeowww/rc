@@ -38,7 +38,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 

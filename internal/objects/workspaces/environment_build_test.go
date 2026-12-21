@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains"
@@ -321,4 +322,193 @@ func TestNeedsCapturedSystemImage(t *testing.T) {
 			assert.Equal(t, tt.want, NeedsCapturedSystemImage(tt.env, tt.revision, tt.spec))
 		})
 	}
+}
+
+func TestResolvePrefixMaterialization(t *testing.T) {
+	t.Parallel()
+
+	const (
+		prefixClaimName = "ws-env-py"
+		prefixImageV3   = "registry.example.com/envs/py:3"
+	)
+
+	envSpecRef := &workspacesv1alpha1.LocalReference{Name: "py-rev-1"}
+
+	tests := []struct {
+		name       string
+		pinned     workspacesv1alpha1.PinnedEnvironment
+		revision   workspacesv1alpha1.EnvironmentRevision
+		os         corev1.OSName
+		claimName  string
+		wantReason string
+		wantPinned workspacesv1alpha1.PinnedEnvironment
+	}{
+		{
+			name: "prefers Clone when revision has a volume claim",
+			pinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:     "py",
+				Revision: 2,
+			},
+			revision: workspacesv1alpha1.EnvironmentRevision{
+				Revision:        2,
+				VolumeClaimName: "py-rev-2",
+				Image:           "registry.example.com/envs/py:2",
+				EnvSpecRef:      envSpecRef,
+			},
+			os:        corev1.Linux,
+			claimName: prefixClaimName,
+			wantPinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:            "py",
+				Revision:        2,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+				VolumeClaimName: prefixClaimName,
+			},
+		},
+		{
+			name: "selects Image on Linux when only image and EnvSpec exist",
+			pinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:     "py",
+				Revision: 3,
+			},
+			revision: workspacesv1alpha1.EnvironmentRevision{
+				Revision:   3,
+				Image:      prefixImageV3,
+				EnvSpecRef: envSpecRef,
+			},
+			os:        corev1.Linux,
+			claimName: prefixClaimName,
+			wantPinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:            "py",
+				Revision:        3,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationImage,
+				Image:           prefixImageV3,
+			},
+		},
+		{
+			name: "falls back to Replay on Windows even when image is set",
+			pinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:     "py",
+				Revision: 3,
+			},
+			revision: workspacesv1alpha1.EnvironmentRevision{
+				Revision:   3,
+				Image:      prefixImageV3,
+				EnvSpecRef: envSpecRef,
+			},
+			os:        corev1.Windows,
+			claimName: prefixClaimName,
+			wantPinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:            "py",
+				Revision:        3,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationReplay,
+				VolumeClaimName: prefixClaimName,
+			},
+		},
+		{
+			name: "keeps already-pinned materialization unchanged",
+			pinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:            "py",
+				Revision:        2,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationReplay,
+				VolumeClaimName: "existing-claim",
+			},
+			revision: workspacesv1alpha1.EnvironmentRevision{
+				Revision:        2,
+				VolumeClaimName: "py-rev-2",
+			},
+			os:        corev1.Linux,
+			claimName: prefixClaimName,
+			wantPinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:            "py",
+				Revision:        2,
+				Materialization: workspacesv1alpha1.EnvironmentMaterializationReplay,
+				VolumeClaimName: "existing-claim",
+			},
+		},
+		{
+			name: "rejects revision without volume, usable image, or EnvSpec",
+			pinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:     "py",
+				Revision: 4,
+			},
+			revision: workspacesv1alpha1.EnvironmentRevision{
+				Revision: 4,
+				Image:    "registry.example.com/envs/py:4",
+			},
+			os:         corev1.Windows,
+			claimName:  prefixClaimName,
+			wantReason: ReasonEnvironmentNotReady,
+			wantPinned: workspacesv1alpha1.PinnedEnvironment{
+				Name:     "py",
+				Revision: 4,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			pinned := tt.pinned
+			reason, message := ResolvePrefixMaterialization(&pinned, tt.revision, tt.os, tt.claimName)
+			assert.Equal(t, tt.wantReason, reason)
+			if tt.wantReason != "" {
+				assert.Contains(t, message, tt.pinned.Name)
+			} else {
+				assert.Empty(t, message)
+			}
+
+			assert.Equal(t, tt.wantPinned, pinned)
+		})
+	}
+}
+
+func TestNewEnvironmentReplayConfig(t *testing.T) {
+	t.Parallel()
+
+	spec := &envspec.EnvSpec{
+		Platform: envspec.PlatformSpec{
+			Arch: envspec.ArchARM64,
+		},
+	}
+	prefix := PrefixEnvironment{
+		Pinned: workspacesv1alpha1.PinnedEnvironment{
+			Name:            "py",
+			Materialization: workspacesv1alpha1.EnvironmentMaterializationReplay,
+		},
+		EnvSpec: spec,
+	}
+
+	t.Run("renders Linux replay builder config", func(t *testing.T) {
+		t.Parallel()
+
+		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		cfg := NewEnvironmentReplayConfig(prefix, rt)
+		assert.Same(t, spec, cfg.EnvSpec)
+		assert.Equal(t, envspec.PlatformSpec{
+			OS:   envspec.OS(corev1.Linux),
+			Arch: envspec.ArchARM64,
+		}, cfg.Platform)
+		assert.Equal(t, builder.ApplyPartUser, cfg.Only)
+		assert.Equal(t, "/tmp/rc-env/py", cfg.HomeDir)
+		assert.Equal(t, "/opt/rc/envs/py/"+builder.ToolDataDirName, cfg.ToolDataDir)
+	})
+
+	t.Run("renders Windows replay builder config with platform mount paths", func(t *testing.T) {
+		t.Parallel()
+
+		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+		require.NoError(t, err)
+
+		cfg := NewEnvironmentReplayConfig(prefix, rt)
+		assert.Equal(t, envspec.PlatformSpec{
+			OS:   envspec.OS(corev1.Windows),
+			Arch: envspec.ArchARM64,
+		}, cfg.Platform)
+		assert.Equal(t, builder.ApplyPartUser, cfg.Only)
+		assert.Equal(t, rt.MountPath("/tmp/rc-env/py"), cfg.HomeDir)
+		assert.Equal(t, rt.MountPath("/opt/rc/envs/py/"+builder.ToolDataDirName), cfg.ToolDataDir)
+	})
 }

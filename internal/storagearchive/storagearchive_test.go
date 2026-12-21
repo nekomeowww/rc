@@ -564,3 +564,102 @@ func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 		assert.True(t, IsBlockPushJob(pushJob))
 	})
 }
+
+func TestCredentialsApplyToSecret(t *testing.T) {
+	t.Parallel()
+
+	fallback := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+
+	t.Run("encodes STS credentials, repo password, and explicit UTC expiry", func(t *testing.T) {
+		t.Parallel()
+
+		explicitExpiry := time.Date(2026, 12, 21, 12, 30, 0, 0, time.FixedZone("UTC+2", 2*3600))
+		secret := &corev1.Secret{
+			Annotations: map[string]string{
+				"example.com/keep": "yes",
+			},
+			StringData: map[string]string{
+				"stale": "remove-me",
+			},
+		}
+
+		creds := Credentials{
+			AccessKeyID:     "ASIA-TEST",
+			SecretAccessKey: "secret-val",
+			SessionToken:    "token-val",
+			Expiration:      explicitExpiry,
+		}
+
+		gotExpiry := creds.ApplyToSecret(secret, "repo-pass", fallback)
+
+		assert.Equal(t, explicitExpiry.UTC(), gotExpiry)
+		assert.Equal(t, corev1.SecretTypeOpaque, secret.Type)
+		assert.Nil(t, secret.StringData)
+		assert.Equal(t, map[string][]byte{
+			SecretKeyAccessKey:    []byte("ASIA-TEST"),
+			SecretKeySecretKey:    []byte("secret-val"),
+			SecretKeySessionToken: []byte("token-val"),
+			SecretKeyRepoPassword: []byte("repo-pass"),
+		}, secret.Data)
+		assert.Equal(t, "yes", secret.Annotations["example.com/keep"])
+		assert.True(t, SecretHasSessionToken(secret))
+
+		parsedExpiry, ok := CredsExpiresAt(secret)
+		require.True(t, ok)
+		assert.Equal(t, explicitExpiry.UTC(), parsedExpiry)
+	})
+
+	t.Run("falls back to fallbackExpiry when STS expiration is zero", func(t *testing.T) {
+		t.Parallel()
+
+		secret := new(corev1.Secret)
+		creds := Credentials{
+			AccessKeyID:     "ASIA-TEST",
+			SecretAccessKey: "secret-val",
+			SessionToken:    "token-val",
+		}
+
+		gotExpiry := creds.ApplyToSecret(secret, "", fallback)
+
+		assert.Equal(t, fallback, gotExpiry)
+		assert.NotContains(t, secret.Data, SecretKeyRepoPassword)
+		assert.True(t, SecretHasSessionToken(secret))
+
+		parsedExpiry, ok := CredsExpiresAt(secret)
+		require.True(t, ok)
+		assert.Equal(t, fallback, parsedExpiry)
+	})
+
+	t.Run("encodes static credentials and clears stale STS expiry annotation", func(t *testing.T) {
+		t.Parallel()
+
+		secret := &corev1.Secret{
+			Annotations: map[string]string{
+				CredsExpiresAtAnnotation: fallback.Format(time.RFC3339),
+				"example.com/keep":       "yes",
+			},
+			Data: map[string][]byte{
+				SecretKeySessionToken: []byte("old-token"),
+			},
+		}
+		creds := Credentials{
+			AccessKeyID:     "AKIA-STATIC",
+			SecretAccessKey: "static-secret",
+		}
+
+		gotExpiry := creds.ApplyToSecret(secret, "repo-pass", fallback)
+
+		assert.True(t, gotExpiry.IsZero())
+		assert.False(t, SecretHasSessionToken(secret))
+		assert.Equal(t, map[string][]byte{
+			SecretKeyAccessKey:    []byte("AKIA-STATIC"),
+			SecretKeySecretKey:    []byte("static-secret"),
+			SecretKeyRepoPassword: []byte("repo-pass"),
+		}, secret.Data)
+		assert.Equal(t, "yes", secret.Annotations["example.com/keep"])
+		assert.NotContains(t, secret.Annotations, CredsExpiresAtAnnotation)
+
+		_, ok := CredsExpiresAt(secret)
+		assert.False(t, ok)
+	})
+}

@@ -191,6 +191,44 @@ func ResolveHomeEnvironment(workspace *workspacesv1alpha1.Workspace, resolved *R
 	return "", ""
 }
 
+// ResolvePrefixMaterialization selects how a Prefix environment revision is
+// materialized (Clone, Image, or Replay) and fills its Image or
+// VolumeClaimName when pinned has no materialization yet. It returns a
+// readiness reason and message when revision offers no usable artifact for os.
+func ResolvePrefixMaterialization(
+	pinned *workspacesv1alpha1.PinnedEnvironment,
+	revision workspacesv1alpha1.EnvironmentRevision,
+	os corev1.OSName,
+	claimName string,
+) (string, string) {
+	if pinned.Materialization != "" {
+		return "", ""
+	}
+
+	switch {
+	case revision.VolumeClaimName != "":
+		pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationClone
+	case os == corev1.Linux && revision.Image != "":
+		pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationImage
+	case revision.EnvSpecRef != nil:
+		pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationReplay
+	default:
+		return ReasonEnvironmentNotReady, fmt.Sprintf(
+			"Revision %d of WorkspaceEnvironment %s has no volume, image, or EnvSpec this Workspace can use",
+			revision.Revision,
+			pinned.Name,
+		)
+	}
+
+	if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationImage {
+		pinned.Image = revision.Image
+	} else {
+		pinned.VolumeClaimName = claimName
+	}
+
+	return "", ""
+}
+
 // MountEnvironments adds the volumes, mounts, and replay initializers of
 // the Prefix environments, and the environments ConfigMap with the
 // activation file, to the runtime of a Workspace that lists environments.

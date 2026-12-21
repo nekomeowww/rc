@@ -28,7 +28,8 @@ PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 
 **Package naming across the three internal tiers:**
 - `internal/controllers/<group>/<obj>` uses `package <obj>ctrl` (for example `workspacectrl`, `environmentctrl`, `execctrl`, `warmpoolctrl`) so callers import controllers without ad-hoc aliases and exported reconciler names do not stutter.
-- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`) for domain objects and lifecycle logic.
+- `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `deviceobj`, `repoobj`, and `workspaceobj`.
+- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
 - `internal/models/<objs>` uses plural `package <objs>` (for example `package homeclaims`, `package runtimepods`) for stateless Kubernetes data access and builders.
 
 **Multi-group layout** (for projects with multiple API groups):

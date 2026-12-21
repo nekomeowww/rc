@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
@@ -34,24 +33,15 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
-	// environmentReplayHome is the scratch home of a replay, so steps that
-	// write outside the prefix write nothing that the Workspace keeps.
-	//
-	// NOTICE: it is under /tmp because the runtime container's /tmp is its
-	// own and is not a volume, so what a replay leaves there is gone with the
-	// container; one directory per environment below it keeps replays apart.
-	environmentReplayHome = "/tmp/rc-env"
 	// environmentClaimPendingTimeout is how long the volume of a cloned or
 	// replayed Prefix environment may stay Pending without a Warning event
 	// before the Workspace reports it.
@@ -160,23 +150,8 @@ func (ws *Workspace) resolvePrefixEnvironment(
 		return nil, reconcilex.PermanentRejection(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s is not in its status.revisions", pinned.Revision, environment.Name))
 	}
 
-	if pinned.Materialization == "" {
-		switch {
-		case revision.VolumeClaimName != "":
-			pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationClone
-		case resolved.Runtime.OS() == corev1.Linux && revision.Image != "":
-			pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationImage
-		case revision.EnvSpecRef != nil:
-			pinned.Materialization = workspacesv1alpha1.EnvironmentMaterializationReplay
-		default:
-			return nil, reconcilex.RetryableRejection(workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s has no volume, image, or EnvSpec this Workspace can use", revision.Revision, environment.Name), workspaceobj.DefaultDependencyRequeue)
-		}
-
-		if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationImage {
-			pinned.Image = revision.Image
-		} else {
-			pinned.VolumeClaimName = claimName
-		}
+	if reason, message := workspaceobj.ResolvePrefixMaterialization(&pinned, revision, resolved.Runtime.OS(), claimName); reason != "" {
+		return nil, reconcilex.RetryableRejection(reason, message, workspaceobj.DefaultDependencyRequeue)
 	}
 
 	var spec *envspec.EnvSpec
@@ -297,22 +272,8 @@ func (ws *Workspace) SyncEnvironmentConfigMap(session reconcilex.Session) error 
 		if prefix.Pinned.Materialization != workspacesv1alpha1.EnvironmentMaterializationReplay {
 			continue
 		}
-		// TODO: replayed steps cannot read spec.buildSecretRefs, which would
-		// have to be mounted into the replay initializer only, not into the
-		// runtime it shares mounts with. Mount them once an initializer
-		// can have mounts of its own.
-		// TODO: Windows replay takes the overlay tools from PATH until a
-		// Windows tools bundle exists (environments design, section 3).
-		config, err := json.Marshal(builder.Config{
-			EnvSpec: prefix.EnvSpec,
-			Platform: envspec.PlatformSpec{
-				OS:   envspec.OS(resolved.Runtime.OS()),
-				Arch: prefix.EnvSpec.Platform.Arch,
-			},
-			Only:        builder.ApplyPartUser,
-			HomeDir:     resolved.Runtime.MountPath(path.Join(environmentReplayHome, prefix.Pinned.Name)),
-			ToolDataDir: resolved.Runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, prefix.Pinned.Name, builder.ToolDataDirName)),
-		})
+
+		config, err := json.Marshal(workspaceobj.NewEnvironmentReplayConfig(prefix, resolved.Runtime))
 		if err != nil {
 			return fmt.Errorf("encode replay config of WorkspaceEnvironment %s: %w", prefix.Pinned.Name, err)
 		}

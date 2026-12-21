@@ -30,7 +30,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1/executionretention"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 

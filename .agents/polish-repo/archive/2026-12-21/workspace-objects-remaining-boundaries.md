@@ -15,3 +15,8 @@ Next `polish-repo` slice on `internal/objects/workspaces/` or `internal/storagea
 
 ## Candidate `alint` Rule / Refactor
 Move archive credentials Secret encoding onto `storagearchive.Credentials` (e.g. `ApplyToSecret`), and move Prefix materialization selection + replay `builder.Config` rendering into pure helpers under `internal/objects/workspaces/v1alpha1`.
+
+## Resolution
+- **Resolved:** 2026-12-21 on branch `refactor/objects-layout-drop-v1alpha1`.
+  - Moved archive credentials Secret write-side encoding onto `storagearchive.Credentials.ApplyToSecret` in `internal/storagearchive/config.go` with unit tests in `internal/storagearchive/storagearchive_test.go`, simplifying `internal/objects/workspaces/workspace/archive.go` and removing `applyCredsExpiryAnnotation`.
+  - Moved Prefix materialization selection (`ResolvePrefixMaterialization`) and replay `builder.Config` rendering (`NewEnvironmentReplayConfig`) into `internal/objects/workspaces/` with unit tests in `internal/objects/workspaces/environment_build_test.go`, simplifying `internal/objects/workspaces/workspace/environments.go`.

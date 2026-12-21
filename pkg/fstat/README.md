@@ -10,7 +10,7 @@ To follow calls into object planning, select both packages.
 
 ```sh
 go run ./pkg/fstat/cmd/fstat -structs=false -root WorkspaceReconciler.reconcileWorkspace -depth 2 \
-  ./internal/controllers/workspaces ./internal/objects/workspaces/v1alpha1
+  ./internal/controllers/workspaces ./internal/objects/workspaces
 ```
 
 With no package arguments, the command reads the current package. It uses the active Go build configuration and excludes test files. Redirect stdout to a `.mmd` file or put it inside a Mermaid code block.
@@ -32,7 +32,7 @@ Use `-markdown` to write a Markdown report with multiple Mermaid blocks. Each bl
 
 ```sh
 go run ./pkg/fstat/cmd/fstat -markdown \
-  ./internal/controllers/workspaces ./internal/objects/workspaces/v1alpha1 \
+  ./internal/controllers/workspaces ./internal/objects/workspaces \
   > workspaces-with-objects.md
 ```
 

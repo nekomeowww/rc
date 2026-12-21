@@ -121,13 +121,15 @@ func TestGeneratedFilesUpToDate(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// Normalize CRLF to LF so freshness checks stay platform-independent on
+	// Windows Git checkouts with core.autocrlf=true.
 	committedGo, err := os.ReadFile("zz_generated.metadata.go")
 	require.NoError(t, err)
-	assert.Equal(t, string(out.Go), string(committedGo),
+	assert.Equal(t, string(out.Go), strings.ReplaceAll(string(committedGo), "\r\n", "\n"),
 		"zz_generated.metadata.go is out of date; run `go generate ./apis/kubernetes/metadata/...`")
 
 	committedMarkdown, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "reference", "labels-and-annotations.md"))
 	require.NoError(t, err)
-	assert.Equal(t, string(out.Markdown), string(committedMarkdown),
+	assert.Equal(t, string(out.Markdown), strings.ReplaceAll(string(committedMarkdown), "\r\n", "\n"),
 		"docs/reference/labels-and-annotations.md is out of date; run `go generate ./apis/kubernetes/metadata/...`")
 }

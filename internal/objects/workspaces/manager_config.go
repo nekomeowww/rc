@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
@@ -33,10 +34,10 @@ const (
 	// workspaceRuntimeConfigHashAnnotation records the manager runtime-config
 	// hash active when a Workspace Pod was created. When hot reload changes the
 	// hash, running Workspaces are marked Outdated without evicting their Pods.
-	workspaceRuntimeConfigHashAnnotation = "workspaces.rc.ayaka.io/runtime-config-hash"
+	workspaceRuntimeConfigHashAnnotation = metadata.AnnotationWorkspaceRuntimeConfigHash
 	// WorkspaceRolloutsAnnotation records non-default progressive rollout
 	// decisions active when a Workspace Pod was created for A/B attribution.
-	WorkspaceRolloutsAnnotation = "workspaces.rc.ayaka.io/rollouts"
+	WorkspaceRolloutsAnnotation = metadata.AnnotationWorkspaceRollouts
 )
 
 // ReconciledManagerConfig is a single point-in-time view of cluster-level

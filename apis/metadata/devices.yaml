@@ -1,0 +1,95 @@
+# Kubernetes labels and annotations owned by the devices domain.
+group: devices
+labels:
+  - name: devices.rc.ayaka.io/definition
+    const: LabelDeviceDefinition
+    resources:
+      - Pod
+      - PersistentVolumeClaim
+      - Secret
+      - Service
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Identifies the DeviceDefinition backing a Device or DeviceWarmPool
+      sub-resource.
+
+  - name: devices.rc.ayaka.io/device
+    const: LabelDevice
+    resources:
+      - Pod
+      - PersistentVolumeClaim
+      - Secret
+      - Service
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Identifies the owning Device on runtime Pods, PersistentVolumeClaims,
+      Secrets, and Services.
+
+  - name: devices.rc.ayaka.io/warmpool
+    const: LabelDeviceWarmPool
+    resources:
+      - Pod
+      - PersistentVolumeClaim
+      - Secret
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Identifies the owning DeviceWarmPool on warm replica Pods,
+      PersistentVolumeClaims, and internal token Secrets.
+
+  - name: devices.rc.ayaka.io/warmpool-state
+    const: LabelDeviceWarmPoolState
+    resources:
+      - Pod
+      - PersistentVolumeClaim
+      - Secret
+    values:
+      - available
+      - claimed
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Tracks whether a DeviceWarmPool replica Pod, PersistentVolumeClaim, or
+      Secret is available for claiming or already claimed by a Device.
+
+  - name: devices.rc.ayaka.io/workspace
+    const: LabelDeviceWorkspace
+    resources:
+      - Secret
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Identifies the Workspace that owns an attached devices projection Secret.
+
+annotations:
+  - name: devices.rc.ayaka.io/pool-key-digest
+    const: AnnotationDevicePoolKeyDigest
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the pool compatibility key digest on a Device or DeviceWarmPool
+      Pod.
+
+  - name: devices.rc.ayaka.io/warmpool-internal-token-secret
+    const: AnnotationDeviceWarmPoolInternalTokenSecret
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the paired internal token Secret name on a DeviceWarmPool replica
+      Pod.
+
+  - name: devices.rc.ayaka.io/warmpool-pvc
+    const: AnnotationDeviceWarmPoolPVC
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the paired state PersistentVolumeClaim name on a DeviceWarmPool
+      replica Pod.

@@ -1,0 +1,89 @@
+# Kubernetes labels and annotations owned by the needy domain.
+group: needy
+labels:
+  - name: rc.ayaka.io/actor
+    const: LabelNeedyActor
+    resources:
+      - Pod
+      - NetworkPolicy
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Identifies the owning Actor on a needy actor runner Pod, bridge Pod, or
+      actor proxy NetworkPolicy.
+
+  - name: rc.ayaka.io/executor
+    const: LabelNeedyExecutor
+    resources:
+      - Pod
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Identifies the endpoint executor binding name served by a per-Actor needy
+      bridge Pod.
+
+  - name: rc.ayaka.io/needy
+    const: LabelNeedyComponent
+    resources:
+      - Deployment
+      - Service
+      - Secret
+      - PersistentVolumeClaim
+      - Pod
+      - NetworkPolicy
+    values:
+      - daemon
+      - client
+      - executor
+      - actor
+      - bridge
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Identifies the needy subsystem component role on Kubernetes resources
+      managed by rc for needy.
+
+  - name: rc.ayaka.io/workspace
+    const: LabelNeedyWorkspace
+    resources:
+      - Secret
+      - Pod
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Identifies the Workspace served by a needy executor runner credential
+      Secret or runner Pod.
+
+annotations:
+  - name: workspaces.rc.ayaka.io/executor-idle-generation
+    const: AnnotationExecutorIdleGeneration
+    resources:
+      - Workspace
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the Workspace generation suspended by idle policy so needy Actors
+      may automatically wake it unless the owner edits the spec.
+
+  - name: workspaces.rc.ayaka.io/executor-use-
+    const: AnnotationExecutorLeasePrefix
+    resources:
+      - Workspace
+    internalOnly: true
+    prefix: true
+    stage: Alpha
+    description: >-
+      Key prefix (workspaces.rc.ayaka.io/executor-use-<actor-uid>) for
+      per-Actor JSON executor lease annotations on a Workspace.
+
+  - name: workspaces.rc.ayaka.io/needy-credential-revoked
+    const: AnnotationNeedyCredentialRevoked
+    resources:
+      - Actor
+    values:
+      - "true"
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records on an Actor that its needy runner credential has been revoked
+      after its runner Pod ended.

@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
@@ -282,7 +283,7 @@ func (ws *Workspace) SyncLinuxHotMounts(session reconcilex.Session, hotMounts *H
 // that became read-only, checkpointing the reconciled mount generation on
 // ws.Pod so steady-state Ready passes skip live Worktree scans.
 func (ws *Workspace) ReleaseOldWorktreeMounts(session reconcilex.Session) error {
-	const annotation = "workspaces.rc.ayaka.io/worktree-mount-generation"
+	const annotation = metadata.AnnotationWorkspaceWorktreeMountGeneration
 
 	generation := strconv.FormatInt(ws.Raw.Generation, 10)
 	if ws.Pod.Annotations[annotation] == generation {

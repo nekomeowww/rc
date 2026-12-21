@@ -16,11 +16,13 @@ limitations under the License.
 
 package devices
 
+import "github.com/nekomeowww/rc/apis/kubernetes/metadata"
+
 const (
-	labelDeviceDefinition   = "devices.rc.ayaka.io/definition"
-	labelWarmPoolState      = "devices.rc.ayaka.io/warmpool-state"
-	labelWorkspaceDevices   = "devices.rc.ayaka.io/workspace"
-	annotationPoolKeyDigest = "devices.rc.ayaka.io/pool-key-digest"
+	labelDeviceDefinition   = metadata.LabelDeviceDefinition
+	labelWarmPoolState      = metadata.LabelDeviceWarmPoolState
+	labelWorkspaceDevices   = metadata.LabelDeviceWorkspace
+	annotationPoolKeyDigest = metadata.AnnotationDevicePoolKeyDigest
 	warmPoolStateAvailable  = "available"
 	warmPoolStateClaimed    = "claimed"
 )

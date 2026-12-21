@@ -1,0 +1,22 @@
+# Kubernetes annotations owned by the storagearchive domain.
+group: storagearchive
+annotations:
+  - name: workspaces.rc.ayaka.io/creds-expires-at
+    const: AnnotationStorageArchiveCredsExpiresAt
+    resources:
+      - Secret
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the RFC3339 expiration timestamp of minted STS credentials on a
+      Workspace storage archive Secret.
+
+  - name: workspaces.rc.ayaka.io/hold-node
+    const: AnnotationStorageArchiveHoldNode
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the Kubernetes node name pinned by a non-mounting Workspace
+      warm-suspend hold Pod.

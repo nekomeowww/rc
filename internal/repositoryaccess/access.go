@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -44,8 +45,8 @@ const (
 	Mount Mode = "mount"
 	Clone Mode = "clone"
 	// StateAnnotation stores the hold set on a Repository access Lease.
-	StateAnnotation = "repositories.rc.ayaka.io/access"
-	gateLabel       = "repositories.rc.ayaka.io/access-gate"
+	StateAnnotation = metadata.AnnotationRepositoryAccess
+	gateLabel       = metadata.LabelRepositoryAccessGate
 )
 
 // Holder kinds are the Kubernetes kinds of Repository consumers.

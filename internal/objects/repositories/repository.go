@@ -22,6 +22,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 )
@@ -30,7 +31,7 @@ const (
 	repositoryBootstrapJobSuffix = "-bootstrap-"
 	repositoryManagedByLabel     = "app.kubernetes.io/managed-by"
 	repositoryManagedByValue     = "rc"
-	repositoryNameLabel          = "rc.ayaka.io/repository"
+	repositoryNameLabel          = metadata.LabelRepository
 )
 
 func ParentVolumeClaim(repository *repositoriesv1alpha1.Repository, claimName string) *corev1.PersistentVolumeClaim {

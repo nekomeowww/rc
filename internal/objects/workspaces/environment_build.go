@@ -30,6 +30,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
@@ -40,14 +41,14 @@ import (
 const (
 	// EnvironmentBuildRequestAnnotation records, on a build Pod, the
 	// spec.buildRequest it answers.
-	EnvironmentBuildRequestAnnotation = "workspaces.rc.ayaka.io/build-request"
+	EnvironmentBuildRequestAnnotation = metadata.AnnotationEnvironmentBuildRequest
 	// EnvironmentBuildAttemptAnnotation records, on a build Pod, which
 	// attempt at its EnvSpec and request it is, from 1.
-	EnvironmentBuildAttemptAnnotation = "workspaces.rc.ayaka.io/build-attempt"
+	EnvironmentBuildAttemptAnnotation = metadata.AnnotationEnvironmentBuildAttempt
 	// EnvironmentBuildCaptureAnnotation records, on a build Pod, whether it
 	// was started with capture enabled ("true" or "false"), so promotion
 	// inspects what the Pod actually ran rather than the current spec.
-	EnvironmentBuildCaptureAnnotation = "workspaces.rc.ayaka.io/build-capture"
+	EnvironmentBuildCaptureAnnotation = metadata.AnnotationEnvironmentBuildCapture
 	// environmentBuildRetryBackoff is how long after the first failed attempt
 	// the second one starts; each later wait is four times longer.
 	environmentBuildRetryBackoff = 30 * time.Second

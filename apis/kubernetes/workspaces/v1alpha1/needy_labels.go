@@ -16,18 +16,20 @@ limitations under the License.
 
 package v1alpha1
 
+import "github.com/nekomeowww/rc/apis/kubernetes/metadata"
+
 // Labels that rc puts on the objects it creates for needy.
 const (
 	// NeedyComponentLabel marks an object that rc creates for needy; its value
 	// names the part, such as daemon or executor.
-	NeedyComponentLabel = "rc.ayaka.io/needy"
+	NeedyComponentLabel = metadata.LabelNeedyComponent
 	// NeedyWorkspaceLabel names the Workspace that a needy executor runner
 	// serves.
-	NeedyWorkspaceLabel = "rc.ayaka.io/workspace"
+	NeedyWorkspaceLabel = metadata.LabelNeedyWorkspace
 	// NeedyActorLabel names the Actor of an actor runner Pod.
-	NeedyActorLabel = "rc.ayaka.io/actor"
+	NeedyActorLabel = metadata.LabelNeedyActor
 	// NeedyExecutorLabel names the executor that a bridge Pod serves.
-	NeedyExecutorLabel = "rc.ayaka.io/executor"
+	NeedyExecutorLabel = metadata.LabelNeedyExecutor
 )
 
 // Values of NeedyComponentLabel.

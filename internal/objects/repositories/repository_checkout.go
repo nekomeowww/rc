@@ -164,8 +164,8 @@ func BuildCheckoutJob(
 		Name:      jobName,
 		Namespace: repository.Namespace,
 		Labels: map[string]string{
-			"app.kubernetes.io/managed-by": "rc",
-			"rc.ayaka.io/repository":       repository.Name,
+			repositoryManagedByLabel: repositoryManagedByValue,
+			repositoryNameLabel:      repository.Name,
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(RepositoryCheckoutBackoffLimit),
@@ -183,7 +183,7 @@ func BuildCheckoutJob(
 				}},
 			},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"rc.ayaka.io/repository": repository.Name}},
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{repositoryNameLabel: repository.Name}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
 					SecurityContext: rcplatform.AgentPodSecurityContext(),

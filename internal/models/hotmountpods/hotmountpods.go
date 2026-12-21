@@ -27,15 +27,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
 	// HelperLabel marks hot-mount helper Pods owned by a Workspace.
-	HelperLabel = "workspaces.rc.ayaka.io/hot-mount-helper"
+	HelperLabel = metadata.LabelHotMountHelper
 	// CleanupLabel marks hot-mount cleanup Pods owned by a Workspace.
-	CleanupLabel = "workspaces.rc.ayaka.io/hot-mount-cleanup"
+	CleanupLabel = metadata.LabelHotMountCleanup
 	// LabelValue is the label value set on hot-mount helper and cleanup Pods.
 	LabelValue = "true"
 )

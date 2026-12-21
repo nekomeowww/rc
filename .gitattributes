@@ -1,3 +1,12 @@
+# Normalize text files to LF across macOS, Linux, and Windows checkouts so
+# generated code, templates, POSIX shell scripts, and golden files stay
+# byte-identical regardless of local core.autocrlf settings.
+* text=auto eol=lf
+
+# Windows batch scripts require CRLF for cmd.exe.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
 # rc-kube embeds these templates and writes POSIX shell scripts from them,
 # which must keep LF line endings even when built from a Windows checkout.
 internal/runtime/rckube/*/*.tmpl text eol=lf

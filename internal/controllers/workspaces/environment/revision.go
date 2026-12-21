@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -40,8 +41,8 @@ import (
 
 const (
 	revisionsKept           = 3
-	revisionLabel           = "workspaces.rc.ayaka.io/environment-revision"
-	revisionImageAnnotation = "workspaces.rc.ayaka.io/revision-image"
+	revisionLabel           = metadata.LabelEnvironmentRevision
+	revisionImageAnnotation = metadata.AnnotationEnvironmentRevisionImage
 )
 
 func readRevisionContent(session reconcilex.Session, namespace string, entry *workspacesv1alpha1.EnvironmentRevision) (workspaceobj.EnvironmentRevisionContent, error) {

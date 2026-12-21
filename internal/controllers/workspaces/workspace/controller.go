@@ -227,6 +227,13 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 	err = ws.LoadHome(ctx)
 	if err != nil {
 		if volumeclaim.IsConflict(err) {
+			if volumeclaim.IsTerminating(err) && ws.DesiredSuspended() {
+				cleanupErr := r.releaseTerminatingHomeConsumers(ctx, ws)
+				if cleanupErr != nil {
+					return cleanupErr
+				}
+			}
+
 			ws.Plan.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 			applyWorkspaceStatus(ws.Raw, ctx.Generation(), ws.Plan, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error(), nil)
 
@@ -352,6 +359,16 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wsd
 		return nil
 
 	case ws.Home == nil:
+		if storagearchive.IsArchiving(ws.Raw) {
+			finalized, err := r.archiver().FinalizeSucceededPushWithMissingHome(ctx, ws, statusCheckpoint(ctx, ws))
+			if err != nil {
+				return err
+			}
+			if finalized {
+				return reconcilex.NextLoop()
+			}
+		}
+
 		message := fmt.Sprintf("Workspace home PVC %s is missing; restore it or recreate the Workspace", ws.Plan.HomeClaimName)
 		ws.Plan.SetStorage(metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
@@ -549,6 +566,13 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *wsdomain
 
 	archiver := r.archiver()
 
+	if ws.Pod.Spec.NodeName != "" || k8sconditions.IsPodReady(ws.Pod) {
+		err = archiver.ReleaseHoldOnScheduledPod(ctx, ws)
+		if err != nil {
+			return err
+		}
+	}
+
 	requeueAfter, err := archiver.EnsureRestoreCredsFresh(ctx, ws)
 	if err != nil {
 		return err
@@ -619,4 +643,33 @@ func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *wsdom
 	}
 
 	return reconcilex.PermanentRejection(workspaceobj.ReasonReplacing, "Workspace runtime Pod "+subject+" changed")
+}
+
+// releaseTerminatingHomeConsumers tears down Workspace-owned runtime and
+// archive helper Pods when a suspended Workspace's Home PVC is already
+// Terminating, breaking the pvc-protection deadlock where LoadHome's
+// VolumeClaimConflict previously short-circuited before suspendWorkspace.
+func (r *WorkspaceReconciler) releaseTerminatingHomeConsumers(ctx *workspaceContext, ws *wsdomain.Workspace) error {
+	summary, err := workspaceexecs.SummarizeForWorkspace(ctx, ws.Raw)
+	if err != nil {
+		return err
+	}
+	if summary.Active > 0 {
+		return nil
+	}
+
+	err = ws.LoadPodLive(ctx)
+	if err != nil {
+		return fmt.Errorf("get runtime Pod for terminating home PVC: %w", err)
+	}
+	if ws.Pod != nil && ws.PodOwned() && ws.Pod.DeletionTimestamp.IsZero() {
+		err = ws.DeletePod(ctx)
+		if err != nil {
+			return fmt.Errorf("delete Workspace runtime Pod holding terminating home PVC: %w", err)
+		}
+
+		logf.FromContext(ctx).Info("Deleted Workspace runtime Pod holding terminating home PVC", "name", ws.Pod.Name)
+	}
+
+	return r.archiver().CleanupForTerminatingHome(ctx, ws)
 }

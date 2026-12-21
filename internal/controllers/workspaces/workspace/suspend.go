@@ -52,6 +52,11 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, ws *wsdoma
 		}
 
 		if ws.Pod.DeletionTimestamp.IsZero() {
+			err = r.archiver().EnsureHoldPodForSuspend(ctx, ws)
+			if err != nil {
+				return fmt.Errorf("ensure warm-suspend hold Pod before stopping runtime: %w", err)
+			}
+
 			err = ws.DeletePod(ctx)
 			if err != nil {
 				return fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)

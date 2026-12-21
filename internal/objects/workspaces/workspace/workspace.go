@@ -21,6 +21,7 @@ package workspace
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -92,6 +93,24 @@ func (ws *Workspace) HomeBound() bool {
 
 func (ws *Workspace) PodOwned() bool {
 	return ws.Pod != nil && runtimepods.IsOwnedBy(ws.Pod, ws.Raw)
+}
+
+// HomeNode returns the Kubernetes node name pinned to ws's local Home PVC when
+// known (preferring the PVC's volume.kubernetes.io/selected-node annotation,
+// falling back to an owned runtime Pod's Spec.NodeName).
+func (ws *Workspace) HomeNode() string {
+	if ws.Home != nil {
+		if node := strings.TrimSpace(ws.Home.Annotations[selectedNodeAnnotation]); node != "" {
+			return node
+		}
+	}
+	if ws.PodOwned() {
+		if node := strings.TrimSpace(ws.Pod.Spec.NodeName); node != "" {
+			return node
+		}
+	}
+
+	return ""
 }
 
 // LoadPod loads the runtime Pod from the informer cache into ws.Pod.

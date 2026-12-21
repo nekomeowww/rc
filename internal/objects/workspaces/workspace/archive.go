@@ -82,7 +82,7 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 	}
 
 	if storagearchive.IsArchived(raw) {
-		err := cleanupSuspended(session, ws, false, true)
+		err := cleanupSuspended(session, ws, true, true)
 		if err != nil {
 			return err
 		}
@@ -129,12 +129,106 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 	return a.syncPushJob(session, ws, now, checkpoint)
 }
 
+// EnsureHoldPodForSuspend creates a node-pinned warm-suspend hold Pod before
+// deleting the runtime Pod so Karpenter never observes a zero-protected-Pod
+// window on a node carrying a local TopoLVM Home PVC.
+func (a *Archiver) EnsureHoldPodForSuspend(session reconcilex.Session, ws *Workspace) error {
+	raw := ws.Raw
+	if !storagearchive.Enabled(raw) || !ws.IsLinux() || !ws.HomeBound() ||
+		storagearchive.IsArchived(raw) || storagearchive.IsRestoring(raw) {
+		return nil
+	}
+	if ws.HomeNode() == "" {
+		return nil
+	}
+
+	return a.ensureHoldPod(session, ws)
+}
+
+// CleanupForTerminatingHome removes Workspace-owned archive helper Pods, Jobs,
+// and credential Secrets when the Home PVC is terminating so none of them keep
+// kubernetes.io/pvc-protection alive on the claim.
+func (a *Archiver) CleanupForTerminatingHome(session reconcilex.Session, ws *Workspace) error {
+	if !storagearchive.Enabled(ws.Raw) && ws.Raw.Status.StorageArchive == nil {
+		return nil
+	}
+
+	_, err := deleteArchiveArtifacts(session, ws.Raw, true)
+
+	return err
+}
+
+// FinalizeSucceededPushWithMissingHome recovers a Workspace stuck in
+// State==Archiving after its local Home PVC disappeared (for example when a
+// node-local CSI controller deleted the PVC right after the push Job succeeded)
+// by persisting Archived from the completed owned push Job and cleaning up
+// leftover archive artifacts. Returns (false, nil) when no owned succeeded push
+// Job exists so real volume loss still reports VolumeClaimLost.
+func (a *Archiver) FinalizeSucceededPushWithMissingHome(
+	session reconcilex.Session,
+	ws *Workspace,
+	checkpoint func(reason, message string) error,
+) (bool, error) {
+	raw, plan := ws.Raw, ws.Plan
+	if !storagearchive.Enabled(raw) || !ws.IsLinux() || !storagearchive.IsArchiving(raw) {
+		return false, nil
+	}
+
+	job := new(batchv1.Job)
+
+	found, err := archiveartifacts.FindOneLive(session, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.PushJobName(raw)}, job)
+	if err != nil {
+		return false, fmt.Errorf("get Workspace archive Job: %w", err)
+	}
+	if !found || !metav1.IsControlledBy(job, raw) || !storagearchive.JobSucceeded(job) {
+		return false, nil
+	}
+
+	plan.HomeClaimMissing = true
+
+	err = a.completePushJob(session, ws, job, a.clk.Now(), checkpoint)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// ReleaseHoldOnScheduledPod deletes any leftover warm-suspend hold Pod once the
+// waking runtime Pod is scheduled on a node (or Ready) and holds its own
+// do-not-disrupt protection. Reads from the informer cache first so steady-state
+// reconciles issue no extra live API calls.
+func (a *Archiver) ReleaseHoldOnScheduledPod(session reconcilex.Session, ws *Workspace) error {
+	raw := ws.Raw
+	if !ws.IsLinux() || (!storagearchive.Enabled(raw) && raw.Status.StorageArchive == nil) {
+		return nil
+	}
+
+	key := client.ObjectKey{
+		Namespace: raw.Namespace,
+		Name:      storagearchive.HoldPodName(raw),
+	}
+
+	hold, err := session.Kube().GetCachedOne[*corev1.Pod](session, key)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+
+		return fmt.Errorf("get archive hold Pod: %w", err)
+	}
+
+	_, err = archiveartifacts.DeleteObservedOwned(session, raw, hold, "archive hold Pod")
+
+	return err
+}
+
 // PrepareWake cancels any hold Pod or in-flight push Job, drives standalone
 // restore Jobs to completion, or attaches an initContainer restore plan onto ws.Plan.
 func (a *Archiver) PrepareWake(session reconcilex.Session, ws *Workspace, checkpoint func(reason, message string) error) error {
 	raw, plan := ws.Raw, ws.Plan
 
-	removedHold, err := deleteArchiveObj[*corev1.Pod](session, raw, storagearchive.HoldPodName(raw), "archive hold Pod")
+	removedHold, err := reconcileHoldBeforeTransition(session, ws, storagearchive.Enabled(raw))
 	if err != nil {
 		return err
 	}
@@ -283,7 +377,7 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 		return reconcilex.PermanentRejection("ArchiveConfigInvalid", err.Error())
 	}
 
-	removedHold, err := deleteArchiveObj[*corev1.Pod](session, raw, storagearchive.HoldPodName(raw), "archive hold Pod")
+	removedHold, err := reconcileHoldBeforeTransition(session, ws, true)
 	if err != nil {
 		return err
 	}
@@ -323,32 +417,7 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 
 	switch {
 	case storagearchive.JobSucceeded(job):
-		archivedAt := metav1.NewTime(now)
-		// Persist Archived BEFORE deleting the local PVC so a crash cannot
-		// leave the Workspace in VolumeClaimLost with State==Archiving.
-		plan.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-			State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
-			SnapshotID: readArchiveJobSnapshotID(session, job),
-			ArchivedAt: &archivedAt,
-		}
-		plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
-
-		err = runCheckpoint(checkpoint, workspaceobj.ReasonSuspended, archivedHomeMessage)
-		if err != nil {
-			return err
-		}
-
-		err = cleanupPushJobArtifacts(session, raw, job, false)
-		if err != nil {
-			return err
-		}
-
-		err = deleteArchivedHome(session, ws)
-		if err != nil {
-			return err
-		}
-
-		err = dockerclaims.DeleteEphemeralOf(session, raw)
+		err = a.completePushJob(session, ws, job, now, checkpoint)
 		if err != nil {
 			return err
 		}
@@ -460,7 +529,14 @@ func (a *Archiver) ensureHoldPod(session reconcilex.Session, ws *Workspace) erro
 	}
 
 	mgrCfg := plan.ManagerConfig
-	hold := storagearchive.BuildHoldPod(raw, plan.HomeClaimName, plan.HomeBlockVolume, mgrCfg.StorageArchive, mgrCfg.ArchivePlacement(raw, plan))
+	hold := storagearchive.BuildHoldPod(
+		raw,
+		plan.HomeClaimName,
+		plan.HomeBlockVolume,
+		mgrCfg.StorageArchive,
+		mgrCfg.ArchivePlacement(raw, plan),
+		storagearchive.WithHoldNodeName(ws.HomeNode()),
+	)
 
 	return archiveartifacts.CreateOwned(session, raw, hold, "archive hold Pod")
 }
@@ -599,6 +675,39 @@ func applyCredsExpiryAnnotation(annotations map[string]string, expiresAt time.Ti
 	annotations[storagearchive.CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
 
 	return annotations
+}
+
+// reconcileHoldBeforeTransition inspects any existing warm-suspend hold Pod
+// before waking or launching an archive push Job. When keepNodePinned is true
+// and the hold Pod is node-pinned (not mounting the Home PVC), it verifies
+// ownership and leaves the hold Pod running to overlap the handoff with zero
+// disruption-protection gap, returning (true, nil). Otherwise it deletes the
+// legacy PVC-mounting hold Pod and returns whether removal has completed.
+func reconcileHoldBeforeTransition(session reconcilex.Session, ws *Workspace, keepNodePinned bool) (bool, error) {
+	raw, plan := ws.Raw, ws.Plan
+	holdKey := client.ObjectKey{
+		Namespace: raw.Namespace,
+		Name:      storagearchive.HoldPodName(raw),
+	}
+	holdPod := new(corev1.Pod)
+
+	holdFound, err := archiveartifacts.FindOneLive(session, holdKey, holdPod)
+	if err != nil {
+		return false, fmt.Errorf("get archive hold Pod: %w", err)
+	}
+	if !holdFound {
+		return true, nil
+	}
+	if keepNodePinned && storagearchive.IsNodePinnedHoldPod(holdPod, plan.HomeClaimName) {
+		err = archiveartifacts.CheckOwner(raw, holdPod)
+		if err != nil {
+			return false, err
+		}
+
+		return true, nil
+	}
+
+	return archiveartifacts.DeleteObservedOwned(session, raw, holdPod, "archive hold Pod")
 }
 
 func deleteArchiveObj[T client.Object](session reconcilex.Session, raw *workspacesv1alpha1.Workspace, name, kind string) (bool, error) {
@@ -754,6 +863,54 @@ func archiveStatusWithSnapshot(ws *workspacesv1alpha1.Workspace, state workspace
 	return status
 }
 
+func (a *Archiver) completePushJob(
+	session reconcilex.Session,
+	ws *Workspace,
+	job *batchv1.Job,
+	now time.Time,
+	checkpoint func(reason, message string) error,
+) error {
+	raw, plan := ws.Raw, ws.Plan
+	archivedAt := metav1.NewTime(now)
+
+	// Persist Archived BEFORE deleting the local PVC and hold Pod so a crash
+	// or node disruption cannot leave the Workspace in VolumeClaimLost with
+	// State==Archiving.
+	plan.StorageArchiveStatus = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+		State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+		SnapshotID: readArchiveJobSnapshotID(session, job),
+		ArchivedAt: &archivedAt,
+	}
+	plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
+
+	err := runCheckpoint(checkpoint, workspaceobj.ReasonSuspended, archivedHomeMessage)
+	if err != nil {
+		return err
+	}
+
+	err = cleanupPushJobArtifacts(session, raw, job, false)
+	if err != nil {
+		return err
+	}
+
+	err = deleteArchivedHome(session, ws)
+	if err != nil {
+		return err
+	}
+
+	err = dockerclaims.DeleteEphemeralOf(session, raw)
+	if err != nil {
+		return err
+	}
+
+	// Delete any node-pinned hold Pod LAST, after Archived is persisted and
+	// local volumes are deleted, so the node remains protected from Karpenter
+	// disruption throughout the push completion handoff.
+	_, err = deleteArchiveObj[*corev1.Pod](session, raw, storagearchive.HoldPodName(raw), "archive hold Pod")
+
+	return err
+}
+
 func readArchiveJobSnapshotID(session reconcilex.Session, job *batchv1.Job) string {
 	term := archiveartifacts.FindJobTerminatedStatusLive(session, job, func(t *corev1.ContainerStateTerminated) bool {
 		return t.ExitCode == 0 && strings.TrimSpace(t.Message) != ""
@@ -762,6 +919,10 @@ func readArchiveJobSnapshotID(session reconcilex.Session, job *batchv1.Job) stri
 		if candidate := strings.TrimSpace(term.Message); storagearchive.IsValidSnapshotID(candidate) {
 			return candidate
 		}
+	}
+
+	if storagearchive.IsBlockPushJob(job) {
+		return storagearchive.Ext4BlockSnapshotPrefix + "latest"
 	}
 
 	return "latest"

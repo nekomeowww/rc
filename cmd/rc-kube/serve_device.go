@@ -31,7 +31,6 @@ import (
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 
-	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	sandboxdevice "github.com/nekomeowww/rc/internal/datad/sandbox/device"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
@@ -42,6 +41,33 @@ const (
 	deviceShutdownTimeout    = 5 * time.Second
 )
 
+type fidelityFlag x86sim.Fidelity
+
+func (f *fidelityFlag) String() string {
+	return string(*f)
+}
+
+func (f *fidelityFlag) Set(value string) error {
+	if strings.TrimSpace(value) == "" {
+		*f = ""
+
+		return nil
+	}
+
+	parsed, err := x86sim.ParseFidelity(value)
+	if err != nil {
+		return fmt.Errorf("parse --fidelity: %w", err)
+	}
+
+	*f = fidelityFlag(parsed)
+
+	return nil
+}
+
+func (*fidelityFlag) Type() string {
+	return "fidelity"
+}
+
 type serveDeviceOptions struct {
 	internalListen       string
 	internalTokenFile    string
@@ -50,7 +76,7 @@ type serveDeviceOptions struct {
 	model                string
 	x86simBin            string
 	runtimeBuild         string
-	fidelity             string
+	fidelity             fidelityFlag
 	displayPort          int32
 	assetLinksRaw        []string
 	foldable             bool
@@ -69,7 +95,7 @@ func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.model, "model", "", "Device model identifier (defaults to RC_DEVICE_MODEL)")
 	fs.StringVar(&o.x86simBin, "x86sim-bin", "", "Path to x86sim binary (defaults to RC_X86SIM_BIN)")
 	fs.StringVar(&o.runtimeBuild, "runtime-build", "", "Optional simulator runtime build for x86sim runtime fetch (defaults to RC_DEVICE_RUNTIME_BUILD)")
-	fs.StringVar(&o.fidelity, "fidelity", "", "Optional graphics rendering quality: Fast or High (defaults to RC_DEVICE_FIDELITY)")
+	fs.Var(&o.fidelity, "fidelity", "Optional graphics rendering quality: Fast or High (defaults to RC_DEVICE_FIDELITY)")
 	fs.Int32Var(&o.displayPort, "display-port", 0, "TCP port for x86sim interactive display stream server (0 disables x86sim serve)")
 	fs.StringArrayVar(&o.assetLinksRaw, "asset-link", nil, "Repeatable <source>=<target> symlink prepared before guest boot")
 	fs.BoolVar(&o.foldable, "foldable", false, "Enable foldable hinge hardware controls")
@@ -78,7 +104,7 @@ func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&o.allowUnauthenticated, "allow-unauthenticated", false, "Allow serving without bearer token authentication")
 }
 
-func (o *serveDeviceOptions) applyEnvDefaults(cmd *cobra.Command) {
+func (o *serveDeviceOptions) applyEnvDefaults(cmd *cobra.Command) error {
 	flags := cmd.Flags()
 
 	if !flags.Changed("internal-listen") {
@@ -102,11 +128,21 @@ func (o *serveDeviceOptions) applyEnvDefaults(cmd *cobra.Command) {
 	o.model = cmp.Or(strings.TrimSpace(o.model), strings.TrimSpace(os.Getenv("RC_DEVICE_MODEL")))
 	o.x86simBin = cmp.Or(strings.TrimSpace(o.x86simBin), strings.TrimSpace(os.Getenv("RC_X86SIM_BIN")))
 	o.runtimeBuild = cmp.Or(strings.TrimSpace(o.runtimeBuild), strings.TrimSpace(os.Getenv("RC_DEVICE_RUNTIME_BUILD")))
-	o.fidelity = cmp.Or(strings.TrimSpace(o.fidelity), strings.TrimSpace(os.Getenv("RC_DEVICE_FIDELITY")))
+
+	if o.fidelity == "" {
+		if envFidelity := strings.TrimSpace(os.Getenv("RC_DEVICE_FIDELITY")); envFidelity != "" {
+			err := o.fidelity.Set(envFidelity)
+			if err != nil {
+				return fmt.Errorf("invalid RC_DEVICE_FIDELITY: %w", err)
+			}
+		}
+	}
 
 	if !flags.Changed("pause-when-ready") {
 		o.pauseWhenReady = strings.EqualFold(strings.TrimSpace(os.Getenv("RC_DEVICE_PAUSE_WHEN_READY")), "true")
 	}
+
+	return nil
 }
 
 func newServeDeviceCommand() *cobra.Command {
@@ -132,7 +168,10 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		return err
 	}
 
-	opts.applyEnvDefaults(cmd)
+	err = opts.applyEnvDefaults(cmd)
+	if err != nil {
+		return err
+	}
 
 	assetLinks, err := parseAssetLinks(opts.assetLinksRaw)
 	if err != nil {
@@ -163,25 +202,11 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		Model:        opts.model,
 		BinaryPath:   opts.x86simBin,
 		RuntimeBuild: opts.runtimeBuild,
-		Fidelity:     opts.fidelity,
+		Fidelity:     x86sim.Fidelity(opts.fidelity),
 		DisplayPort:  opts.displayPort,
 		AssetLinks:   assetLinks,
 		Output:       cmd.ErrOrStderr(),
 		Foldable:     opts.foldable,
-		SupportedButtons: []devicev1alpha1.HardwareButton{
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_LOCK,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_DOWN,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_ACTION,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_MUTE,
-			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_BACK,
-		},
-	}
-	if opts.foldable {
-		drvCfg.HingeMinAngle = 0
-		drvCfg.HingeMaxAngle = 180
 	}
 
 	tracker := sandboxdevice.NewActivityTracker()
@@ -238,16 +263,21 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		}()
 	}
 
+	autoCtx, cancelAuto := context.WithCancel(ctx)
+	defer cancelAuto()
+
 	if opts.autoStart {
-		go runDeviceAutoStart(ctx, drv, opts.pauseWhenReady, cmd.ErrOrStderr())
+		go runDeviceAutoStart(autoCtx, drv, opts.pauseWhenReady, cmd.ErrOrStderr())
 	}
 
 	select {
 	case <-ctx.Done():
+		cancelAuto()
 		shutdownDeviceServer(drv, lifecycleSrv, hardwareSrv)
 
 		return nil
 	case serveErr := <-errCh:
+		cancelAuto()
 		shutdownDeviceServer(drv, lifecycleSrv, hardwareSrv)
 
 		return serveErr
@@ -306,7 +336,7 @@ func runDeviceAutoStart(ctx context.Context, drv *sandboxdevice.X86SimDriver, pa
 		return
 	}
 
-	waitErr := drv.WaitReady(ctx, 180)
+	waitErr := drv.WaitReady(ctx, x86sim.DefaultWaitHomeTimeout)
 	if waitErr != nil {
 		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: wait home before pause failed: %v\n", waitErr)
 
@@ -334,13 +364,14 @@ func parseAssetLinks(rawLinks []string) ([]x86sim.AssetLink, error) {
 }
 
 func shutdownDeviceServer(drv *sandboxdevice.X86SimDriver, lifecycleSrv, hardwareSrv *grpc.Server) {
+	// Stop gRPC servers first so no concurrent Start/hardware RPCs can race with guest teardown.
+	stopGRPCServer(hardwareSrv)
+	stopGRPCServer(lifecycleSrv)
+
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), deviceShutdownTimeout)
 	defer stopCancel()
 
 	_, _ = drv.Stop(stopCtx)
-
-	stopGRPCServer(lifecycleSrv)
-	stopGRPCServer(hardwareSrv)
 }
 
 func stopGRPCServer(srv *grpc.Server) {

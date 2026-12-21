@@ -19,11 +19,8 @@ limitations under the License.
 package x86sim
 
 import (
-	"context"
 	"fmt"
 	"maps"
-	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,15 +30,26 @@ import (
 )
 
 const (
-	// DefaultExecutable is the default x86sim AppRun path inside device-x86sim images.
+	// DefaultExecutable is the extracted AppRun entrypoint packaged by
+	// docker/images/device-x86sim/Dockerfile (upstream x86sim v0.18.0:
+	// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	DefaultExecutable = "/opt/x86sim/AppRun"
-	// DefaultDisplayPort is the default interactive display/input stream port served by `x86sim serve`.
+
+	// DefaultDisplayPort is the default TCP port for `x86sim serve run`
+	// (upstream x86sim v0.18.0: https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	DefaultDisplayPort int32 = 7380
-	// DefaultHingeAnimation is the default fold/unfold animation duration so SpringBoard completes relayout.
+
+	// DefaultHingeAnimation is the default fold/unfold animation duration so
+	// SpringBoard completes display relayout.
 	DefaultHingeAnimation = 300 * time.Millisecond
+
+	// DefaultWaitHomeTimeout is the default timeout for `x86sim wait home`.
+	DefaultWaitHomeTimeout = 180 * time.Second
 )
 
-// Fidelity selects rendering quality for `x86sim fidelity`.
+// Fidelity selects rendering quality for `x86sim fidelity`
+// (preset tokens from upstream x86sim v0.18.0:
+// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 type Fidelity string
 
 const (
@@ -61,7 +69,9 @@ func ParseFidelity(raw string) (Fidelity, error) {
 	}
 }
 
-// Button identifies a physical chassis button accepted by `x86sim ctl simtouch button`.
+// Button identifies a physical chassis button accepted by `x86sim ctl simtouch button`
+// (token vocabulary from upstream x86sim v0.18.0:
+// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 type Button string
 
 const (
@@ -71,9 +81,13 @@ const (
 	ButtonVolumeUp   Button = "volup"
 	ButtonVolumeDown Button = "voldown"
 	ButtonAction     Button = "action"
+	ButtonMute       Button = "mute"
+	ButtonBack       Button = "back"
 )
 
-// Orientation identifies a screen orientation accepted by `x86sim ctl simtouch orientation`.
+// Orientation identifies a screen orientation accepted by `x86sim ctl simtouch orientation`
+// (token vocabulary from upstream x86sim v0.18.0:
+// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 type Orientation string
 
 const (
@@ -83,7 +97,9 @@ const (
 	OrientationLandscapeRight     Orientation = "landscapeRight"
 )
 
-// Platform selects an Apple OS runtime catalog in `x86sim runtime list`.
+// Platform selects an Apple OS runtime catalog in `x86sim runtime list`
+// (catalog identifiers from upstream x86sim v0.18.0:
+// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 type Platform string
 
 const (
@@ -94,7 +110,8 @@ const (
 	PlatformAll      Platform = "all"
 )
 
-// Command represents an x86sim executable invocation with optional environment overrides.
+// Command is a pure representation of an x86sim executable invocation and its
+// environment overrides. Process execution is owned by Client.
 type Command struct {
 	bin  string
 	args []string
@@ -126,6 +143,25 @@ func (c *Command) WithEnv(overrides map[string]string) *Command {
 	}
 }
 
+// Executable returns the command's binary path.
+func (c *Command) Executable() string {
+	if c == nil {
+		return ""
+	}
+
+	return c.bin
+}
+
+// Subcommand returns the primary x86sim subcommand name (for example "ctl", "runtime"),
+// or "command" when no arguments are present.
+func (c *Command) Subcommand() string {
+	if c == nil || len(c.args) == 0 {
+		return "command"
+	}
+
+	return c.args[0]
+}
+
 // Args returns a freshly allocated [bin, args...] slice.
 func (c *Command) Args() []string {
 	if c == nil || c.bin == "" {
@@ -137,6 +173,15 @@ func (c *Command) Args() []string {
 	argv = append(argv, c.args...)
 
 	return argv
+}
+
+// RawArgs returns a freshly allocated copy of the argument list excluding the executable.
+func (c *Command) RawArgs() []string {
+	if c == nil {
+		return nil
+	}
+
+	return slices.Clone(c.args)
 }
 
 // Env returns a freshly cloned copy of the command's environment overrides.
@@ -153,27 +198,7 @@ func (c *Command) String() string {
 	return shellescape.QuoteCommand(c.Args())
 }
 
-// ToExecCommand converts the Command into an *exec.Cmd bound to ctx.
-func (c *Command) ToExecCommand(ctx context.Context) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, c.bin, c.args...) //nolint:gosec // executable path resolved by caller
-	if len(c.env) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), c.env)
-	}
-
-	return cmd
-}
-
-// ToDetachedCommand converts the Command into a long-lived *exec.Cmd not bound to an RPC context.
-func (c *Command) ToDetachedCommand() *exec.Cmd {
-	cmd := exec.Command(c.bin, c.args...) //nolint:gosec,noctx // long-lived process intentionally decoupled from RPC ctx
-	if len(c.env) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), c.env)
-	}
-
-	return cmd
-}
-
-// CLI builds command lines for the x86sim binary with shared environment paths.
+// CLI builds Command values for the x86sim binary with shared environment paths.
 type CLI struct {
 	executable string
 	dataDir    string
@@ -245,18 +270,32 @@ func NewCLI(opts ...CLIOption) *CLI {
 	return cli
 }
 
-// Version builds `x86sim version`.
-func (cli *CLI) Version() *Command {
+// DeviceDeleteOption configures `x86sim device delete`.
+type DeviceDeleteOption func(*deviceDeleteConfig)
+
+type deviceDeleteConfig struct {
+	stop bool
+}
+
+// WithStopBeforeDelete passes `--stop` to `x86sim device delete`.
+func WithStopBeforeDelete() DeviceDeleteOption {
+	return func(cfg *deviceDeleteConfig) {
+		cfg.stop = true
+	}
+}
+
+// BuildVersionCommand builds `x86sim version`.
+func (cli *CLI) BuildVersionCommand() *Command {
 	return cli.cmd("version")
 }
 
-// Check builds `x86sim check`.
-func (cli *CLI) Check() *Command {
+// BuildCheckCommand builds `x86sim check`.
+func (cli *CLI) BuildCheckCommand() *Command {
 	return cli.cmd("check")
 }
 
-// RuntimeList builds `x86sim runtime list [platform]`.
-func (cli *CLI) RuntimeList(platform Platform) *Command {
+// BuildRuntimeListCommand builds `x86sim runtime list [platform]`.
+func (cli *CLI) BuildRuntimeListCommand(platform Platform) *Command {
 	args := []string{
 		"runtime",
 		"list",
@@ -268,23 +307,23 @@ func (cli *CLI) RuntimeList(platform Platform) *Command {
 	return cli.cmd(args...)
 }
 
-// RuntimeFetch builds `x86sim runtime fetch <build>`.
-func (cli *CLI) RuntimeFetch(build string) *Command {
+// BuildRuntimeFetchCommand builds `x86sim runtime fetch <build>`.
+func (cli *CLI) BuildRuntimeFetchCommand(build string) *Command {
 	return cli.cmd("runtime", "fetch", build)
 }
 
-// DeviceModels builds `x86sim device models`.
-func (cli *CLI) DeviceModels() *Command {
+// BuildDeviceModelsCommand builds `x86sim device models`.
+func (cli *CLI) BuildDeviceModelsCommand() *Command {
 	return cli.cmd("device", "models")
 }
 
-// DeviceList builds `x86sim device list`.
-func (cli *CLI) DeviceList() *Command {
+// BuildDeviceListCommand builds `x86sim device list`.
+func (cli *CLI) BuildDeviceListCommand() *Command {
 	return cli.cmd("device", "list")
 }
 
-// DeviceCreate builds `x86sim device create --model <model> [name]`.
-func (cli *CLI) DeviceCreate(model, name string) *Command {
+// BuildDeviceCreateCommand builds `x86sim device create --model <model> [name]`.
+func (cli *CLI) BuildDeviceCreateCommand(model, name string) *Command {
 	args := []string{
 		"device",
 		"create",
@@ -298,55 +337,67 @@ func (cli *CLI) DeviceCreate(model, name string) *Command {
 	return cli.cmd(args...)
 }
 
-// DeviceDelete builds `x86sim device delete <name> [--stop]`.
-func (cli *CLI) DeviceDelete(name string, stop bool) *Command {
+// BuildDeviceDeleteCommand builds `x86sim device delete <name> [--stop]`.
+func (cli *CLI) BuildDeviceDeleteCommand(name string, opts ...DeviceDeleteOption) *Command {
+	var cfg deviceDeleteConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	args := []string{
 		"device",
 		"delete",
 		name,
 	}
-	if stop {
+	if cfg.stop {
 		args = append(args, "--stop")
 	}
 
 	return cli.cmd(args...)
 }
 
-// SetFidelity builds `x86sim fidelity <fast|high>`.
-func (cli *CLI) SetFidelity(fidelity Fidelity) *Command {
+// BuildSetFidelityCommand builds `x86sim fidelity <fast|high>`.
+func (cli *CLI) BuildSetFidelityCommand(fidelity Fidelity) *Command {
 	return cli.cmd("fidelity", string(fidelity))
 }
 
-// Boot builds a long-lived `x86sim ctl boot` command.
+// BuildBootCommand builds a long-lived `x86sim ctl boot` command.
 //
 // NOTICE: `x86sim ctl boot` defaults to a timed diagnostic boot that exits once
 // SECS elapses unless A64_KEEP=1 and SECS=0 are set in the environment.
-func (cli *CLI) Boot() *Command {
+func (cli *CLI) BuildBootCommand() *Command {
 	return cli.cmd("ctl", "boot").WithEnv(map[string]string{
 		"A64_KEEP": "1",
 		"SECS":     "0",
 	})
 }
 
-// BootStop builds `x86sim ctl boot --stop`.
-func (cli *CLI) BootStop() *Command {
+// BuildStopBootCommand builds `x86sim ctl boot --stop`.
+func (cli *CLI) BuildStopBootCommand() *Command {
 	return cli.cmd("ctl", "boot", "--stop")
 }
 
-// ServeRun builds `x86sim serve run --listen <listenAddr>`.
-func (cli *CLI) ServeRun(listenAddr string) *Command {
+// BuildServeRunCommand builds `x86sim serve run --listen <listenAddr>`.
+func (cli *CLI) BuildServeRunCommand(listenAddr string) *Command {
 	return cli.cmd("serve", "run", "--listen", listenAddr)
 }
 
-// WaitHome builds `x86sim wait home <seconds>`.
-func (cli *CLI) WaitHome(timeout time.Duration) *Command {
+// BuildWaitHomeCommand builds `x86sim wait home <seconds>`, defaulting to
+// DefaultWaitHomeTimeout when timeout is non-positive.
+func (cli *CLI) BuildWaitHomeCommand(timeout time.Duration) *Command {
+	if timeout <= 0 {
+		timeout = DefaultWaitHomeTimeout
+	}
+
 	seconds := max(int(timeout.Seconds()), 1)
 
 	return cli.cmd("wait", "home", strconv.Itoa(seconds))
 }
 
-// PressButton builds `x86sim ctl simtouch button <button> [hold_ms]`.
-func (cli *CLI) PressButton(button Button, hold time.Duration) *Command {
+// BuildPressButtonCommand builds `x86sim ctl simtouch button <button> [hold_ms]`.
+func (cli *CLI) BuildPressButtonCommand(button Button, hold time.Duration) *Command {
 	args := []string{
 		"ctl",
 		"simtouch",
@@ -354,38 +405,41 @@ func (cli *CLI) PressButton(button Button, hold time.Duration) *Command {
 		string(button),
 	}
 	if hold > 0 {
-		args = append(args, strconv.FormatInt(hold.Milliseconds(), 10))
+		ms := max(hold.Milliseconds(), int64(1))
+		args = append(args, strconv.FormatInt(ms, 10))
 	}
 
 	return cli.cmd(args...)
 }
 
-// SetHingeAngle builds `x86sim ctl simtouch raw "hinge <degrees> <duration_ms>"`.
-func (cli *CLI) SetHingeAngle(degrees int32, duration time.Duration) *Command {
+// BuildSetHingeAngleCommand builds `x86sim ctl simtouch raw "hinge <degrees> <duration_ms>"`.
+func (cli *CLI) BuildSetHingeAngleCommand(degrees int32, duration time.Duration) *Command {
 	if duration <= 0 {
 		duration = DefaultHingeAnimation
 	}
 
-	return cli.cmd("ctl", "simtouch", "raw", fmt.Sprintf("hinge %d %d", degrees, duration.Milliseconds()))
+	ms := max(duration.Milliseconds(), int64(1))
+
+	return cli.cmd("ctl", "simtouch", "raw", fmt.Sprintf("hinge %d %d", degrees, ms))
 }
 
-// SetOrientation builds `x86sim ctl simtouch orientation <orientation>`.
-func (cli *CLI) SetOrientation(orientation Orientation) *Command {
+// BuildSetOrientationCommand builds `x86sim ctl simtouch orientation <orientation>`.
+func (cli *CLI) BuildSetOrientationCommand(orientation Orientation) *Command {
 	return cli.cmd("ctl", "simtouch", "orientation", string(orientation))
 }
 
-// AOTStatus builds `x86sim aot status`.
-func (cli *CLI) AOTStatus() *Command {
+// BuildAOTStatusCommand builds `x86sim aot status`.
+func (cli *CLI) BuildAOTStatusCommand() *Command {
 	return cli.cmd("aot", "status")
 }
 
-// AOTUpdate builds `x86sim aot update`.
-func (cli *CLI) AOTUpdate() *Command {
+// BuildAOTUpdateCommand builds `x86sim aot update`.
+func (cli *CLI) BuildAOTUpdateCommand() *Command {
 	return cli.cmd("aot", "update")
 }
 
-// Recover builds `x86sim recover <device> [--service <service>] [--wait <seconds>]`.
-func (cli *CLI) Recover(device, service string, wait time.Duration) *Command {
+// BuildRecoverCommand builds `x86sim recover <device> [--service <service>] [--wait <seconds>]`.
+func (cli *CLI) BuildRecoverCommand(device, service string, wait time.Duration) *Command {
 	args := []string{
 		"recover",
 		device,
@@ -423,28 +477,4 @@ func (cli *CLI) baseEnv() map[string]string {
 
 func (cli *CLI) cmd(args ...string) *Command {
 	return NewCommand(cli.executable, args...).WithEnv(cli.baseEnv())
-}
-
-func mergeEnv(base []string, overrides map[string]string) []string {
-	if len(overrides) == 0 {
-		return base
-	}
-
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, kv := range base {
-		k, _, ok := strings.Cut(kv, "=")
-		if ok {
-			if _, replaced := overrides[k]; replaced {
-				continue
-			}
-		}
-
-		out = append(out, kv)
-	}
-
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-
-	return out
 }

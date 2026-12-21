@@ -146,11 +146,16 @@ func BuildPod(
 		})
 	}
 
+	resolvedModel := plan.Model
+	if plan.Driver.X86Sim != nil && plan.Driver.X86Sim.Model != "" {
+		resolvedModel = plan.Driver.X86Sim.Model
+	}
+
 	env := make([]corev1.EnvVar, 0, len(plan.Env)+7)
 	env = append(env,
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_MODEL",
-			Value: plan.Model,
+			Value: resolvedModel,
 		},
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_DRIVER",
@@ -288,8 +293,6 @@ func buildServeDeviceCommand(plan *RuntimePlan, accessTokenSecretName string, pa
 		fmt.Sprintf(":%d", devicesv1.DefaultInternalLifecyclePort),
 		"--internal-token-file",
 		internalTokenMountPath + "/" + InternalTokenSecretKey,
-		"--hardware-listen",
-		fmt.Sprintf(":%d", DefaultHardwarePort),
 		"--model",
 		model,
 		"--display-port",
@@ -297,7 +300,14 @@ func buildServeDeviceCommand(plan *RuntimePlan, accessTokenSecretName string, pa
 		"--auto-start",
 	}
 	if accessTokenSecretName != "" {
-		cmd = append(cmd, "--token-file", accessTokenMountPath+"/"+DeviceTokenSecretKey)
+		cmd = append(cmd,
+			"--hardware-listen",
+			fmt.Sprintf(":%d", DefaultHardwarePort),
+			"--token-file",
+			accessTokenMountPath+"/"+DeviceTokenSecretKey,
+		)
+	} else {
+		cmd = append(cmd, "--hardware-listen", "")
 	}
 
 	if runtimeBuild != "" {

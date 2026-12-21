@@ -23,6 +23,9 @@ import (
 	"os"
 )
 
+// NOTICE: github.com/google/renameio/v2 does not define Symlink on Windows
+// (https://github.com/google/renameio/issues/1); fall back to remove + symlink
+// so cross-compiling rc-kube.exe succeeds while Linux/Unix builds stay atomic.
 func replaceSymlink(source, target string) error {
 	_ = os.Remove(target)
 

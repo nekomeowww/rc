@@ -32,11 +32,17 @@ const (
 func TestCLI(t *testing.T) {
 	t.Parallel()
 
+	const (
+		exampleDataDir   = "/tmp/example-x86sim/data"
+		exampleCacheDir  = "/tmp/example-x86sim/cache"
+		exampleDeviceDir = "/tmp/example-x86sim/data/var/device-a64-duo"
+	)
+
 	cli := NewCLI(
 		WithExecutable(DefaultExecutable),
-		WithCLIDataDir("/var/lib/rc-device/x86sim"),
-		WithCLICacheDir("/var/lib/rc-device/cache/x86sim"),
-		WithCLIDeviceDir("/var/lib/rc-device/x86sim/var/device-a64-duo"),
+		WithCLIDataDir(exampleDataDir),
+		WithCLICacheDir(exampleCacheDir),
+		WithCLIDeviceDir(exampleDeviceDir),
 	)
 
 	t.Run("builds runtime, device, fidelity, and boot commands with shared env", func(t *testing.T) {
@@ -46,8 +52,8 @@ func TestCLI(t *testing.T) {
 			DefaultExecutable,
 			"runtime",
 			"fetch",
-			"24B91016s",
-		}, cli.RuntimeFetch("24B91016s").Args())
+			"24A00001",
+		}, cli.BuildRuntimeFetchCommand("24A00001").Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
@@ -56,27 +62,35 @@ func TestCLI(t *testing.T) {
 			"--model",
 			"iPhone Duo",
 			"iphone-duo",
-		}, cli.DeviceCreate("iPhone Duo", "iphone-duo").Args())
+		}, cli.BuildDeviceCreateCommand("iPhone Duo", "iphone-duo").Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"device",
+			"delete",
+			"duo",
+			"--stop",
+		}, cli.BuildDeviceDeleteCommand("duo", WithStopBeforeDelete()).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
 			"fidelity",
 			"high",
-		}, cli.SetFidelity(FidelityHigh).Args())
+		}, cli.BuildSetFidelityCommand(FidelityHigh).Args())
 
-		boot := cli.Boot()
+		boot := cli.BuildBootCommand()
 		assert.Equal(t, []string{
 			DefaultExecutable,
 			testCmdCtl,
 			"boot",
 		}, boot.Args())
 		assert.Equal(t, map[string]string{
-			"A64_DEVICE":    "/var/lib/rc-device/x86sim/var/device-a64-duo",
+			"A64_DEVICE":    exampleDeviceDir,
 			"A64_KEEP":      "1",
 			"SECS":          "0",
-			"X86SIM_CACHE":  "/var/lib/rc-device/cache/x86sim",
-			"X86SIM_DATA":   "/var/lib/rc-device/x86sim",
-			"X86SIM_DEVICE": "/var/lib/rc-device/x86sim/var/device-a64-duo",
+			"X86SIM_CACHE":  exampleCacheDir,
+			"X86SIM_DATA":   exampleDataDir,
+			"X86SIM_DEVICE": exampleDeviceDir,
 		}, boot.Env())
 
 		assert.Equal(t, []string{
@@ -84,7 +98,7 @@ func TestCLI(t *testing.T) {
 			testCmdCtl,
 			"boot",
 			"--stop",
-		}, cli.BootStop().Args())
+		}, cli.BuildStopBootCommand().Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
@@ -92,7 +106,7 @@ func TestCLI(t *testing.T) {
 			"run",
 			"--listen",
 			"0.0.0.0:7380",
-		}, cli.ServeRun("0.0.0.0:7380").Args())
+		}, cli.BuildServeRunCommand("0.0.0.0:7380").Args())
 	})
 
 	t.Run("builds hardware control, wait, and AOT commands", func(t *testing.T) {
@@ -105,15 +119,23 @@ func TestCLI(t *testing.T) {
 			"button",
 			"side",
 			"1000",
-		}, cli.PressButton(ButtonSide, time.Second).Args())
+		}, cli.BuildPressButtonCommand(ButtonSide, time.Second).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
 			testCmdCtl,
 			testCmdSimtouch,
 			"raw",
-			"hinge 180 300",
-		}, cli.SetHingeAngle(180, 0).Args())
+			"hinge 180 500",
+		}, cli.BuildSetHingeAngleCommand(180, 500*time.Millisecond).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testCmdCtl,
+			testCmdSimtouch,
+			"raw",
+			"hinge 90 300",
+		}, cli.BuildSetHingeAngleCommand(90, 0).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
@@ -121,26 +143,33 @@ func TestCLI(t *testing.T) {
 			testCmdSimtouch,
 			"orientation",
 			"landscapeRight",
-		}, cli.SetOrientation(OrientationLandscapeRight).Args())
+		}, cli.BuildSetOrientationCommand(OrientationLandscapeRight).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
 			"wait",
 			"home",
 			"90",
-		}, cli.WaitHome(90*time.Second).Args())
+		}, cli.BuildWaitHomeCommand(90*time.Second).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"wait",
+			"home",
+			"180",
+		}, cli.BuildWaitHomeCommand(0).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
 			"aot",
 			"status",
-		}, cli.AOTStatus().Args())
+		}, cli.BuildAOTStatusCommand().Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
 			"aot",
 			"update",
-		}, cli.AOTUpdate().Args())
+		}, cli.BuildAOTUpdateCommand().Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
@@ -150,7 +179,7 @@ func TestCLI(t *testing.T) {
 			"backboardd",
 			"--wait",
 			"60",
-		}, cli.Recover("duo", "backboardd", 60*time.Second).Args())
+		}, cli.BuildRecoverCommand("duo", "backboardd", 60*time.Second).Args())
 	})
 
 	t.Run("parses fidelity and asset links", func(t *testing.T) {
@@ -163,11 +192,11 @@ func TestCLI(t *testing.T) {
 		_, err = ParseFidelity("ultra")
 		require.ErrorIs(t, err, ErrInvalidArgument)
 
-		link, err := ParseAssetLink("/mnt/applesim=/root/.local/share/x86sim/applesim")
+		link, err := ParseAssetLink("/mnt/applesim=" + legacyDataPrefix + "/applesim")
 		require.NoError(t, err)
 		assert.Equal(t, AssetLink{
 			SourcePath: "/mnt/applesim",
-			TargetPath: "/root/.local/share/x86sim/applesim",
+			TargetPath: legacyDataPrefix + "/applesim",
 		}, link)
 
 		_, err = ParseAssetLink("/mnt/applesim")

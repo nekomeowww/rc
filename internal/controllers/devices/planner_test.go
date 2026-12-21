@@ -222,6 +222,10 @@ func TestPlanDeviceRuntime(t *testing.T) {
 			},
 		})
 		require.Error(t, err)
+
+		explicitCondErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		require.True(t, ok)
+		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, explicitCondErr.Reason)
 	})
 }
 
@@ -400,15 +404,30 @@ func TestBuildDevicePod(t *testing.T) {
 			"rc-device-ios-override",
 			"rc-device-ios-override-state",
 			"rc-device-ios-override-internal-token",
-			"rc-device-ios-override-token",
+			"",
 			&planWithDriverFields,
 			nil,
 			nil,
-			false,
+			true,
 		)
 		require.NoError(t, overrideErr)
 		assert.Contains(t, overridePod.Spec.Containers[0].Command, "iPhone Duo")
 		assert.Contains(t, overridePod.Spec.Containers[0].Command, "24C9999")
+		assert.Contains(t, overridePod.Spec.Containers[0].Command, "--pause-when-ready")
+		assert.NotContains(t, overridePod.Spec.Containers[0].Command, "--token-file")
+
+		hwIdx := -1
+		for i, arg := range overridePod.Spec.Containers[0].Command {
+			if arg == "--hardware-listen" {
+				hwIdx = i
+
+				break
+			}
+		}
+
+		require.GreaterOrEqual(t, hwIdx, 0)
+		require.Less(t, hwIdx+1, len(overridePod.Spec.Containers[0].Command))
+		assert.Empty(t, overridePod.Spec.Containers[0].Command[hwIdx+1])
 
 		var hasRCKubeVol bool
 		for _, vol := range pod.Spec.Volumes {

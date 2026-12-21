@@ -21,20 +21,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
 const (
 	gracefulStopTimeout = 2 * time.Second
+
+	// DefaultHingeMinAngle is the folded hinge angle default for foldable x86sim devices.
+	DefaultHingeMinAngle int32 = 0
+	// DefaultHingeMaxAngle is the unfolded hinge angle default for foldable x86sim devices.
+	DefaultHingeMaxAngle int32 = 180
 )
+
+// DefaultX86SimButtons returns the physical hardware buttons supported by X86SimDriver.
+func DefaultX86SimButtons() []devicev1alpha1.HardwareButton {
+	return []devicev1alpha1.HardwareButton{
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_LOCK,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_DOWN,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_ACTION,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_MUTE,
+		devicev1alpha1.HardwareButton_HARDWARE_BUTTON_BACK,
+	}
+}
 
 // X86SimDriverConfig configures X86SimDriver.
 type X86SimDriverConfig struct {
@@ -44,7 +61,7 @@ type X86SimDriverConfig struct {
 	CacheDir         string
 	DeviceDir        string
 	RuntimeBuild     string
-	Fidelity         string
+	Fidelity         x86sim.Fidelity
 	DisplayPort      int32
 	AssetLinks       []x86sim.AssetLink
 	Output           io.Writer
@@ -85,14 +102,23 @@ func NewX86SimDriver(cfg X86SimDriverConfig) *X86SimDriver {
 	cfg.CacheDir = strings.TrimSpace(cfg.CacheDir)
 	cfg.DeviceDir = strings.TrimSpace(cfg.DeviceDir)
 	cfg.RuntimeBuild = strings.TrimSpace(cfg.RuntimeBuild)
-	cfg.Fidelity = strings.TrimSpace(cfg.Fidelity)
 	cfg.AssetLinks = append([]x86sim.AssetLink(nil), cfg.AssetLinks...)
-	cfg.SupportedButtons = append([]devicev1alpha1.HardwareButton(nil), cfg.SupportedButtons...)
+
+	if len(cfg.SupportedButtons) == 0 {
+		cfg.SupportedButtons = DefaultX86SimButtons()
+	} else {
+		cfg.SupportedButtons = append([]devicev1alpha1.HardwareButton(nil), cfg.SupportedButtons...)
+	}
 
 	posture := devicev1alpha1.FoldPosture_FOLD_POSTURE_UNSPECIFIED
 	hingeAngle := int32(0)
 
 	if cfg.Foldable {
+		if cfg.HingeMaxAngle == 0 && cfg.HingeMinAngle == 0 {
+			cfg.HingeMinAngle = DefaultHingeMinAngle
+			cfg.HingeMaxAngle = DefaultHingeMaxAngle
+		}
+
 		posture = devicev1alpha1.FoldPosture_FOLD_POSTURE_UNFOLDED
 		hingeAngle = cfg.HingeMaxAngle
 	} else {
@@ -171,11 +197,16 @@ func (d *X86SimDriver) Pause(_ context.Context) (devicev1alpha1.GuestState, erro
 	}
 
 	pid := d.cmd.Process.Pid
+	servePID := processPID(d.serveCmd)
 	d.mu.Unlock()
 
 	err := pauseProcessGroup(pid)
 	if err != nil {
 		return d.currentState(), err
+	}
+
+	if servePID > 0 {
+		_ = pauseProcessGroup(servePID)
 	}
 
 	d.mu.Lock()
@@ -210,11 +241,16 @@ func (d *X86SimDriver) Resume(_ context.Context) (devicev1alpha1.GuestState, err
 	}
 
 	pid := d.cmd.Process.Pid
+	servePID := processPID(d.serveCmd)
 	d.mu.Unlock()
 
 	err := resumeProcessGroup(pid)
 	if err != nil {
 		return d.currentState(), err
+	}
+
+	if servePID > 0 {
+		_ = resumeProcessGroup(servePID)
 	}
 
 	d.mu.Lock()
@@ -323,12 +359,8 @@ func (d *X86SimDriver) SetOrientation(ctx context.Context, orientation devicev1a
 
 // WaitReady blocks until the booted iOS simulator renders its home screen or
 // ctx is canceled. Used by WarmPool replicas before freezing with Pause.
-func (d *X86SimDriver) WaitReady(ctx context.Context, timeoutSeconds int) error {
-	if timeoutSeconds <= 0 {
-		timeoutSeconds = 180
-	}
-
-	return mapX86SimError(d.client.WaitHome(ctx, time.Duration(timeoutSeconds)*time.Second))
+func (d *X86SimDriver) WaitReady(ctx context.Context, timeout time.Duration) error {
+	return mapX86SimError(d.client.WaitHome(ctx, timeout))
 }
 
 func (d *X86SimDriver) setStatus(state devicev1alpha1.GuestState, message string) {
@@ -371,14 +403,11 @@ func (d *X86SimDriver) ensureProvisioned(ctx context.Context) error {
 		}
 	}
 
-	fidelityRaw := d.cfg.Fidelity
-	if fidelityRaw == "" {
-		fidelityRaw = strings.TrimSpace(os.Getenv("RC_DEVICE_FIDELITY"))
-	}
-
-	fidelity, parseErr := x86sim.ParseFidelity(fidelityRaw)
-	if parseErr == nil {
-		_ = d.client.SetFidelity(ctx, fidelity)
+	if d.cfg.Fidelity != "" {
+		err := d.client.SetFidelity(ctx, d.cfg.Fidelity)
+		if err != nil {
+			return fmt.Errorf("set simulator fidelity %q: %w", d.cfg.Fidelity, mapX86SimError(err))
+		}
 	}
 
 	return nil
@@ -456,7 +485,7 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 
 	d.setStatus(devicev1alpha1.GuestState_GUEST_STATE_BOOTING, "Starting x86sim simulator")
 
-	cmd, err := d.client.BootCommand()
+	cmd, err := d.client.BuildBootCommand()
 	if err != nil {
 		d.setStatus(devicev1alpha1.GuestState_GUEST_STATE_FAILED, err.Error())
 
@@ -489,6 +518,11 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 	d.stopping = false
 	d.state = devicev1alpha1.GuestState_GUEST_STATE_RUNNING
 	d.message = ""
+	d.orientation = devicev1alpha1.Orientation_ORIENTATION_PORTRAIT
+	if d.cfg.Foldable {
+		d.posture = devicev1alpha1.FoldPosture_FOLD_POSTURE_UNFOLDED
+		d.hingeAngle = d.cfg.HingeMaxAngle
+	}
 	d.mu.Unlock()
 
 	go d.reapGuest(cmd, done)
@@ -507,7 +541,7 @@ func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan s
 
 	listenAddr := fmt.Sprintf("0.0.0.0:%d", d.cfg.DisplayPort)
 
-	serve, err := d.client.ServeCommand(listenAddr)
+	serve, err := d.client.BuildServeCommand(listenAddr)
 	if err != nil {
 		_ = terminateProcessGroup(guestCmd.Process, true)
 		_ = guestCmd.Wait()
@@ -597,7 +631,10 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 	// Skip graceful CLI shutdown when force-stopping or when the guest is SIGSTOP'd
 	// (a paused guest cannot handle CLI shutdown commands and would hang until timeout).
 	if !stopCfg.force && !wasPaused {
-		_ = d.client.StopBoot(ctx)
+		cliCtx, cliCancel := context.WithTimeout(ctx, gracefulStopTimeout)
+		_ = d.client.StopBoot(cliCtx)
+
+		cliCancel()
 	}
 
 	select {
@@ -626,6 +663,8 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 		case <-ctx.Done():
 			timer.Stop()
 
+			_ = terminateProcessGroup(cmd.Process, true)
+
 			return d.currentState(), ctx.Err()
 		case <-timer.C:
 			killErr := terminateProcessGroup(cmd.Process, true)
@@ -639,6 +678,8 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 	case <-done:
 		return d.currentState(), nil
 	case <-ctx.Done():
+		_ = terminateProcessGroup(cmd.Process, true)
+
 		return d.currentState(), ctx.Err()
 	}
 }
@@ -648,6 +689,14 @@ func (d *X86SimDriver) currentState() devicev1alpha1.GuestState {
 	defer d.mu.Unlock()
 
 	return d.state
+}
+
+func processPID(cmd *exec.Cmd) int {
+	if cmd == nil || cmd.Process == nil {
+		return 0
+	}
+
+	return cmd.Process.Pid
 }
 
 func resolveFoldTarget(
@@ -721,7 +770,10 @@ func stopCompanion(ctx context.Context, cmd *exec.Cmd, done chan struct{}, force
 	case <-timer.C:
 		_ = terminateProcessGroup(cmd.Process, true)
 
-		<-done
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
 	}
 }
 
@@ -740,9 +792,9 @@ func mapHardwareButton(b devicev1alpha1.HardwareButton) (x86sim.Button, bool) {
 	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_ACTION:
 		return x86sim.ButtonAction, true
 	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_MUTE:
-		return x86sim.Button(devicedef.HardwareButtonMute), true
+		return x86sim.ButtonMute, true
 	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_BACK:
-		return x86sim.Button(devicedef.HardwareButtonBack), true
+		return x86sim.ButtonBack, true
 	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_UNSPECIFIED:
 		return "", false
 	default:

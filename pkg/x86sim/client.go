@@ -17,7 +17,6 @@ limitations under the License.
 package x86sim
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	envautils "github.com/nekomeowww/rc/enva/pkg/utils"
 )
 
 const (
@@ -43,7 +44,6 @@ var (
 )
 
 var defaultBinaryCandidates = []string{
-	"/var/lib/rc-device/x86sim-extract/squashfs-root/AppRun",
 	DefaultExecutable,
 	"/opt/x86sim/usr/bin/x86sim-bin",
 	"/usr/local/bin/x86sim",
@@ -155,7 +155,7 @@ func (c *Client) ResolveBinary() (string, error) {
 	if configured != "" {
 		resolved, err := exec.LookPath(configured)
 		if err != nil {
-			return "", fmt.Errorf("resolve configured x86sim binary: %w", ErrBinaryNotFound)
+			return "", fmt.Errorf("resolve configured x86sim binary: %w (%w)", ErrBinaryNotFound, err)
 		}
 
 		return resolved, nil
@@ -178,9 +178,9 @@ func (c *Client) ResolveBinary() (string, error) {
 	return "", ErrBinaryNotFound
 }
 
-// CLI constructs a CLI command builder bound to the resolved executable and
-// current data, cache, and device directories.
-func (c *Client) CLI() (*CLI, error) {
+// BuildCLI resolves the executable and constructs a CLI command builder bound
+// to the client's current data, cache, and device directories.
+func (c *Client) BuildCLI() (*CLI, error) {
 	bin, err := c.ResolveBinary()
 	if err != nil {
 		return nil, err
@@ -203,26 +203,37 @@ func (c *Client) CLI() (*CLI, error) {
 	return NewCLI(opts...), nil
 }
 
-// Version queries `x86sim version` and returns the trimmed version banner.
-func (c *Client) Version(ctx context.Context) (string, error) {
-	cli, err := c.CLI()
+// QueryVersion queries `x86sim version` and returns the trimmed stdout version banner.
+func (c *Client) QueryVersion(ctx context.Context) (string, error) {
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return "", err
 	}
 
-	return c.runOutput(ctx, cli.Version())
+	out, err := c.runOutput(ctx, cli.BuildVersionCommand())
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(out), nil
 }
 
-// ReconcileCacheVersion probes `x86sim version` (best-effort) and clears stale
-// Darling prefix caches if the version stamp in CacheDir is missing or changed.
+// ReconcileCacheVersion probes `x86sim version` and clears stale Darling prefix
+// caches if the version stamp in CacheDir is missing or changed.
 func (c *Client) ReconcileCacheVersion(ctx context.Context) error {
 	cacheDir := c.CacheDir()
 	if cacheDir == "" {
 		return nil
 	}
 
-	ver := c.probeVersion(ctx)
-	if ver == "" {
+	ver, err := c.QueryVersion(ctx)
+	if err != nil {
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
+			return fmt.Errorf("query x86sim version: %w", ctxErr)
+		}
+
+		// Best-effort: older or minimal shims may not implement `version`.
 		return nil
 	}
 
@@ -236,28 +247,28 @@ func (c *Client) FetchRuntime(ctx context.Context, build string) error {
 		return fmt.Errorf("runtime build is required: %w", ErrInvalidArgument)
 	}
 
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	return c.runStreaming(ctx, cli.RuntimeFetch(trimmed))
+	return c.runStreaming(ctx, cli.BuildRuntimeFetchCommand(trimmed))
 }
 
 // CreateDevice runs `x86sim device create --model <model> [name]` and returns
-// the created device directory printed by x86sim (when absolute).
+// the created device directory printed on stdout (when absolute).
 func (c *Client) CreateDevice(ctx context.Context, model, name string) (string, error) {
 	trimmedModel := strings.TrimSpace(model)
 	if trimmedModel == "" {
 		return "", fmt.Errorf("device model is required: %w", ErrInvalidArgument)
 	}
 
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return "", err
 	}
 
-	out, err := c.runOutput(ctx, cli.DeviceCreate(trimmedModel, name))
+	out, err := c.runOutput(ctx, cli.BuildDeviceCreateCommand(trimmedModel, name))
 	if err != nil {
 		return "", err
 	}
@@ -277,42 +288,42 @@ func (c *Client) SetFidelity(ctx context.Context, fidelity Fidelity) error {
 		return err
 	}
 
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	_, err = c.runOutput(ctx, cli.SetFidelity(parsed))
+	_, err = c.runOutput(ctx, cli.BuildSetFidelityCommand(parsed))
 
 	return err
 }
 
-// BootCommand constructs a detached *exec.Cmd for `A64_KEEP=1 SECS=0 x86sim ctl boot`.
-func (c *Client) BootCommand() (*exec.Cmd, error) {
-	cli, err := c.CLI()
+// BuildBootCommand constructs a detached *exec.Cmd for `A64_KEEP=1 SECS=0 x86sim ctl boot`.
+func (c *Client) BuildBootCommand() (*exec.Cmd, error) {
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := cli.Boot().ToDetachedCommand()
+	cmd := toDetachedExecCmd(cli.BuildBootCommand())
 	c.attachOutput(cmd)
 
 	return cmd, nil
 }
 
-// ServeCommand constructs a detached *exec.Cmd for `x86sim serve run --listen <listenAddr>`.
-func (c *Client) ServeCommand(listenAddr string) (*exec.Cmd, error) {
+// BuildServeCommand constructs a detached *exec.Cmd for `x86sim serve run --listen <listenAddr>`.
+func (c *Client) BuildServeCommand(listenAddr string) (*exec.Cmd, error) {
 	trimmed := strings.TrimSpace(listenAddr)
 	if trimmed == "" {
 		return nil, fmt.Errorf("serve listen address is required: %w", ErrInvalidArgument)
 	}
 
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := cli.ServeRun(trimmed).ToDetachedCommand()
+	cmd := toDetachedExecCmd(cli.BuildServeRunCommand(trimmed))
 	c.attachOutput(cmd)
 
 	return cmd, nil
@@ -320,28 +331,24 @@ func (c *Client) ServeCommand(listenAddr string) (*exec.Cmd, error) {
 
 // StopBoot runs `x86sim ctl boot --stop`.
 func (c *Client) StopBoot(ctx context.Context) error {
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	_, err = c.runOutput(ctx, cli.BootStop())
+	_, err = c.runOutput(ctx, cli.BuildStopBootCommand())
 
 	return err
 }
 
 // WaitHome blocks until the simulator renders its home screen or ctx expires.
 func (c *Client) WaitHome(ctx context.Context, timeout time.Duration) error {
-	if timeout <= 0 {
-		timeout = 180 * time.Second
-	}
-
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	_, err = c.runOutput(ctx, cli.WaitHome(timeout))
+	_, err = c.runOutput(ctx, cli.BuildWaitHomeCommand(timeout))
 
 	return err
 }
@@ -356,24 +363,24 @@ func (c *Client) PressButton(ctx context.Context, button Button, hold time.Durat
 		return fmt.Errorf("button is required: %w", ErrInvalidArgument)
 	}
 
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	_, err = c.runOutput(ctx, cli.PressButton(button, hold))
+	_, err = c.runOutput(ctx, cli.BuildPressButtonCommand(button, hold))
 
 	return err
 }
 
 // SetHingeAngle sets a foldable simulator's hinge angle in degrees.
 func (c *Client) SetHingeAngle(ctx context.Context, degrees int32, duration time.Duration) error {
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	_, err = c.runOutput(ctx, cli.SetHingeAngle(degrees, duration))
+	_, err = c.runOutput(ctx, cli.BuildSetHingeAngleCommand(degrees, duration))
 
 	return err
 }
@@ -384,43 +391,34 @@ func (c *Client) SetOrientation(ctx context.Context, orientation Orientation) er
 		return fmt.Errorf("orientation is required: %w", ErrInvalidArgument)
 	}
 
-	cli, err := c.CLI()
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	_, err = c.runOutput(ctx, cli.SetOrientation(orientation))
+	_, err = c.runOutput(ctx, cli.BuildSetOrientationCommand(orientation))
 
 	return err
 }
 
-// AOTStatus queries `x86sim aot status`.
-func (c *Client) AOTStatus(ctx context.Context) (string, error) {
-	cli, err := c.CLI()
+// QueryAOTStatus queries `x86sim aot status`.
+func (c *Client) QueryAOTStatus(ctx context.Context) (string, error) {
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return "", err
 	}
 
-	return c.runOutput(ctx, cli.AOTStatus())
+	return c.runOutput(ctx, cli.BuildAOTStatusCommand())
 }
 
-// AOTUpdate rebuilds stale AOT chunks via `x86sim aot update`.
-func (c *Client) AOTUpdate(ctx context.Context) error {
-	cli, err := c.CLI()
+// UpdateAOT rebuilds stale AOT chunks via `x86sim aot update`.
+func (c *Client) UpdateAOT(ctx context.Context) error {
+	cli, err := c.BuildCLI()
 	if err != nil {
 		return err
 	}
 
-	return c.runStreaming(ctx, cli.AOTUpdate())
-}
-
-func (c *Client) probeVersion(ctx context.Context) string {
-	ver, err := c.Version(ctx)
-	if err != nil {
-		return ""
-	}
-
-	return strings.TrimSpace(ver)
+	return c.runStreaming(ctx, cli.BuildAOTUpdateCommand())
 }
 
 func (c *Client) attachOutput(cmd *exec.Cmd) {
@@ -435,31 +433,38 @@ func (c *Client) attachOutput(cmd *exec.Cmd) {
 }
 
 func (c *Client) runOutput(ctx context.Context, command *Command) (string, error) {
-	cmd := command.ToExecCommand(ctx)
+	cmd := toContextExecCmd(ctx, command)
 
-	out := limitedBuffer{
+	stdout := tailBuffer{
 		limit: MaxCLIOutputBytes,
 	}
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	stderr := tailBuffer{
+		limit: MaxCLIOutputBytes,
+	}
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 
 	err := cmd.Run()
 	if err != nil {
-		msg := strings.TrimSpace(out.String())
-		if msg != "" {
-			return "", fmt.Errorf("x86sim %s failed: %w: %s", firstArg(command), err, msg)
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
 		}
 
-		return "", fmt.Errorf("x86sim %s failed: %w", firstArg(command), err)
+		if msg != "" {
+			return "", fmt.Errorf("x86sim %s failed: %w: %s", command.Subcommand(), err, msg)
+		}
+
+		return "", fmt.Errorf("x86sim %s failed: %w", command.Subcommand(), err)
 	}
 
-	return out.String(), nil
+	return stdout.String(), nil
 }
 
 func (c *Client) runStreaming(ctx context.Context, command *Command) error {
-	cmd := command.ToExecCommand(ctx)
+	cmd := toContextExecCmd(ctx, command)
 
-	tail := limitedBuffer{
+	tail := tailBuffer{
 		limit: MaxCLIOutputBytes,
 	}
 
@@ -479,41 +484,61 @@ func (c *Client) runStreaming(ctx context.Context, command *Command) error {
 	if err != nil {
 		msg := strings.TrimSpace(tail.String())
 		if msg != "" {
-			return fmt.Errorf("x86sim %s failed: %w: %s", firstArg(command), err, msg)
+			return fmt.Errorf("x86sim %s failed: %w: %s", command.Subcommand(), err, msg)
 		}
 
-		return fmt.Errorf("x86sim %s failed: %w", firstArg(command), err)
+		return fmt.Errorf("x86sim %s failed: %w", command.Subcommand(), err)
 	}
 
 	return nil
 }
 
-func firstArg(command *Command) string {
-	if command == nil || len(command.args) == 0 {
-		return "command"
+func toContextExecCmd(ctx context.Context, command *Command) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, command.Executable(), command.RawArgs()...) //nolint:gosec // executable path resolved by Client
+	if env := command.Env(); len(env) > 0 {
+		cmd.Env = envautils.MergeEnv(os.Environ(), env)
 	}
 
-	return command.args[0]
+	return cmd
 }
 
-type limitedBuffer struct {
-	buf   bytes.Buffer
+func toDetachedExecCmd(command *Command) *exec.Cmd {
+	cmd := exec.Command(command.Executable(), command.RawArgs()...) //nolint:gosec,noctx // long-lived process intentionally decoupled from RPC ctx
+	if env := command.Env(); len(env) > 0 {
+		cmd.Env = envautils.MergeEnv(os.Environ(), env)
+	}
+
+	return cmd
+}
+
+// tailBuffer retains the most recent `limit` bytes written to it so failure
+// diagnostics at the end of noisy CLI runs are preserved within bounded memory.
+type tailBuffer struct {
 	limit int
+	data  []byte
 }
 
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	remaining := b.limit - b.buf.Len()
-	if remaining > 0 {
-		if len(p) > remaining {
-			_, _ = b.buf.Write(p[:remaining])
-		} else {
-			_, _ = b.buf.Write(p)
-		}
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
 	}
+
+	if len(p) >= b.limit {
+		b.data = append(b.data[:0], p[len(p)-b.limit:]...)
+
+		return len(p), nil
+	}
+
+	if overflow := len(b.data) + len(p) - b.limit; overflow > 0 {
+		copy(b.data, b.data[overflow:])
+		b.data = b.data[:len(b.data)-overflow]
+	}
+
+	b.data = append(b.data, p...)
 
 	return len(p), nil
 }
 
-func (b *limitedBuffer) String() string {
-	return b.buf.String()
+func (b *tailBuffer) String() string {
+	return string(b.data)
 }

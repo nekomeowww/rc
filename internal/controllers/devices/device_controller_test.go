@@ -257,6 +257,8 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		assert.Equal(t, deviceobj.DeviceTokenSecretName(testDeviceOne), updated.Status.AccessTokenSecretName)
 		assert.True(t, controllerutil.ContainsFinalizer(&updated, deviceFinalizer))
 
+		require.NotEmpty(t, updated.Status.Endpoints)
+
 		for _, ep := range updated.Status.Endpoints {
 			assert.NotEqual(t, int32(devicesv1.DefaultInternalLifecyclePort), ep.Port)
 		}

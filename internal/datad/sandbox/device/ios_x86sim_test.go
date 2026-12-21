@@ -346,10 +346,27 @@ fi
 		for range 4 {
 			wg.Go(func() {
 				for range 5 {
-					_, _ = drv.State()
-					_, _ = drv.HardwareInfo(context.Background())
-					_, _ = drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_PORTRAIT)
-					_ = drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME, 0)
+					state, _ := drv.State()
+					assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
+
+					info, infoErr := drv.HardwareInfo(context.Background())
+					if infoErr != nil {
+						t.Errorf("HardwareInfo returned error: %v", infoErr)
+					} else {
+						assert.Equal(t, testFoldableModel, info.GetModel())
+					}
+
+					rotResp, rotErr := drv.SetOrientation(context.Background(), devicev1alpha1.Orientation_ORIENTATION_PORTRAIT)
+					if rotErr != nil {
+						t.Errorf("SetOrientation returned error: %v", rotErr)
+					} else {
+						assert.Equal(t, devicev1alpha1.Orientation_ORIENTATION_PORTRAIT, rotResp.GetOrientation())
+					}
+
+					btnErr := drv.PressButton(context.Background(), devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME, 0)
+					if btnErr != nil {
+						t.Errorf("PressButton returned error: %v", btnErr)
+					}
 				}
 			})
 		}
@@ -368,7 +385,7 @@ fi
 			BinaryPath:   bin,
 			DataDir:      dataDir,
 			RuntimeBuild: "24B8117",
-			Fidelity:     "Fast",
+			Fidelity:     x86sim.FidelityFast,
 			DisplayPort:  7380,
 			AssetLinks: []x86sim.AssetLink{
 				{

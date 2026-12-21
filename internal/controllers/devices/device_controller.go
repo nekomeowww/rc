@@ -595,8 +595,9 @@ func (r *DeviceReconciler) reconcileRunningGuestState(
 		}
 
 		logger.Info("Could not query Device activity; will retry", "device", dev.Name, "error", statusErr.Error())
+		ctx.RequeueAfter(bootPollInterval)
 
-		return nil, false, nil
+		return nil, true, nil
 	}
 
 	if statusResp == nil {
@@ -638,17 +639,15 @@ func (r *DeviceReconciler) reconcileRunningGuestState(
 
 		return nil, true, reconcilex.Stop()
 	case devicev1alpha1.GuestState_GUEST_STATE_PAUSED:
-		if !state.warmPodResumed {
-			err := r.resumeGuest(ctx, pod.Status.PodIP, state.internalToken)
-			if err != nil {
-				return nil, true, fmt.Errorf("resume Device %s: %w", dev.Name, err)
-			}
-
-			r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Resuming Device guest")
-			ctx.RequeueAfter(bootPollInterval)
-
-			return nil, true, nil
+		err := r.resumeGuest(ctx, pod.Status.PodIP, state.internalToken)
+		if err != nil {
+			return nil, true, fmt.Errorf("resume Device %s: %w", dev.Name, err)
 		}
+
+		r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Resuming Device guest")
+		ctx.RequeueAfter(bootPollInterval)
+
+		return nil, true, nil
 	case devicev1alpha1.GuestState_GUEST_STATE_STOPPING:
 		r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Waiting for Device guest transition")
 		ctx.RequeueAfter(bootPollInterval)

@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,7 @@ func TestClient(t *testing.T) {
 		bin, logPath := writeFakeCLI(t, `
 case "$1" in
   version)
+    echo "warning: stderr noise" >&2
     echo "x86Sim 0.18.0 (Darling buildA, nonroot mode)"
     ;;
   runtime)
@@ -87,11 +89,11 @@ esac
 			WithCacheDir(cacheDir),
 		)
 
-		ver, err := client.Version(context.Background())
+		ver, err := client.QueryVersion(context.Background())
 		require.NoError(t, err)
-		assert.Contains(t, ver, "x86Sim 0.18.0")
+		assert.Equal(t, "x86Sim 0.18.0 (Darling buildA, nonroot mode)", ver)
 
-		require.NoError(t, client.FetchRuntime(context.Background(), "24B91016s"))
+		require.NoError(t, client.FetchRuntime(context.Background(), "24A00001"))
 		assert.True(t, HasInstalledRuntime(dataDir))
 
 		createdDir, err := client.CreateDevice(context.Background(), "iPhone Duo", "duo")
@@ -110,7 +112,7 @@ esac
 		require.NoError(t, err)
 
 		logText := string(logBytes)
-		assert.Contains(t, logText, "runtime fetch 24B91016s")
+		assert.Contains(t, logText, "runtime fetch 24A00001")
 		assert.Contains(t, logText, "device create --model iPhone Duo duo")
 		assert.Contains(t, logText, "fidelity high")
 		assert.Contains(t, logText, "wait home 30")
@@ -163,7 +165,7 @@ exit 0
 		assert.Equal(t, "x86Sim 0.19.0 (Darling buildB, nonroot mode)", strings.TrimSpace(string(stampBytes)))
 	})
 
-	t.Run("redirects legacy asset links into X86SIM_DATA and bounds noisy CLI errors", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+	t.Run("redirects legacy asset links into X86SIM_DATA and preserves bounded error tail", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
 		dataDir := filepath.Join(t.TempDir(), "x86sim")
 		assetSrc := filepath.Join(t.TempDir(), "applesim")
 		require.NoError(t, os.MkdirAll(assetSrc, 0o755))
@@ -171,7 +173,7 @@ exit 0
 		err := EnsureAssetLinks([]AssetLink{
 			{
 				SourcePath: assetSrc,
-				TargetPath: "/root/.local/share/x86sim/applesim",
+				TargetPath: legacyDataPrefix + "/applesim",
 			},
 		}, dataDir)
 		require.NoError(t, err)
@@ -180,8 +182,10 @@ exit 0
 		require.NoError(t, err)
 		assert.Equal(t, assetSrc, linkTarget)
 
+		emittedBytes := MaxCLIOutputBytes * 3
 		bin, _ := writeFakeCLI(t, `
-head -c 131072 /dev/zero | tr '\0' 'A'
+head -c `+strconv.Itoa(emittedBytes)+` /dev/zero | tr '\0' 'A' >&2
+printf 'FINAL_FAILURE_MARKER\n' >&2
 exit 1
 `)
 		client := NewClient(WithBinaryPath(bin))
@@ -189,6 +193,8 @@ exit 1
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), bin)
 		assert.LessOrEqual(t, len(err.Error()), MaxCLIOutputBytes+256)
+		assert.Less(t, len(err.Error()), emittedBytes)
 		assert.Contains(t, err.Error(), "x86sim ctl failed")
+		assert.Contains(t, err.Error(), "FINAL_FAILURE_MARKER")
 	})
 }

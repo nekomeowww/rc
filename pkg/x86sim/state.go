@@ -27,9 +27,17 @@ import (
 )
 
 const (
+	// legacyDataPrefix is the root-user XDG data path used by legacy x86sim
+	// deployments before non-root mode (upstream x86sim v0.18.0:
+	// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	legacyDataPrefix = "/root/.local/share/x86sim"
-	versionStampFile = ".rc-x86sim-version"
-	darlingPrefix    = "a64prefix-*"
+
+	versionStampFile = ".x86sim-version"
+
+	// darlingPrefix matches per-device Darling prefix cache directories created
+	// under X86SIM_CACHE by upstream x86sim v0.18.0
+	// (https://github.com/x86sim/x86sim/releases/tag/v0.18.0, `device prune`).
+	darlingPrefix = "a64prefix-*"
 )
 
 // AssetLink maps a read-only mounted OCI ImageVolume path to a symlink target
@@ -95,6 +103,10 @@ func ResolveDataDir(configured string) string {
 
 // ResolveCacheDir resolves X86SIM_CACHE from an explicit value, X86SIM_CACHE,
 // or XDG_CACHE_HOME/x86sim.
+//
+// NOTICE: Intentionally does not fall back to the host user's default home cache
+// directory via github.com/adrg/xdg so unconfigured hosts and unit tests never
+// mutate ~/.cache/x86sim as a side effect.
 func ResolveCacheDir(configured string) string {
 	if dir := cmp.Or(strings.TrimSpace(configured), strings.TrimSpace(os.Getenv("X86SIM_CACHE"))); dir != "" {
 		return filepath.Clean(dir)

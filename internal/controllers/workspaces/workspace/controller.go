@@ -104,6 +104,7 @@ type workspacePassState struct {
 // +kubebuilder:rbac:groups="",resources=pods/resize,verbs=update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
@@ -310,13 +311,29 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 			claimName = volumeclaim.Name(volumeclaim.WorkspaceHome, ws.Raw.Name, 0)
 		}
 
+		storageSpec := ws.Plan.Storage
+		sourceClaimName := ws.Plan.SourceClaimName
+		sourceSnapshotName := ""
+		if homeclaims.RecoverableFromArchive(ws.Raw) {
+			sourceClaimName = ""
+
+			snapName, restoreSC := r.archiver().ResolveVolumeSnapshotRestore(ws)
+			if snapName != "" {
+				sourceSnapshotName = snapName
+				if restoreSC != "" {
+					storageSpec.StorageClassName = restoreSC
+				}
+			}
+		}
+
 		claim := homeclaims.New(ws.Raw, homeclaims.Inputs{
-			Name:            claimName,
-			Storage:         ws.Plan.Storage,
-			Image:           ws.Plan.Image,
-			Revision:        ws.Plan.Revision,
-			Environment:     ws.Plan.Environment,
-			SourceClaimName: ws.Plan.SourceClaimName,
+			Name:               claimName,
+			Storage:            storageSpec,
+			Image:              ws.Plan.Image,
+			Revision:           ws.Plan.Revision,
+			Environment:        ws.Plan.Environment,
+			SourceClaimName:    sourceClaimName,
+			SourceSnapshotName: sourceSnapshotName,
 		})
 
 		err := homeclaims.Create(ctx, ws.Raw, claim)
@@ -338,11 +355,11 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 		r.admissionRetries.Clear(retryKey)
 		logf.FromContext(ctx).Info("Created Workspace home PersistentVolumeClaim", "name", claim.Name)
 
-		return checkpointHomeProvisioning(ctx, ws)
+		return r.checkpointHomeProvisioning(ctx, ws)
 
 	case ws.Home == nil && homeclaims.RecoverableFromArchive(ws.Raw):
 		ws.Plan.HomeClaimMissing = true
-		ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", "Workspace home volume is archived in S3")
+		ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", ws.ArchivedHomeStatusMessage())
 
 		return nil
 
@@ -368,7 +385,15 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 			return err
 		}
 		if failureReason != "" {
+			if failureReason == volumeclaim.ReasonProvisioningFailed {
+				handled, fbErr := r.archiver().TryVolumeSnapshotFallback(ctx, ws)
+				if handled || fbErr != nil {
+					return fbErr
+				}
+			}
+
 			ws.Plan.SetStorage(metav1.ConditionFalse, failureReason, failureMessage)
+
 			return reconcilex.PermanentRejection(failureReason, failureMessage)
 		}
 
@@ -377,7 +402,7 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 			return err
 		}
 		if !waitForConsumer {
-			return checkpointHomeProvisioning(ctx, ws)
+			return r.checkpointHomeProvisioning(ctx, ws)
 		}
 
 		ws.Plan.SetStorage(metav1.ConditionFalse, "WaitingForFirstConsumer", fmt.Sprintf("Workspace home PVC %s is waiting for a consumer Pod to bind", ws.Home.Name))
@@ -385,12 +410,14 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 		return nil
 
 	default:
+		r.archiver().ClearSnapshotFallback(ws.Raw.UID)
 		ws.Plan.SetStorage(metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, fmt.Sprintf("Workspace home PVC %s is bound", ws.Home.Name))
+
 		return ws.SyncHomeSize(ctx)
 	}
 }
 
-func checkpointHomeProvisioning(ctx *workspaceContext, ws *workspace.Workspace) error {
+func (r *WorkspaceReconciler) checkpointHomeProvisioning(ctx *workspaceContext, ws *workspace.Workspace) error {
 	ws.Plan.SetStorage(metav1.ConditionFalse, workspaceobj.ReasonProvisioning, "Workspace home volume is provisioning")
 	applyWorkspaceStatus(ws.Raw, ctx.Generation(), ws.Plan, metav1.ConditionFalse, workspaceobj.ReasonProvisioning, "Workspace home volume is provisioning", nil)
 
@@ -402,6 +429,10 @@ func checkpointHomeProvisioning(ctx *workspaceContext, ws *workspace.Workspace) 
 	err = ws.CreateEnvironmentClaims(ctx)
 	if err != nil {
 		return err
+	}
+
+	if r.archiver().NeedsVolumeSnapshotFallbackPoll(ws) {
+		return reconcilex.RequeueAfter(workspaceobj.DefaultDependencyRequeue)
 	}
 
 	return reconcilex.Stop()
@@ -577,7 +608,8 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 		if err != nil {
 			return err
 		}
-		if pending && (requeueAfter == 0 || workspaceobj.DefaultDependencyRequeue < requeueAfter) {
+		if (pending || archiver.NeedsVolumeSnapshotFallbackPoll(ws)) &&
+			(requeueAfter == 0 || workspaceobj.DefaultDependencyRequeue < requeueAfter) {
 			requeueAfter = workspaceobj.DefaultDependencyRequeue
 		}
 
@@ -636,6 +668,13 @@ func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *works
 func (r *WorkspaceReconciler) handleHomeLoadError(ctx *workspaceContext, ws *workspace.Workspace, loadErr error) error {
 	if !volumeclaim.IsConflict(loadErr) {
 		return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", loadErr)
+	}
+
+	if volumeclaim.IsTerminating(loadErr) && !ws.DesiredSuspended() && r.archiver().HasActiveSnapshotFallback(ws.Raw.UID) {
+		msg := "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry"
+		ws.Plan.SetStorage(metav1.ConditionFalse, "VolumeSnapshotFallback", msg)
+
+		return reconcilex.RetryableRejection("VolumeSnapshotFallback", msg, workspaceobj.DefaultDependencyRequeue)
 	}
 
 	if volumeclaim.IsTerminating(loadErr) && ws.DesiredSuspended() {

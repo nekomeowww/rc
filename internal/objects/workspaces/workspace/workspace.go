@@ -171,8 +171,10 @@ func (ws *Workspace) LoadHome(session reconcilex.Session) error {
 // RuntimeDefinitions, and resolves ws.Plan.RuntimeDef.
 func (ws *Workspace) ResolveRuntime(session reconcilex.Session) error {
 	// Only a new clone needs its source; a recorded missing Home must reach
-	// lost-volume or archived-volume handling.
-	if ws.Home == nil && ws.Plan.SourceClaimName != "" && homeclaims.NeedsProvisioning(ws.Raw) {
+	// lost-volume or archived-volume handling without requiring the original
+	// Environment PVC to still exist.
+	if ws.Home == nil && ws.Plan.SourceClaimName != "" &&
+		homeclaims.NeedsProvisioning(ws.Raw) && !homeclaims.RecoverableFromArchive(ws.Raw) {
 		sourceClaim, err := environmentclaims.FindOneLive(session, ws.Plan.SourceEnvironment.Namespace, ws.Plan.SourceClaimName)
 		if err != nil {
 			return fmt.Errorf("get source PVC %s: %w", ws.Plan.SourceClaimName, err)

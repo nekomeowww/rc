@@ -37,11 +37,31 @@ const (
 // returns ReasonProvisioningFailed with the latest matching event's details.
 // Events are compared by timestamp rather than relying on EventList ordering.
 func FailureReason(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (string, string, error) {
+	latest, err := latestWarningEvent(ctx, reader, claim)
+	if err != nil || latest == nil {
+		return "", "", err
+	}
+
+	return ReasonProvisioningFailed, fmt.Sprintf("PersistentVolumeClaim provisioning failed: %s: %s", latest.Reason, latest.Message), nil
+}
+
+// HasLatestWarningReason reports whether claim's most recent Warning Event has
+// Event.Reason equal to reason.
+func HasLatestWarningReason(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim, reason string) (bool, error) {
+	latest, err := latestWarningEvent(ctx, reader, claim)
+	if err != nil || latest == nil {
+		return false, err
+	}
+
+	return latest.Reason == reason, nil
+}
+
+func latestWarningEvent(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (*corev1.Event, error) {
 	events := new(corev1.EventList)
 
 	err := reader.List(ctx, events, client.InNamespace(claim.Namespace))
 	if err != nil {
-		return "", "", fmt.Errorf("list PersistentVolumeClaim Events: %w", err)
+		return nil, fmt.Errorf("list PersistentVolumeClaim Events: %w", err)
 	}
 
 	var (
@@ -68,11 +88,7 @@ func FailureReason(ctx context.Context, reader client.Reader, claim *corev1.Pers
 		}
 	}
 
-	if latest == nil {
-		return "", "", nil
-	}
-
-	return ReasonProvisioningFailed, fmt.Sprintf("PersistentVolumeClaim provisioning failed: %s: %s", latest.Reason, latest.Message), nil
+	return latest, nil
 }
 
 func eventTimestamp(event *corev1.Event) time.Time {

@@ -1,4 +1,4 @@
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -16,12 +16,12 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	execdomain "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -80,17 +80,17 @@ func TestLXCFS(t *testing.T) {
 						cfg.Runtime.LXCFSDir = testLXCFSDir
 					}),
 				}
-				workspace := &workspacesv1alpha1.Workspace{
+				ws := &workspacesv1alpha1.Workspace{
 					Name: "lxcfs", Namespace: "runtime-test", UID: "lxcfs-uid",
 					Spec: workspacesv1alpha1.WorkspaceSpec{
 						OS:      test.os,
 						Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 					},
 				}
-				resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
+				resolved, err := resolveWorkspaceBase(context.Background(), reconciler, ws)
 				requirements.NoError(err)
 
-				pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+				pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 				requirements.NoError(err)
 				assert.Len(t, lxcfsVolumeNames(pod), test.volumes)
 			})
@@ -100,17 +100,17 @@ func TestLXCFS(t *testing.T) {
 	t.Run("changes the topology hash", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := &workspacesv1alpha1.Workspace{}
+		ws := &workspacesv1alpha1.Workspace{}
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
 
-		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		baseHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 		require.NoError(t, err)
 		// An empty directory keeps the hash of a runtime without LXCFS, so it
 		// does not replace existing runtime Pods.
 		assert.Equal(t, testLinuxTopologyHash, baseHash)
 
 		resolved.LXCFSDir = testLXCFSDir
-		lxcfsHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		lxcfsHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, baseHash, lxcfsHash, "enabling LXCFS changes the Pod volumes and the topology")
 	})
@@ -147,7 +147,7 @@ func TestLXCFS(t *testing.T) {
 	t.Run("reserves the mount name prefix", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Mounts: []workspacesv1alpha1.WorkspaceMount{
 					{
@@ -160,16 +160,16 @@ func TestLXCFS(t *testing.T) {
 		reconciler := &WorkspaceReconciler{Config: newTestManagerConfigStore(t)}
 		resolved := &workspaceobj.ResolvedWorkspace{
 			Runtime:       testRCPlatform(t),
-			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace),
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws),
 		}
 
-		err := (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.NotEqual(t, "ReservedMountName", rej.Reason, "allow the name while LXCFS is disabled")
 
 		resolved.LXCFSDir = testLXCFSDir
-		err = (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "ReservedMountName", rej.Reason, "reject a mount name that collides with an LXCFS volume")
@@ -189,18 +189,18 @@ func TestWindowsRuntime(t *testing.T) {
 	t.Run("builds the runtime Pod", func(t *testing.T) {
 		t.Parallel()
 		assertions, requirements := assert.New(t), require.New(t)
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "electron", Namespace: "runtime-test", UID: "workspace-uid",
 			Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, NodeSelector: map[string]string{"pool": "desktop"}, Tolerations: []corev1.Toleration{{Key: "os", Value: string(corev1.Windows), Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoSchedule}}},
 		}
 		action := lifecycle.Action{Script: `New-Item -ItemType Directory C:\workspace\app`}
 		resolved := &workspaceobj.ResolvedWorkspace{Image: "example/runner:windows", Initializers: []workspaceobj.WorkspaceInitializer{{Name: "checkout", Image: "example/runner:windows", Action: action}}, BeforeStop: []lifecycle.Action{{Command: []string{"node.exe", "cleanup.cjs"}}}}
-		pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+		pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 		requirements.NoError(err)
 		assertions.Equal(corev1.Windows, pod.Spec.OS.Name)
 		assertions.Equal(string(corev1.Windows), pod.Spec.NodeSelector[corev1.LabelOSStable])
 		assertions.Equal("desktop", pod.Spec.NodeSelector["pool"])
-		assertions.Equal(workspace.Spec.Tolerations, pod.Spec.Tolerations)
+		assertions.Equal(ws.Spec.Tolerations, pod.Spec.Tolerations)
 		assertions.Nil(pod.Spec.SecurityContext.RunAsUser)
 		assertions.Nil(pod.Spec.SecurityContext.FSGroup)
 		assertions.Nil(pod.Spec.SecurityContext.SeccompProfile)
@@ -236,10 +236,10 @@ func TestWindowsRuntime(t *testing.T) {
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
-		workspace := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
-		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace)
+		ws := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
+		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws)
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}
-		err = (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 		require.NoError(t, err)
 		// Git for Windows resolves the existing /mnt/... gitdir on drive C.
 		// Preserve that hidden volume root instead of rewriting shared Git metadata.
@@ -249,9 +249,9 @@ func TestWindowsRuntime(t *testing.T) {
 		assert.Equal(t, `C:\mnt\rc\worktrees\feature`, resolved.VolumeMounts[1].MountPath)
 		require.Len(t, resolved.WriteClaims, 1, "Windows retains the same exclusive Worktree lease")
 
-		workspace.Spec.Mounts[0].ReadOnly = true
+		ws.Spec.Mounts[0].ReadOnly = true
 		resolved = &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}
-		err = (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 		require.NoError(t, err)
 		assert.Empty(t, resolved.WriteClaims)
 
@@ -260,8 +260,8 @@ func TestWindowsRuntime(t *testing.T) {
 		}
 
 		for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
-			workspace.Spec.Mounts[0].Path = invalidPath
-			err = (&wsdomain.Workspace{Raw: workspace, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+			ws.Spec.Mounts[0].Path = invalidPath
+			err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
@@ -289,21 +289,21 @@ func TestWindowsRuntime(t *testing.T) {
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
-		workspace := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
-		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace)
+		ws := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
+		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws)
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: "custom/windows", ManagerConfig: winCfg}
-		err = (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 		require.NoError(t, err)
 		require.Len(t, resolved.Initializers, 1)
 		assert.Equal(t, "custom/windows", resolved.Initializers[0].Image)
 		assert.Empty(t, resolved.Initializers[0].Action.Command)
 		assert.Contains(t, resolved.Initializers[0].Action.Script, "$LASTEXITCODE")
 		assert.Equal(t, `C:\workspace\code`, resolved.Initializers[0].Action.WorkingDirectory)
-		_, err = workspaceobj.BuildRuntimePod(workspace, resolved)
+		_, err = workspaceobj.BuildRuntimePod(ws, resolved)
 		require.NoError(t, err, "a custom Windows image must not require a Linux initializer image")
 
-		workspace.Spec.Mounts[0].ReadOnly = true
-		err = (&wsdomain.Workspace{Raw: workspace, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		ws.Spec.Mounts[0].ReadOnly = true
+		err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
 		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
 		assert.Equal(t, "WorktreeNotReady", rej.Reason)
@@ -330,8 +330,8 @@ func TestWindowsRuntime(t *testing.T) {
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
-		target := &execdomain.Target{Platform: platform, Runtime: processruntime.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, DefaultDirectory: rcplatform.WorkspaceDirectory}
-		request, err := execdomain.BuildStartRequest(context.Background(), process, target)
+		target := &execctrl.Target{Platform: platform, Runtime: processruntime.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, DefaultDirectory: rcplatform.WorkspaceDirectory}
+		request, err := execctrl.BuildStartRequest(context.Background(), process, target)
 		require.NoError(t, err)
 		assert.Empty(t, request.WorkingDirectory)
 		assert.Equal(t, processruntime.DefaultDirectoryWorkspace, request.DefaultDirectory)
@@ -351,20 +351,20 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 			cfg.Runtime.WindowsRunnerImage = "example/windows"
 		}),
 	}
-	workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
-	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
+	ws := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
+	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, ws)
 	requirements.NoError(err)
 	assert.Equal(t, "example/windows", resolved.Image)
 
-	workspace.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
-	_, err = resolveWorkspaceBase(context.Background(), reconciler, workspace)
+	ws.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
+	_, err = resolveWorkspaceBase(context.Background(), reconciler, ws)
 	rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 	requirements.True(ok)
 	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 
-	workspace.Spec.NodeSelector = nil
-	workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
-	_, err = resolveWorkspaceBase(context.Background(), reconciler, workspace)
+	ws.Spec.NodeSelector = nil
+	ws.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
+	_, err = resolveWorkspaceBase(context.Background(), reconciler, ws)
 	requirements.NoError(err, "Windows mounts are resolved against their source PVCs")
 }
 
@@ -381,15 +381,15 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 			cfg.Runtime.DarwinWorkspaceRoot = "/Users/user/.local/share/rc"
 		}),
 	}
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name: "xcode", Namespace: "development",
 		Spec: workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
 	}
-	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, workspace)
+	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, ws)
 	require.NoError(t, err)
 	assert.Equal(t, "example/macos:26.3", resolved.Image)
 	assert.Equal(t, "/Users/user/.local/share/rc/development/xcode", resolved.HomeHostPath)
-	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+	pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 	require.NoError(t, err)
 	assert.Nil(t, pod.Spec.OS)
 	assert.Equal(t, "darwin", pod.Spec.NodeSelector[corev1.LabelOSStable])
@@ -472,10 +472,10 @@ func TestRCKubeInjection(t *testing.T) {
 				platform, err := rcplatform.Resolve(rcplatform.Target{OS: test.os})
 				require.NoError(t, err)
 
-				workspace := &workspacesv1alpha1.Workspace{}
+				ws := &workspacesv1alpha1.Workspace{}
 				resolved := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testRunnerImage}
 
-				hash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+				hash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 				require.NoError(t, err)
 				assert.Equal(t, test.hash, hash)
 
@@ -484,7 +484,7 @@ func TestRCKubeInjection(t *testing.T) {
 				}
 
 				resolved.RCKubeImage = "registry.example.com/rc/rc-kube:9.9.9"
-				changed, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+				changed, err := workspaceobj.ComputeTopologyHash(ws, resolved)
 				require.NoError(t, err)
 				assert.Equal(t, hash, changed, "a new controller version does not replace running Pods")
 			})

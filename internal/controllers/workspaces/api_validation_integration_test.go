@@ -35,8 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
-	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -159,7 +159,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		process := &workspacesv1alpha1.WorkspaceExec{
 			Name:       "command",
 			Namespace:  namespace.Name,
-			Finalizers: []string{execcontroller.Finalizer},
+			Finalizers: []string{execctrl.Finalizer},
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
 				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
 					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
@@ -268,7 +268,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 			},
 		})
 
-		owner := &workspacecontroller.WorkspaceRetentionReconciler{
+		owner := &workspacectrl.WorkspaceRetentionReconciler{
 			Client:    intercepted,
 			APIReader: k8sClient,
 			Clock:     testingclock.NewFakePassiveClock(now.Add(2 * time.Minute)),

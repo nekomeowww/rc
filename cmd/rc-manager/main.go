@@ -55,10 +55,10 @@ import (
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
-	environmentcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
-	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
-	warmpoolcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
-	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -240,7 +240,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	workspaceMetricsReg, err := workspacecontroller.RegisterWorkspaceMetricsObserver(mgr.GetClient(), workspaceMetrics)
+	workspaceMetricsReg, err := workspacectrl.RegisterWorkspaceMetricsObserver(mgr.GetClient(), workspaceMetrics)
 	if err != nil {
 		setupLog.Error(err, "Failed to register Workspace metrics observer")
 		os.Exit(1)
@@ -265,8 +265,8 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	environment := archiveEnvironment(archiveConfig)
-	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay, managerconfig.WithEnvironment(environment))
+	managerEnv := archiveEnvironment(archiveConfig)
+	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay, managerconfig.WithEnvironment(managerEnv))
 	if err != nil {
 		setupLog.Error(err, "Failed to initialize manager configuration")
 		os.Exit(1)
@@ -389,17 +389,17 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-workspaceenvironment",
-			Setup: (&environmentcontroller.WorkspaceEnvironmentReconciler{
+			Setup: (&environmentctrl.WorkspaceEnvironmentReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
-				PodLogs:   environmentcontroller.NewPodLogReader(deps.clientset),
+				PodLogs:   environmentctrl.NewPodLogReader(deps.clientset),
 				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspace",
-			Setup: (&workspacecontroller.WorkspaceReconciler{
+			Setup: (&workspacectrl.WorkspaceReconciler{
 				Client:               mgr.GetClient(),
 				Scheme:               mgr.GetScheme(),
 				StorageArchive:       deps.archiveConfig,
@@ -412,7 +412,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-warmpool",
-			Setup: (&warmpoolcontroller.WorkspaceWarmPoolReconciler{
+			Setup: (&warmpoolctrl.WorkspaceWarmPoolReconciler{
 				Client:             mgr.GetClient(),
 				Scheme:             mgr.GetScheme(),
 				Config:             cfgRuntime.store,
@@ -450,7 +450,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-workspace-retention",
-			Setup: (&workspacecontroller.WorkspaceRetentionReconciler{
+			Setup: (&workspacectrl.WorkspaceRetentionReconciler{
 				Client:   mgr.GetClient(),
 				History:  deps.processRuntime,
 				Activity: deps.processRuntime,
@@ -459,14 +459,14 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-environment-retention",
-			Setup: (&environmentcontroller.WorkspaceEnvironmentRetentionReconciler{
+			Setup: (&environmentctrl.WorkspaceEnvironmentRetentionReconciler{
 				Client:  mgr.GetClient(),
 				History: deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
 			Name: "workspaces-workspaceexec",
-			Setup: (&execcontroller.WorkspaceExecReconciler{
+			Setup: (&execctrl.WorkspaceExecReconciler{
 				Client:  mgr.GetClient(),
 				Scheme:  mgr.GetScheme(),
 				Runtime: deps.processRuntime,

@@ -60,7 +60,8 @@ func claimChild(command *exec.Cmd) (*processTree, error) {
 	}()
 	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
 	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
+	if err != nil {
 		return nil, err
 	}
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(command.Process.Pid))
@@ -68,10 +69,12 @@ func claimChild(command *exec.Cmd) (*processTree, error) {
 		return nil, err
 	}
 	defer func() { _ = windows.CloseHandle(process) }()
-	if err := windows.AssignProcessToJobObject(job, process); err != nil {
+	err = windows.AssignProcessToJobObject(job, process)
+	if err != nil {
 		return nil, fmt.Errorf("assign suspended process to job: %w", err)
 	}
-	if err := resumeInitialThread(uint32(command.Process.Pid)); err != nil {
+	err = resumeInitialThread(uint32(command.Process.Pid))
+	if err != nil {
 		return nil, err
 	}
 	success = true
@@ -107,7 +110,8 @@ func (tree *processTree) stop(force bool) error {
 		return nil
 	}
 	if !force {
-		if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, tree.pid); err == nil {
+		err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, tree.pid)
+		if err == nil {
 			return nil
 		}
 	}

@@ -30,7 +30,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -56,7 +56,7 @@ var _ = Describe("Workspace image upgrades", func() {
 		}
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		key := client.ObjectKeyFromObject(workspace)
-		reconciler := &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		reconciler := &workspacectrl.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 		reconcileWorkspace := func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -172,7 +172,7 @@ var _ = Describe("Injected rc-kube", func() {
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 
 		key := client.ObjectKeyFromObject(workspace)
-		reconciler := &workspacecontroller.WorkspaceReconciler{
+		reconciler := &workspacectrl.WorkspaceReconciler{
 			Client:    k8sClient,
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
@@ -278,7 +278,7 @@ var _ = Describe("Workspace watch-driven convergence", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mgr.GetFieldIndexer().IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)).To(Succeed())
 
-		reconciler := &workspacecontroller.WorkspaceReconciler{
+		reconciler := &workspacectrl.WorkspaceReconciler{
 			Client: mgr.GetClient(),
 			Scheme: mgr.GetScheme(),
 			Config: mustTestManagerConfigStore(),

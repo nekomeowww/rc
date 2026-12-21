@@ -71,7 +71,7 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 	if !storagearchive.Enabled(raw) || !ws.IsLinux() {
 		var err error
 		if raw.Status.StorageArchive != nil {
-			err = cleanupSuspended(session, ws, true, false)
+			err = cleanupSuspended(session, ws, false)
 		} else {
 			err = dockerclaims.DeleteEphemeralOf(session, raw)
 		}
@@ -83,24 +83,30 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 	}
 
 	if storagearchive.IsArchived(raw) {
-		err := cleanupSuspended(session, ws, true, true)
+		err := cleanupSuspended(session, ws, true)
 		if err != nil {
 			return err
 		}
 
-		return archivedRejection(ws, raw.Status.StorageArchive.DeepCopy())
+		plan.StorageArchiveStatus = raw.Status.StorageArchive.DeepCopy()
+		plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
+
+		return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, archivedHomeMessage)
 	}
 
 	// Never create archive-hold/push Pods against an unbound or restoring PVC.
 	if plan.HomeClaimUnbound || storagearchive.IsRestoring(raw) {
 		hasSnap := raw.Status.StorageArchive != nil && raw.Status.StorageArchive.SnapshotID != ""
 
-		err := cleanupSuspended(session, ws, true, hasSnap)
+		err := cleanupSuspended(session, ws, hasSnap)
 		if err != nil {
 			return err
 		}
 		if hasSnap {
-			return archivedRejection(ws, archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, ""))
+			plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, "")
+			plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
+
+			return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, archivedHomeMessage)
 		}
 
 		return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, "Workspace runtime is suspended")
@@ -114,9 +120,8 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 	}
 
 	after := plan.ManagerConfig.StorageArchive.AfterSuspended(raw.Spec.Storage.Archive)
-	archiving := raw.Status.StorageArchive != nil && raw.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving
 
-	if !archiving && elapsed < after {
+	if !storagearchive.IsArchiving(raw) && elapsed < after {
 		err := a.ensureHoldPod(session, ws)
 		if err != nil {
 			return err
@@ -152,22 +157,7 @@ func (a *Archiver) EnsureHoldPodForSuspend(session reconcilex.Session, ws *Works
 		return false, fmt.Errorf("get archive hold Pod: %w", err)
 	}
 	if !found {
-		mgrCfg := plan.ManagerConfig
-		built := storagearchive.BuildHoldPod(
-			raw,
-			plan.HomeClaimName,
-			plan.HomeBlockVolume,
-			mgrCfg.StorageArchive,
-			mgrCfg.ArchivePlacement(raw, plan),
-			storagearchive.WithHoldNodeName(ws.HomeNode()),
-		)
-
-		err = archiveartifacts.CreateOwned(session, raw, built, "archive hold Pod")
-		if err != nil {
-			return false, err
-		}
-
-		return false, nil
+		return false, createHoldPod(session, ws)
 	}
 
 	err = archiveartifacts.CheckOwner(raw, hold)
@@ -217,15 +207,27 @@ func holdPodReadyForSuspend(session reconcilex.Session, hold *corev1.Pod, now ti
 
 // CleanupForTerminatingHome removes Workspace-owned archive helper Pods, Jobs,
 // and credential Secrets when the Home PVC is terminating so none of them keep
-// kubernetes.io/pvc-protection alive on the claim.
-func (a *Archiver) CleanupForTerminatingHome(session reconcilex.Session, ws *Workspace) error {
+// kubernetes.io/pvc-protection alive on the claim. When the Workspace is
+// Archiving and its owned push Job has already succeeded, it persists the
+// Archived status checkpoint before deleting the push Job and remaining archive
+// artifacts, returning (true, nil).
+func (a *Archiver) CleanupForTerminatingHome(
+	session reconcilex.Session,
+	ws *Workspace,
+	checkpoint func(reason, message string) error,
+) (bool, error) {
 	if !storagearchive.Enabled(ws.Raw) && ws.Raw.Status.StorageArchive == nil {
-		return nil
+		return false, nil
 	}
 
-	_, err := deleteArchiveArtifacts(session, ws.Raw, true)
+	finalized, err := a.FinalizeSucceededPushWithMissingHome(session, ws, checkpoint)
+	if err != nil || finalized {
+		return finalized, err
+	}
 
-	return err
+	_, err = deleteArchiveArtifacts(session, ws.Raw)
+
+	return false, err
 }
 
 // FinalizeSucceededPushWithMissingHome recovers a Workspace stuck in
@@ -320,9 +322,13 @@ func (a *Archiver) PrepareWake(session reconcilex.Session, ws *Workspace, checkp
 		return cancelJobBeforeWake(session, raw, restoreJobName, "archive restore Job", "Cancelling in-flight archive restore Job before wake")
 	}
 
-	state := raw.Status.StorageArchive.State
-	if state != workspacesv1alpha1.WorkspaceStorageArchiveStateArchived && state != workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring {
-		removed, err := deleteArchiveObj[*batchv1.Job](session, raw, restoreJobName, "archive restore Job")
+	if !storagearchive.IsArchived(raw) && !storagearchive.IsRestoring(raw) {
+		removed, err := archiveartifacts.DeleteOwnedLive[*batchv1.Job](
+			session,
+			raw,
+			client.ObjectKey{Namespace: raw.Namespace, Name: restoreJobName},
+			"archive restore Job",
+		)
 		if err != nil || removed {
 			return err
 		}
@@ -353,14 +359,14 @@ func (a *Archiver) PrepareWake(session reconcilex.Session, ws *Workspace, checkp
 		return err
 	}
 
-	_, err = a.ensureCredsSecret(session, raw, target, repoPass, archiveCfg)
+	_, err = a.ensureCredsSecret(session, raw, *target, repoPass, archiveCfg)
 	if err != nil {
 		return err
 	}
 
 	if useJob {
 		restoreJob := storagearchive.BuildRestoreJob(
-			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, target,
+			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, *target,
 			plan.ManagerConfig.ArchivePlacement(raw, plan),
 		)
 
@@ -372,7 +378,7 @@ func (a *Archiver) PrepareWake(session reconcilex.Session, ws *Workspace, checkp
 
 	plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, "")
 	plan.RestoreArchive = &storagearchive.RestorePlan{
-		Target:          target,
+		Target:          *target,
 		SecretName:      storagearchive.CredsSecretName(raw),
 		KopiaImage:      archiveCfg.KopiaImageOrDefault(),
 		HomeBlockVolume: plan.HomeBlockVolume,
@@ -401,8 +407,7 @@ func (a *Archiver) MarkActive(session reconcilex.Session, ws *Workspace) error {
 	if !storagearchive.Enabled(raw) {
 		return nil
 	}
-	if storagearchive.IsRestoring(raw) ||
-		(raw.Status.StorageArchive != nil && raw.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving) {
+	if storagearchive.IsRestoring(raw) || storagearchive.IsArchiving(raw) {
 		err := archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
 		if err != nil {
 			return err
@@ -421,7 +426,7 @@ func (a *Archiver) CleanupForDeletion(session reconcilex.Session, ws *workspaces
 		return true, nil
 	}
 
-	allRemoved, err := deleteArchiveArtifacts(session, ws, true)
+	allRemoved, err := deleteArchiveArtifacts(session, ws)
 	if err != nil || !allRemoved {
 		return false, err
 	}
@@ -464,13 +469,13 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 	}
 
 	if !found {
-		_, err = a.ensureCredsSecret(session, raw, target, repoPass, archiveCfg)
+		_, err = a.ensureCredsSecret(session, raw, *target, repoPass, archiveCfg)
 		if err != nil {
 			return err
 		}
 
 		pushJob := storagearchive.BuildPushJob(
-			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, target,
+			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, *target,
 			plan.ManagerConfig.ArchivePlacement(raw, plan),
 		)
 
@@ -530,9 +535,11 @@ func (a *Archiver) syncObservedRestoreJob(session reconcilex.Session, ws *Worksp
 	case storagearchive.JobSucceeded(job):
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateActive, "")
 
-		err = runCheckpoint(checkpoint, workspaceobj.ReasonProvisioning, "Workspace home volume restored; cleaning up restore Job")
-		if err != nil {
-			return err
+		if checkpoint != nil {
+			err = checkpoint(workspaceobj.ReasonProvisioning, "Workspace home volume restored; cleaning up restore Job")
+			if err != nil {
+				return err
+			}
 		}
 
 		removed, err := archiveartifacts.DeleteObservedOwned(session, raw, job, "archive restore Job")
@@ -598,6 +605,11 @@ func (a *Archiver) ensureHoldPod(session reconcilex.Session, ws *Workspace) erro
 		return archiveartifacts.CheckOwner(raw, pod)
 	}
 
+	return createHoldPod(session, ws)
+}
+
+func createHoldPod(session reconcilex.Session, ws *Workspace) error {
+	raw, plan := ws.Raw, ws.Plan
 	mgrCfg := plan.ManagerConfig
 	hold := storagearchive.BuildHoldPod(
 		raw,
@@ -700,7 +712,7 @@ func (a *Archiver) refreshRestoreCredsSecret(session reconcilex.Session, ws *wor
 		return 0, err
 	}
 
-	expiresAt, err := a.ensureCredsSecret(session, ws, target, repoPass, archiveCfg)
+	expiresAt, err := a.ensureCredsSecret(session, ws, *target, repoPass, archiveCfg)
 	if err != nil {
 		return 0, err
 	}
@@ -780,20 +792,13 @@ func reconcileHoldBeforeTransition(session reconcilex.Session, ws *Workspace, ke
 	return archiveartifacts.DeleteObservedOwned(session, raw, holdPod, "archive hold Pod")
 }
 
-func deleteArchiveObj[T client.Object](session reconcilex.Session, raw *workspacesv1alpha1.Workspace, name, kind string) (bool, error) {
-	return archiveartifacts.DeleteOwnedLive[T](session, raw, client.ObjectKey{Namespace: raw.Namespace, Name: name}, kind)
-}
-
-func runCheckpoint(checkpoint func(reason, message string) error, reason, message string) error {
-	if checkpoint == nil {
-		return nil
-	}
-
-	return checkpoint(reason, message)
-}
-
 func cancelJobBeforeWake(session reconcilex.Session, raw *workspacesv1alpha1.Workspace, jobName, kind, msg string) error {
-	removed, err := deleteArchiveObj[*batchv1.Job](session, raw, jobName, kind)
+	removed, err := archiveartifacts.DeleteOwnedLive[*batchv1.Job](
+		session,
+		raw,
+		client.ObjectKey{Namespace: raw.Namespace, Name: jobName},
+		kind,
+	)
 	if err != nil || removed {
 		return err
 	}
@@ -806,23 +811,23 @@ func cancelJobBeforeWake(session reconcilex.Session, raw *workspacesv1alpha1.Wor
 	return reconcilex.RetryableRejection(workspaceobj.ReasonProvisioning, msg, workspaceobj.DefaultDependencyRequeue)
 }
 
-func resolveArchiveTargetAndPass(raw *workspacesv1alpha1.Workspace, archiveCfg storagearchive.Config, isBlock bool) (storagearchive.Target, string, error) {
+func resolveArchiveTargetAndPass(raw *workspacesv1alpha1.Workspace, archiveCfg storagearchive.Config, isBlock bool) (*storagearchive.Target, string, error) {
 	target := archiveCfg.ResolveTarget(raw)
 
 	err := storagearchive.ValidateTarget(target)
 	if err != nil {
-		return storagearchive.Target{}, "", err
+		return nil, "", err
 	}
 	if isBlock && strings.TrimSpace(archiveCfg.RepoPasswordSecret) == "" {
-		return target, "", nil
+		return &target, "", nil
 	}
 
 	repoPass, err := archiveCfg.DeriveRepoPassword(raw)
 	if err != nil {
-		return storagearchive.Target{}, "", err
+		return nil, "", err
 	}
 
-	return target, repoPass, nil
+	return &target, repoPass, nil
 }
 
 func recordArchiveJobFailure(
@@ -833,11 +838,15 @@ func recordArchiveJobFailure(
 	detail := formatJobFailureReason(session, job, subject, tail)
 	ws.Plan.StorageArchiveStatus = archiveStatusWithSnapshot(ws.Raw, state, detail)
 
-	return runCheckpoint(checkpoint, reason, detail)
+	if checkpoint == nil {
+		return nil
+	}
+
+	return checkpoint(reason, detail)
 }
 
-func cleanupSuspended(session reconcilex.Session, ws *Workspace, includeHold, dropHome bool) error {
-	_, err := deleteArchiveArtifacts(session, ws.Raw, includeHold)
+func cleanupSuspended(session reconcilex.Session, ws *Workspace, dropHome bool) error {
+	_, err := deleteArchiveArtifacts(session, ws.Raw)
 	if err != nil {
 		return err
 	}
@@ -849,13 +858,6 @@ func cleanupSuspended(session reconcilex.Session, ws *Workspace, includeHold, dr
 	}
 
 	return dockerclaims.DeleteEphemeralOf(session, ws.Raw)
-}
-
-func archivedRejection(ws *Workspace, status *workspacesv1alpha1.WorkspaceStorageArchiveStatus) error {
-	ws.Plan.StorageArchiveStatus = status
-	ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
-
-	return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, archivedHomeMessage)
 }
 
 func cleanupPushJobArtifacts(session reconcilex.Session, raw *workspacesv1alpha1.Workspace, job *batchv1.Job, logSecretErr bool) error {
@@ -873,27 +875,37 @@ func cleanupPushJobArtifacts(session reconcilex.Session, raw *workspacesv1alpha1
 		return err
 	}
 
-	_, err = deleteArchiveObj[*batchv1.Job](session, raw, storagearchive.RestoreJobName(raw), "archive restore Job")
+	_, err = archiveartifacts.DeleteOwnedLive[*batchv1.Job](
+		session,
+		raw,
+		client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.RestoreJobName(raw)},
+		"archive restore Job",
+	)
 
 	return err
 }
 
-func deleteArchiveArtifacts(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, includeHold bool) (bool, error) {
-	allRemoved := true
-	if includeHold {
-		removed, err := deleteArchiveObj[*corev1.Pod](session, ws, storagearchive.HoldPodName(ws), "archive hold Pod")
-		if err != nil {
-			return false, err
-		}
-
-		allRemoved = removed
+func deleteArchiveArtifacts(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (bool, error) {
+	allRemoved, err := archiveartifacts.DeleteOwnedLive[*corev1.Pod](
+		session,
+		ws,
+		client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.HoldPodName(ws)},
+		"archive hold Pod",
+	)
+	if err != nil {
+		return false, err
 	}
 
 	for _, job := range [2][2]string{
 		{storagearchive.PushJobName(ws), "archive push Job"},
 		{storagearchive.RestoreJobName(ws), "archive restore Job"},
 	} {
-		removed, err := deleteArchiveObj[*batchv1.Job](session, ws, job[0], job[1])
+		removed, err := archiveartifacts.DeleteOwnedLive[*batchv1.Job](
+			session,
+			ws,
+			client.ObjectKey{Namespace: ws.Namespace, Name: job[0]},
+			job[1],
+		)
 		if err != nil {
 			return false, err
 		}
@@ -901,7 +913,7 @@ func deleteArchiveArtifacts(session reconcilex.Session, ws *workspacesv1alpha1.W
 		allRemoved = allRemoved && removed
 	}
 
-	err := archiveartifacts.DeleteSecret(session, ws.Namespace, storagearchive.CredsSecretName(ws))
+	err = archiveartifacts.DeleteSecret(session, ws.Namespace, storagearchive.CredsSecretName(ws))
 
 	return allRemoved, err
 }
@@ -953,12 +965,14 @@ func (a *Archiver) completePushJob(
 	}
 	plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
 
-	err := runCheckpoint(checkpoint, workspaceobj.ReasonSuspended, archivedHomeMessage)
-	if err != nil {
-		return err
+	if checkpoint != nil {
+		err := checkpoint(workspaceobj.ReasonSuspended, archivedHomeMessage)
+		if err != nil {
+			return err
+		}
 	}
 
-	err = cleanupPushJobArtifacts(session, raw, job, false)
+	err := cleanupPushJobArtifacts(session, raw, job, false)
 	if err != nil {
 		return err
 	}
@@ -976,7 +990,12 @@ func (a *Archiver) completePushJob(
 	// Delete any node-pinned hold Pod LAST, after Archived is persisted and
 	// local volumes are deleted, so the node remains protected from Karpenter
 	// disruption throughout the push completion handoff.
-	_, err = deleteArchiveObj[*corev1.Pod](session, raw, storagearchive.HoldPodName(raw), "archive hold Pod")
+	_, err = archiveartifacts.DeleteOwnedLive[*corev1.Pod](
+		session,
+		raw,
+		client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)},
+		"archive hold Pod",
+	)
 
 	return err
 }

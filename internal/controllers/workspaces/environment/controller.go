@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package environment reconciles WorkspaceEnvironment and
+// Package environmentctrl reconciles WorkspaceEnvironment and
 // WorkspaceEnvironment retention lifecycles.
-package environment
+package environmentctrl
 
 import (
 	"cmp"

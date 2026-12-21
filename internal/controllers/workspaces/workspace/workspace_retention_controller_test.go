@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -666,7 +666,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 				process := lifecycleExec(workspace, "")
 				process.UID = "late-exec-uid"
 				require.NoError(t, kubeClient.Create(ctx, process), "direct API create after the last active list")
-				reconciler := &execcontroller.WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Runtime: runtimeClient}
+				reconciler := &execctrl.WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Runtime: runtimeClient}
 				request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
 				_, err := reconciler.Reconcile(ctx, request)
 				require.NoError(t, err)
@@ -709,7 +709,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 					process := lifecycleExec(workspace, "")
 					process.UID = "winning-execution-uid"
 					require.NoError(t, kubeClient.Create(ctx, process))
-					reconciler := &execcontroller.WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Runtime: runtimeClient}
+					reconciler := &execctrl.WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Runtime: runtimeClient}
 					request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
 					_, err := reconciler.Reconcile(ctx, request)
 					require.NoError(t, err)

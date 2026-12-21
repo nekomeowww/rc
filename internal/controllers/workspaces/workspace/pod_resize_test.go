@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -34,7 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	envcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -380,15 +380,15 @@ func TestWorkspacePodResize(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			WithIndex(&workspacesv1alpha1.Workspace{}, envcontroller.ReferenceIndexField, func(object client.Object) []string {
+			WithIndex(&workspacesv1alpha1.Workspace{}, environmentctrl.ReferenceIndexField, func(object client.Object) []string {
 				ws, _ := object.(*workspacesv1alpha1.Workspace)
-				return envcontroller.ExtractWorkspaceReferences(ws)
+				return environmentctrl.ExtractWorkspaceReferences(ws)
 			}).
 			WithStatusSubresource(environment, editor, claim).
 			WithObjects(environment, editor, claim).
 			Build()
 
-		reconciler := &envcontroller.WorkspaceEnvironmentReconciler{
+		reconciler := &environmentctrl.WorkspaceEnvironmentReconciler{
 			Client: kubeClient,
 			Scheme: scheme,
 			Config: newTestManagerConfigStore(t),

@@ -38,6 +38,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
@@ -100,7 +101,7 @@ func (ws *Workspace) PodOwned() bool {
 // falling back to an owned runtime Pod's Spec.NodeName).
 func (ws *Workspace) HomeNode() string {
 	if ws.Home != nil {
-		if node := strings.TrimSpace(ws.Home.Annotations[selectedNodeAnnotation]); node != "" {
+		if node := strings.TrimSpace(ws.Home.Annotations[volumeclaim.SelectedNodeAnnotation]); node != "" {
 			return node
 		}
 	}

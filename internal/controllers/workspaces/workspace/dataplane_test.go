@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -32,7 +32,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -49,7 +49,7 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name:      "dev-abc",
 			Namespace: wsNamespace,
 			UID:       "ws-uid-spiffe",
@@ -63,7 +63,7 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithObjects(workspace).
+			WithObjects(ws).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -76,10 +76,10 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		ctx := context.Background()
 		resolved := &workspaceobj.ResolvedWorkspace{
-			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, workspace),
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
-		domainWS := &wsdomain.Workspace{
-			Raw:  workspace,
+		domainWS := &workspace.Workspace{
+			Raw:  ws,
 			Plan: resolved,
 		}
 		err := domainWS.SyncDataPlane(newTestSession(ctx, reconciler))
@@ -119,7 +119,7 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name:      "demo",
 			Namespace: "dataplane-missing-id",
 			UID:       "ws-uid-2",
@@ -132,7 +132,7 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithObjects(workspace).
+			WithObjects(ws).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -142,10 +142,10 @@ func TestReconcileDataPlane(t *testing.T) {
 		}
 
 		resolved := &workspaceobj.ResolvedWorkspace{
-			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, context.Background(), workspace),
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws),
 		}
-		err := (&wsdomain.Workspace{
-			Raw:  workspace,
+		err := (&workspace.Workspace{
+			Raw:  ws,
 			Plan: resolved,
 		}).SyncDataPlane(newTestSession(context.Background(), reconciler))
 		require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
@@ -156,7 +156,7 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name:      "demo-pcr",
 			Namespace: testTenantA,
 			UID:       "ws-uid-pcr",
@@ -169,7 +169,7 @@ func TestReconcileDataPlane(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithObjects(workspace).
+			WithObjects(ws).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -182,10 +182,10 @@ func TestReconcileDataPlane(t *testing.T) {
 		}
 
 		resolved := &workspaceobj.ResolvedWorkspace{
-			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, t.Context(), workspace),
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, t.Context(), ws),
 		}
-		err := (&wsdomain.Workspace{
-			Raw:  workspace,
+		err := (&workspace.Workspace{
+			Raw:  ws,
 			Plan: resolved,
 		}).SyncDataPlane(newTestSession(t.Context(), reconciler))
 		require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 	resolved := &workspaceobj.ResolvedWorkspace{
 		ManagerConfig: resolveTestWorkspaceConfig(t, r, ctx, ws),
 	}
-	domainWS := &wsdomain.Workspace{
+	domainWS := &workspace.Workspace{
 		Raw:  ws,
 		Plan: resolved,
 	}

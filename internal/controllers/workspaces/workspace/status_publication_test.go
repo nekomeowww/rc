@@ -1,4 +1,4 @@
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -21,10 +21,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	envcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -140,13 +140,13 @@ func TestWorkspaceStatus(t *testing.T) {
 		t.Parallel()
 
 		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-		workspace := lifecycleWorkspace(now)
-		workspace.Generation = 7
-		workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
+		ws := lifecycleWorkspace(now)
+		ws.Generation = 7
+		ws.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
 		scheme := newTestScheme(t)
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			WithObjects(workspace).Build()
+			WithObjects(ws).Build()
 		reads := 0
 		kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			err := c.Get(ctx, key, obj, opts...)
@@ -166,11 +166,11 @@ func TestWorkspaceStatus(t *testing.T) {
 		}})
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Config: newTestManagerConfigStore(t)}
 
-		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 		require.NoError(t, err)
 
 		persisted := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+		require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(ws), persisted))
 		assert.Equal(t, int64(6), persisted.Status.ObservedGeneration, "the status describes the spec the reconcile read")
 		ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
@@ -193,7 +193,7 @@ func TestEnvironmentStatus(t *testing.T) {
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
 		}
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		reconciler := &envcontroller.WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
+		reconciler := &environmentctrl.WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(environment)
 		reconcileEnvironment := func() *metav1.Condition {
 			t.Helper()
@@ -609,7 +609,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			applyWorkspaceStatus(wsCtx.Object(), wsCtx.Generation(), resolved, metav1.ConditionFalse, reason, message, nil)
 			return wsCtx.Checkpoint()
 		}
-		err := reconciler.archiver().SyncSuspended(wsCtx, &wsdomain.Workspace{Raw: ws, Plan: resolved}, checkpoint)
+		err := reconciler.archiver().SyncSuspended(wsCtx, &workspace.Workspace{Raw: ws, Plan: resolved}, checkpoint)
 		require.Equal(t, reconcilex.RequeueAfter(30*time.Second), err)
 		assert.True(t, sawPersistedFailureBeforeDelete, "ArchiveFailed status must be checkpointed before Delete(Job)")
 	})

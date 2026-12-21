@@ -67,6 +67,18 @@ type PrefixEnvironment struct {
 	EnvSpec *envspec.EnvSpec
 }
 
+// VolumeBackedPrefixes returns every PrefixEnvironment in resolved whose
+// materialization requires a PersistentVolumeClaim (Clone or Replay).
+func (resolved *ResolvedWorkspace) VolumeBackedPrefixes() []PrefixEnvironment {
+	if resolved == nil {
+		return nil
+	}
+
+	return lo.Filter(resolved.Prefixes, func(prefix PrefixEnvironment, _ int) bool {
+		return prefix.Pinned.Materialization != workspacesv1alpha1.EnvironmentMaterializationImage
+	})
+}
+
 // ValidateEnvironments reports why the environments of a Workspace cannot
 // run together: an environment for another OS, more than one Home
 // environment, or a default that names the Home environment, which is

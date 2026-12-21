@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -35,9 +35,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -62,16 +62,16 @@ func TestRuntimeRecovery(t *testing.T) {
 					t.Parallel()
 
 					fixture := newRuntimeRecoveryFixture(t)
-					ctx, kubeClient, workspace, pod := fixture.ctx, fixture.client, fixture.workspace, fixture.pod
-					key := client.ObjectKeyFromObject(workspace)
+					ctx, kubeClient, wsObj, pod := fixture.ctx, fixture.client, fixture.workspace, fixture.pod
+					key := client.ObjectKeyFromObject(wsObj)
 					pod.Status.Phase = phase
 					pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: workspaceobj.RuntimeContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", ExitCode: 0}}}}
 					require.NoError(t, kubeClient.Status().Update(ctx, pod))
 
 					if active {
 						process := &workspacesv1alpha1.WorkspaceExec{
-							Name: "bound-execution", Namespace: workspace.Namespace, UID: "exec-uid",
-							Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"cat"}},
+							Name: "bound-execution", Namespace: wsObj.Namespace, UID: "exec-uid",
+							Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: wsObj.Name}, Command: []string{"cat"}},
 							Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning, RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
 						}
 						require.NoError(t, kubeClient.Create(ctx, process))
@@ -79,7 +79,7 @@ func TestRuntimeRecovery(t *testing.T) {
 
 					fixture.reconcile(t)
 
-					condition := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+					condition := meta.FindStatusCondition(wsObj.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 					require.NotNil(t, condition)
 
 					reason := "RuntimeFailed"
@@ -89,8 +89,8 @@ func TestRuntimeRecovery(t *testing.T) {
 
 					require.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, condition.Reason, "terminal runtime must leave Starting")
 					require.Equal(t, metav1.ConditionFalse, condition.Status)
-					require.True(t, meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded))
-					require.Equal(t, reason, meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded).Reason, "Degraded carries the actual exit diagnosis")
+					require.True(t, meta.IsStatusConditionTrue(wsObj.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded))
+					require.Equal(t, reason, meta.FindStatusCondition(wsObj.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded).Reason, "Degraded carries the actual exit diagnosis")
 					require.Contains(t, condition.Message, "exitCode=0")
 
 					if active {
@@ -99,9 +99,9 @@ func TestRuntimeRecovery(t *testing.T) {
 						require.NoError(t, kubeClient.Get(ctx, key, new(corev1.Pod)), "wait for bound executions before deleting")
 
 						processRuntime := &recordingProcessRuntime{}
-						execReconciler := &execcontroller.WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Runtime: processRuntime}
+						execReconciler := &execctrl.WorkspaceExecReconciler{Client: kubeClient, APIReader: kubeClient, Runtime: processRuntime}
 
-						execKey := client.ObjectKey{Namespace: workspace.Namespace, Name: "bound-execution"}
+						execKey := client.ObjectKey{Namespace: wsObj.Namespace, Name: "bound-execution"}
 						for range 2 {
 							_, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
 							require.NoError(t, err)
@@ -378,7 +378,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					resolved := &workspaceobj.ResolvedWorkspace{
 						WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
 					}
-					err = (&wsdomain.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(newTestWorkspaceContext(t, ctx, fixture.reconciler, ws), pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], fixture.reconciler.hotMounter)
+					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(newTestWorkspaceContext(t, ctx, fixture.reconciler, ws), pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], fixture.reconciler.hotMounter)
 				} else {
 					_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				}
@@ -431,7 +431,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	ctx := context.Background()
 	scheme := newTestScheme(t)
 
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name: "recovery", Namespace: testNamespace, UID: "workspace-uid",
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning, Image: testRuntimeImage,
@@ -439,16 +439,16 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 		},
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+		Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}, home, &corev1.Pod{}).
-		WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-	fixture := &runtimeRecoveryFixture{ctx: ctx, client: kubeClient, workspace: workspace}
+		WithStatusSubresource(ws, &workspacesv1alpha1.WorkspaceExec{}, home, &corev1.Pod{}).
+		WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+	fixture := &runtimeRecoveryFixture{ctx: ctx, client: kubeClient, workspace: ws}
 	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 	fixture.reconciler = reconciler
-	key := client.ObjectKeyFromObject(workspace)
+	key := client.ObjectKeyFromObject(ws)
 	request := reconcile.Request{NamespacedName: key}
 	_, err := reconciler.Reconcile(ctx, request)
 	require.NoError(t, err)
@@ -458,7 +458,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	pod.UID = types.UID("original-runtime-uid")
 	require.NoError(t, kubeClient.Update(ctx, pod))
 
-	require.NoError(t, kubeClient.Get(ctx, key, workspace))
+	require.NoError(t, kubeClient.Get(ctx, key, ws))
 
 	fixture.pod = pod
 
@@ -471,7 +471,7 @@ func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *r
 
 	worktree := &repositoriesv1alpha1.Worktree{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}
 	require.NoError(t, fixture.client.Create(fixture.ctx, worktree))
-	err := wsdomain.AdmitWorktreeMounts(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
+	err := workspace.AdmitWorktreeMounts(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
 	require.NoError(t, err)
 
 	return worktree

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -41,7 +41,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -66,7 +66,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			Name: "pending-worktree", Namespace: testNamespace,
 			Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: lifecycleRepositoryTestName}},
 		}
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "parallel-home", Namespace: testNamespace, UID: types.UID("parallel-home-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRuntimeImage,
@@ -79,16 +79,16 @@ func TestReconcileWorkspace(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-			WithStatusSubresource(workspace, worktree, &corev1.PersistentVolumeClaim{}).
-			WithObjects(workspace, worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+			WithStatusSubresource(ws, worktree, &corev1.PersistentVolumeClaim{}).
+			WithObjects(ws, worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := client.ObjectKeyFromObject(workspace)
+		key := client.ObjectKeyFromObject(ws)
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 		requirements.NoError(err)
 
 		home := new(corev1.PersistentVolumeClaim)
-		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKey{Namespace: workspace.Namespace, Name: "workspace-" + workspace.Name + "-home"}, home), "home PVC starts provisioning without waiting for the Worktree")
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKey{Namespace: ws.Namespace, Name: "workspace-" + ws.Name + "-home"}, home), "home PVC starts provisioning without waiting for the Worktree")
 	})
 
 	t.Run("runs deferred Worktree and lifecycle actions", func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				}},
 			},
 		}
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "lifecycle-workspace", Namespace: testNamespace, UID: types.UID("lifecycle-workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRuntimeImage,
@@ -131,15 +131,15 @@ func TestReconcileWorkspace(t *testing.T) {
 			},
 		}
 		home := &corev1.PersistentVolumeClaim{
-			Name: workspace.Name, Namespace: workspace.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+			Name: ws.Name, Namespace: ws.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-			WithStatusSubresource(workspace, worktree, home, &corev1.Pod{}).
-			WithObjects(workspace, worktree, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+			WithStatusSubresource(ws, worktree, home, &corev1.Pod{}).
+			WithObjects(ws, worktree, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := client.ObjectKeyFromObject(workspace)
+		key := client.ObjectKeyFromObject(ws)
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err)
@@ -200,7 +200,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "explicit-worktree", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
 				Name: mountName, Path: mountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
@@ -208,9 +208,9 @@ func TestReconcileWorkspace(t *testing.T) {
 		}
 
 		resolved := &workspaceobj.ResolvedWorkspace{
-			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, workspace),
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
-		err := (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveDependencies(newTestSession(ctx, reconciler))
+		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(ctx, reconciler))
 		requirements.NoError(err)
 		requirements.Len(resolved.VolumeMounts, 2)
 		assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.VolumeMounts[0])
@@ -244,7 +244,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				}},
 			},
 		}
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
@@ -252,11 +252,11 @@ func TestReconcileWorkspace(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			WithStatusSubresource(workspace, environment, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-			WithObjects(environment, workspace, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName)).
+			WithStatusSubresource(ws, environment, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+			WithObjects(environment, ws, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName)).
 			Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+		key := types.NamespacedName{Name: ws.Name, Namespace: ws.Namespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "create Workspace home clone")
 
@@ -317,7 +317,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			}
 		}
 		first, second := environment("home-a"), environment("home-b")
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
@@ -325,11 +325,11 @@ func TestReconcileWorkspace(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			WithStatusSubresource(workspace, first, second, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-			WithObjects(first, second, workspace, revisionPVC(t, scheme, first, first.Status.CurrentVolumeClaimName)).
+			WithStatusSubresource(ws, first, second, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+			WithObjects(first, second, ws, revisionPVC(t, scheme, first, first.Status.CurrentVolumeClaimName)).
 			Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+		key := types.NamespacedName{Name: ws.Name, Namespace: ws.Namespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "create the home from the first environment")
 
@@ -408,7 +408,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				}},
 			},
 		}
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
@@ -422,24 +422,24 @@ func TestReconcileWorkspace(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			WithStatusSubresource(workspace, environment, worktree, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-			WithObjects(environment, prefix, worktree, workspace, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName), revisionPVC(t, scheme, prefix, testPrefixEarlier)).
+			WithStatusSubresource(ws, environment, worktree, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+			WithObjects(environment, prefix, worktree, ws, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName), revisionPVC(t, scheme, prefix, testPrefixEarlier)).
 			Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
+		key := types.NamespacedName{Name: ws.Name, Namespace: ws.Namespace}
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "create Workspace home clone")
 
 		home := new(corev1.PersistentVolumeClaim)
-		requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: "workspace-" + workspace.Name + "-home"}, home), "get Workspace home PVC")
+		requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: "workspace-" + ws.Name + "-home"}, home), "get Workspace home PVC")
 		requirements.NotNil(home.Spec.DataSource, "Environment Workspace clones current PVC")
 		assertions.Equal(environment.Status.CurrentVolumeClaimName, home.Spec.DataSource.Name, "clone the committed revision")
 
 		home.Status.Phase = corev1.ClaimBound
 		requirements.NoError(kubeClient.Status().Update(ctx, home), "mark Workspace home bound")
 
-		wrongRole := &rbacv1.Role{Name: workspaceobj.DefaultWorkspaceServiceAccount, Namespace: workspace.Namespace, Rules: []rbacv1.PolicyRule{{Resources: []string{"wrong"}, Verbs: []string{"get"}}}}
+		wrongRole := &rbacv1.Role{Name: workspaceobj.DefaultWorkspaceServiceAccount, Namespace: ws.Namespace, Rules: []rbacv1.PolicyRule{{Resources: []string{"wrong"}, Verbs: []string{"get"}}}}
 		requirements.NoError(kubeClient.Create(ctx, wrongRole), "seed drifted shared Role")
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "create Workspace runtime")
@@ -468,7 +468,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		assertions.Equal("/home/agent", pod.Spec.Containers[0].VolumeMounts[0].MountPath, "mount persistent home")
 		assertions.Equal("/workspace", pod.Spec.Containers[0].VolumeMounts[1].MountPath, "reserve the hot Worktree mount root")
 		assertions.Equal(corev1.MountPropagationHostToContainer, *pod.Spec.Containers[0].VolumeMounts[1].MountPropagation)
-		assertions.True(metav1.IsControlledBy(pod, workspace), "Workspace owns runtime Pod")
+		assertions.True(metav1.IsControlledBy(pod, ws), "Workspace owns runtime Pod")
 		assertions.Contains(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
 			Name:      testEnvironmentVolume,
 			MountPath: "/opt/rc/envs/py",
@@ -476,27 +476,27 @@ func TestReconcileWorkspace(t *testing.T) {
 		}, "mount the Prefix environment read-only under its own directory")
 
 		prefixClaim := new(corev1.PersistentVolumeClaim)
-		requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py")}, prefixClaim), "clone the Prefix revision")
+		requirements.NoError(kubeClient.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: volumeclaim.WorkspaceEnvironmentName(ws.Name, "py")}, prefixClaim), "clone the Prefix revision")
 		assertions.Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, prefixClaim.Spec.AccessModes, "a clone belongs to one Workspace, which mounts it read-only")
 		requirements.NotNil(prefixClaim.Spec.DataSource)
 		assertions.Equal(testPrefixEarlier, prefixClaim.Spec.DataSource.Name)
 		assertions.Contains(pod.Spec.Containers[0].Args, "--activation-file")
 
 		serviceAccount := new(corev1.ServiceAccount)
-		requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, serviceAccount), "get shared ServiceAccount")
+		requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: ws.Namespace}, serviceAccount), "get shared ServiceAccount")
 
 		role := new(rbacv1.Role)
-		requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: workspace.Namespace}, role), "get shared Role")
+		requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: ws.Namespace}, role), "get shared Role")
 		assertions.Contains(role.Rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, Verbs: []string{"get"}}, "nested rcctl can preflight storage with read-only access")
 		assertions.Contains(role.Rules[1].Resources, "workspaceexecs", "nested rcctl can manage process resources")
 
 		holders := worktreeHoldersOf(t, kubeClient, worktree)
 		requirements.Len(holders, 1, "claim each writable Worktree atomically")
-		assertions.Equal(workspace.UID, holders[0].UID, "Workspace UID holds the Worktree writer")
+		assertions.Equal(ws.UID, holders[0].UID, "Workspace UID holds the Worktree writer")
 		assertions.Equal(worktrees.Write, holders[0].Mode)
 
 		leases := new(coordinationv1.LeaseList)
-		requirements.NoError(kubeClient.List(ctx, leases, client.InNamespace(workspace.Namespace)))
+		requirements.NoError(kubeClient.List(ctx, leases, client.InNamespace(ws.Namespace)))
 		assertions.Empty(leases.Items, "Worktree writers no longer use Leases")
 
 		persisted := new(workspacesv1alpha1.Workspace)
@@ -512,7 +512,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			{
 				Name:            prefix.Name,
 				Revision:        2,
-				VolumeClaimName: volumeclaim.WorkspaceEnvironmentName(workspace.Name, "py"),
+				VolumeClaimName: volumeclaim.WorkspaceEnvironmentName(ws.Name, "py"),
 				Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
 			},
 		}, persisted.Status.Environments, "pin the cloned Home and Prefix revisions")
@@ -522,9 +522,9 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.NotNil(ready, "publish Ready condition")
 		assertions.Equal(metav1.ConditionFalse, ready.Status, "pending Pod is not ready")
 		activeProcess := &workspacesv1alpha1.WorkspaceExec{
-			Name: "active", Namespace: workspace.Namespace,
+			Name: "active", Namespace: ws.Namespace,
 			Spec: workspacesv1alpha1.WorkspaceExecSpec{
-				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name},
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: ws.Name},
 				Command:   []string{"sleep", "60"},
 			},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
@@ -569,9 +569,9 @@ func TestReconcileWorkspace(t *testing.T) {
 		// Once a helper writes the Worktree, losing its writer unmounts it at once.
 		requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 		helper := &corev1.Pod{
-			Name: "lost-writer-helper", Namespace: workspace.Namespace,
-			Labels: map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
-		requirements.NoError(controllerutil.SetControllerReference(workspace, helper, scheme))
+			Name: "lost-writer-helper", Namespace: ws.Namespace,
+			Labels: map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
+		requirements.NoError(controllerutil.SetControllerReference(ws, helper, scheme))
 		requirements.NoError(kubeClient.Create(ctx, helper))
 
 		for range 3 {
@@ -588,7 +588,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		scheme := newTestScheme(t)
 
 		now := metav1.NewTime(time.Now().Add(-time.Second))
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "idle", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning, Image: testRuntimeImage,
@@ -599,31 +599,31 @@ func TestReconcileWorkspace(t *testing.T) {
 				Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: testWorkspaceReadyReason, LastTransitionTime: now,
 			}}},
 		}
-		home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+		home := &corev1.PersistentVolumeClaim{Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 		process := &workspacesv1alpha1.WorkspaceExec{
-			Name: "codex-finished", Namespace: workspace.Namespace,
-			Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{testTrueValue}},
+			Name: "codex-finished", Namespace: ws.Namespace,
+			Spec:   workspacesv1alpha1.WorkspaceExecSpec{TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: ws.Name}, Command: []string{testTrueValue}},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &now},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, process, home).WithObjects(workspace, home, process).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ws, process, home).WithObjects(ws, home, process).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		retention := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
 		// Lifecycle decisions run independently; the runtime reconciler applies
 		// the resulting desired state and confirms the compute has stopped.
-		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 		requirements.NoError(retentionErr)
 
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: workspace.Name, Namespace: workspace.Namespace})
+		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: ws.Name, Namespace: ws.Namespace})
 		requirements.NoError(err, "reconcile idle Workspace")
 
 		persisted := new(workspacesv1alpha1.Workspace)
-		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get idle Workspace")
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(ws), persisted), "get idle Workspace")
 		requirements.Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "release runtime compute after the idle timeout")
 		requirements.Nil(persisted.Status.SuspendedAt, "WorkspaceReconciler does not write retention timestamps")
 
-		_, retentionErr = retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, retentionErr = retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 		requirements.NoError(retentionErr)
-		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get suspended Workspace")
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(ws), persisted), "get suspended Workspace")
 		requirements.NotNil(persisted.Status.SuspendedAt, "WorkspaceRetentionReconciler persists confirmed suspension separately from Ready=False")
 	})
 
@@ -634,7 +634,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		scheme := newTestScheme(t)
 
 		now := metav1.NewTime(time.Now().Add(-time.Second))
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "idle", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning, Image: testRuntimeImage,
@@ -645,26 +645,26 @@ func TestReconcileWorkspace(t *testing.T) {
 				Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, Reason: testWorkspaceReadyReason, LastTransitionTime: now,
 			}}},
 		}
-		home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, home).WithObjects(workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		home := &corev1.PersistentVolumeClaim{Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ws, home).WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
 		retention := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
 		// Lifecycle decisions run independently; the runtime reconciler applies
 		// the resulting desired state and confirms the compute has stopped.
-		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, retentionErr := retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 		requirements.NoError(retentionErr)
 
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: workspace.Name, Namespace: workspace.Namespace})
+		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: ws.Name, Namespace: ws.Namespace})
 		requirements.NoError(err, "reconcile idle Workspace")
 
 		persisted := new(workspacesv1alpha1.Workspace)
-		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get idle Workspace")
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(ws), persisted), "get idle Workspace")
 		requirements.Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended, persisted.Spec.DesiredState, "release runtime compute after the idle timeout")
 		requirements.Nil(persisted.Status.SuspendedAt, "WorkspaceReconciler does not write retention timestamps")
 
-		_, retentionErr = retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, retentionErr = retention.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 		requirements.NoError(retentionErr)
-		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted), "get suspended Workspace")
+		requirements.NoError(kubeClient.Get(context.Background(), client.ObjectKeyFromObject(ws), persisted), "get suspended Workspace")
 		requirements.NotNil(persisted.Status.SuspendedAt, "WorkspaceRetentionReconciler persists confirmed suspension separately from Ready=False")
 	})
 
@@ -682,7 +682,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				scheme := newTestScheme(t)
 
 				automount := false
-				workspace := &workspacesv1alpha1.Workspace{
+				ws := &workspacesv1alpha1.Workspace{
 					Name: "pod-conflict-" + string(desiredState), Namespace: testNamespace,
 					UID: types.UID("workspace-uid"), Finalizers: []string{workspaceFinalizer},
 					Spec: workspacesv1alpha1.WorkspaceSpec{
@@ -695,18 +695,18 @@ func TestReconcileWorkspace(t *testing.T) {
 					Status: workspacesv1alpha1.WorkspaceStatus{RuntimeImage: testRuntimeImage},
 				}
 				home := &corev1.PersistentVolumeClaim{
-					Name: workspace.Name, Namespace: workspace.Namespace,
-					OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+					Name: ws.Name, Namespace: ws.Namespace,
+					OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 					Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 				}
 				foreignPod := &corev1.Pod{
-					Name: workspace.Name, Namespace: workspace.Namespace, UID: types.UID("foreign-pod-uid")}
+					Name: ws.Name, Namespace: ws.Namespace, UID: types.UID("foreign-pod-uid")}
 				kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-					WithStatusSubresource(workspace, home, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
-					WithObjects(workspace, home, foreignPod).
+					WithStatusSubresource(ws, home, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
+					WithObjects(ws, home, foreignPod).
 					Build()
 				reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-				key := client.ObjectKeyFromObject(workspace)
+				key := client.ObjectKeyFromObject(ws)
 
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				requirements.NoError(err, "report runtime Pod ownership conflict")
@@ -730,19 +730,19 @@ func TestReconcileWorkspace(t *testing.T) {
 		ctx := context.Background()
 		scheme := newTestScheme(t)
 
-		workspace := &workspacesv1alpha1.Workspace{
+		ws := &workspacesv1alpha1.Workspace{
 			Name: "delete-pod-conflict", Namespace: testNamespace, UID: types.UID("workspace-uid"),
 			Finalizers: []string{workspaceFinalizer}}
 		foreignPod := &corev1.Pod{
-			Name: workspace.Name, Namespace: workspace.Namespace, UID: types.UID("foreign-pod-uid")}
+			Name: ws.Name, Namespace: ws.Namespace, UID: types.UID("foreign-pod-uid")}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-			WithStatusSubresource(workspace, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
-			WithObjects(workspace, foreignPod).
+			WithStatusSubresource(ws, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
+			WithObjects(ws, foreignPod).
 			Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		key := client.ObjectKeyFromObject(workspace)
+		key := client.ObjectKeyFromObject(ws)
 
-		requirements.NoError(kubeClient.Delete(ctx, workspace), "request Workspace deletion")
+		requirements.NoError(kubeClient.Delete(ctx, ws), "request Workspace deletion")
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "finalize Workspace without mutating unowned Pod")
 		requirements.NoError(kubeClient.Get(ctx, key, new(corev1.Pod)), "retain unowned same-name Pod")
@@ -759,19 +759,19 @@ const (
 func resolveWorkspaceBase(
 	ctx context.Context,
 	reconciler *WorkspaceReconciler,
-	workspace *workspacesv1alpha1.Workspace,
+	ws *workspacesv1alpha1.Workspace,
 ) (*workspaceobj.ResolvedWorkspace, error) {
-	mgrCfg, err := reconciler.resolveManagerConfig(ctx, workspace)
+	mgrCfg, err := reconciler.resolveManagerConfig(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
 
-	resolved, err := workspaceobj.PlanPlatform(workspace, mgrCfg)
+	resolved, err := workspaceobj.PlanPlatform(ws, mgrCfg)
 	if err != nil {
 		return resolved, err
 	}
 
-	err = (&wsdomain.Workspace{Raw: workspace, Plan: resolved}).ResolveEnvironments(newTestSession(ctx, reconciler))
+	err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveEnvironments(newTestSession(ctx, reconciler))
 
 	return resolved, err
 }

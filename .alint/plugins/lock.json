@@ -1,15 +1,33 @@
 {
   "plugins": {
-    "k8s": {
-      "alias": "k8s",
-      "path": ".alint/k8s",
-      "specifier": "/Users/neko/Git/github.com/nekomeowww/rc-task-worktrees/workspaces-refactor/.alint/k8s",
-      "type": "directory"
-    },
     "design": {
       "alias": "design",
       "path": ".alint/design",
-      "specifier": "/Users/neko/Git/github.com/nekomeowww/rc-task-worktrees/workspaces-refactor/.alint/design",
+      "specifier": "./.alint/design",
+      "type": "directory"
+    },
+    "safety": {
+      "alias": "safety",
+      "path": ".alint/safety",
+      "specifier": "./.alint/safety",
+      "type": "directory"
+    },
+    "k8s": {
+      "alias": "k8s",
+      "path": ".alint/k8s",
+      "specifier": "./.alint/k8s",
+      "type": "directory"
+    },
+    "testing": {
+      "alias": "testing",
+      "path": ".alint/testing",
+      "specifier": "./.alint/testing",
+      "type": "directory"
+    },
+    "docs": {
+      "alias": "docs",
+      "path": ".alint/docs",
+      "specifier": "./.alint/docs",
       "type": "directory"
     }
   },

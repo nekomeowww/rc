@@ -125,6 +125,18 @@ linters:
           alias: sdkmetric
         - pkg: go.opentelemetry.io/otel/sdk/metric/metricdata
           alias: sdkmetricdata
+        - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1
+          alias: workspaceobj
+        - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/workspace
+          alias: workspace
+        - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/workspace
+          alias: workspacectrl
+        - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/environment
+          alias: environmentctrl
+        - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/exec
+          alias: execctrl
+        - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool
+          alias: warmpoolctrl
     wsl_v5:
       allow-whole-block: true
       disable:

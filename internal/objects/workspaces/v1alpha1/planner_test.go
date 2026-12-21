@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -231,4 +232,48 @@ func TestHotWorktreePathsCannotOverlap(t *testing.T) {
 	}
 	reason, _ := validateHotMountPaths(mounts)
 	assert.Equal(t, "OverlappingMountPaths", reason)
+}
+
+func TestVolumeBackedPrefixes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns clone and replay prefixes while skipping image prefixes", func(t *testing.T) {
+		t.Parallel()
+
+		resolved := &ResolvedWorkspace{
+			Prefixes: []PrefixEnvironment{
+				{
+					Pinned: workspacesv1alpha1.PinnedEnvironment{
+						Name:            "clone-env",
+						Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
+					},
+				},
+				{
+					Pinned: workspacesv1alpha1.PinnedEnvironment{
+						Name:            "image-env",
+						Materialization: workspacesv1alpha1.EnvironmentMaterializationImage,
+					},
+				},
+				{
+					Pinned: workspacesv1alpha1.PinnedEnvironment{
+						Name:            "replay-env",
+						Materialization: workspacesv1alpha1.EnvironmentMaterializationReplay,
+					},
+				},
+			},
+		}
+
+		names := lo.Map(resolved.VolumeBackedPrefixes(), func(prefix PrefixEnvironment, _ int) string {
+			return prefix.Pinned.Name
+		})
+
+		assert.Equal(t, []string{"clone-env", "replay-env"}, names)
+	})
+
+	t.Run("returns nil for nil receiver", func(t *testing.T) {
+		t.Parallel()
+
+		var resolved *ResolvedWorkspace
+		assert.Nil(t, resolved.VolumeBackedPrefixes())
+	})
 }

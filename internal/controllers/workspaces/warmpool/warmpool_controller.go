@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package warmpool reconciles WorkspaceWarmPool resources.
-package warmpool
+// Package warmpoolctrl reconciles WorkspaceWarmPool resources.
+package warmpoolctrl
 
 import (
 	"context"

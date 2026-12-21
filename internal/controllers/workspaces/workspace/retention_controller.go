@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -56,7 +56,7 @@ type ActivityReader = workspaceobj.ActivityReader
 
 // WorkspaceRetentionReconciler applies idle suspension and deletes Workspaces
 // whose retention policy has expired independently of runtime topology health.
-type WorkspaceRetentionReconciler struct { //nolint:revive // Preserves exported controller name across CRD subpackage split.
+type WorkspaceRetentionReconciler struct {
 	client.Client
 
 	// APIReader is required. It bypasses the informer cache for destructive

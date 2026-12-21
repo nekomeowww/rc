@@ -1,4 +1,4 @@
-package workspace
+package workspacectrl
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -84,13 +84,13 @@ func TestWorkspaceGPU(t *testing.T) {
 	t.Run("keeps the topology hash without a GPU", func(t *testing.T) {
 		t.Parallel()
 
-		workspace := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
+		ws := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
 			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
 		}}}
-		before, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{})
+		before, err := workspaceobj.ComputeTopologyHash(ws, &workspaceobj.ResolvedWorkspace{})
 		require.NoError(t, err)
 
-		after, err := workspaceobj.ComputeTopologyHash(workspace, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
+		after, err := workspaceobj.ComputeTopologyHash(ws, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
 		require.NoError(t, err)
 
 		assert.Equal(t, before, after, "configuring GPU resource names does not replace Pods without spec.gpu")
@@ -192,7 +192,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		gpuPlan, err := workspaceobj.PlanGPU(ws, cfg)
 		require.NoError(t, err)
 
-		require.NoError(t, (&wsdomain.Workspace{
+		require.NoError(t, (&workspace.Workspace{
 			Raw: ws,
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
@@ -277,7 +277,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, gpuPlan.DesiredTemplate)
 
-		require.NoError(t, (&wsdomain.Workspace{
+		require.NoError(t, (&workspace.Workspace{
 			Raw: ws,
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
@@ -319,7 +319,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, Scheme: scheme}
 
-		err = (&wsdomain.Workspace{
+		err = (&workspace.Workspace{
 			Raw: ws,
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
@@ -358,7 +358,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		gpuPlan, err := workspaceobj.PlanGPU(ws, extendedCfg)
 		require.NoError(t, err)
 
-		require.NoError(t, (&wsdomain.Workspace{
+		require.NoError(t, (&workspace.Workspace{
 			Raw: ws,
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
@@ -404,7 +404,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, terminating).Build()
 		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
-		err = (&wsdomain.Workspace{
+		err = (&workspace.Workspace{
 			Raw: ws,
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,

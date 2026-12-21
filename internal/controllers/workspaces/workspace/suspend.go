@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspace
+package workspacectrl
 
 import (
 	"fmt"
@@ -22,13 +22,13 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
-	wsdomain "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // suspendWorkspace tears down consumers even when storage admission has closed.
 // Dependency availability is required to start a runtime, not to stop it.
-func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, ws *wsdomain.Workspace, active bool) error {
+func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, ws *workspace.Workspace, active bool) error {
 	if active {
 		return reconcilex.PermanentRejection("ActiveProcesses", "Workspace cannot suspend while processes are active")
 	}
@@ -50,15 +50,18 @@ func (r *WorkspaceReconciler) suspendWorkspace(ctx *workspaceContext, ws *wsdoma
 		return r.stopRuntimePodForSuspend(ctx, ws)
 	}
 
-	_, err = wsdomain.ReleaseAllClaims(ctx, ws.Raw, r.hotMounter, ws.RunnerImage())
+	released, err := workspace.ReleaseAllClaims(ctx, ws.Raw, r.hotMounter, ws.RunnerImage())
 	if err != nil {
 		return err
+	}
+	if !released {
+		return reconcilex.RetryableRejection(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping", workspaceobj.DefaultDependencyRequeue)
 	}
 
 	return r.archiver().SyncSuspended(ctx, ws, statusCheckpoint(ctx, ws))
 }
 
-func (r *WorkspaceReconciler) stopRuntimePodForSuspend(ctx *workspaceContext, ws *wsdomain.Workspace) error {
+func (r *WorkspaceReconciler) stopRuntimePodForSuspend(ctx *workspaceContext, ws *workspace.Workspace) error {
 	if !ws.PodOwned() {
 		return reconcilex.PermanentRejection(workspaceobj.ReasonRuntimePodConflict, "A Pod with the Workspace runtime name exists but is not owned by this Workspace")
 	}

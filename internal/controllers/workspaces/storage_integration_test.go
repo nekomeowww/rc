@@ -28,9 +28,9 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repositorycontrollers "github.com/nekomeowww/rc/internal/controllers/repositories"
-	environmentcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
-	execcontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
-	workspacecontroller "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
@@ -174,9 +174,9 @@ var _ = Describe("PVC isolation", func() {
 
 		var condErr *reconcilex.ConditionError
 
-		_, err := execcontroller.ResolveTarget(execSession, process)
+		_, err := execctrl.ResolveTarget(execSession, process)
 		Expect(errors.As(err, &condErr)).To(BeTrue())
-		Expect(condErr.Reason).To(Equal(execcontroller.ReasonTargetNotReady))
+		Expect(condErr.Reason).To(Equal(execctrl.ReasonTargetNotReady))
 
 		Eventually(func(g Gomega) {
 			g.Expect(reconcileEnvironment()).To(Succeed())
@@ -185,9 +185,9 @@ var _ = Describe("PVC isolation", func() {
 		}).Should(Succeed())
 
 		condErr = nil
-		_, err = execcontroller.ResolveTarget(execSession, process)
+		_, err = execctrl.ResolveTarget(execSession, process)
 		Expect(errors.As(err, &condErr)).To(BeTrue())
-		Expect(condErr.Reason).To(Equal(execcontroller.ReasonTargetNotReady))
+		Expect(condErr.Reason).To(Equal(execctrl.ReasonTargetNotReady))
 
 		draft := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: environment.Status.DraftVolumeClaimName}, draft)).To(Succeed())
@@ -225,12 +225,12 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 		controller = &repositorycontrollers.WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
 	case isolationWorkspace:
 		object = &workspacesv1alpha1.Workspace{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, Storage: &storage}}
-		controller = &workspacecontroller.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
+		controller = &workspacectrl.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
 	default:
 		object = &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRunnerImage, Storage: storage}}
 		informers, err := cache.New(cfg, cache.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(environmentcontroller.WorkspaceReferenceIndex.RegisterIndexer(ctx, informers)).To(Succeed())
+		Expect(environmentctrl.WorkspaceReferenceIndex.RegisterIndexer(ctx, informers)).To(Succeed())
 		Expect(informers.IndexField(ctx, &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)).To(Succeed())
 
 		cacheContext, stop := context.WithCancel(ctx)
@@ -254,7 +254,7 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		controller = &environmentcontroller.WorkspaceEnvironmentReconciler{
+		controller = &environmentctrl.WorkspaceEnvironmentReconciler{
 			Client:    reader,
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
@@ -399,7 +399,7 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		liveClient, err := client.New(cfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 
-		reconciler := &workspacecontroller.WorkspaceReconciler{
+		reconciler := &workspacectrl.WorkspaceReconciler{
 			Client:    liveClient,
 			APIReader: liveClient,
 			Scheme:    scheme,

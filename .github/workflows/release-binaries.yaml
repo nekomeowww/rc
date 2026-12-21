@@ -49,13 +49,26 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Cache cross-platform Go build and kustomize
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            bin
+          key: goreleaser-go-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            goreleaser-go-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            goreleaser-go-${{ runner.os }}-
 
       - name: Publish rcctl and the operator install manifest
         uses: goreleaser/goreleaser-action@v7 # v7.3.0
         with:
           distribution: goreleaser
           version: v2.20.6
-          args: release --clean --draft
+          args: release --clean --draft --parallelism=2
         env:
           CONTROLLER_IMAGE: ghcr.io/${{ github.repository }}/controller
           RUNNER_IMAGE: ghcr.io/${{ github.repository }}/runner

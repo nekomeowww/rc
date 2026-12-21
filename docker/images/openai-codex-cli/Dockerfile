@@ -42,13 +42,15 @@ USER root
 # older or custom Debian-compatible runner images.
 RUN <<'EOF'
 set -eu
-apt-get update
-apt-get install -y --no-install-recommends \
-  build-essential \
-  cmake \
-  pkg-config \
-  python3
-rm -rf /var/lib/apt/lists/*
+if ! dpkg -s build-essential cmake pkg-config python3 >/dev/null 2>&1; then
+  apt-get update
+  apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    pkg-config \
+    python3
+  rm -rf /var/lib/apt/lists/*
+fi
 ln -sfn /opt/openai/bin/bun /usr/local/bin/bun
 ln -sfn /opt/openai/bin/bunx /usr/local/bin/bunx
 ln -sfn /opt/openai/bin/codex /usr/local/bin/codex

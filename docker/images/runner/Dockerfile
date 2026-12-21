@@ -5,17 +5,20 @@
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.27.5 AS rc-binaries
 
-ARG TARGETOS
-ARG TARGETARCH
-
 WORKDIR /workspace
 COPY go.mod go.sum ./
 # rc requires the enva module through a replace directive.
 COPY enva/go.mod enva/go.sum ./enva/
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 COPY . .
-RUN <<'EOF'
+
+ARG TARGETOS
+ARG TARGETARCH
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build <<'EOF'
 set -eu
 CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
   go build -trimpath -o /out/rcctl ./cmd/rcctl
@@ -28,11 +31,11 @@ EOF
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tools
 
-ARG TARGETARCH
-
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
 
 RUN --mount=type=bind,source=docker/packages/mise,target=/tmp/rc-pkg-mise,readonly \
     /tmp/rc-pkg-mise/install.sh

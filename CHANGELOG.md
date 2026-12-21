@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.61.1](https://github.com/nekomeowww/rc/compare/v0.61.0...v0.61.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ci:** prevent digest artifact glob collision between runner and runner-wayland ([#594](https://github.com/nekomeowww/rc/issues/594)) ([33de2c5](https://github.com/nekomeowww/rc/commit/33de2c5c8c39b863f059afbbc89419bc1a278b42))
+
 ## [0.61.0](https://github.com/nekomeowww/rc/compare/v0.60.0...v0.61.0) (2026-12-21)
 
 

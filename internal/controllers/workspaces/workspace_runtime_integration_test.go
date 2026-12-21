@@ -30,7 +30,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"

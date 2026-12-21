@@ -35,8 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
-	"github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"

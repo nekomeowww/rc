@@ -20,7 +20,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
-	"github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
+	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"

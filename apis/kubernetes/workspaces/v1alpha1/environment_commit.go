@@ -16,6 +16,8 @@ limitations under the License.
 
 package v1alpha1
 
+import "github.com/nekomeowww/rc/apis/kubernetes/metadata"
+
 // The ConfigMaps that carry an EnvSpec through the API. `rcctl env commit`
 // writes the reviewed EnvSpec of a Draft and its derived activation to the
 // pending commit ConfigMap before it increments spec.commit; the controller
@@ -23,7 +25,7 @@ package v1alpha1
 const (
 	// EnvironmentLabel names the WorkspaceEnvironment that a pending commit
 	// or revision ConfigMap belongs to.
-	EnvironmentLabel = "workspaces.rc.ayaka.io/environment"
+	EnvironmentLabel = metadata.LabelEnvironment
 	// EnvironmentEnvSpecKey holds the EnvSpec as YAML.
 	EnvironmentEnvSpecKey = "envspec.yaml"
 	// EnvironmentActivationKey holds the derived EnvironmentActivation as

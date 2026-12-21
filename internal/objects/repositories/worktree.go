@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -38,12 +39,12 @@ import (
 const (
 	worktreeBootstrapJobSuffix = "-bootstrap"
 	worktreeBootstrapJobTTL    = int32(3 * 24 * 60 * 60)
-	worktreeRepositoryLabel    = "rc.ayaka.io/worktree-repository"
-	WorktreeUIDLabel           = "repositories.rc.ayaka.io/worktree-uid"
-	WorktreePathAnnotation     = "repositories.rc.ayaka.io/worktree-path"
+	worktreeRepositoryLabel    = metadata.LabelWorktreeRepository
+	WorktreeUIDLabel           = metadata.LabelWorktreeUID
+	WorktreePathAnnotation     = metadata.AnnotationWorktreePath
 	// WorktreeExpandToAnnotation on a Worktree PVC is the size the controller
 	// expands the clone to after it binds.
-	WorktreeExpandToAnnotation = "repositories.rc.ayaka.io/expand-to"
+	WorktreeExpandToAnnotation = metadata.AnnotationWorktreeExpandTo
 	worktreeManagedByLabel     = "app.kubernetes.io/managed-by"
 	worktreeManagedByValue     = "rc"
 	GitCheckoutSubcommand      = "checkout"

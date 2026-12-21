@@ -39,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
@@ -51,9 +52,9 @@ import (
 )
 
 const (
-	buildDigestAnnotation = "workspaces.rc.ayaka.io/envspec-digest"
-	buildClaimAnnotation  = "workspaces.rc.ayaka.io/build-volume-claim"
-	commitAnnotation      = "workspaces.rc.ayaka.io/commit"
+	buildDigestAnnotation = metadata.AnnotationEnvironmentEnvSpecDigest
+	buildClaimAnnotation  = metadata.AnnotationEnvironmentBuildVolumeClaim
+	commitAnnotation      = metadata.AnnotationEnvironmentCommit
 
 	// MaxBuildAttempts bounds automatic retries of transient build failures.
 	//

@@ -11,16 +11,17 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const (
-	HotMountHelperLabel          = "workspaces.rc.ayaka.io/hot-mount-helper"
-	hotMountCleanupLabel         = "workspaces.rc.ayaka.io/hot-mount-cleanup"
-	HotMountSignatureAnnotation  = "workspaces.rc.ayaka.io/hot-mount-signature"
-	HotMountRuntimeUIDAnnotation = "workspaces.rc.ayaka.io/hot-mount-runtime-uid"
+	HotMountHelperLabel          = rcmetadata.LabelHotMountHelper
+	hotMountCleanupLabel         = rcmetadata.LabelHotMountCleanup
+	HotMountSignatureAnnotation  = rcmetadata.AnnotationHotMountSignature
+	HotMountRuntimeUIDAnnotation = rcmetadata.AnnotationHotMountRuntimeUID
 	hotMountHostBase             = "/var/lib/rc/hot-mounts"
 	HotMountLabelValue           = "true"
 	hotMountShell                = "/bin/sh"

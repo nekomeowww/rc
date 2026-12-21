@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 )
 
@@ -21,7 +22,7 @@ import (
 // that an older controller or CLI admitted.
 const (
 	// LegacyHolderLabel names the resource that held a legacy write Lease.
-	LegacyHolderLabel  = "workspaces.rc.ayaka.io/write-holder"
+	LegacyHolderLabel  = metadata.LabelWorktreeLegacyWriteHolder
 	legacyLeasePrefix  = "rc-worktree-"
 	legacyDeletePrefix = "worktree-delete/"
 )

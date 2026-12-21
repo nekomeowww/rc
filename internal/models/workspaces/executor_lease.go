@@ -30,15 +30,16 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
-	executorLeasePrefix = "workspaces.rc.ayaka.io/executor-use-"
+	executorLeasePrefix = metadata.AnnotationExecutorLeasePrefix
 	// IdleGenerationAnnotation records the generation suspended by idle policy.
 	// A later owner spec edit invalidates automatic wake permission.
-	IdleGenerationAnnotation = "workspaces.rc.ayaka.io/executor-idle-generation"
+	IdleGenerationAnnotation = metadata.AnnotationExecutorIdleGeneration
 	// LeaseDuration bounds capacity retention after controller or Actor loss.
 	LeaseDuration = time.Minute
 )

@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
@@ -35,7 +36,7 @@ import (
 // EnvironmentManagedByLabel marks every object a WorkspaceEnvironment owns.
 const (
 	EnvironmentManagedByLabel           = workspacesv1alpha1.EnvironmentLabel
-	EnvironmentEditorTopologyAnnotation = "workspaces.rc.ayaka.io/editor-topology"
+	EnvironmentEditorTopologyAnnotation = metadata.AnnotationEnvironmentEditorTopology
 )
 
 // ReasonImageRequired reports a Workspace or an Environment without an

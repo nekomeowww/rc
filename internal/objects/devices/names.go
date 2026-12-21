@@ -21,15 +21,16 @@ import (
 	"encoding/hex"
 	"strings"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 )
 
 const (
-	LabelDeviceName   = "devices.rc.ayaka.io/device"
-	LabelWarmPoolName = "devices.rc.ayaka.io/warmpool"
+	LabelDeviceName   = metadata.LabelDevice
+	LabelWarmPoolName = metadata.LabelDeviceWarmPool
 
-	AnnotationWarmPoolPVC                 = "devices.rc.ayaka.io/warmpool-pvc"
-	AnnotationWarmPoolInternalTokenSecret = "devices.rc.ayaka.io/warmpool-internal-token-secret"
+	AnnotationWarmPoolPVC                 = metadata.AnnotationDeviceWarmPoolPVC
+	AnnotationWarmPoolInternalTokenSecret = metadata.AnnotationDeviceWarmPoolInternalTokenSecret
 
 	maxPortNameLength = 15
 	portNameHashBytes = 3

@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
@@ -65,7 +66,7 @@ const (
 	// reach.
 	MetadataCIDR = "169.254.169.254/32"
 	// WorkspaceManagedByLabel identifies Pods owned by a Workspace.
-	WorkspaceManagedByLabel = "workspaces.rc.ayaka.io/workspace"
+	WorkspaceManagedByLabel = metadata.LabelWorkspace
 
 	// DaemonUser runs the daemon, actor runner, and bridge containers. It is
 	// the user of the needy image.

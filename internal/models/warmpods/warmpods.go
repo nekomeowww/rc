@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -33,9 +34,9 @@ import (
 
 const (
 	// PoolNameLabel identifies the WorkspaceWarmPool that provisioned a Pod or PVC.
-	PoolNameLabel = "workspaces.rc.ayaka.io/warm-pool"
+	PoolNameLabel = metadata.LabelWarmPool
 	// StateLabel tracks whether a warm Pod or PVC is available or claimed.
-	StateLabel = "workspaces.rc.ayaka.io/warm-pool-state"
+	StateLabel = metadata.LabelWarmPoolState
 	// StateAvailable marks an unclaimed warm Pod or PVC.
 	StateAvailable = "available"
 	// StateClaimed marks a warm Pod or PVC adopted by a Workspace.

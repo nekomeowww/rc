@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
@@ -57,8 +58,8 @@ const (
 	// one the home was created from.
 	ReasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
 	// WorkspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod writes.
-	WorkspaceWriteWorktreesAnnotation = "workspaces.rc.ayaka.io/write-worktrees"
-	WorkspaceRuntimePolicyAnnotation  = "workspaces.rc.ayaka.io/runtime-policy"
+	WorkspaceWriteWorktreesAnnotation = metadata.AnnotationWorkspaceWriteWorktrees
+	WorkspaceRuntimePolicyAnnotation  = metadata.AnnotationWorkspaceRuntimePolicy
 	WorkspaceRuntimePolicyVersion     = "platform-v3"
 	RuntimeContainerName              = "rc-kube"
 	PersistentVolumeClaimKind         = "PersistentVolumeClaim"
@@ -323,7 +324,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 
 	podLabels := map[string]string{WorkspaceManagedByLabel: workspace.Name}
 	if resolved.DataPlane != nil {
-		podLabels["workspaces.rc.ayaka.io/data-plane"] = "true"
+		podLabels[metadata.LabelWorkspaceDataPlane] = "true"
 	}
 
 	podAnnotations := map[string]string{

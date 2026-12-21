@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -21,7 +22,7 @@ import (
 
 // GeneratedForLabel records checkout provenance and bootstrap hints. It never
 // authorizes deletion or adoption: only UID-based owner references do that.
-const GeneratedForLabel = "workspaces.rc.ayaka.io/generated-for"
+const GeneratedForLabel = metadata.LabelWorktreeGeneratedFor
 
 // WorkspaceCleanupFinalizer marks runtime teardown, which finishes before GC
 // waits for dependent Worktrees. Unlike foregroundDeletion it is a live blocker.

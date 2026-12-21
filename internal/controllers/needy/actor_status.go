@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/needypod"
 )
@@ -28,7 +29,7 @@ import (
 const (
 	// actorCredentialRevokedAnnotation records that the actor runner's
 	// credential was revoked after its Pod ended.
-	actorCredentialRevokedAnnotation = "workspaces.rc.ayaka.io/needy-credential-revoked"
+	actorCredentialRevokedAnnotation = metadata.AnnotationNeedyCredentialRevoked
 	annotationTrue                   = "true"
 )
 

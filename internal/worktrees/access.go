@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -18,11 +19,11 @@ import (
 const (
 	// HoldersAnnotation stores the Worktree hold set: every admitted Workspace
 	// mount and writer, plus the irreversible storage/deletion fence.
-	HoldersAnnotation = "repositories.rc.ayaka.io/holders"
+	HoldersAnnotation = metadata.AnnotationWorktreeHolders
 	// Annotations written before the hold set. They are still read, and are
 	// removed by the first hold set write, for one release.
-	legacyMountHoldersAnnotation = "repositories.rc.ayaka.io/mount-holders"
-	legacyMountsClosedAnnotation = "repositories.rc.ayaka.io/mounts-closed"
+	legacyMountHoldersAnnotation = metadata.AnnotationWorktreeLegacyMountHolders
+	legacyMountsClosedAnnotation = metadata.AnnotationWorktreeLegacyMountsClosed
 )
 
 // Worktree holder modes. Readers coexist with everything; a writer excludes

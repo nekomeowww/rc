@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/version"
@@ -68,7 +69,7 @@ const (
 	CredsSecretSuffix = "-archive-creds"
 
 	// CredsExpiresAtAnnotation records the RFC3339 expiry timestamp of minted STS credentials.
-	CredsExpiresAtAnnotation = "workspaces.rc.ayaka.io/creds-expires-at"
+	CredsExpiresAtAnnotation = metadata.AnnotationStorageArchiveCredsExpiresAt
 	// CredsRefreshMargin is how early before expiry STS credentials are refreshed.
 	CredsRefreshMargin = 10 * time.Minute
 
@@ -91,9 +92,9 @@ const (
 	SecretKeyRepoPassword = "KOPIA_PASSWORD"
 
 	// WorkspaceManagedByLabel identifies the Workspace owning an archive resource.
-	WorkspaceManagedByLabel = "workspaces.rc.ayaka.io/workspace"
+	WorkspaceManagedByLabel = metadata.LabelWorkspace
 	// HoldNodeAnnotation records the node pinned by a non-mounting hold Pod.
-	HoldNodeAnnotation = "workspaces.rc.ayaka.io/hold-node"
+	HoldNodeAnnotation = metadata.AnnotationStorageArchiveHoldNode
 	// KarpenterDoNotDisruptKey protects archive Pods and Jobs from Karpenter eviction.
 	KarpenterDoNotDisruptKey = "karpenter.sh/do-not-disrupt"
 	// KarpenterDisruptedKey is the taint Karpenter applies to nodes marked for disruption.

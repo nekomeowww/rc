@@ -28,6 +28,7 @@ import (
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
@@ -35,7 +36,7 @@ const (
 	// WorkspacePodMetadataAnnotation records which spec.podMetadata keys rc
 	// applied to the runtime Pod, so a key removed from the spec is also
 	// removed from the Pod without touching keys that others set.
-	WorkspacePodMetadataAnnotation = "workspaces.rc.ayaka.io/pod-metadata-keys"
+	WorkspacePodMetadataAnnotation = rcmetadata.AnnotationWorkspacePodMetadataKeys
 	ReasonReservedPodMetadataKey   = "ReservedPodMetadataKey"
 	ReasonInvalidPodMetadata       = "InvalidPodMetadata"
 )

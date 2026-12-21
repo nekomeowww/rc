@@ -16,31 +16,33 @@ limitations under the License.
 
 package v1alpha1
 
+import "github.com/nekomeowww/rc/apis/kubernetes/metadata"
+
 // Shared labels and annotations placed on Workspace-owned sub-resources.
 const (
 	// WorkspaceManagedByLabel identifies the owning Workspace on Pods, PVCs,
 	// Secrets, ConfigMaps, and Jobs.
-	WorkspaceManagedByLabel = "workspaces.rc.ayaka.io/workspace"
+	WorkspaceManagedByLabel = metadata.LabelWorkspace
 
 	// WorkspaceTopologyAnnotation records the desired runtime topology hash on a
 	// Workspace runtime Pod.
-	WorkspaceTopologyAnnotation = "workspaces.rc.ayaka.io/topology"
+	WorkspaceTopologyAnnotation = metadata.AnnotationWorkspaceTopology
 
 	// WorkspaceImageAnnotation records the pinned runtime image on a Workspace
 	// home PVC.
-	WorkspaceImageAnnotation = "workspaces.rc.ayaka.io/runtime-image"
+	WorkspaceImageAnnotation = metadata.AnnotationWorkspaceRuntimeImage
 
 	// WorkspaceRevisionAnnotation records the source WorkspaceEnvironment
 	// revision on a Workspace home or prefix PVC.
-	WorkspaceRevisionAnnotation = "workspaces.rc.ayaka.io/source-revision"
+	WorkspaceRevisionAnnotation = metadata.AnnotationWorkspaceSourceRevision
 
 	// WorkspaceEnvironmentAnnotation records the source Home
 	// WorkspaceEnvironment name on a Workspace home PVC.
-	WorkspaceEnvironmentAnnotation = "workspaces.rc.ayaka.io/source-environment"
+	WorkspaceEnvironmentAnnotation = metadata.AnnotationWorkspaceSourceEnvironment
 
 	// WorkspaceVolumeRoleLabel classifies auxiliary PVCs owned by a Workspace
 	// (such as ephemeral Docker storage).
-	WorkspaceVolumeRoleLabel = "workspaces.rc.ayaka.io/volume-role"
+	WorkspaceVolumeRoleLabel = metadata.LabelWorkspaceVolumeRole
 
 	// WorkspaceVolumeRoleEphemeralDocker marks an ephemeral /var/lib/docker PVC
 	// owned by a Workspace or WarmPool Pod.

@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
@@ -41,7 +42,7 @@ import (
 )
 
 const (
-	WarmPoolAdoptedTopologyPendingAnnotation = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
+	WarmPoolAdoptedTopologyPendingAnnotation = metadata.AnnotationWarmPoolTopologyPending
 	WarmPoolTopologyPendingValue             = "pending"
 
 	workspaceRootMountPath  = "/workspace"

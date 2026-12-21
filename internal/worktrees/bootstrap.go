@@ -26,6 +26,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 )
@@ -35,7 +36,7 @@ const (
 	// EagerLabel opts a generated-for Worktree into the ordinary bootstrap Job.
 	// Workspace mount uses this mode so checkout failure is known before an
 	// existing runtime is disrupted.
-	EagerLabel          = "workspaces.rc.ayaka.io/eager-bootstrap"
+	EagerLabel          = metadata.LabelWorktreeEagerBootstrap
 	volumeRootMountPath = "/mnt/rc/worktrees"
 )
 

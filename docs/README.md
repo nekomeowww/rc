@@ -57,6 +57,7 @@ flowchart LR
 - [Performance & Tuning](guides/operations/performance.md): Benchmark methodology, reference latency baselines (`gVisor`, `Kata CLH`, `WorkspaceWarmPool`, S3 archival), cluster measurement, and tuning levers.
 - [Observability & Metrics](guides/operations/observability.md): `:8443/metrics` `ServiceMonitor`, OpenTelemetry (`OTEL_EXPORTER_OTLP_*`), verified metric catalog, PromQL queries, and alerting rules.
 - [`rc-manager-config` Reference](guides/operations/manager-config.md): Full `config.rc.ayaka.io/v1alpha1` schema (`runtime`, `lifecycle`, `docker`, `needy`, `storageArchive`, `gpu`, `dataPlane`, `defaults`, `rollouts`).
+- [Kubernetes Labels & Annotations Reference](reference/labels-and-annotations.md): Generated catalog of all `rc.ayaka.io/` and `*.rc.ayaka.io/` labels and annotations.
 - [Sandbox Data Plane Gateway & SPIFFE mTLS](guides/operations/sandbox-gateway.md): `rc-data-plane-gateway` deployment, `PodCertificateRequest` vs `csi.spiffe.io`, and troubleshooting.
 - [Progressive Rollouts](guides/operations/rollout.md): Cohort and percentage `rollouts.*`, CEL `when` rules, and canary and rollback runbook.
 - [Doctor](doctor.md): Read-only `rcctl doctor` storage, runtime, and deletion-blocker diagnostics.

@@ -21,13 +21,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 const (
 	ExecJobTTLSeconds   = int32(3 * 24 * 60 * 60)
-	repositoryUIDLabel  = "repositories.rc.ayaka.io/repository-uid"
+	repositoryUIDLabel  = metadata.LabelRepositoryUID
 	WorkerVolumeName    = "repository"
 	WorkerMountPath     = "/repository"
 	allCapabilitiesDrop = "ALL"

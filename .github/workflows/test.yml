@@ -6,6 +6,10 @@ on:
       - main
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions: {}
 
 jobs:
@@ -90,5 +94,13 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache envtest binaries
+        uses: actions/cache@v6
+        with:
+          path: bin
+          key: envtest-bin-${{ runner.os }}-${{ hashFiles('Makefile', 'go.mod') }}
+          restore-keys: |
+            envtest-bin-${{ runner.os }}-
+
       - name: Test with envtest
-        run: make test-integration
+        run: make test-integration-run

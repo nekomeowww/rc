@@ -2,7 +2,13 @@ name: E2E Tests
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -23,9 +29,50 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache tool binaries
+        uses: actions/cache@v6
+        with:
+          path: bin
+          key: e2e-bin-${{ runner.os }}-${{ hashFiles('Makefile') }}
+          restore-keys: |
+            e2e-bin-${{ runner.os }}-
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build controller image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/images/controller/Dockerfile
+          load: true
+          tags: example.com/rc:v0.0.1
+          cache-from: type=gha,scope=e2e-controller
+          cache-to: type=gha,scope=e2e-controller,mode=max
+
+      - name: Build rc-kube image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/images/rc-kube/Dockerfile
+          load: true
+          tags: example.com/rc-kube:v0.0.1
+          cache-from: type=gha,scope=e2e-rc-kube
+          cache-to: type=gha,scope=e2e-rc-kube,mode=max
+
+      - name: Build e2e runner image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: test/e2e/Dockerfile.runner
+          load: true
+          tags: example.com/rc-runner:v0.0.1
+          cache-from: type=gha,scope=e2e-runner
+          cache-to: type=gha,scope=e2e-runner,mode=max
+
       - name: Install the latest version of kind
         run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)
+          curl -Lo ./kind "https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)"
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
 
@@ -33,9 +80,9 @@ jobs:
         run: kind version
 
       - name: Running Test e2e
-        run: |
-          go mod tidy
-          make test-e2e
+        env:
+          E2E_SKIP_IMAGE_BUILD: '1'
+        run: make test-e2e-run
 
   test-e2e-kwok:
     permissions:
@@ -53,9 +100,29 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache tool binaries
+        uses: actions/cache@v6
+        with:
+          path: bin
+          key: e2e-bin-${{ runner.os }}-${{ hashFiles('Makefile') }}
+          restore-keys: |
+            e2e-bin-${{ runner.os }}-
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build controller image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/images/controller/Dockerfile
+          load: true
+          tags: example.com/rc:v0.0.1
+          cache-from: type=gha,scope=e2e-controller
+
       - name: Install the latest version of kind
         run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)
+          curl -Lo ./kind "https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)"
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
 
@@ -63,6 +130,6 @@ jobs:
         run: kind version
 
       - name: Running Test e2e on kwok
-        run: |
-          go mod tidy
-          make test-e2e-kwok
+        env:
+          E2E_SKIP_IMAGE_BUILD: '1'
+        run: make test-e2e-kwok-run

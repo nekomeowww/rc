@@ -16,9 +16,9 @@ managerConfig:
   required: true
   config:
     runtime:
-      runnerImage: ghcr.io/nekomeowww/rc/runner:0.59.1  # x-release-please-version
-      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.59.1  # x-release-please-version
-      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.59.1  # x-release-please-version
+      runnerImage: ghcr.io/nekomeowww/rc/runner:0.59.2  # x-release-please-version
+      rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.59.2  # x-release-please-version
+      envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.59.2  # x-release-please-version
       podLevelResources: true
     lifecycle:
       workspaceStartTimeout: 1h

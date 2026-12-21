@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.59.2](https://github.com/nekomeowww/rc/compare/v0.59.1...v0.59.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **workspaces,repositories,rcctl:** fix Kata block mounts, Block environments, Exec GC, credential projection, and unmount waiter ([#566](https://github.com/nekomeowww/rc/issues/566)) ([10e4051](https://github.com/nekomeowww/rc/commit/10e40511dcd6145f79080ab869c2b6a1f28a81bc))
+* **workspaces:** eliminate disruption windows and archive/terminating-PVC deadlocks ([#568](https://github.com/nekomeowww/rc/issues/568)) ([58fe5ba](https://github.com/nekomeowww/rc/commit/58fe5ba69b9bf099d8c6c66d615a6216cf5ebc9e))
+
 ## [0.59.1](https://github.com/nekomeowww/rc/compare/v0.59.0...v0.59.1) (2026-12-20)
 
 

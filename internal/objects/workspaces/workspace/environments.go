@@ -88,7 +88,7 @@ func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
 		return reconcilex.PermanentRejection(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
 	}
 
-	if resolved.SourceClaimName != "" && resolved.SourceEnvironment != nil {
+	if resolved.SourceClaimName != "" && resolved.SourceEnvironment != nil && !homeclaims.RecoverableFromArchive(raw) {
 		sourceClaim, findErr := environmentclaims.FindOneLive(session, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
 		if findErr != nil {
 			return fmt.Errorf("get source PVC %s: %w", resolved.SourceClaimName, findErr)

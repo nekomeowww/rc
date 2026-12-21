@@ -2344,7 +2344,7 @@ rollouts:
 			t.Parallel()
 
 			ctx := context.Background()
-			_, wsObj, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
+			clk, wsObj, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
 				t,
 				"ws-job-fail",
 				"gvisor",
@@ -2374,10 +2374,28 @@ rollouts:
 			assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, wsObj.Status.StorageArchive.State)
 			assert.Contains(t, wsObj.Status.StorageArchive.LastError, "archive restore Job failed")
 
-			// Next reconcile recreates the restore Job.
+			// An immediate watch-triggered reconcile during backoff must wait rather than recreating the Job.
+			res, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			assert.Equal(t, 30*time.Second, res.RequeueAfter)
+			assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, jobKey, new(batchv1.Job))), "restore Job must not be recreated before backoff expires")
+
+			// Advancing past backoff recreates the restore Job.
+			clk.Step(30 * time.Second)
+
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.NoError(t, err)
-			require.NoError(t, kubeClient.Get(ctx, jobKey, new(batchv1.Job)))
+			require.NoError(t, kubeClient.Get(ctx, jobKey, job))
+
+			// A second consecutive failure doubles the backoff to 1m.
+			job.Status.Conditions = []batchv1.JobCondition{
+				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+			}
+			require.NoError(t, kubeClient.Status().Update(ctx, job))
+
+			res, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			assert.Equal(t, time.Minute, res.RequeueAfter)
 		})
 
 		t.Run("DefaultPodModeRemainsUnchanged", func(t *testing.T) {

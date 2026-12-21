@@ -39,6 +39,7 @@ jobs:
           restore-keys: |
             lint-${{ runner.os }}-${{ hashFiles('Makefile', '.golangci.yml', 'go.sum') }}-
             lint-${{ runner.os }}-${{ hashFiles('Makefile') }}-
+            lint-${{ runner.os }}-
 
       - name: Check linter configuration
         run: make lint-config

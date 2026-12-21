@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.0](https://github.com/nekomeowww/rc/compare/v0.59.4...v0.60.0) (2026-12-21)
+
+
+### Features
+
+* **apis,metadata:** add Istio-style YAML Kubernetes label/annotation registry and Go/docs codegen ([#579](https://github.com/nekomeowww/rc/issues/579)) ([5b228b8](https://github.com/nekomeowww/rc/commit/5b228b8d1715d792bd41eeb19d18c6ba7ec55eb2))
+
 ## [0.59.4](https://github.com/nekomeowww/rc/compare/v0.59.3...v0.59.4) (2026-12-21)
 
 

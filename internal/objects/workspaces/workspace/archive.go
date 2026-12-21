@@ -36,6 +36,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -176,18 +177,14 @@ func holdPodReadyForSuspend(session reconcilex.Session, hold *corev1.Pod, now ti
 		return true
 	}
 
-	for _, cond := range hold.Status.Conditions {
-		if cond.Type == corev1.PodScheduled &&
-			cond.Status == corev1.ConditionFalse &&
-			cond.Reason == corev1.PodReasonUnschedulable {
-			logf.FromContext(session).Info(
-				"Warm-suspend hold Pod is unschedulable; proceeding to stop runtime Pod",
-				"pod", hold.Name,
-				"message", cond.Message,
-			)
+	if msg, unschedulable := conditions.PodUnschedulable(hold); unschedulable {
+		logf.FromContext(session).Info(
+			"Warm-suspend hold Pod is unschedulable; proceeding to stop runtime Pod",
+			"pod", hold.Name,
+			"message", msg,
+		)
 
-			return true
-		}
+		return true
 	}
 
 	if !hold.CreationTimestamp.IsZero() {
@@ -505,7 +502,12 @@ func (a *Archiver) syncPushJob(session reconcilex.Session, ws *Workspace, now ti
 			return err
 		}
 
-		err = cleanupPushJobArtifacts(session, raw, job, true)
+		err = archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+		if err != nil {
+			logf.FromContext(session).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
+		}
+
+		err = deletePushAndRestoreJobs(session, raw, job)
 		if err != nil {
 			return err
 		}
@@ -860,17 +862,8 @@ func cleanupSuspended(session reconcilex.Session, ws *Workspace, dropHome bool) 
 	return dockerclaims.DeleteEphemeralOf(session, ws.Raw)
 }
 
-func cleanupPushJobArtifacts(session reconcilex.Session, raw *workspacesv1alpha1.Workspace, job *batchv1.Job, logSecretErr bool) error {
-	err := archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
-	if err != nil {
-		if !logSecretErr {
-			return err
-		}
-
-		logf.FromContext(session).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
-	}
-
-	_, err = archiveartifacts.DeleteObservedOwned(session, raw, job, "archive push Job")
+func deletePushAndRestoreJobs(session reconcilex.Session, raw *workspacesv1alpha1.Workspace, job *batchv1.Job) error {
+	_, err := archiveartifacts.DeleteObservedOwned(session, raw, job, "archive push Job")
 	if err != nil {
 		return err
 	}
@@ -972,7 +965,12 @@ func (a *Archiver) completePushJob(
 		}
 	}
 
-	err := cleanupPushJobArtifacts(session, raw, job, false)
+	err := archiveartifacts.DeleteSecret(session, raw.Namespace, storagearchive.CredsSecretName(raw))
+	if err != nil {
+		return err
+	}
+
+	err = deletePushAndRestoreJobs(session, raw, job)
 	if err != nil {
 		return err
 	}

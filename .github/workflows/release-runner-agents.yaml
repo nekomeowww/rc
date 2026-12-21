@@ -48,6 +48,7 @@ jobs:
       agy_version: ${{ steps.versions.outputs.agy_version }}
       claude_code_version: ${{ steps.versions.outputs.claude_code_version }}
       codex_version: ${{ steps.versions.outputs.codex_version }}
+      image: ${{ steps.versions.outputs.image }}
     steps:
       - name: Clone the code
         uses: actions/checkout@v7
@@ -61,6 +62,7 @@ jobs:
           REQUESTED_CLAUDE_CODE_VERSION: ${{ inputs.claude_code_version }}
           REQUESTED_CODEX_VERSION: ${{ inputs.codex_version }}
           RUNNER_VERSION: ${{ inputs.runner_version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
@@ -93,28 +95,148 @@ jobs:
             echo "agy_version=${agy_version}"
             echo "claude_code_version=${claude_code_version}"
             echo "codex_version=${codex_version}"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/runner-agents"
           } >> "$GITHUB_OUTPUT"
 
-  docker:
+  build:
     needs:
       - plan
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      packages: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Generate image metadata
+        uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ needs.plan.outputs.image }}
+          flavor: |
+            latest=true
+          tags: |
+            type=raw,value=rc-${{ inputs.runner_version }}
+            type=semver,value=v${{ inputs.runner_version }},pattern={{version}}
+            type=semver,value=v${{ inputs.runner_version }},pattern={{major}}.{{minor}}
+            type=semver,value=v${{ inputs.runner_version }},pattern={{major}},enable=${{ !startsWith(inputs.runner_version, '0.') }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push runner-agents (${{ matrix.arch }})
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/images/runner-agents/Dockerfile
+          platforms: ${{ matrix.platform }}
+          pull: true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AGY_VERSION=${{ needs.plan.outputs.agy_version }}
+            CLAUDE_CODE_VERSION=${{ needs.plan.outputs.claude_code_version }}
+            CODEX_VERSION=${{ needs.plan.outputs.codex_version }}
+            RUNNER_IMAGE=ghcr.io/${{ github.repository }}/runner:${{ inputs.runner_version }}
+          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ needs.plan.outputs.image }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ needs.plan.outputs.image }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true
+
+      - name: Save architecture digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p /tmp/digests
+          printf '%s\n' "${DIGEST}" > "/tmp/digests/${ARCH}"
+
+      - name: Upload architecture digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-runner-agents-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
+  merge:
+    needs:
+      - plan
+      - build
+    runs-on: ubuntu-latest
     permissions:
       packages: write
       contents: read
       attestations: write
       id-token: write
-    uses: ./.github/workflows/_build-linux-image.yaml
-    with:
-      component: runner-agents
-      dockerfile: docker/images/runner-agents/Dockerfile
-      platforms: linux/amd64,linux/arm64
-      build_args: |
-        AGY_VERSION=${{ needs.plan.outputs.agy_version }}
-        CLAUDE_CODE_VERSION=${{ needs.plan.outputs.claude_code_version }}
-        CODEX_VERSION=${{ needs.plan.outputs.codex_version }}
-        RUNNER_IMAGE=ghcr.io/${{ github.repository }}/runner:${{ inputs.runner_version }}
-      tags: |
-        type=raw,value=rc-${{ inputs.runner_version }}
-        type=semver,value=v${{ inputs.runner_version }},pattern={{version}}
-        type=semver,value=v${{ inputs.runner_version }},pattern={{major}}.{{minor}}
-        type=semver,value=v${{ inputs.runner_version }},pattern={{major}},enable=${{ !startsWith(inputs.runner_version, '0.') }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download architecture digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: digest-runner-agents-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Generate image metadata
+        uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ needs.plan.outputs.image }}
+          flavor: |
+            latest=true
+          tags: |
+            type=raw,value=rc-${{ inputs.runner_version }}
+            type=semver,value=v${{ inputs.runner_version }},pattern={{version}}
+            type=semver,value=v${{ inputs.runner_version }},pattern={{major}}.{{minor}}
+            type=semver,value=v${{ inputs.runner_version }},pattern={{major}},enable=${{ !startsWith(inputs.runner_version, '0.') }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge manifests and push release tags
+        id: merge
+        shell: bash
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST_DIR: /tmp/digests
+        run: ./hack/ci/linux-images/merge-manifest.sh
+
+      - name: Attest the runner-agents image
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ steps.merge.outputs.image }}
+          subject-digest: ${{ steps.merge.outputs.digest }}
+          push-to-registry: true

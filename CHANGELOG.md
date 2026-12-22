@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.61.2](https://github.com/nekomeowww/rc/compare/v0.61.1...v0.61.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **chart:** add VolumeSnapshot RBAC rule to Helm manager ClusterRole ([#601](https://github.com/nekomeowww/rc/issues/601)) ([196fe31](https://github.com/nekomeowww/rc/commit/196fe3105444802263005d8655205a9f61ab1696))
+* **deps:** update module github.com/coder/websocket to v1.8.17 ([#538](https://github.com/nekomeowww/rc/issues/538)) ([9c097dc](https://github.com/nekomeowww/rc/commit/9c097dc35be3e82cbb095b68aefe94ce8528e904))
+* **deps:** update onsi test dependencies ([#600](https://github.com/nekomeowww/rc/issues/600)) ([3db272c](https://github.com/nekomeowww/rc/commit/3db272cff65fb0aefeb5abe00a40ac2bd650f14c))
+* **devices:** fix x86sim companion leak, transient start handling, symlink runtimes, and serve-device bind order ([#597](https://github.com/nekomeowww/rc/issues/597)) ([4d6c778](https://github.com/nekomeowww/rc/commit/4d6c77806a643059b5ed7444c80554e81073dcec))
+
 ## [0.61.1](https://github.com/nekomeowww/rc/compare/v0.61.0...v0.61.1) (2026-12-21)
 
 

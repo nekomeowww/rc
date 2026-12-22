@@ -227,6 +227,18 @@ rules:
       - patch
       - update
   - apiGroups:
+      - snapshot.storage.k8s.io
+    resources:
+      - volumesnapshots
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
       - storage.k8s.io
     resources:
       - storageclasses

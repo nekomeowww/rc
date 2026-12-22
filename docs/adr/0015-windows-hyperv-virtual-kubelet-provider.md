@@ -157,7 +157,7 @@ Adopt a standalone **Windows Hyper-V Virtual Kubelet Provider (`hyperv-vk`)** th
 
 ### Affected paths and component boundaries
 
-- **Standalone companion repository (`windows-hyperv-kubelet`)** — maintained outside `rc` core (mirroring `agoda-com/macOS-vz-kubelet`) so Windows-only Hyper-V, Virtual Kubelet, and WinSW dependencies stay decoupled from the Linux controller manager:
+- **Standalone companion repository (`hyperv-vk`)** — maintained outside `rc` core (mirroring `agoda-com/macOS-vz-kubelet`) so Windows-only Hyper-V, Virtual Kubelet, and WinSW dependencies stay decoupled from the Linux controller manager:
   - `cmd/hyperv-vk/main.go`: CLI flags (`--nodename`, `--node-ip`, `--port`, `--template-vhdx`, `--pods-dir`, `--vswitch`, `--ssh-key`, `--ssh-user`, `--client-auth`, `--gpu-partition`, `--gpu-instance-path`, `--gpu-low-mmio-gb`, `--gpu-high-mmio-gb`, `--sync-gpu-drivers`, `--taint-key`, `--taint-value`), TLS/mTLS server setup, and Virtual Kubelet node bootstrap.
   - `cmd/rc-vm-exec/`: Small Windows helper binary executing Base64-encoded JSON `argv` directly via `os/exec` with exact exit-code propagation.
   - `internal/provider/`: `HyperVProvider` implementing Virtual Kubelet's `PodLifecycleHandler`, `PodNotifier`, `ContainerLogs`, `RunInContainer`, and `PortForward`, plus `hyperv.rc.ayaka.io/*` Pod annotation resolution, node label/taint registration, startup Pod-to-VM reconciliation, and orphan VM/VHDX garbage collection.

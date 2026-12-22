@@ -184,6 +184,149 @@ func TestServeDeviceCommand(t *testing.T) {
 		require.Error(t, badErr)
 		assert.Contains(t, badErr.Error(), "unsupported x86sim fidelity")
 	})
+
+	// ROOT CAUSE:
+	//
+	// runServeDevice previously started lifecycleSrv.Serve before constructing
+	// and binding the hardware gRPC listener. Clients that polled lifecycle
+	// GetStatus and immediately dialed the hardware endpoint could hit
+	// ECONNREFUSED during startup.
+	//
+	// runServeDevice now binds both listeners before starting either gRPC
+	// server so the hardware listener is already accepting connections by the
+	// time DeviceLifecycleService responds.
+	t.Run("binds hardware listener before serving lifecycle endpoint", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		internalTokenPath := filepath.Join(dir, "internal-token")
+		hardwareTokenPath := filepath.Join(dir, "hardware-token")
+
+		require.NoError(t, os.WriteFile(internalTokenPath, []byte("internal-secret\n"), 0o600))
+		require.NoError(t, os.WriteFile(hardwareTokenPath, []byte("hardware-secret\n"), 0o600))
+
+		internalAddr := reserveFreeTCPAddress(t)
+		hardwareAddr := reserveFreeTCPAddress(t)
+
+		hwBindEntered := make(chan struct{})
+		releaseHWBind := make(chan struct{})
+
+		opts := &serveDeviceOptions{
+			internalListen:    internalAddr,
+			internalTokenFile: internalTokenPath,
+			hardwareListen:    hardwareAddr,
+			hardwareTokenFile: hardwareTokenPath,
+			model:             "iphone-16-pro",
+			listen: func(ctx context.Context, network, address string) (net.Listener, error) {
+				if address == hardwareAddr {
+					close(hwBindEntered)
+					<-releaseHWBind
+				}
+
+				return (&net.ListenConfig{}).Listen(ctx, network, address)
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		cmd := newServeDeviceCommand()
+		cmd.SetContext(ctx)
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runServeDevice(cmd, opts)
+		}()
+
+		select {
+		case <-hwBindEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for hardware listener bind")
+		}
+
+		// While hardware listener has not finished binding, DeviceLifecycleService
+		// must NOT yet be serving GetStatus requests.
+		lifecycleConn, err := grpc.NewClient(internalAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = lifecycleConn.Close() })
+
+		lifecycleClient := devicev1alpha1.NewDeviceLifecycleServiceClient(lifecycleConn)
+		internalCtx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer internal-secret")
+
+		probeCtx, probeCancel := context.WithTimeout(internalCtx, 150*time.Millisecond)
+		_, probeErr := lifecycleClient.GetStatus(probeCtx, &devicev1alpha1.GetStatusRequest{})
+
+		probeCancel()
+		close(releaseHWBind)
+
+		require.Error(t, probeErr, "lifecycle gRPC must not serve before hardware listener is bound")
+
+		// Once hardware bind completes, both lifecycle and hardware RPCs succeed.
+		require.Eventually(t, func() bool {
+			callCtx, callCancel := context.WithTimeout(internalCtx, 200*time.Millisecond)
+			defer callCancel()
+
+			resp, callErr := lifecycleClient.GetStatus(callCtx, &devicev1alpha1.GetStatusRequest{})
+
+			return callErr == nil && resp.GetState() == devicev1alpha1.GuestState_GUEST_STATE_STOPPED
+		}, 3*time.Second, 15*time.Millisecond)
+
+		hardwareConn, err := grpc.NewClient(hardwareAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = hardwareConn.Close() })
+
+		hardwareClient := devicev1alpha1.NewDeviceHardwareServiceClient(hardwareConn)
+		hwCtx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer hardware-secret")
+
+		infoResp, err := hardwareClient.GetHardwareInfo(hwCtx, &devicev1alpha1.GetHardwareInfoRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, "iphone-16-pro", infoResp.GetModel())
+
+		cancel()
+
+		select {
+		case runErr := <-errCh:
+			require.NoError(t, runErr)
+		case <-time.After(3 * time.Second):
+			t.Fatal("serve-device did not shut down within timeout")
+		}
+	})
+
+	t.Run("closes lifecycle listener cleanly when hardware listener fails to bind", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		internalTokenPath := filepath.Join(dir, "internal-token")
+		hardwareTokenPath := filepath.Join(dir, "hardware-token")
+
+		require.NoError(t, os.WriteFile(internalTokenPath, []byte("internal-secret\n"), 0o600))
+		require.NoError(t, os.WriteFile(hardwareTokenPath, []byte("hardware-secret\n"), 0o600))
+
+		// Occupy a TCP port so hardware listen fails deterministically.
+		occupied, err := net.Listen("tcp", testLoopbackAddr)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = occupied.Close() })
+
+		internalAddr := reserveFreeTCPAddress(t)
+
+		cmd := newServeDeviceCommand()
+		cmd.SetArgs([]string{
+			flagInternalListen, internalAddr,
+			flagInternalTokenFile, internalTokenPath,
+			flagHardwareListen, occupied.Addr().String(),
+			"--token-file", hardwareTokenPath,
+		})
+
+		err = cmd.ExecuteContext(context.Background())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "listen hardware gRPC")
+
+		// Internal lifecycle address must have been closed cleanly on error.
+		rebound, reboundErr := net.Listen("tcp", internalAddr)
+		require.NoError(t, reboundErr, "lifecycle listener must be closed when hardware bind fails")
+
+		_ = rebound.Close()
+	})
 }
 
 func TestServeDeviceEnvFallbacks(t *testing.T) {

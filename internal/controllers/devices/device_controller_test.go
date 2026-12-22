@@ -28,6 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1277,5 +1279,123 @@ func TestDeviceReconcilerGuestBootStates(t *testing.T) {
 		assert.Equal(t, "GuestFailed", readyCond.Reason)
 		assert.LessOrEqual(t, len(readyCond.Message), maxConditionMessageBytes)
 		assert.Contains(t, readyCond.Message, "guest process exited: exit status 1")
+	})
+
+	// ROOT CAUSE:
+	//
+	// reconcileRunningGuestState previously marked the Device permanently Failed
+	// on any Start RPC error, including transient client deadline or transport
+	// errors while x86sim provisioning or auto-start held the driver lock.
+	//
+	// Transient Start RPC errors now keep the Device Booting and requeue, while
+	// permanent errors continue to fail closed.
+	t.Run("keeps Device Booting on transient Start RPC errors and fails closed on permanent errors", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		def := sampleDeviceDefinition()
+		dev := &devicesv1alpha1.Device{
+			Name:       "duo-start-errors",
+			Namespace:  testNamespace,
+			Generation: 1,
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
+					Name: def.Name,
+				},
+			},
+		}
+
+		fakeClient := k8stest.NewFakeClient(t, def, dev)
+		lc := &fakeLifecycleClient{
+			statusResp: &devicev1alpha1.GetStatusResponse{
+				State: devicev1alpha1.GuestState_GUEST_STATE_STOPPED,
+			},
+		}
+		reconciler := &DeviceReconciler{
+			Client:             fakeClient,
+			APIReader:          fakeClient,
+			Scheme:             fakeClient.Scheme(),
+			NewLifecycleClient: lc.open,
+		}
+		req := ctrl.Request{Namespace: testNamespace, Name: dev.Name}
+
+		_, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		var updated devicesv1alpha1.Device
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+
+		var pod corev1.Pod
+		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: updated.Status.RuntimePodName}, &pod))
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.PodIP = "10.0.0.78"
+		pod.Status.Conditions = []corev1.PodCondition{
+			{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			},
+		}
+		require.NoError(t, fakeClient.Status().Update(ctx, &pod))
+
+		transientErrors := []error{
+			status.Error(codes.DeadlineExceeded, "context deadline exceeded"),
+			status.Error(codes.Unavailable, "transport is closing"),
+			status.Error(codes.Canceled, "request canceled"),
+			status.Error(codes.ResourceExhausted, "busy"),
+			context.DeadlineExceeded,
+		}
+
+		for _, transientErr := range transientErrors {
+			lc.mu.Lock()
+			lc.startErr = transientErr
+			lc.mu.Unlock()
+
+			res, recErr := reconciler.Reconcile(ctx, req)
+			require.NoError(t, recErr)
+			assert.Equal(t, bootPollInterval, res.RequeueAfter, "transient Start error %v should requeue", transientErr)
+
+			require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+			assert.Equal(t, devicesv1alpha1.DevicePhaseBooting, updated.Status.Phase, "transient Start error %v must not fail Device", transientErr)
+
+			readyCond := meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
+			require.NotNil(t, readyCond)
+			assert.Equal(t, metav1.ConditionFalse, readyCond.Status)
+			assert.Equal(t, "Booting", readyCond.Reason)
+		}
+
+		// Recovery once Start succeeds.
+		lc.mu.Lock()
+		lc.startErr = nil
+		lc.startResp = &devicev1alpha1.StartResponse{
+			State: devicev1alpha1.GuestState_GUEST_STATE_RUNNING,
+		}
+		lc.mu.Unlock()
+
+		_, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseRunning, updated.Status.Phase)
+
+		// Permanent Start error still fails closed.
+		lc.mu.Lock()
+		lc.statusResp = &devicev1alpha1.GetStatusResponse{
+			State: devicev1alpha1.GuestState_GUEST_STATE_STOPPED,
+		}
+		lc.startResp = nil
+		lc.startErr = status.Error(codes.FailedPrecondition, "no installed simulator runtime")
+		lc.mu.Unlock()
+
+		res, err := reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter)
+
+		require.NoError(t, fakeClient.Get(ctx, req.NamespacedName, &updated))
+		assert.Equal(t, devicesv1alpha1.DevicePhaseFailed, updated.Status.Phase)
+
+		readyCond := meta.FindStatusCondition(updated.Status.Conditions, devicesv1alpha1.DeviceConditionReady)
+		require.NotNil(t, readyCond)
+		assert.Equal(t, "GuestFailed", readyCond.Reason)
+		assert.Contains(t, readyCond.Message, "no installed simulator runtime")
 	})
 }

@@ -138,20 +138,33 @@ func ResolveDeviceDir(configured, dataDir, slug string) string {
 }
 
 // HasInstalledRuntime reports whether <dataDir>/runtimes contains at least one
-// extracted simulator runtime directory.
+// extracted or symlinked simulator runtime directory.
 func HasInstalledRuntime(dataDir string) bool {
 	if strings.TrimSpace(dataDir) == "" {
 		return false
 	}
 
-	entries, err := os.ReadDir(filepath.Join(dataDir, "runtimes"))
+	runtimesDir := filepath.Join(dataDir, "runtimes")
+
+	entries, err := os.ReadDir(runtimesDir)
 	if err != nil {
 		return false
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+
+		if entry.IsDir() {
 			return true
+		}
+
+		if entry.Type()&os.ModeSymlink != 0 {
+			info, statErr := os.Stat(filepath.Join(runtimesDir, entry.Name()))
+			if statErr == nil && info.IsDir() {
+				return true
+			}
 		}
 	}
 

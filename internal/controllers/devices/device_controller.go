@@ -18,10 +18,13 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -608,6 +611,13 @@ func (r *DeviceReconciler) reconcileRunningGuestState(
 	case devicev1alpha1.GuestState_GUEST_STATE_STOPPED:
 		startResp, startErr := lifecycle.Start(ctx, new(devicev1alpha1.StartRequest))
 		if startErr != nil {
+			if isTransientStartError(startErr) {
+				logger.Info("Could not start Device guest yet; will retry", "device", dev.Name, "error", startErr.Error())
+				r.setDeviceBooting(ctx, dev, state.plan.Endpoints, "Waiting for Device guest start")
+
+				return nil, true, reconcilex.RequeueAfter(bootPollInterval)
+			}
+
 			r.setDeviceGuestFailed(ctx, dev, state.plan.Endpoints, fmt.Sprintf("Failed to start Device guest: %v", startErr))
 
 			return nil, true, reconcilex.Stop()
@@ -661,6 +671,22 @@ func (r *DeviceReconciler) reconcileRunningGuestState(
 }
 
 const maxConditionMessageBytes = 16 * 1024
+
+func isTransientStartError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+
+	switch status.Code(err) {
+	case codes.DeadlineExceeded,
+		codes.Unavailable,
+		codes.Canceled,
+		codes.ResourceExhausted:
+		return true
+	default:
+		return false
+	}
+}
 
 func truncateConditionMessage(msg string) string {
 	if len(msg) <= maxConditionMessageBytes {

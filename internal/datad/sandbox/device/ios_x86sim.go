@@ -86,11 +86,16 @@ type X86SimDriver struct {
 	done        chan struct{}
 	serveCmd    *exec.Cmd
 	serveDone   chan struct{}
+	bootCancel  context.CancelFunc
 	stopping    bool
 	claimed     bool
 	posture     devicev1alpha1.FoldPosture
 	hingeAngle  int32
 	orientation devicev1alpha1.Orientation
+
+	swcdMu   sync.Mutex
+	swcdBoot chan struct{}
+	swcdDone bool
 }
 
 var _ Driver = (*X86SimDriver)(nil)
@@ -218,7 +223,13 @@ func (d *X86SimDriver) Resume(_ context.Context) (devicev1alpha1.GuestState, err
 
 	pid := d.cmd.Process.Pid
 	servePID := processPID(d.serveCmd)
+	bootCancel := d.bootCancel
+	d.bootCancel = nil
 	d.mu.Unlock()
+
+	if bootCancel != nil {
+		bootCancel()
+	}
 
 	err := resumeProcessGroup(pid)
 	if err != nil {
@@ -334,9 +345,72 @@ func (d *X86SimDriver) SetOrientation(ctx context.Context, orientation devicev1a
 }
 
 // WaitReady blocks until the booted iOS simulator renders its home screen or
-// ctx is canceled. Used by WarmPool replicas before freezing with Pause.
+// ctx is canceled, and ensures post-boot system daemons (such as com.apple.swcd)
+// are bootstrapped before WarmPool replicas freeze with Pause.
 func (d *X86SimDriver) WaitReady(ctx context.Context, timeout time.Duration) error {
-	return mapX86SimError(d.client.WaitHome(ctx, timeout))
+	bootDone := d.currentBootChannel()
+
+	err := mapX86SimError(d.client.WaitHome(ctx, timeout))
+	if err != nil {
+		return err
+	}
+
+	d.ensureSWCDWithWarning(ctx, bootDone)
+
+	return nil
+}
+
+func (d *X86SimDriver) currentBootChannel() chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.done
+}
+
+func (d *X86SimDriver) runPostBootBootstrap(ctx context.Context, bootDone chan struct{}) {
+	err := d.client.WaitHome(ctx, x86sim.DefaultWaitHomeTimeout)
+	if err != nil {
+		return
+	}
+
+	d.ensureSWCDWithWarning(ctx, bootDone)
+}
+
+func (d *X86SimDriver) ensureSWCDWithWarning(ctx context.Context, bootDone chan struct{}) {
+	err := d.ensureSWCDOnce(ctx, bootDone)
+	if err != nil && ctx.Err() == nil && d.cfg.Output != nil {
+		_, _ = fmt.Fprintf(d.cfg.Output, "rc-kube serve-device: warning: bootstrap %s failed: %v\n", x86sim.SWCDLabel, err)
+	}
+}
+
+func (d *X86SimDriver) ensureSWCDOnce(ctx context.Context, bootDone chan struct{}) error {
+	d.swcdMu.Lock()
+	defer d.swcdMu.Unlock()
+
+	if bootDone != nil && d.swcdBoot != bootDone {
+		return nil
+	}
+
+	if d.swcdDone {
+		return nil
+	}
+
+	d.mu.Lock()
+	running := d.state == devicev1alpha1.GuestState_GUEST_STATE_RUNNING && (bootDone == nil || d.done == bootDone)
+	d.mu.Unlock()
+
+	if !running {
+		return nil
+	}
+
+	err := d.client.EnsureSWCD(ctx)
+	if err != nil {
+		return err
+	}
+
+	d.swcdDone = true
+
+	return nil
 }
 
 func (d *X86SimDriver) pauseLocked(skipIfClaimed bool) (devicev1alpha1.GuestState, error) {
@@ -364,7 +438,13 @@ func (d *X86SimDriver) pauseLocked(skipIfClaimed bool) (devicev1alpha1.GuestStat
 
 	pid := d.cmd.Process.Pid
 	servePID := processPID(d.serveCmd)
+	bootCancel := d.bootCancel
+	d.bootCancel = nil
 	d.mu.Unlock()
+
+	if bootCancel != nil {
+		bootCancel()
+	}
 
 	err := pauseProcessGroup(pid)
 	if err != nil {
@@ -544,11 +624,20 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 		return devicev1alpha1.GuestState_GUEST_STATE_FAILED, serveErr
 	}
 
+	bootCtx, bootCancel := context.WithCancel(context.Background())
+
+	d.swcdMu.Lock()
+	d.swcdBoot = done
+	d.swcdDone = false
+	d.swcdMu.Unlock()
+
 	d.mu.Lock()
+	prevBootCancel := d.bootCancel
 	d.cmd = cmd
 	d.done = done
 	d.serveCmd = serveCmd
 	d.serveDone = serveDone
+	d.bootCancel = bootCancel
 	d.stopping = false
 	d.state = devicev1alpha1.GuestState_GUEST_STATE_RUNNING
 	d.message = ""
@@ -559,7 +648,12 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 	}
 	d.mu.Unlock()
 
+	if prevBootCancel != nil {
+		prevBootCancel()
+	}
+
 	go d.reapGuest(cmd, done)
+	go d.runPostBootBootstrap(bootCtx, done)
 
 	if serveCmd != nil {
 		go d.reapCompanion(serveCmd, serveDone)
@@ -629,12 +723,17 @@ func (d *X86SimDriver) reapCompanion(watched *exec.Cmd, watchedDone chan struct{
 func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 	waitErr := watched.Wait()
 
-	var killServe *exec.Cmd
+	var (
+		killServe  *exec.Cmd
+		bootCancel context.CancelFunc
+	)
 
 	d.mu.Lock()
 	if d.cmd == watched {
 		d.cmd = nil
 		d.done = nil
+		bootCancel = d.bootCancel
+		d.bootCancel = nil
 
 		if d.stopping {
 			d.state = devicev1alpha1.GuestState_GUEST_STATE_STOPPED
@@ -650,6 +749,10 @@ func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 		d.stopping = false
 	}
 	d.mu.Unlock()
+
+	if bootCancel != nil {
+		bootCancel()
+	}
 
 	if killServe != nil && killServe.Process != nil {
 		_ = terminateProcessGroup(killServe.Process, true)
@@ -674,6 +777,8 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 	done := d.done
 	serveCmd := d.serveCmd
 	serveDone := d.serveDone
+	bootCancel := d.bootCancel
+	d.bootCancel = nil
 	wasPaused := d.state == devicev1alpha1.GuestState_GUEST_STATE_PAUSED
 
 	if cmd == nil || cmd.Process == nil {
@@ -682,6 +787,10 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 		d.stopping = false
 		d.mu.Unlock()
 
+		if bootCancel != nil {
+			bootCancel()
+		}
+
 		stopCompanion(ctx, serveCmd, serveDone, stopCfg.force || wasPaused)
 
 		return devicev1alpha1.GuestState_GUEST_STATE_STOPPED, nil
@@ -689,6 +798,10 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 
 	d.stopping = true
 	d.mu.Unlock()
+
+	if bootCancel != nil {
+		bootCancel()
+	}
 
 	stopCompanion(ctx, serveCmd, serveDone, stopCfg.force || wasPaused)
 

@@ -751,4 +751,91 @@ esac
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
 		assert.Less(t, elapsed, gracefulStopTimeout/2, "stopping a paused companion should force-kill immediately instead of waiting for gracefulStopTimeout")
 	})
+
+	// ROOT CAUSE:
+	//
+	// Upstream x86sim v0.18.0 omits com.apple.swcd from its LaunchDaemons allowlist
+	// and regenerates <deviceDir>/LaunchDaemons on every boot. Without swcd,
+	// ASWebAuthenticationSession HTTPS callbacks fail immediately in SafariViewService
+	// with WebAuthenticationSession Code=1.
+	//
+	// X86SimDriver now writes com.apple.swcd.plist and bootstraps com.apple.swcd into
+	// launchd_sim once home readiness is reached (both in background after Start and
+	// synchronously inside WaitReady before WarmPool PauseIfUnclaimed).
+	t.Run("bootstraps com.apple.swcd once after Start and before WarmPool PauseIfUnclaimed", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		dataDir := t.TempDir()
+		deviceDir := filepath.Join(dataDir, "var", "device-a64-duo")
+		swcdBin := filepath.Join(dataDir, "runtimes", "ios-27.2-arm64", "RuntimeRoot", "usr", "libexec", "swcd")
+		require.NoError(t, os.MkdirAll(filepath.Join(deviceDir, "LaunchDaemons"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "model"), []byte("iPhone Duo\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "runtime"), []byte("ios-27.2-arm64\n"), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Dir(swcdBin), 0o755))
+		require.NoError(t, os.WriteFile(swcdBin, []byte("swcd"), 0o755))
+
+		bootstrapped := filepath.Join(t.TempDir(), "swcd-bootstrapped")
+		bin, logPath := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  wait)
+    exit 0
+    ;;
+  spawn)
+    if [ "$2" = "/bin/launchctl" ] && [ "$3" = "list" ]; then
+      if [ -f "`+bootstrapped+`" ]; then
+        printf -- "-\t0\tcom.apple.swcd\n"
+      else
+        printf -- "-\t0\tcom.apple.SpringBoard\n"
+      fi
+      exit 0
+    fi
+    if [ "$2" = "/bin/launchctl" ] && [ "$3" = "bootstrap" ]; then
+      touch "`+bootstrapped+`"
+      exit 0
+    fi
+    exit 1
+    ;;
+  version|fidelity)
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`)
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:      "iPhone Duo",
+			BinaryPath: bin,
+			DataDir:    dataDir,
+			DeviceDir:  deviceDir,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		state, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		require.NoError(t, drv.WaitReady(context.Background(), 5*time.Second))
+
+		assert.FileExists(t, filepath.Join(deviceDir, "LaunchDaemons", "com.apple.swcd.plist"))
+		assert.FileExists(t, bootstrapped)
+
+		// PauseIfUnclaimed succeeds cleanly after WaitReady finished bootstrapping swcd.
+		pausedState, err := drv.PauseIfUnclaimed(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_PAUSED, pausedState)
+
+		logBytes, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(logBytes), "spawn /bin/launchctl bootstrap"), "swcd must be bootstrapped exactly once per boot")
+	})
 }

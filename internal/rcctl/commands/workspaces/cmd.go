@@ -50,6 +50,7 @@ import (
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -143,20 +144,38 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
+			isHyperVVM := rcplatform.IsHyperVVMPlacement(osName, options.placement.NodeSelector, tolerations)
+
 			if osName == darwinOSName && len(options.environments) > 0 {
 				return errors.New("darwin Workspaces do not support --env")
+			}
+
+			if isHyperVVM && len(options.environments) > 0 {
+				return errors.New("hyper-v VM Workspaces do not support --env")
 			}
 
 			if osName == darwinOSName && (cmd.Flags().Changed("size") || cmd.Flags().Changed("storage-class") || cmd.Flags().Changed("volume-mode")) {
 				return errors.New("darwin Workspaces use the controller's host-path root; --size, --storage-class, and --volume-mode are unsupported")
 			}
 
+			if isHyperVVM && (cmd.Flags().Changed("size") || cmd.Flags().Changed("storage-class") || cmd.Flags().Changed("volume-mode")) {
+				return errors.New("hyper-v VM Workspaces use differencing VHDX storage; --size, --storage-class, and --volume-mode are unsupported")
+			}
+
 			if osName == darwinOSName && options.docker {
 				return errors.New("darwin Workspaces do not support --docker")
 			}
 
+			if isHyperVVM && options.docker {
+				return errors.New("hyper-v VM Workspaces do not support --docker")
+			}
+
 			if osName == darwinOSName && strings.TrimSpace(options.warmPool) != "" {
 				return errors.New("darwin Workspaces do not support --warm-pool")
+			}
+
+			if isHyperVVM && strings.TrimSpace(options.warmPool) != "" {
+				return errors.New("hyper-v VM Workspaces do not support --warm-pool")
 			}
 
 			volumeMode, err := parseWorkspaceVolumeMode(options.volumeMode)
@@ -236,8 +255,9 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				}
 			}
 			// A Home environment provides the home volume; without one the
-			// Workspace keeps its own storage.
-			if (placement == nil || placement.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix) && osName != darwinOSName {
+			// Workspace keeps its own storage. Darwin and Hyper-V VM Workspaces
+			// use node-local VM storage and do not allocate a Home PVC.
+			if (placement == nil || placement.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix) && osName != darwinOSName && !isHyperVVM {
 				size, err := command.ParsePositiveSize(options.size)
 				if err != nil {
 					return fmt.Errorf("parse --size: %w", err)
@@ -261,11 +281,11 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 
 			if options.noServiceAccount {
 				workspace.Spec.AutomountServiceAccountToken = boolPointer(false)
-			} else if osName == darwinOSName {
+			} else if osName == darwinOSName || isHyperVVM {
 				workspace.Spec.AutomountServiceAccountToken = boolPointer(false)
 			}
 
-			if osName != darwinOSName {
+			if osName != darwinOSName && !isHyperVVM {
 				err := volumeclaim.Preflight(cmd.Context(), clusterClient.Kube, workspace, volumeclaim.WorkspaceHome, 0)
 				if err != nil {
 					return err

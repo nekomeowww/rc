@@ -297,7 +297,7 @@ func (r *WorkspaceReconciler) reconcileWorkspace(ctx *workspaceContext, pass *wo
 
 func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *workspace.Workspace) error {
 	switch {
-	case ws.IsDarwin():
+	case !ws.UsesHomePVC():
 		return nil
 
 	case ws.Home == nil && homeclaims.NeedsProvisioning(ws.Raw):

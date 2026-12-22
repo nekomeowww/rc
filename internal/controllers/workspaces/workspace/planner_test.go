@@ -217,6 +217,121 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		assert.Equal(t, "example.com/runner:darwin", resolved.Image)
 		assert.Equal(t, "example.com/runner:darwin", resolved.DesiredImage)
 	})
+
+	hypervTolerations := []corev1.Toleration{
+		{
+			Key:      rcplatform.VirtualKubeletProviderKey,
+			Value:    rcplatform.HyperVVirtualKubeletProvider,
+			Operator: corev1.TolerationOpEqual,
+			Effect:   corev1.TaintEffectNoSchedule,
+		},
+	}
+
+	hypervCases := []struct {
+		name           string
+		spec           workspacesv1alpha1.WorkspaceSpec
+		policyOverride func(*managerconfig.ManagerConfig)
+		wantReason     string
+	}{
+		{
+			name: "rejects hyper-v environment",
+			spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:          corev1.Windows,
+				Tolerations: hypervTolerations,
+				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+					{Name: "env"},
+				},
+			},
+			wantReason: "UnsupportedHyperVEnvironment",
+		},
+		{
+			name: "rejects hyper-v mounts",
+			spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:          corev1.Windows,
+				Tolerations: hypervTolerations,
+				Mounts: []workspacesv1alpha1.WorkspaceMount{
+					{Name: testPlannerMountName, Path: testPlannerMountName},
+				},
+			},
+			wantReason: "UnsupportedHyperVMount",
+		},
+		{
+			name: "rejects hyper-v configmap projection",
+			spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:          corev1.Windows,
+				Tolerations: hypervTolerations,
+				ConfigMapRefs: []workspacesv1alpha1.LocalReference{
+					{Name: "cm"},
+				},
+			},
+			wantReason: "UnsupportedHyperVProjection",
+		},
+		{
+			name: "rejects hyper-v secret projection",
+			spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:          corev1.Windows,
+				Tolerations: hypervTolerations,
+				SecretRefs: []workspacesv1alpha1.LocalReference{
+					{Name: "sec"},
+				},
+			},
+			wantReason: "UnsupportedHyperVProjection",
+		},
+		{
+			name: "rejects hyper-v without image",
+			spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:          corev1.Windows,
+				Tolerations: hypervTolerations,
+			},
+			policyOverride: func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.WindowsRunnerImage = ""
+			},
+			wantReason: workspaceobj.ReasonImageRequired,
+		},
+	}
+
+	for _, tc := range hypervCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "planner-hyperv",
+				Namespace: testPlannerNamespace,
+				Spec:      tc.spec,
+			}
+
+			cfg := newTestWorkspaceManagerConfig(t, ws, baseMutate, tc.policyOverride)
+			_, err := workspaceobj.PlanPlatform(ws, cfg)
+			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			require.True(t, ok)
+			assert.Equal(t, tc.wantReason, rej.Reason)
+			assert.Zero(t, rej.RequeueAfter)
+		})
+	}
+
+	t.Run("resolves valid hyper-v vm workspace without storage and allows services", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "win-desktop",
+			Namespace: testPlannerNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:          corev1.Windows,
+				Image:       "hyperv/win11:base",
+				Tolerations: hypervTolerations,
+				Services: []workspacesv1alpha1.WorkspaceService{
+					{Name: "agent"},
+				},
+			},
+		}
+
+		resolved, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
+		require.NoError(t, err)
+		assert.True(t, resolved.Runtime.IsHyperVVM())
+		assert.Equal(t, "hyperv/win11:base", resolved.Image)
+		assert.Equal(t, "hyperv/win11:base", resolved.DesiredImage)
+		assert.Empty(t, resolved.HomeClaimName)
+	})
 }
 
 func TestPlanBlankWorkspace(t *testing.T) {

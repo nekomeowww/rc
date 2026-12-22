@@ -50,6 +50,39 @@ const (
 // Darwin Pods are selected by node label and intentionally omit spec.os.
 const Darwin corev1.OSName = "darwin"
 
+const (
+	// VirtualKubeletProviderKey is the node label and taint key used by
+	// Virtual Kubelet providers such as macos-vz and hyperv.
+	VirtualKubeletProviderKey = "virtual-kubelet.io/provider"
+	// HyperVVirtualKubeletProvider is the provider value registered by the
+	// Windows Hyper-V Virtual Kubelet provider (ADR 0015).
+	HyperVVirtualKubeletProvider = "hyperv"
+)
+
+// IsHyperVVMPlacement reports whether a Windows workload targets a Hyper-V
+// Virtual Kubelet node via its provider label or toleration.
+func IsHyperVVMPlacement(osName corev1.OSName, nodeSelector map[string]string, tolerations []corev1.Toleration) bool {
+	if osName != corev1.Windows {
+		return false
+	}
+
+	if nodeSelector[VirtualKubeletProviderKey] == HyperVVirtualKubeletProvider {
+		return true
+	}
+
+	for _, toleration := range tolerations {
+		if toleration.Key != VirtualKubeletProviderKey || toleration.Value != HyperVVirtualKubeletProvider {
+			continue
+		}
+
+		if toleration.Operator == "" || toleration.Operator == corev1.TolerationOpEqual {
+			return true
+		}
+	}
+
+	return false
+}
+
 // ErrUnsupportedOS reports an OS outside Kubernetes' Linux and Windows set.
 var ErrUnsupportedOS = errors.New("unsupported runtime OS")
 
@@ -167,6 +200,12 @@ func injectsRCKube(pod *corev1.Pod) bool {
 
 // OS returns the validated Kubernetes Pod OS.
 func (runtime Runtime) OS() corev1.OSName { return runtime.os }
+
+// IsHyperVVM reports whether this Windows runtime targets a Hyper-V Virtual
+// Kubelet node backed by per-Pod differencing VHDX virtual machines (ADR 0015).
+func (runtime Runtime) IsHyperVVM() bool {
+	return IsHyperVVMPlacement(runtime.os, runtime.placement.NodeSelector, runtime.placement.Tolerations)
+}
 
 // Executable returns the rc-kube that the runtime container runs.
 func (runtime Runtime) Executable() string { return runtime.layout.executable }

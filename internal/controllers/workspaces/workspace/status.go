@@ -74,7 +74,7 @@ func applyWorkspaceStatus(
 		workspaceobj.ApplyStorageArchiveStatus(current, resolved)
 	}
 
-	if current.Spec.OS == rcplatform.Darwin {
+	if current.Spec.OS == rcplatform.Darwin || rcplatform.IsHyperVVMPlacement(current.Spec.OS, current.Spec.NodeSelector, current.Spec.Tolerations) {
 		current.Status.HomeVolumeClaimName = ""
 		current.Status.HomeStorageCapacity = nil
 	} else if resolved != nil && resolved.HomeClaimName != "" {

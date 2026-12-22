@@ -393,23 +393,20 @@ func lxcfsVolumes(dir string) ([]corev1.Volume, []corev1.VolumeMount) {
 	return volumes, mounts
 }
 
-// WorkspacePod compiles a final Pod without post-construction platform rewrites.
-func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
-	err := validateWorkspacePodIntent(runtime.os, intent)
-	if err != nil {
-		return nil, err
-	}
-
-	if runtime.os == Darwin {
-		return runtime.darwinWorkspacePod(intent)
-	}
-
+func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1.Volume, []corev1.VolumeMount, bool, error) {
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
 
-	volumes = append(volumes, corev1.Volume{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}})
+	usesHomeVolume := !runtime.IsHyperVVM() || intent.HomeClaim != ""
+	if usesHomeVolume {
+		volumes = append(volumes, corev1.Volume{
+			Name:                  homeVolumeName,
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim},
+		})
+	}
+
 	if intent.HotMountRoot != "" {
 		if runtime.os != corev1.Linux {
-			return nil, errors.New("hot Worktree mounts require a Linux runtime")
+			return nil, nil, false, errors.New("hot Worktree mounts require a Linux runtime")
 		}
 
 		kind := corev1.HostPathDirectoryOrCreate
@@ -422,7 +419,32 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
 	volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
 	volumes = append(volumes, lxcfsVolumeList...)
-	volumes = append(volumes, corev1.Volume{Name: runtimeVolumeName, EmptyDir: runtimeEmptyDir(runtime.os)})
+
+	if !runtime.IsHyperVVM() {
+		volumes = append(volumes, corev1.Volume{
+			Name:     runtimeVolumeName,
+			EmptyDir: runtimeEmptyDir(runtime.os),
+		})
+	}
+
+	return volumes, lxcfsMounts, usesHomeVolume, nil
+}
+
+// WorkspacePod compiles a final Pod without post-construction platform rewrites.
+func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
+	err := validateWorkspacePodIntent(runtime.os, intent)
+	if err != nil {
+		return nil, err
+	}
+
+	if runtime.os == Darwin {
+		return runtime.darwinWorkspacePod(intent)
+	}
+
+	volumes, lxcfsMounts, usesHomeVolume, err := runtime.workspaceBaseVolumes(intent)
+	if err != nil {
+		return nil, err
+	}
 
 	var (
 		initContainers        []corev1.Container
@@ -464,7 +486,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+len(additionalBlockMounts)+5)
-	mounts = append(mounts, homeMount)
+	if usesHomeVolume {
+		mounts = append(mounts, homeMount)
+	}
 
 	if intent.HotMountRoot != "" {
 		propagation := corev1.MountPropagationHostToContainer
@@ -478,7 +502,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	mounts = append(mounts, additionalBlockMounts...)
 	dockerSharedMounts := slices.Clone(mounts)
 	mounts = append(mounts, lxcfsMounts...)
-	mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
+	if !runtime.IsHyperVVM() {
+		mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
+	}
+
 	mounts = append(mounts, rcKubeMounts...)
 
 	dockerAttachment := buildDockerSidecarAttachment(

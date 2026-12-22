@@ -5,6 +5,10 @@ The manager continues to run on Linux. Set `spec.os: windows`; rc selects Window
 nodes, uses Windows paths and PowerShell lifecycle scripts, and communicates
 with the supervisor through a local named pipe. Linux remains the API default.
 
+For workloads that require a full interactive Windows desktop session (DWM/DXGI)
+or Hyper-V GPU Partitioning instead of Windows containers, see
+[Windows Hyper-V VM Workspaces](for-windows-hyperv-cluster.md).
+
 ## Runtime contract
 
 | Behavior | Windows implementation |

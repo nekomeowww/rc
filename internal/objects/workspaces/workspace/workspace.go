@@ -76,6 +76,17 @@ func (ws *Workspace) IsDarwin() bool {
 	return ws.Plan != nil && ws.Plan.Runtime.OS() == rcplatform.Darwin
 }
 
+func (ws *Workspace) IsHyperVVM() bool {
+	return ws.Plan != nil && ws.Plan.Runtime.IsHyperVVM()
+}
+
+// UsesHomePVC reports whether this Workspace backs its home directory with a
+// Kubernetes PersistentVolumeClaim. Darwin and Hyper-V VM runtimes use
+// node-local VM storage instead.
+func (ws *Workspace) UsesHomePVC() bool {
+	return !ws.IsDarwin() && !ws.IsHyperVVM()
+}
+
 func (ws *Workspace) RunnerImage() string {
 	if ws.Plan == nil {
 		return ""
@@ -135,9 +146,10 @@ func (ws *Workspace) LoadPodLive(session reconcilex.Session) error {
 }
 
 // LoadHome resolves and loads the Workspace's Home PVC (cached first, falling
-// back to live APIReader when absent). Darwin Workspaces have no Home PVC.
+// back to live APIReader when absent). Darwin and Hyper-V VM Workspaces have
+// no Home PVC.
 func (ws *Workspace) LoadHome(session reconcilex.Session) error {
-	if ws.IsDarwin() {
+	if !ws.UsesHomePVC() {
 		ws.Home = nil
 		if ws.Plan != nil {
 			ws.Plan.HomeClaimName = ""

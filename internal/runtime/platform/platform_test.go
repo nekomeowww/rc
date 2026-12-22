@@ -118,6 +118,68 @@ func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 	assert.Equal(t, darwinHome+"/.rc/run/rc-kube.sock", target.Endpoint)
 }
 
+func TestIsHyperVVMPlacement(t *testing.T) {
+	t.Parallel()
+
+	hypervToleration := corev1.Toleration{
+		Key:      VirtualKubeletProviderKey,
+		Value:    HyperVVirtualKubeletProvider,
+		Operator: corev1.TolerationOpEqual,
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+
+	assert.True(t, IsHyperVVMPlacement(corev1.Windows, map[string]string{VirtualKubeletProviderKey: HyperVVirtualKubeletProvider}, nil))
+	assert.True(t, IsHyperVVMPlacement(corev1.Windows, map[string]string{corev1.LabelHostname: "win-vm-node"}, []corev1.Toleration{hypervToleration}))
+	assert.False(t, IsHyperVVMPlacement(corev1.Windows, nil, nil))
+	assert.False(t, IsHyperVVMPlacement(corev1.Linux, map[string]string{VirtualKubeletProviderKey: HyperVVirtualKubeletProvider}, []corev1.Toleration{hypervToleration}))
+	assert.False(t, IsHyperVVMPlacement(Darwin, map[string]string{VirtualKubeletProviderKey: HyperVVirtualKubeletProvider}, []corev1.Toleration{hypervToleration}))
+}
+
+func TestHyperVVMWorkspacePod(t *testing.T) {
+	t.Parallel()
+
+	runtime, err := Resolve(Target{
+		OS: corev1.Windows,
+		Placement: Placement{
+			NodeSelector: map[string]string{
+				VirtualKubeletProviderKey: HyperVVirtualKubeletProvider,
+			},
+			Tolerations: []corev1.Toleration{
+				{
+					Key:      VirtualKubeletProviderKey,
+					Value:    HyperVVirtualKubeletProvider,
+					Operator: corev1.TolerationOpEqual,
+					Effect:   corev1.TaintEffectNoSchedule,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, runtime.IsHyperVVM())
+
+	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+		Metadata: metav1.ObjectMeta{
+			Name:      "win-desktop",
+			Namespace: "rc-dev",
+		},
+		Image: "hyperv/win11:base",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, pod.Spec.OS)
+	assert.Equal(t, corev1.Windows, pod.Spec.OS.Name)
+	assert.Equal(t, "windows", pod.Spec.NodeSelector[corev1.LabelOSStable])
+	assert.Equal(t, HyperVVirtualKubeletProvider, pod.Spec.NodeSelector[VirtualKubeletProviderKey])
+	assert.Empty(t, pod.Spec.Volumes, "Hyper-V VM Pods use differencing VHDX storage rather than PVC/emptyDir volumes")
+	require.Len(t, pod.Spec.Containers, 1)
+	container := pod.Spec.Containers[0]
+	assert.Empty(t, container.VolumeMounts)
+	assert.Contains(t, container.Args, windowsExecutable)
+	assert.Contains(t, container.Args, `\\.\pipe\rc-kube`)
+	require.NotNil(t, container.ReadinessProbe)
+	require.NotNil(t, container.ReadinessProbe.Exec)
+	assert.Equal(t, []string{windowsExecutable, "health", "--socket", `\\.\pipe\rc-kube`}, container.ReadinessProbe.Exec.Command)
+}
+
 func TestProcessCompilesLogicalRequest(t *testing.T) {
 	t.Parallel()
 

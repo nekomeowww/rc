@@ -171,7 +171,7 @@ func (ws *Workspace) ResolveDependencies(session reconcilex.Session) error {
 		return err
 	}
 
-	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(raw, resolved.Runtime.OS())
+	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(raw, resolved.Runtime)
 
 	return nil
 }

@@ -30,6 +30,9 @@ import (
 const (
 	defaultStreamActivityThrottle = 2 * time.Second
 	defaultStreamDialTimeout      = 5 * time.Second
+
+	// acceptRetryDelay is the wait after a failed Accept call.
+	acceptRetryDelay = 100 * time.Millisecond
 )
 
 type displayStreamProxyOptions struct {
@@ -236,27 +239,19 @@ func (p *DisplayStreamProxy) Close() error {
 	return closeErr
 }
 
-func (p *DisplayStreamProxy) isClosed() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	return p.closed
-}
-
 func (p *DisplayStreamProxy) acceptLoop() {
 	for {
 		conn, err := p.listener.Accept()
 		if err != nil {
-			if p.isClosed() || errors.Is(err, net.ErrClosed) {
+			// Until Close, the listener stays open. Errors such as EMFILE end when
+			// other connections close, so stopping here would leave new clients
+			// connected but never served.
+			select {
+			case <-p.ctx.Done():
 				return
-			}
-
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			case <-time.After(acceptRetryDelay):
 				continue
 			}
-
-			return
 		}
 
 		p.wg.Go(func() {

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -83,6 +84,24 @@ func startEchoUpstream(t *testing.T) string {
 	})
 
 	return ln.Addr().String()
+}
+
+// flakyListener fails the first Accept calls like a process that has no free
+// file descriptors.
+type flakyListener struct {
+	net.Listener
+
+	failures int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.failures > 0 {
+		l.failures--
+
+		return nil, syscall.EMFILE
+	}
+
+	return l.Listener.Accept()
 }
 
 func TestDisplayStreamProxy(t *testing.T) {
@@ -351,6 +370,44 @@ func TestDisplayStreamProxy(t *testing.T) {
 
 			return active == 0
 		}, 2*time.Second, 10*time.Millisecond)
+	})
+
+	// ROOT CAUSE:
+	//
+	// The accept loop returned on any error that was not a timeout, such as
+	// EMFILE. The listener stayed open, so clients connected but were never
+	// served until the Device restarted.
+	//
+	// The loop now waits and tries again until the listener is closed.
+	t.Run("keeps accepting after a temporary Accept error", func(t *testing.T) {
+		t.Parallel()
+
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		proxy, err := NewDisplayStreamProxy(
+			"",
+			startEchoUpstream(t),
+			NewActivityTracker(),
+			WithStreamProxyListener(&flakyListener{Listener: ln, failures: 3}),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			assert.NoError(t, proxy.Close())
+		})
+
+		conn, err := net.DialTimeout("tcp", proxy.Addr().String(), 2*time.Second)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+
+		_, err = conn.Write([]byte("ping"))
+		require.NoError(t, err)
+
+		got := make([]byte, len("ping"))
+		_, err = io.ReadFull(conn, got)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("ping"), got)
 	})
 
 	t.Run("ignores failed upstream dials without incrementing ActiveStreams", func(t *testing.T) {

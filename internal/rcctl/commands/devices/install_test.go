@@ -854,3 +854,43 @@ func TestPrepareInstallSigningPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveInstallBundleID(t *testing.T) {
+	t.Parallel()
+
+	local := inspectedSource{
+		Bundle: &appBundleInfo{
+			BundleIdentifier: testInstallBundleID,
+		},
+	}
+
+	t.Run("uses CFBundleIdentifier by default", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := resolveInstallBundleID(local, "")
+		require.NoError(t, err)
+		assert.Equal(t, testInstallBundleID, got)
+	})
+
+	t.Run("uses --bundle-id when the source cannot be inspected", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := resolveInstallBundleID(inspectedSource{}, testInstallBundleID)
+		require.NoError(t, err)
+		assert.Equal(t, testInstallBundleID, got)
+	})
+
+	// ROOT CAUSE:
+	//
+	// --bundle-id replaced the identifier used to sign, terminate, and launch,
+	// but Info.plist kept CFBundleIdentifier. installd registered the app under
+	// CFBundleIdentifier, so --launch used an identifier that was not installed.
+	//
+	// A --bundle-id that differs from CFBundleIdentifier is now rejected.
+	t.Run("rejects --bundle-id that differs from CFBundleIdentifier", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := resolveInstallBundleID(local, "com.example.other")
+		require.ErrorContains(t, err, "does not match CFBundleIdentifier")
+	})
+}

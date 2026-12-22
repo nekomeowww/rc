@@ -166,7 +166,7 @@ staged executable in-Pod with rcodesign before installing.`,
 
 	cmd.Flags().StringVar(&opts.entitlements, "entitlements", "", "Explicit entitlements XML plist file (implies --sign=auto unless --sign=off)")
 	cmd.Flags().StringVar(&opts.teamID, "team-id", "", "Apple Team ID to inject into application-identifier and com.apple.developer.team-identifier (implies --sign=auto unless --sign=off)")
-	cmd.Flags().StringVar(&opts.bundleID, "bundle-id", "", "Override app bundle identifier (defaults to CFBundleIdentifier from Info.plist)")
+	cmd.Flags().StringVar(&opts.bundleID, "bundle-id", "", "App bundle identifier for --launch when SOURCE is a URL or archive (defaults to CFBundleIdentifier from Info.plist)")
 	cmd.Flags().BoolVar(&opts.launch, "launch", false, "Launch the installed app after installation")
 	cmd.Flags().BoolVar(&opts.noTerminate, "no-terminate", false, "Skip terminating an existing running instance before reinstalling")
 
@@ -220,9 +220,9 @@ func runInstallDevice(
 		return err
 	}
 
-	bundleID := opts.bundleID
-	if bundleID == "" && source.Bundle != nil {
-		bundleID = source.Bundle.BundleIdentifier
+	bundleID, err := resolveInstallBundleID(source, opts.bundleID)
+	if err != nil {
+		return err
 	}
 
 	plan, err := prepareInstallSigningPlan(source, opts, bundleID)
@@ -255,6 +255,22 @@ func runInstallDevice(
 	}
 
 	return runLocalInstall(ctx, execRunner, execTarget, x86CLI, deviceName, source, bundleID, opts, plan, stageIDFn, out, errOut)
+}
+
+// resolveInstallBundleID returns the identifier under which installd registers
+// the app. It rejects an override that differs from Info.plist, because rcctl
+// does not rewrite Info.plist.
+func resolveInstallBundleID(source inspectedSource, override string) (string, error) {
+	if source.Bundle == nil {
+		return override, nil
+	}
+
+	actual := source.Bundle.BundleIdentifier
+	if override != "" && override != actual {
+		return "", fmt.Errorf("--bundle-id %q does not match CFBundleIdentifier %q in Info.plist", override, actual)
+	}
+
+	return actual, nil
 }
 
 func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptions, bundleID string) (signingPlan, error) {

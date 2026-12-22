@@ -20,11 +20,15 @@ limitations under the License.
 package workspace
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
@@ -34,6 +38,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/cfval"
@@ -260,6 +265,55 @@ func (ws *Workspace) PodNeedsRebuild(expectedTopology string, desired corev1.Res
 	resourcesChanged := !topologyChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(ws.Pod, desired, ws.Plan)
 
 	return topologyChanged, resourcesChanged
+}
+
+// PodNeedsDevicesMount reports whether a running Linux or Windows Pod
+// (for example one adopted from a WarmPool or started before upgrade)
+// lacks the rc-devices Projected Secret volume while at least one Device
+// is attached to the Workspace.
+func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, error) {
+	if ws.Plan.Runtime.OS() == rcplatform.Darwin {
+		return false, nil
+	}
+
+	if slices.ContainsFunc(ws.Pod.Spec.Volumes, func(vol corev1.Volume) bool {
+		return vol.Name == rcplatform.DevicesVolumeName
+	}) {
+		return false, nil
+	}
+
+	key := client.ObjectKey{
+		Namespace: ws.Raw.Namespace,
+		Name:      deviceobj.WorkspaceDevicesSecretName(ws.Raw.Name),
+	}
+
+	secret, err := session.Kube().GetCachedOne[*corev1.Secret](session, key)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("get Workspace devices Secret %s: %w", key.Name, err)
+	}
+
+	return workspaceDevicesSecretHasEntries(session, secret), nil
+}
+
+// NOTICE: The manifest.json key and {"devices":[...]} shape must match
+// workspaceDeviceManifest in internal/controllers/devices/device_runtime.go.
+func workspaceDevicesSecretHasEntries(session reconcilex.Session, secret *corev1.Secret) bool {
+	var manifest struct {
+		Devices []json.RawMessage `json:"devices"`
+	}
+
+	err := json.Unmarshal(secret.Data[deviceobj.WorkspaceDevicesManifestKey], &manifest)
+	if err != nil {
+		logf.FromContext(session).V(1).Info("Failed to parse Workspace devices manifest", "secret", secret.Name, "error", err)
+
+		return false
+	}
+
+	return len(manifest.Devices) > 0
 }
 
 // StampAdoptedTopology stamps expectedTopology onto a newly claimed warm Pod

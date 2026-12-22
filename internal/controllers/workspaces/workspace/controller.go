@@ -569,8 +569,10 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 	if err != nil {
 		return err
 	}
-	if topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources); topologyChanged || resourcesChanged {
-		return r.replaceRunningPod(ctx, ws, resourcesChanged, active)
+
+	err = r.replaceOutdatedPod(ctx, ws, expectedTopology, active)
+	if err != nil {
+		return err
 	}
 
 	err = ws.SyncEnvironmentConfigMap(ctx)
@@ -638,11 +640,35 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 	return nil
 }
 
-func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *workspace.Workspace, resourcesChanged, active bool) error {
-	subject := "topology"
+// replaceOutdatedPod replaces a running Pod whose topology, resources, or
+// devices mount no longer match the Workspace. A missing devices mount waits
+// until the Workspace is idle instead of blocking the rest of the sync.
+func (r *WorkspaceReconciler) replaceOutdatedPod(ctx *workspaceContext, ws *workspace.Workspace, expectedTopology string, active bool) error {
+	topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources)
 	if resourcesChanged {
-		subject = "resources"
+		return r.replaceRunningPod(ctx, ws, "resources", active)
 	}
+	if topologyChanged {
+		return r.replaceRunningPod(ctx, ws, "topology", active)
+	}
+
+	devicesMountNeeded, err := ws.PodNeedsDevicesMount(ctx)
+	if err != nil {
+		return err
+	}
+	if !devicesMountNeeded {
+		return nil
+	}
+	if active {
+		logf.FromContext(ctx).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
+
+		return nil
+	}
+
+	return r.replaceRunningPod(ctx, ws, "devices mount", active)
+}
+
+func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *workspace.Workspace, subject string, active bool) error {
 	if active {
 		return reconcilex.PermanentRejection(workspaceobj.ReasonTopologyChangeBlocked, "Workspace "+subject+" changed while processes are active")
 	}

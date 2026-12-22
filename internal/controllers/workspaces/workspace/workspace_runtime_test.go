@@ -10,16 +10,20 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -545,4 +549,123 @@ func installImage(t *testing.T, pod *corev1.Pod) string {
 	t.Fatal("rc-kube-bin volume not found on Pod")
 
 	return ""
+}
+
+func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
+	t.Parallel()
+
+	prepareLegacyPod := func(t *testing.T, fixture podMetadataFixture) {
+		t.Helper()
+
+		fixture.reconcile(t)
+
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(t.Context(), fixture.key, pod))
+
+		filtered := make([]corev1.Volume, 0, len(pod.Spec.Volumes))
+		for _, volume := range pod.Spec.Volumes {
+			if volume.Name != rcplatform.DevicesVolumeName {
+				filtered = append(filtered, volume)
+			}
+		}
+
+		pod.Spec.Volumes = filtered
+		require.NoError(t, fixture.client.Update(t.Context(), pod))
+
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{
+			{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			},
+		}
+		require.NoError(t, fixture.client.Status().Update(t.Context(), pod))
+
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      deviceobj.WorkspaceDevicesSecretName(fixture.workspace.Name),
+				Namespace: fixture.workspace.Namespace,
+				Labels: map[string]string{
+					metadata.LabelDeviceWorkspace: fixture.workspace.Name,
+				},
+			},
+			Data: map[string][]byte{
+				deviceobj.WorkspaceDevicesManifestKey: []byte(`{"devices":[{"name":"ios-dev"}]}`),
+			},
+		}
+		require.NoError(t, fixture.client.Create(t.Context(), secret))
+	}
+
+	t.Run("replaces idle Pod lacking rc-devices when devices Secret has entries", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
+		prepareLegacyPod(t, fixture)
+
+		fixture.reconcile(t)
+		assert.Equal(t, int32(1), fixture.podDeletes.Load())
+		assert.Equal(t, workspaceobj.ReasonReplacing, fixture.readyReason(t))
+
+		current := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(t.Context(), fixture.key, current))
+		ready := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.Contains(t, ready.Message, "devices mount")
+	})
+
+	t.Run("defers devices mount replacement while processes are active without blocking sync", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{})
+		prepareLegacyPod(t, fixture)
+
+		execObj := &workspacesv1alpha1.WorkspaceExec{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      "active-exec",
+				Namespace: fixture.workspace.Namespace,
+			},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: fixture.workspace.Name,
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceExecStatus{
+				Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning,
+			},
+		}
+		require.NoError(t, fixture.client.Create(t.Context(), execObj))
+
+		fixture.reconcile(t)
+		assert.Zero(t, fixture.podDeletes.Load())
+		assert.Equal(t, workspaceobj.ReasonWorkspaceReady, fixture.readyReason(t))
+	})
+
+	t.Run("enqueues Workspace from labeled devices Secret only", func(t *testing.T) {
+		t.Parallel()
+
+		unlabeled := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      "other-secret",
+				Namespace: testNamespace,
+			},
+		}
+		assert.Nil(t, workspaceForDevicesSecret(t.Context(), unlabeled))
+
+		labeled := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      deviceobj.WorkspaceDevicesSecretName(testWorkspaceName),
+				Namespace: testNamespace,
+				Labels: map[string]string{
+					metadata.LabelDeviceWorkspace: testWorkspaceName,
+				},
+			},
+		}
+		assert.Equal(t, []reconcile.Request{
+			{
+				Namespace: testNamespace,
+				Name:      testWorkspaceName,
+			},
+		}, workspaceForDevicesSecret(t.Context(), labeled))
+	})
 }

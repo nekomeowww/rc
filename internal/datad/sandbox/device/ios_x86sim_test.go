@@ -1012,4 +1012,347 @@ esac
 			return true
 		}, 2*time.Second, 20*time.Millisecond, "DisplayPort must be released after unexpected display server exit")
 	})
+
+	// ROOT CAUSE:
+	//
+	// Upstream x86sim v0.18.0 omits com.apple.swcd from its LaunchDaemons allowlist
+	// and regenerates <deviceDir>/LaunchDaemons on every boot. Without swcd,
+	// ASWebAuthenticationSession HTTPS callbacks fail immediately in SafariViewService
+	// with WebAuthenticationSession Code=1.
+	//
+	// X86SimDriver now writes com.apple.swcd.plist and bootstraps com.apple.swcd into
+	// launchd_sim once home readiness is reached (both in background after Start and
+	// synchronously inside WaitReady before WarmPool PauseIfUnclaimed).
+	t.Run("bootstraps com.apple.swcd once after Start and before WarmPool PauseIfUnclaimed", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		dataDir := t.TempDir()
+		deviceDir := filepath.Join(dataDir, "var", "device-a64-duo")
+		swcdBin := filepath.Join(dataDir, "runtimes", "ios-27.2-arm64", "RuntimeRoot", "usr", "libexec", "swcd")
+		require.NoError(t, os.MkdirAll(filepath.Join(deviceDir, "LaunchDaemons"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "model"), []byte("iPhone Duo\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "runtime"), []byte("ios-27.2-arm64\n"), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Dir(swcdBin), 0o755))
+		require.NoError(t, os.WriteFile(swcdBin, []byte("swcd"), 0o755))
+
+		bootstrapped := filepath.Join(t.TempDir(), "swcd-bootstrapped")
+		bin, logPath := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  wait)
+    exit 0
+    ;;
+  spawn)
+    if [ "$2" = "/bin/launchctl" ] && [ "$3" = "list" ]; then
+      if [ -f "`+bootstrapped+`" ]; then
+        printf -- "-\t0\tcom.apple.swcd\n"
+      else
+        printf -- "-\t0\tcom.apple.SpringBoard\n"
+      fi
+      exit 0
+    fi
+    if [ "$2" = "/bin/launchctl" ] && [ "$3" = "bootstrap" ]; then
+      touch "`+bootstrapped+`"
+      exit 0
+    fi
+    exit 1
+    ;;
+  version|fidelity)
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`)
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:      "iPhone Duo",
+			BinaryPath: bin,
+			DataDir:    dataDir,
+			DeviceDir:  deviceDir,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		state, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		require.NoError(t, drv.WaitReady(context.Background(), 5*time.Second))
+
+		assert.FileExists(t, filepath.Join(deviceDir, "LaunchDaemons", "com.apple.swcd.plist"))
+		assert.FileExists(t, bootstrapped)
+
+		// PauseIfUnclaimed succeeds cleanly after WaitReady finished bootstrapping swcd.
+		pausedState, err := drv.PauseIfUnclaimed(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_PAUSED, pausedState)
+
+		logBytes, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(logBytes), "spawn /bin/launchctl bootstrap"), "swcd must be bootstrapped exactly once per boot")
+	})
+}
+
+func TestX86SimDriverSWCDBootstrap(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+	// newDriver returns a driver for a fake x86sim. `wait` blocks until the home
+	// file exists, and `spawn` runs spawnBody.
+	newDriver := func(t *testing.T, spawnBody string) (*X86SimDriver, string, string) {
+		t.Helper()
+
+		dataDir := t.TempDir()
+		deviceDir := filepath.Join(dataDir, "var", "device-a64-duo")
+		swcdBin := filepath.Join(dataDir, "runtimes", "ios", "RuntimeRoot", "usr", "libexec", "swcd")
+		require.NoError(t, os.MkdirAll(filepath.Join(deviceDir, "LaunchDaemons"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "model"), []byte("Test Phone\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "runtime"), []byte("ios\n"), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Dir(swcdBin), 0o755))
+		require.NoError(t, os.WriteFile(swcdBin, []byte("swcd"), 0o755))
+
+		home := filepath.Join(t.TempDir(), "home")
+		bin, logPath := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      exec sleep 30
+    fi
+    ;;
+  wait)
+    while [ ! -f "`+home+`" ]; do sleep 0.05; done
+    ;;
+  spawn)
+    `+spawnBody+`
+    ;;
+esac
+exit 0
+`)
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:      "Test Phone",
+			BinaryPath: bin,
+			DataDir:    dataDir,
+			DeviceDir:  deviceDir,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		return drv, logPath, home
+	}
+
+	countCalls := func(t *testing.T, logPath, call string) int {
+		t.Helper()
+
+		logBytes, err := os.ReadFile(logPath)
+		if errors.Is(err, os.ErrNotExist) { // The first call creates the file.
+			return 0
+		}
+
+		require.NoError(t, err)
+
+		return strings.Count(string(logBytes), call)
+	}
+
+	const bootstrapCall = "spawn /bin/launchctl bootstrap"
+
+	t.Run("bootstraps in the background after Start", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, home := newDriver(t, "true")
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		require.Eventually(t, func() bool {
+			return countCalls(t, logPath, bootstrapCall) == 1
+		}, 10*time.Second, 20*time.Millisecond)
+	})
+
+	// ROOT CAUSE:
+	//
+	// Pause cancels the background bootstrap, because a frozen guest cannot
+	// answer it. Resume did not start it again. A Device paused before its home
+	// screen appeared never ran com.apple.swcd during that boot.
+	//
+	// Resume now restarts a bootstrap that has not finished.
+	t.Run("restarts an unfinished bootstrap after Resume", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, home := newDriver(t, "true")
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		_, err = drv.Pause(context.Background())
+		require.NoError(t, err)
+		_, err = drv.Resume(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		require.Eventually(t, func() bool {
+			return countCalls(t, logPath, bootstrapCall) == 1
+		}, 10*time.Second, 20*time.Millisecond)
+	})
+
+	t.Run("bootstraps again after Reboot", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, home := newDriver(t, "true")
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, drv.WaitReady(context.Background(), time.Second))
+
+		calls := countCalls(t, logPath, bootstrapCall)
+
+		_, err = drv.Reboot(context.Background(), WithForce())
+		require.NoError(t, err)
+		_, err = drv.Pause(context.Background())
+		require.NoError(t, err)
+		_, err = drv.Resume(context.Background())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			return countCalls(t, logPath, bootstrapCall) > calls
+		}, 10*time.Second, 20*time.Millisecond)
+	})
+
+	t.Run("skips an attempt that belongs to an earlier boot", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, _ := newDriver(t, "true")
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, drv.ensureSWCDOnce(context.Background(), &swcdBootstrap{}))
+		assert.Zero(t, countCalls(t, logPath, "spawn"))
+	})
+
+	t.Run("Start cancels the attempt of a failed boot", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, _, _ := newDriver(t, "true")
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		// The state is FAILED before the reaper clears bootCancel when the display
+		// server exits first.
+		drv.mu.Lock()
+		cancelBoot := drv.bootCancel
+		failedGuest := drv.cmd
+		canceled := false
+		drv.bootCancel = func() {
+			canceled = true
+
+			cancelBoot()
+		}
+		drv.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
+		drv.mu.Unlock()
+
+		t.Cleanup(func() {
+			_ = terminateProcessGroup(failedGuest.Process, true)
+		})
+
+		_, err = drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.True(t, canceled)
+	})
+
+	t.Run("WaitReady does not bootstrap before Start", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, home := newDriver(t, "true")
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		require.NoError(t, drv.WaitReady(context.Background(), time.Second))
+		assert.Zero(t, countCalls(t, logPath, "spawn"))
+	})
+
+	t.Run("does not repeat a finished bootstrap after Resume", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, home := newDriver(t, "true")
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, drv.WaitReady(context.Background(), time.Second))
+		_, err = drv.Pause(context.Background())
+		require.NoError(t, err)
+
+		waitCalls := countCalls(t, logPath, "wait home")
+
+		_, err = drv.Resume(context.Background())
+		require.NoError(t, err)
+		assert.Never(t, func() bool {
+			return countCalls(t, logPath, "wait home") > waitCalls
+		}, 500*time.Millisecond, 50*time.Millisecond)
+	})
+
+	// ROOT CAUSE:
+	//
+	// WaitReady held a driver-wide mutex while `launchctl` ran without a time
+	// limit. Start and Reboot needed the same mutex while they held opMu. One
+	// `launchctl` call that did not return blocked all lifecycle operations and
+	// kept WarmPool replicas from pausing.
+	//
+	// The mutex now belongs to one boot, and each attempt has a time limit.
+	t.Run("does not block Reboot while launchctl hangs", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		drv, logPath, home := newDriver(t, "exec sleep 30")
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		// Cancel the background attempt, so that WaitReady owns the one that hangs.
+		drv.mu.Lock()
+		drv.bootCancel()
+		drv.mu.Unlock()
+
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		waitCtx, cancelWait := context.WithCancel(context.Background())
+		waitDone := make(chan struct{})
+
+		go func() {
+			defer close(waitDone)
+
+			_ = drv.WaitReady(waitCtx, time.Second)
+		}()
+
+		t.Cleanup(func() {
+			cancelWait()
+			<-waitDone
+		})
+
+		require.Eventually(t, func() bool {
+			return countCalls(t, logPath, "spawn /bin/launchctl list") == 1
+		}, 10*time.Second, 20*time.Millisecond)
+
+		rebootDone := make(chan error, 1)
+
+		go func() {
+			_, rebootErr := drv.Reboot(context.Background(), WithForce())
+			rebootDone <- rebootErr
+		}()
+
+		select {
+		case rebootErr := <-rebootDone:
+			require.NoError(t, rebootErr)
+		case <-time.After(5 * time.Second):
+			cancelWait()
+			t.Fatal("Reboot did not return while launchctl was hanging")
+		}
+	})
+
+	t.Run("WaitReady returns after the time limit when launchctl hangs", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		// Without exec, sleep is a child that keeps the output pipes open after
+		// the fake x86sim is killed.
+		drv, _, home := newDriver(t, "sleep 30")
+		drv.swcdTimeout = 200 * time.Millisecond
+
+		require.NoError(t, os.WriteFile(home, nil, 0o600))
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		start := time.Now()
+
+		require.NoError(t, drv.WaitReady(context.Background(), time.Second))
+		assert.Less(t, time.Since(start), 20*time.Second)
+	})
 }

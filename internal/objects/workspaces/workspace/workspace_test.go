@@ -32,6 +32,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -265,5 +266,178 @@ func TestStampAdoptedTopology(t *testing.T) {
 		assert.Equal(t, "expected-topo", live.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
 		_, stillPending := live.Annotations[WarmPoolAdoptedTopologyPendingAnnotation]
 		assert.False(t, stillPending)
+	})
+}
+
+func TestPodNeedsDevicesMount(t *testing.T) {
+	t.Parallel()
+
+	scheme := workspacetest.NewScheme(t)
+	linuxRT, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	darwinRT, err := rcplatform.Resolve(rcplatform.Target{OS: rcplatform.Darwin})
+	require.NoError(t, err)
+
+	const wsName = "ws-dev"
+
+	secretWithDevice := func() *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      deviceobj.WorkspaceDevicesSecretName(wsName),
+				Namespace: testObjNamespace,
+			},
+			Data: map[string][]byte{
+				deviceobj.WorkspaceDevicesManifestKey: []byte(`{"devices":[{"name":"ios-dev"}]}`),
+			},
+		}
+	}
+
+	t.Run("returns false when Pod already mounts rc-devices", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      wsName,
+				Namespace: testObjNamespace,
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secretWithDevice()).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		ws := New(raw)
+		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
+		ws.Pod = &corev1.Pod{
+			Spec: corev1.PodSpec{
+				Volumes: []corev1.Volume{{Name: rcplatform.DevicesVolumeName}},
+			},
+		}
+
+		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		require.NoError(t, checkErr)
+		assert.False(t, needed)
+	})
+
+	t.Run("returns false when devices Secret does not exist", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      wsName,
+				Namespace: testObjNamespace,
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		ws := New(raw)
+		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
+		ws.Pod = &corev1.Pod{}
+
+		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		require.NoError(t, checkErr)
+		assert.False(t, needed)
+	})
+
+	t.Run("returns false when devices Secret manifest is empty", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      wsName,
+				Namespace: testObjNamespace,
+			},
+		}
+		emptySecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      deviceobj.WorkspaceDevicesSecretName(wsName),
+				Namespace: testObjNamespace,
+			},
+			Data: map[string][]byte{
+				deviceobj.WorkspaceDevicesManifestKey: []byte(`{"devices":[]}`),
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(emptySecret).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		ws := New(raw)
+		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
+		ws.Pod = &corev1.Pod{}
+
+		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		require.NoError(t, checkErr)
+		assert.False(t, needed)
+	})
+
+	t.Run("returns true when Pod lacks rc-devices and Secret has attached device", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      wsName,
+				Namespace: testObjNamespace,
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secretWithDevice()).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		ws := New(raw)
+		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
+		ws.Pod = &corev1.Pod{}
+
+		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		require.NoError(t, checkErr)
+		assert.True(t, needed)
+	})
+
+	t.Run("returns false on Darwin even when Secret has attached device", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      wsName,
+				Namespace: testObjNamespace,
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secretWithDevice()).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		ws := New(raw)
+		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: darwinRT}
+		ws.Pod = &corev1.Pod{}
+
+		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		require.NoError(t, checkErr)
+		assert.False(t, needed)
+	})
+
+	t.Run("returns false when devices Secret manifest is malformed", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      wsName,
+				Namespace: testObjNamespace,
+			},
+		}
+		malformedSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      deviceobj.WorkspaceDevicesSecretName(wsName),
+				Namespace: testObjNamespace,
+			},
+			Data: map[string][]byte{
+				deviceobj.WorkspaceDevicesManifestKey: []byte("{invalid"),
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(malformedSecret).Build()
+		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
+
+		ws := New(raw)
+		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
+		ws.Pod = &corev1.Pod{}
+
+		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		require.NoError(t, checkErr)
+		assert.False(t, needed)
 	})
 }

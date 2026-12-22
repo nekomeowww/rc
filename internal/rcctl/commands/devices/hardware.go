@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,12 +39,128 @@ import (
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
+	"github.com/nekomeowww/rc/pkg/output"
 )
 
 const (
 	defaultHardwareGRPCPort   int32 = 44775
 	defaultHardwareRPCTimeout       = 15 * time.Second
 )
+
+type hardwareInfoOutput struct {
+	Model             string   `json:"model"`
+	Foldable          bool     `json:"foldable"`
+	HingeMinAngle     *int32   `json:"hingeMinAngle,omitempty"`
+	HingeMaxAngle     *int32   `json:"hingeMaxAngle,omitempty"`
+	CurrentHingeAngle *int32   `json:"currentHingeAngle,omitempty"`
+	Posture           string   `json:"posture,omitempty"`
+	Orientation       string   `json:"orientation"`
+	SupportedButtons  []string `json:"supportedButtons"`
+}
+
+func newHardwareInfoCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
+	var (
+		endpoint string
+		outOpts  output.Options
+	)
+
+	cmd := &cobra.Command{
+		Use:     "hardware-info NAME",
+		Aliases: []string{"hw-info", "hwinfo"},
+		Short:   "Show physical chassis capabilities and current hardware state of a Device",
+		Example: `  # Show device hardware capabilities and posture
+  rcctl devices hardware-info ios-dev
+
+  # Emit structured JSON output
+  rcctl devices hardware-info ios-dev -o json`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			err := outOpts.Validate(false)
+			if err != nil {
+				return err
+			}
+
+			return withHardwareClient(cmd.Context(), kubeconfigFlags, args[0], endpoint, func(ctx context.Context, hwClient devicev1alpha1.DeviceHardwareServiceClient) error {
+				return runHardwareInfo(ctx, hwClient, outOpts, cmd.OutOrStdout())
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&endpoint, "endpoint", "", "Explicit DeviceHardwareService gRPC address (defaults to ephemeral port-forward to Pod :44775)")
+	outOpts.AddFlags(cmd, false)
+
+	return cmd
+}
+
+func runHardwareInfo(
+	ctx context.Context,
+	hwClient devicev1alpha1.DeviceHardwareServiceClient,
+	outOpts output.Options,
+	out io.Writer,
+) error {
+	resp, err := hwClient.GetHardwareInfo(ctx, new(devicev1alpha1.GetHardwareInfoRequest))
+	if err != nil {
+		return fmt.Errorf("get hardware info: %w", err)
+	}
+
+	buttons := make([]string, 0, len(resp.GetSupportedButtons()))
+	for _, btn := range resp.GetSupportedButtons() {
+		buttons = append(buttons, formatButtonName(btn))
+	}
+
+	info := hardwareInfoOutput{
+		Model:            resp.GetModel(),
+		Foldable:         resp.GetFoldable(),
+		Orientation:      formatOrientationName(resp.GetOrientation()),
+		SupportedButtons: buttons,
+	}
+
+	fields := []output.Field{
+		{
+			Name:  "Model",
+			Value: output.ValueOrDash(info.Model),
+		},
+		{
+			Name:  "Foldable",
+			Value: strconv.FormatBool(info.Foldable),
+		},
+	}
+
+	if resp.GetFoldable() {
+		minAngle := resp.GetHingeMinAngle()
+		maxAngle := resp.GetHingeMaxAngle()
+		curAngle := resp.GetCurrentHingeAngle()
+
+		info.HingeMinAngle = &minAngle
+		info.HingeMaxAngle = &maxAngle
+		info.CurrentHingeAngle = &curAngle
+		info.Posture = formatFoldPostureName(resp.GetPosture())
+
+		fields = append(fields,
+			output.Field{
+				Name:  "Posture",
+				Value: output.ValueOrDash(info.Posture),
+			},
+			output.Field{
+				Name:  "Hinge Angle",
+				Value: fmt.Sprintf("%d (range %d..%d)", curAngle, minAngle, maxAngle),
+			},
+		)
+	}
+
+	fields = append(fields,
+		output.Field{
+			Name:  "Orientation",
+			Value: output.ValueOrDash(info.Orientation),
+		},
+		output.Field{
+			Name:  "Buttons",
+			Value: output.ValueOrDash(strings.Join(info.SupportedButtons, ",")),
+		},
+	)
+
+	return outOpts.PrintValueDetails(out, info, fields)
+}
 
 func newButtonCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 	var (
@@ -336,5 +454,58 @@ func parseOrientationArg(raw string) (devicev1alpha1.Orientation, error) {
 		return devicev1alpha1.Orientation_ORIENTATION_PORTRAIT_UPSIDE_DOWN, nil
 	default:
 		return devicev1alpha1.Orientation_ORIENTATION_UNSPECIFIED, fmt.Errorf("unknown orientation %q (expected portrait, landscape-left, landscape-right, or upside-down)", raw)
+	}
+}
+
+func formatButtonName(btn devicev1alpha1.HardwareButton) string {
+	switch btn {
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE:
+		return "side"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_LOCK:
+		return "lock"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_HOME:
+		return "home"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP:
+		return "volume-up"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_DOWN:
+		return "volume-down"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_ACTION:
+		return "action"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_MUTE:
+		return "mute"
+	case devicev1alpha1.HardwareButton_HARDWARE_BUTTON_BACK:
+		return "back"
+	default:
+		return btn.String()
+	}
+}
+
+func formatFoldPostureName(posture devicev1alpha1.FoldPosture) string {
+	switch posture {
+	case devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED:
+		return "folded"
+	case devicev1alpha1.FoldPosture_FOLD_POSTURE_UNFOLDED:
+		return "unfolded"
+	case devicev1alpha1.FoldPosture_FOLD_POSTURE_UNSPECIFIED:
+		return ""
+	default:
+		return posture.String()
+	}
+}
+
+func formatOrientationName(orientation devicev1alpha1.Orientation) string {
+	switch orientation {
+	case devicev1alpha1.Orientation_ORIENTATION_PORTRAIT:
+		return "portrait"
+	case devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_LEFT:
+		return "landscape-left"
+	case devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_RIGHT:
+		return "landscape-right"
+	case devicev1alpha1.Orientation_ORIENTATION_PORTRAIT_UPSIDE_DOWN:
+		return "upside-down"
+	case devicev1alpha1.Orientation_ORIENTATION_UNSPECIFIED:
+		return ""
+	default:
+		return orientation.String()
 	}
 }

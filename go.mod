@@ -34,8 +34,8 @@ require (
 	github.com/nekomeowww/bo v1.1.1
 	github.com/nekomeowww/rc/enva v0.0.0
 	github.com/nekomeowww/xo v1.18.1
-	github.com/onsi/ginkgo/v2 v2.38.0
-	github.com/onsi/gomega v1.46.0
+	github.com/onsi/ginkgo/v2 v2.39.0
+	github.com/onsi/gomega v1.47.0
 	github.com/pkg/sftp v1.13.13
 	github.com/samber/lo v1.53.0
 	github.com/samber/mo v1.17.0

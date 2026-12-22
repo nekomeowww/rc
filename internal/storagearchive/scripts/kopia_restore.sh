@@ -10,7 +10,11 @@
 #     or debug CLI logs from exhausting /tmp/kopia) and restores
 #     directly by $ARCHIVE_SNAPSHOT_ID (skipping an extra `kopia snapshot list`
 #     round-trip when known).
-#  3. Uses --skip-owners because the container runs as the non-root Workspace
+#  3. Cleans any partial files left behind by an earlier interrupted restore
+#     attempt (preserving ext4's root-owned lost+found and making read-only
+#     directories writable before removal so retries never fail with EACCES on
+#     0444 git packfiles or 0555 Go module cache trees).
+#  4. Uses --skip-owners because the container runs as the non-root Workspace
 #     UID and cannot chown restored files, then writes the marker.
 kopia repository connect s3 "$@"
 snap_id="${ARCHIVE_SNAPSHOT_ID:-}"
@@ -18,6 +22,12 @@ if [ -z "$snap_id" ] || [ "$snap_id" = "latest" ]; then
   snap_id="$(kopia snapshot list --all --json --disable-file-logging | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)"
 fi
 if [ -n "$snap_id" ]; then
+  home_dir="${ARCHIVE_HOME_DIR%/}"
+  if [ -n "$home_dir" ] && [ -d "$home_dir" ]; then
+    find "$home_dir" -mindepth 1 -maxdepth 1 ! -name 'lost+found' -type d -exec chmod u+rwx {} +
+    find "$home_dir" -mindepth 1 -path "$home_dir/lost+found" -prune -o -type d -exec chmod u+rwx {} +
+    find "$home_dir" -mindepth 1 -maxdepth 1 ! -name 'lost+found' -exec rm -rf -- {} +
+  fi
   kopia snapshot restore --disable-file-logging --skip-owners --parallel="${ARCHIVE_RESTORE_PARALLEL:-8}" "$snap_id" "$ARCHIVE_HOME_DIR"
 fi
 touch "$ARCHIVE_RESTORE_MARKER"

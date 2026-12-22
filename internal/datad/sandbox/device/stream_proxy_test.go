@@ -656,9 +656,14 @@ func TestDisplayStreamProxy(t *testing.T) {
 		_, _, active := tracker.Snapshot()
 		assert.Equal(t, int32(0), active, "Close must wait for all connections to unregister")
 
-		// Bound port must be immediately re-bindable after Close returns.
-		rebound, err := net.Listen("tcp", listenAddr)
-		require.NoError(t, err)
-		require.NoError(t, rebound.Close())
+		// Bound port must be re-bindable after Close returns. Retry, because a
+		// parallel test can hold the port for a moment: its listener can get the
+		// same port, and its new child process has a copy of the open sockets
+		// until exec.
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			rebound, listenErr := net.Listen("tcp", listenAddr)
+			require.NoError(c, listenErr)
+			assert.NoError(c, rebound.Close())
+		}, 5*time.Second, 50*time.Millisecond)
 	})
 }

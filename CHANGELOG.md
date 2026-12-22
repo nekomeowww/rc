@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.61.3](https://github.com/nekomeowww/rc/compare/v0.61.2...v0.61.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **storagearchive:** make kopia restore resumable across read-only retry interruptions ([#604](https://github.com/nekomeowww/rc/issues/604)) ([7af8cdd](https://github.com/nekomeowww/rc/commit/7af8cdd2861d20d6190a1ebbc3aa20588e04847a))
+
 ## [0.61.2](https://github.com/nekomeowww/rc/compare/v0.61.1...v0.61.2) (2026-12-22)
 
 

@@ -19,7 +19,9 @@ package devices
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -987,5 +990,181 @@ func TestReadDeviceAccessToken(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, apierrors.IsNotFound(err))
 		assert.Contains(t, err.Error(), "not found")
+	})
+}
+
+type fakeHardwareClient struct {
+	devicev1alpha1.DeviceHardwareServiceClient
+
+	resp *devicev1alpha1.GetHardwareInfoResponse
+	err  error
+}
+
+func (fake *fakeHardwareClient) GetHardwareInfo(
+	context.Context,
+	*devicev1alpha1.GetHardwareInfoRequest,
+	...grpc.CallOption,
+) (*devicev1alpha1.GetHardwareInfoResponse, error) {
+	if fake.err != nil {
+		return nil, fake.err
+	}
+
+	return fake.resp, nil
+}
+
+func TestHardwareInfoCommand(t *testing.T) {
+	t.Parallel()
+
+	const foldableModel = "iphone-duo"
+
+	foldableResp := &devicev1alpha1.GetHardwareInfoResponse{
+		Model:             foldableModel,
+		Foldable:          true,
+		HingeMinAngle:     0,
+		HingeMaxAngle:     180,
+		CurrentHingeAngle: 0,
+		Posture:           devicev1alpha1.FoldPosture_FOLD_POSTURE_FOLDED,
+		Orientation:       devicev1alpha1.Orientation_ORIENTATION_PORTRAIT,
+		SupportedButtons: []devicev1alpha1.HardwareButton{
+			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE,
+			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_VOLUME_UP,
+		},
+	}
+
+	nonFoldableResp := &devicev1alpha1.GetHardwareInfoResponse{
+		Model:       "iphone-16",
+		Foldable:    false,
+		Orientation: devicev1alpha1.Orientation_ORIENTATION_LANDSCAPE_LEFT,
+		SupportedButtons: []devicev1alpha1.HardwareButton{
+			devicev1alpha1.HardwareButton_HARDWARE_BUTTON_SIDE,
+		},
+	}
+
+	t.Run("registers hardware-info and aliases on devices command", func(t *testing.T) {
+		t.Parallel()
+
+		root := &cobra.Command{Use: "rcctl"}
+		Register(root, nil)
+
+		const devicesCommand = "devices"
+
+		for _, name := range []string{"hardware-info", "hw-info", "hwinfo"} {
+			cmd, _, err := root.Find([]string{devicesCommand, name})
+			require.NoError(t, err)
+			assert.Equal(t, "hardware-info NAME", cmd.Use)
+		}
+	})
+
+	t.Run("rejects wide and invalid output formats before connecting", func(t *testing.T) {
+		t.Parallel()
+
+		for _, format := range []string{"wide", "toml"} {
+			cmd := newHardwareInfoCommand(nil)
+			cmd.SetArgs([]string{testDeviceCLI, "-o", format})
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+
+			err := cmd.Execute()
+			require.Error(t, err, "format %s must be rejected", format)
+			assert.EqualError(t, err, fmt.Sprintf("unsupported output format %q", format))
+		}
+	})
+
+	t.Run("renders foldable device table output", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+
+		err := runHardwareInfo(t.Context(), &fakeHardwareClient{resp: foldableResp}, output.Options{}, &buf)
+		require.NoError(t, err)
+
+		got := buf.String()
+		assert.Contains(t, got, foldableModel)
+		assert.Contains(t, got, "true")
+		assert.Contains(t, got, "folded")
+		assert.Contains(t, got, "0 (range 0..180)")
+		assert.Contains(t, got, "portrait")
+		assert.Contains(t, got, "side,volume-up")
+	})
+
+	t.Run("preserves zero hinge angles in foldable JSON output", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+
+		err := runHardwareInfo(t.Context(), &fakeHardwareClient{resp: foldableResp}, output.Options{Format: output.FormatJSON}, &buf)
+		require.NoError(t, err)
+
+		var got hardwareInfoOutput
+
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &got))
+
+		assert.Equal(t, foldableModel, got.Model)
+		assert.True(t, got.Foldable)
+		assert.Equal(t, "folded", got.Posture)
+		assert.Equal(t, "portrait", got.Orientation)
+		assert.Equal(t, []string{"side", "volume-up"}, got.SupportedButtons)
+
+		require.NotNil(t, got.HingeMinAngle)
+		require.NotNil(t, got.HingeMaxAngle)
+		require.NotNil(t, got.CurrentHingeAngle)
+		assert.Equal(t, int32(0), *got.HingeMinAngle)
+		assert.Equal(t, int32(180), *got.HingeMaxAngle)
+		assert.Equal(t, int32(0), *got.CurrentHingeAngle)
+	})
+
+	t.Run("renders foldable YAML output", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+
+		err := runHardwareInfo(t.Context(), &fakeHardwareClient{resp: foldableResp}, output.Options{Format: output.FormatYAML}, &buf)
+		require.NoError(t, err)
+
+		got := buf.String()
+		assert.Contains(t, got, "model: "+foldableModel)
+		assert.Contains(t, got, "currentHingeAngle: 0")
+		assert.Contains(t, got, "hingeMinAngle: 0")
+		assert.Contains(t, got, "hingeMaxAngle: 180")
+		assert.Contains(t, got, "posture: folded")
+	})
+
+	t.Run("omits hinge and posture fields for non-foldable device", func(t *testing.T) {
+		t.Parallel()
+
+		var tableBuf bytes.Buffer
+
+		require.NoError(t, runHardwareInfo(t.Context(), &fakeHardwareClient{resp: nonFoldableResp}, output.Options{}, &tableBuf))
+		assert.NotContains(t, tableBuf.String(), "Posture")
+		assert.NotContains(t, tableBuf.String(), "Hinge Angle")
+		assert.Contains(t, tableBuf.String(), "landscape-left")
+
+		var jsonBuf bytes.Buffer
+
+		require.NoError(t, runHardwareInfo(t.Context(), &fakeHardwareClient{resp: nonFoldableResp}, output.Options{Format: output.FormatJSON}, &jsonBuf))
+
+		var got hardwareInfoOutput
+
+		require.NoError(t, json.Unmarshal(jsonBuf.Bytes(), &got))
+		assert.Equal(t, "iphone-16", got.Model)
+		assert.False(t, got.Foldable)
+		assert.Empty(t, got.Posture)
+		assert.Nil(t, got.HingeMinAngle)
+		assert.Nil(t, got.HingeMaxAngle)
+		assert.Nil(t, got.CurrentHingeAngle)
+		assert.NotContains(t, jsonBuf.String(), "posture")
+		assert.NotContains(t, jsonBuf.String(), "hingeMinAngle")
+		assert.NotContains(t, jsonBuf.String(), "hingeMaxAngle")
+		assert.NotContains(t, jsonBuf.String(), "currentHingeAngle")
+	})
+
+	t.Run("propagates GetHardwareInfo error", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+
+		err := runHardwareInfo(t.Context(), &fakeHardwareClient{err: errors.New("rpc unavailable")}, output.Options{}, &buf)
+		require.Error(t, err)
+		assert.EqualError(t, err, "get hardware info: rpc unavailable")
 	})
 }

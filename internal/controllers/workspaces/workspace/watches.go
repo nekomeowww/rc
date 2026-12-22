@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
@@ -86,6 +87,10 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&configsv1alpha1.RuntimeDefinition{},
 			reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(workspaceForDevicesSecret),
 		)
 
 	if reconcilex.HasGVK(mgr, resourcev1.SchemeGroupVersion.WithKind("ResourceClaimTemplate")) {
@@ -115,6 +120,20 @@ func workspaceForProcess(_ context.Context, obj client.Object) []reconcile.Reque
 		{
 			Namespace: exec.Namespace,
 			Name:      exec.Spec.TargetRef.Name,
+		},
+	}
+}
+
+func workspaceForDevicesSecret(_ context.Context, obj client.Object) []reconcile.Request {
+	wsName := obj.GetLabels()[metadata.LabelDeviceWorkspace]
+	if wsName == "" {
+		return nil
+	}
+
+	return []reconcile.Request{
+		{
+			Namespace: obj.GetNamespace(),
+			Name:      wsName,
 		},
 	}
 }

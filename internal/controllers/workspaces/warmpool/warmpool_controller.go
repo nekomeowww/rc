@@ -307,6 +307,8 @@ func createWarmPod(
 	// TranscriptScope because the adopting Workspace name and UID are unknown
 	// at pre-warm time. Workspaces with spec.dataPlane fall back to cold start
 	// until dynamic identity binding is implemented.
+	// NOTICE: Warm Pods also omit DevicesSecretName; WorkspaceReconciler
+	// replaces an adopted warm Pod once idle when a Device attaches to it.
 	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:      podName,

@@ -32,6 +32,8 @@ const (
 	AnnotationWarmPoolPVC                 = metadata.AnnotationDeviceWarmPoolPVC
 	AnnotationWarmPoolInternalTokenSecret = metadata.AnnotationDeviceWarmPoolInternalTokenSecret
 
+	WorkspaceDevicesManifestKey = "manifest.json"
+
 	maxPortNameLength = 15
 	portNameHashBytes = 3
 )

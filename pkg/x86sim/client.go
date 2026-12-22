@@ -34,6 +34,10 @@ import (
 const (
 	// MaxCLIOutputBytes caps captured CLI error output so noisy commands cannot blow up RPC responses.
 	MaxCLIOutputBytes = 64 * 1024
+
+	// outputWaitDelay bounds the wait for the output pipes after an x86sim
+	// process exits or is killed.
+	outputWaitDelay = 5 * time.Second
 )
 
 var (
@@ -497,6 +501,9 @@ func (c *Client) attachOutput(cmd *exec.Cmd) {
 
 func (c *Client) runOutput(ctx context.Context, command *Command) (string, error) {
 	cmd := toContextExecCmd(ctx, command)
+	// A canceled ctx kills only the x86sim process. Do not wait longer for a
+	// child that still holds the output pipes.
+	cmd.WaitDelay = outputWaitDelay
 
 	stdout := tailBuffer{
 		limit: MaxCLIOutputBytes,

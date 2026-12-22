@@ -104,6 +104,67 @@ func (l *flakyListener) Accept() (net.Conn, error) {
 	return l.Listener.Accept()
 }
 
+// dialHalfClosingProxy connects a client through a proxy that has the given
+// half-close idle timeout. The upstream runs serve and then closes.
+func dialHalfClosingProxy(
+	t *testing.T,
+	idleTimeout time.Duration,
+	serve func(upstream net.Conn, stop <-chan struct{}),
+) (*ActivityTracker, *net.TCPConn) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	stop := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		upstream, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+
+		defer func() { _ = upstream.Close() }()
+
+		serve(upstream, stop)
+	})
+	t.Cleanup(func() {
+		close(stop)
+
+		_ = ln.Close()
+
+		wg.Wait()
+	})
+
+	tracker := NewActivityTracker()
+	proxy, err := NewDisplayStreamProxy(
+		"127.0.0.1:0",
+		ln.Addr().String(),
+		tracker,
+		WithStreamProxyHalfCloseIdleTimeout(idleTimeout),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, proxy.Close())
+	})
+
+	conn, err := net.DialTimeout("tcp", proxy.Addr().String(), 2*time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	require.Eventually(t, func() bool {
+		_, _, active := tracker.Snapshot()
+
+		return active == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	tcpConn, ok := conn.(*net.TCPConn)
+	require.True(t, ok)
+
+	return tracker, tcpConn
+}
+
 func TestDisplayStreamProxy(t *testing.T) {
 	t.Parallel()
 
@@ -150,7 +211,6 @@ func TestDisplayStreamProxy(t *testing.T) {
 		assert.Equal(t, int32(1), active)
 		assert.Equal(t, baseTime, lastStream)
 		assert.Equal(t, baseTime, lastAct)
-		assert.Equal(t, int32(1), proxy.ActiveConnections())
 
 		payload := []byte("display-frame-001")
 		_, err = conn.Write(payload)
@@ -374,6 +434,51 @@ func TestDisplayStreamProxy(t *testing.T) {
 
 	// ROOT CAUSE:
 	//
+	// After the client closed its side, the proxy only closed the write side of
+	// the upstream connection. An upstream that ignored the end of the stream and
+	// sent no data kept the connection open. ActiveStreams stayed at 1, so the
+	// Device never became idle.
+	//
+	// The remaining direction now ends after halfCloseIdleTimeout without data.
+	t.Run("releases the stream when upstream stays silent after the client closes", func(t *testing.T) {
+		t.Parallel()
+
+		tracker, conn := dialHalfClosingProxy(t, 100*time.Millisecond, func(_ net.Conn, stop <-chan struct{}) {
+			<-stop
+		})
+		require.NoError(t, conn.Close())
+
+		require.Eventually(t, func() bool {
+			_, _, active := tracker.Snapshot()
+
+			return active == 0
+		}, 5*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("keeps a half-closed stream open while upstream sends data", func(t *testing.T) {
+		t.Parallel()
+
+		const frames = 10
+
+		// The frames take longer than the idle timeout in total.
+		_, conn := dialHalfClosingProxy(t, time.Second, func(upstream net.Conn, _ <-chan struct{}) {
+			_, _ = io.Copy(io.Discard, upstream)
+
+			for range frames {
+				time.Sleep(150 * time.Millisecond)
+
+				_, _ = upstream.Write([]byte("f"))
+			}
+		})
+		require.NoError(t, conn.CloseWrite())
+
+		got, err := io.ReadAll(conn)
+		require.NoError(t, err)
+		assert.Len(t, got, frames)
+	})
+
+	// ROOT CAUSE:
+	//
 	// The accept loop returned on any error that was not a timeout, such as
 	// EMFILE. The listener stayed open, so clients connected but were never
 	// served until the Device restarted.
@@ -421,12 +526,7 @@ func TestDisplayStreamProxy(t *testing.T) {
 		require.NoError(t, closedLn.Close())
 
 		tracker := NewActivityTracker()
-		proxy, err := NewDisplayStreamProxy(
-			"127.0.0.1:0",
-			unreachableAddr,
-			tracker,
-			WithStreamProxyDialTimeout(200*time.Millisecond),
-		)
+		proxy, err := NewDisplayStreamProxy("127.0.0.1:0", unreachableAddr, tracker)
 		require.NoError(t, err)
 		t.Cleanup(func() {
 			assert.NoError(t, proxy.Close())
@@ -555,7 +655,6 @@ func TestDisplayStreamProxy(t *testing.T) {
 
 		_, _, active := tracker.Snapshot()
 		assert.Equal(t, int32(0), active, "Close must wait for all connections to unregister")
-		assert.Equal(t, int32(0), proxy.ActiveConnections())
 
 		// Bound port must be immediately re-bindable after Close returns.
 		rebound, err := net.Listen("tcp", listenAddr)

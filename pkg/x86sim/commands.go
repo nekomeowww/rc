@@ -438,6 +438,15 @@ func (cli *CLI) BuildAOTUpdateCommand() *Command {
 	return cli.cmd("aot", "update")
 }
 
+// BuildSpawnCommand builds `x86sim spawn <program> [args...]`.
+func (cli *CLI) BuildSpawnCommand(program string, args ...string) *Command {
+	argv := make([]string, 0, 2+len(args))
+	argv = append(argv, "spawn", program)
+	argv = append(argv, args...)
+
+	return cli.cmd(argv...)
+}
+
 // BuildRecoverCommand builds `x86sim recover <device> [--service <service>] [--wait <seconds>]`.
 func (cli *CLI) BuildRecoverCommand(device, service string, wait time.Duration) *Command {
 	args := []string{

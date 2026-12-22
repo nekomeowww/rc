@@ -34,6 +34,10 @@ import (
 const (
 	// MaxCLIOutputBytes caps captured CLI error output so noisy commands cannot blow up RPC responses.
 	MaxCLIOutputBytes = 64 * 1024
+
+	// outputWaitDelay bounds the wait for the output pipes after an x86sim
+	// process exits or is killed.
+	outputWaitDelay = 5 * time.Second
 )
 
 var (
@@ -421,6 +425,69 @@ func (c *Client) UpdateAOT(ctx context.Context) error {
 	return c.runStreaming(ctx, cli.BuildAOTUpdateCommand())
 }
 
+// Spawn executes a simulator binary inside the booted device via `x86sim spawn`.
+func (c *Client) Spawn(ctx context.Context, program string, args ...string) (string, error) {
+	trimmed := strings.TrimSpace(program)
+	if trimmed == "" {
+		return "", fmt.Errorf("spawn program is required: %w", ErrInvalidArgument)
+	}
+
+	cli, err := c.BuildCLI()
+	if err != nil {
+		return "", err
+	}
+
+	return c.runOutput(ctx, cli.BuildSpawnCommand(trimmed, args...))
+}
+
+// EnsureSWCD ensures Apple's Shared Web Credentials daemon (com.apple.swcd) is
+// registered in launchd_sim on the booted device.
+//
+// WORKAROUND: Upstream x86sim v0.18.0 omits com.apple.swcd from its LaunchDaemons
+// allowlist and regenerates <deviceDir>/LaunchDaemons on every boot.
+// Root cause: ASWebAuthenticationSession HTTPS callbacks require
+// com.apple.SharedWebCredentials (swcd); without it, launchd_sim fails lookup
+// with error 3 and SafariViewService aborts with WebAuthenticationSession Code=1.
+// Reference: https://github.com/x86sim/x86sim (tools/launcher/core/src/boot/jobs.rs, v0.18.0).
+// Remove when: upstream x86sim includes com.apple.swcd in its default iOS LaunchDaemons set.
+func (c *Client) EnsureSWCD(ctx context.Context) error {
+	deviceDir := c.DeviceDir()
+	dataDir := c.DataDir()
+
+	if deviceDir == "" || !HasRuntimeSWCD(deviceDir, dataDir) {
+		return nil
+	}
+
+	plistPath, hasLaunchDaemons, err := EnsureSWCDLaunchDaemon(deviceDir)
+	if err != nil {
+		return err
+	}
+
+	if !hasLaunchDaemons {
+		return nil
+	}
+
+	listOut, listErr := c.Spawn(ctx, "/bin/launchctl", "list")
+	if listErr == nil && hasSWCDLaunchdService(listOut) {
+		return nil
+	}
+
+	guestPlistPath := darlingSystemRootPrefix + filepath.ToSlash(plistPath)
+
+	_, bootstrapErr := c.Spawn(ctx, "/bin/launchctl", "bootstrap", launchdUserDomain(), guestPlistPath)
+	if bootstrapErr == nil {
+		return nil
+	}
+
+	// Re-check launchctl list in case a concurrent bootstrap or upstream job loaded it.
+	recheckOut, recheckErr := c.Spawn(ctx, "/bin/launchctl", "list")
+	if recheckErr == nil && hasSWCDLaunchdService(recheckOut) {
+		return nil
+	}
+
+	return fmt.Errorf("bootstrap %s: %w", SWCDLabel, bootstrapErr)
+}
+
 func (c *Client) attachOutput(cmd *exec.Cmd) {
 	c.mu.RLock()
 	out := c.output
@@ -434,6 +501,9 @@ func (c *Client) attachOutput(cmd *exec.Cmd) {
 
 func (c *Client) runOutput(ctx context.Context, command *Command) (string, error) {
 	cmd := toContextExecCmd(ctx, command)
+	// A canceled ctx kills only the x86sim process. Do not wait longer for a
+	// child that still holds the output pipes.
+	cmd.WaitDelay = outputWaitDelay
 
 	stdout := tailBuffer{
 		limit: MaxCLIOutputBytes,

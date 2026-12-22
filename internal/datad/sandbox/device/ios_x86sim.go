@@ -489,7 +489,17 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 
 		return state, fmt.Errorf("cannot start guest while paused; resume or stop first: %w", ErrFailedPrecondition)
 	}
+
+	staleServeCmd := d.serveCmd
+	staleServeDone := d.serveDone
 	d.mu.Unlock()
+
+	stopCompanion(ctx, staleServeCmd, staleServeDone, true)
+
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		return d.currentState(), ctxErr
+	}
 
 	_, binErr := d.client.ResolveBinary()
 	if binErr != nil {
@@ -619,6 +629,8 @@ func (d *X86SimDriver) reapCompanion(watched *exec.Cmd, watchedDone chan struct{
 func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 	waitErr := watched.Wait()
 
+	var killServe *exec.Cmd
+
 	d.mu.Lock()
 	if d.cmd == watched {
 		d.cmd = nil
@@ -627,12 +639,11 @@ func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 		if d.stopping {
 			d.state = devicev1alpha1.GuestState_GUEST_STATE_STOPPED
 			d.message = ""
-		} else if d.state != devicev1alpha1.GuestState_GUEST_STATE_FAILED {
-			d.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
-			if waitErr != nil {
-				d.message = fmt.Sprintf("guest process exited: %v", waitErr)
-			} else {
-				d.message = "guest process exited unexpectedly"
+		} else {
+			killServe = d.serveCmd
+			if d.state != devicev1alpha1.GuestState_GUEST_STATE_FAILED {
+				d.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
+				d.message = formatUnexpectedExit("guest process", waitErr)
 			}
 		}
 
@@ -640,7 +651,19 @@ func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 	}
 	d.mu.Unlock()
 
+	if killServe != nil && killServe.Process != nil {
+		_ = terminateProcessGroup(killServe.Process, true)
+	}
+
 	close(watchedDone)
+}
+
+func formatUnexpectedExit(name string, waitErr error) string {
+	if waitErr != nil {
+		return fmt.Sprintf("%s exited: %v", name, waitErr)
+	}
+
+	return name + " exited unexpectedly"
 }
 
 func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devicev1alpha1.GuestState, error) {
@@ -659,7 +682,7 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 		d.stopping = false
 		d.mu.Unlock()
 
-		stopCompanion(ctx, serveCmd, serveDone, stopCfg.force)
+		stopCompanion(ctx, serveCmd, serveDone, stopCfg.force || wasPaused)
 
 		return devicev1alpha1.GuestState_GUEST_STATE_STOPPED, nil
 	}
@@ -667,7 +690,7 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 	d.stopping = true
 	d.mu.Unlock()
 
-	stopCompanion(ctx, serveCmd, serveDone, stopCfg.force)
+	stopCompanion(ctx, serveCmd, serveDone, stopCfg.force || wasPaused)
 
 	// Skip graceful CLI shutdown when force-stopping or when the guest is SIGSTOP'd
 	// (a paused guest cannot handle CLI shutdown commands and would hang until timeout).

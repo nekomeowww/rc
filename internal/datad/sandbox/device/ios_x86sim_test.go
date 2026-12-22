@@ -20,10 +20,13 @@ package device
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -575,5 +578,177 @@ esac
 
 			return cur == devicev1alpha1.GuestState_GUEST_STATE_FAILED && strings.Contains(msg, "display server exited")
 		}, 3*time.Second, 20*time.Millisecond)
+	})
+
+	// ROOT CAUSE:
+	//
+	// reapGuest previously cleared d.cmd on unexpected guest crashes without
+	// terminating d.serveCmd, leaking the display server process on DisplayPort
+	// and causing subsequent Start calls to overwrite d.serveCmd and collide on
+	// the bound port.
+	//
+	// reapGuest now terminates the companion display server on unexpected guest
+	// exits and startLocked defensively stops any lingering companion before
+	// launching a replacement.
+	t.Run("kills display server when guest crashes unexpectedly and allows clean restart", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		stateDir := t.TempDir()
+		bootMarker := filepath.Join(stateDir, "booted-once")
+		servePIDPath := filepath.Join(stateDir, "serve.pid")
+
+		bin, _ := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      if [ ! -f "`+bootMarker+`" ]; then
+        touch "`+bootMarker+`"
+        sleep 0.05
+        exit 1
+      fi
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
+    echo "$$" > "`+servePIDPath+`"
+    trap 'exit 0' TERM INT
+    sleep 30 &
+    wait $!
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`)
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath:  bin,
+			DisplayPort: 7380,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		var firstServePID int
+		require.Eventually(t, func() bool {
+			raw, readErr := os.ReadFile(servePIDPath)
+			if readErr != nil {
+				return false
+			}
+
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if parseErr != nil || pid <= 0 {
+				return false
+			}
+
+			firstServePID = pid
+
+			return true
+		}, 3*time.Second, 10*time.Millisecond)
+
+		t.Cleanup(func() {
+			if firstServePID > 0 {
+				_ = syscall.Kill(-firstServePID, syscall.SIGKILL)
+			}
+		})
+
+		require.Eventually(t, func() bool {
+			cur, _ := drv.State()
+
+			return cur == devicev1alpha1.GuestState_GUEST_STATE_FAILED
+		}, 3*time.Second, 20*time.Millisecond)
+
+		require.Eventually(t, func() bool {
+			return errors.Is(syscall.Kill(firstServePID, 0), syscall.ESRCH)
+		}, 3*time.Second, 20*time.Millisecond, "leaked display server process %d should be killed after guest crash", firstServePID)
+
+		// Restarting after crash must succeed and spawn a new display server.
+		state, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		require.Eventually(t, func() bool {
+			raw, readErr := os.ReadFile(servePIDPath)
+			if readErr != nil {
+				return false
+			}
+
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+
+			return parseErr == nil && pid > 0 && pid != firstServePID
+		}, 3*time.Second, 20*time.Millisecond)
+	})
+
+	// ROOT CAUSE:
+	//
+	// stopLocked previously passed stopCfg.force instead of stopCfg.force || wasPaused
+	// to stopCompanion. Because a paused companion process group is SIGSTOP'd,
+	// SIGTERM was queued until gracefulStopTimeout (2s) expired before escalating
+	// to SIGKILL.
+	//
+	// stopLocked now force-kills the companion immediately when wasPaused is true.
+	t.Run("stops paused guest and companion immediately without graceful timeout stall", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		readyDir := t.TempDir()
+		bootReady := filepath.Join(readyDir, "boot.ready")
+		serveReady := filepath.Join(readyDir, "serve.ready")
+
+		bin, _ := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      touch "`+bootReady+`"
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
+    trap 'exit 0' TERM INT
+    touch "`+serveReady+`"
+    sleep 30 &
+    wait $!
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`)
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath:  bin,
+			DisplayPort: 7380,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			_, bootErr := os.Stat(bootReady)
+			_, serveErr := os.Stat(serveReady)
+
+			return bootErr == nil && serveErr == nil
+		}, 3*time.Second, 10*time.Millisecond)
+
+		state, err := drv.Pause(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_PAUSED, state)
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+
+		stopStarted := time.Now()
+		state, err = drv.Stop(stopCtx)
+		elapsed := time.Since(stopStarted)
+
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
+		assert.Less(t, elapsed, gracefulStopTimeout/2, "stopping a paused companion should force-kill immediately instead of waiting for gracefulStopTimeout")
 	})
 }

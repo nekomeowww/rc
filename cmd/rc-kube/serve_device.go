@@ -83,6 +83,7 @@ type serveDeviceOptions struct {
 	autoStart            bool
 	pauseWhenReady       bool
 	allowUnauthenticated bool
+	listen               func(ctx context.Context, network, address string) (net.Listener, error)
 }
 
 func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
@@ -218,17 +219,49 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		return fmt.Errorf("create lifecycle gRPC server: %w", err)
 	}
 
+	var (
+		hardwareSrv *grpc.Server
+		hwLis       net.Listener
+	)
+
+	if hardwareListen != "" {
+		hwOpts := buildDeviceServerOptions(hardwareToken, opts.allowUnauthenticated, tracker)
+
+		srv, srvErr := sandboxdevice.NewHardwareServer(drv, hwOpts...)
+		if srvErr != nil {
+			return fmt.Errorf("create hardware gRPC server: %w", srvErr)
+		}
+
+		hardwareSrv = srv
+	}
+
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	lifecycleLis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", opts.internalListen)
+	listen := opts.listen
+	if listen == nil {
+		listen = (&net.ListenConfig{}).Listen
+	}
+
+	lifecycleLis, err := listen(ctx, "tcp", opts.internalListen)
 	if err != nil {
 		return fmt.Errorf("listen internal lifecycle gRPC %s: %w", opts.internalListen, err)
 	}
 
 	defer func() { _ = lifecycleLis.Close() }()
+
+	if hardwareSrv != nil {
+		lis, listenErr := listen(ctx, "tcp", hardwareListen)
+		if listenErr != nil {
+			return fmt.Errorf("listen hardware gRPC %s: %w", hardwareListen, listenErr)
+		}
+
+		hwLis = lis
+
+		defer func() { _ = hwLis.Close() }()
+	}
 
 	errCh := make(chan error, 2)
 
@@ -236,30 +269,9 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		errCh <- lifecycleSrv.Serve(lifecycleLis)
 	}()
 
-	var hardwareSrv *grpc.Server
-
-	if hardwareListen != "" {
-		hwOpts := buildDeviceServerOptions(hardwareToken, opts.allowUnauthenticated, tracker)
-		srv, srvErr := sandboxdevice.NewHardwareServer(drv, hwOpts...)
-		if srvErr != nil {
-			stopGRPCServer(lifecycleSrv)
-
-			return fmt.Errorf("create hardware gRPC server: %w", srvErr)
-		}
-
-		hwLis, listenErr := (&net.ListenConfig{}).Listen(ctx, "tcp", hardwareListen)
-		if listenErr != nil {
-			stopGRPCServer(lifecycleSrv)
-
-			return fmt.Errorf("listen hardware gRPC %s: %w", hardwareListen, listenErr)
-		}
-
-		defer func() { _ = hwLis.Close() }()
-
-		hardwareSrv = srv
-
+	if hardwareSrv != nil {
 		go func() {
-			errCh <- srv.Serve(hwLis)
+			errCh <- hardwareSrv.Serve(hwLis)
 		}()
 	}
 

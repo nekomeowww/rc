@@ -894,3 +894,55 @@ func TestResolveInstallBundleID(t *testing.T) {
 		require.ErrorContains(t, err, "does not match CFBundleIdentifier")
 	})
 }
+
+// failingTarExecutor fails like a remote tar. It exits before it reads stdin,
+// unless readStdin is set.
+type failingTarExecutor struct {
+	readStdin bool
+}
+
+func (f failingTarExecutor) Exec(
+	_ context.Context,
+	_ processruntime.Target,
+	_ []string,
+	stdin io.Reader,
+	_ io.Writer,
+	stderr io.Writer,
+	_ bool,
+) error {
+	if f.readStdin {
+		_, _ = io.Copy(io.Discard, stdin)
+	}
+
+	_, _ = io.WriteString(stderr, "tar: No space left on device")
+
+	return errors.New("command terminated with exit code 2")
+}
+
+func TestUploadInstallPayload(t *testing.T) {
+	t.Parallel()
+
+	ipaPath := filepath.Join(t.TempDir(), "Demo.ipa")
+	require.NoError(t, os.WriteFile(ipaPath, []byte("fake-ipa-zip"), 0o600))
+
+	// ROOT CAUSE:
+	//
+	// When the remote tar exits early, its error closes the pipe and the local
+	// tar writer fails with the same error. The local error was returned first,
+	// so the remote stderr was lost.
+	//
+	// The remote error and its stderr are now reported in that case.
+	t.Run("reports remote stderr when the remote tar exits early", func(t *testing.T) {
+		t.Parallel()
+
+		err := uploadInstallPayload(context.Background(), failingTarExecutor{}, processruntime.Target{}, "/tmp/stage", ipaPath, "Demo.ipa", nil)
+		require.ErrorContains(t, err, "No space left on device")
+	})
+
+	t.Run("reports a local pack failure", func(t *testing.T) {
+		t.Parallel()
+
+		err := uploadInstallPayload(context.Background(), failingTarExecutor{readStdin: true}, processruntime.Target{}, "/tmp/stage", ipaPath+".missing", "Demo.ipa", nil)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}

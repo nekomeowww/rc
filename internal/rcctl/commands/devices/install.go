@@ -667,7 +667,9 @@ func uploadInstallPayload(
 
 	wg.Wait()
 
-	if packErr != nil {
+	// When the remote tar exits early, execErr closes the pipe and packErr only
+	// wraps it. Report execErr in that case, because it comes with stderr.
+	if packErr != nil && !errors.Is(packErr, execErr) {
 		return fmt.Errorf("pack tar stream: %w", packErr)
 	}
 

@@ -21,6 +21,8 @@ package device
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -750,6 +752,265 @@ esac
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
 		assert.Less(t, elapsed, gracefulStopTimeout/2, "stopping a paused companion should force-kill immediately instead of waiting for gracefulStopTimeout")
+	})
+
+	t.Run("proxies display port to loopback serve process and updates ActivityTracker across lifecycle", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		stateDir := t.TempDir()
+		serveAddrFile := filepath.Join(stateDir, "serve-addr.txt")
+
+		bin, _ := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
+    echo "$4" > "`+serveAddrFile+`"
+    trap 'exit 0' TERM INT
+    sleep 30 &
+    wait $!
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`)
+
+		// Reserve a free loopback port for the driver's external display proxy.
+		probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		displayTCPAddr, ok := probeLn.Addr().(*net.TCPAddr)
+		require.True(t, ok)
+
+		displayPort := int32(displayTCPAddr.Port)
+
+		require.NoError(t, probeLn.Close())
+
+		tracker := NewActivityTracker()
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath:        bin,
+			DisplayPort:       displayPort,
+			DisplayListenHost: "127.0.0.1",
+			ActivityTracker:   tracker,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		state, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		var firstUpstreamAddr string
+		require.Eventually(t, func() bool {
+			raw, readErr := os.ReadFile(serveAddrFile)
+			if readErr != nil {
+				return false
+			}
+
+			firstUpstreamAddr = strings.TrimSpace(string(raw))
+
+			return firstUpstreamAddr != ""
+		}, 3*time.Second, 15*time.Millisecond)
+
+		displayAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(displayPort)))
+
+		assert.True(t, strings.HasPrefix(firstUpstreamAddr, "127.0.0.1:"), "x86sim serve must bind loopback when ActivityTracker is set")
+		assert.NotEqual(t, displayAddr, firstUpstreamAddr, "loopback upstream port must differ from public DisplayPort")
+
+		// Stand up a real echo listener on the loopback address handed to x86sim serve.
+		startEchoOn := func(addr string) func() {
+			ln, listenErr := net.Listen("tcp", addr)
+			require.NoError(t, listenErr)
+
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				for {
+					conn, acceptErr := ln.Accept()
+					if acceptErr != nil {
+						return
+					}
+
+					wg.Go(func() {
+						defer func() { _ = conn.Close() }()
+
+						_, _ = io.Copy(conn, conn)
+					})
+				}
+			})
+
+			return func() {
+				_ = ln.Close()
+
+				wg.Wait()
+			}
+		}
+
+		stopFirstUpstream := startEchoOn(firstUpstreamAddr)
+		t.Cleanup(stopFirstUpstream)
+
+		clientConn, err := net.DialTimeout("tcp", displayAddr, 2*time.Second)
+		require.NoError(t, err)
+
+		_, err = clientConn.Write([]byte("video-frame"))
+		require.NoError(t, err)
+
+		echoed := make([]byte, len("video-frame"))
+		_, err = io.ReadFull(clientConn, echoed)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("video-frame"), echoed)
+
+		lastAct, lastStream, active := tracker.Snapshot()
+		assert.Equal(t, int32(1), active)
+		assert.False(t, lastStream.IsZero())
+		assert.False(t, lastAct.IsZero())
+
+		// Pause must drop active viewer connections so ActiveStreams returns to 0 while keeping the proxy ready for Resume.
+		state, err = drv.Pause(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_PAUSED, state)
+
+		require.Eventually(t, func() bool {
+			_, _, count := tracker.Snapshot()
+
+			return count == 0
+		}, 2*time.Second, 15*time.Millisecond)
+
+		_ = clientConn.Close()
+
+		state, err = drv.Resume(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		resumedConn, err := net.DialTimeout("tcp", displayAddr, 2*time.Second)
+		require.NoError(t, err)
+
+		_, err = resumedConn.Write([]byte("after-resume"))
+		require.NoError(t, err)
+
+		resumedBuf := make([]byte, len("after-resume"))
+		_, err = io.ReadFull(resumedConn, resumedBuf)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("after-resume"), resumedBuf)
+		require.NoError(t, resumedConn.Close())
+
+		require.Eventually(t, func() bool {
+			_, _, count := tracker.Snapshot()
+
+			return count == 0
+		}, 2*time.Second, 15*time.Millisecond)
+
+		// Reboot must cleanly release and re-bind DisplayPort without port leaks.
+		stopFirstUpstream()
+		require.NoError(t, os.Remove(serveAddrFile))
+
+		state, err = drv.Reboot(context.Background(), WithForce())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		var secondUpstreamAddr string
+		require.Eventually(t, func() bool {
+			raw, readErr := os.ReadFile(serveAddrFile)
+			if readErr != nil {
+				return false
+			}
+
+			secondUpstreamAddr = strings.TrimSpace(string(raw))
+
+			return secondUpstreamAddr != ""
+		}, 3*time.Second, 15*time.Millisecond)
+
+		stopSecondUpstream := startEchoOn(secondUpstreamAddr)
+		t.Cleanup(stopSecondUpstream)
+
+		rebootedConn, err := net.DialTimeout("tcp", displayAddr, 2*time.Second)
+		require.NoError(t, err)
+
+		_, err = rebootedConn.Write([]byte("after-reboot"))
+		require.NoError(t, err)
+
+		rebootedBuf := make([]byte, len("after-reboot"))
+		_, err = io.ReadFull(rebootedConn, rebootedBuf)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("after-reboot"), rebootedBuf)
+		require.NoError(t, rebootedConn.Close())
+
+		// Stop must close the proxy and release DisplayPort immediately.
+		state, err = drv.Stop(context.Background(), WithForce())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
+
+		rebound, err := net.Listen("tcp", displayAddr)
+		require.NoError(t, err, "DisplayPort must be released after Stop")
+		require.NoError(t, rebound.Close())
+	})
+
+	t.Run("closes display stream proxy when display server crashes unexpectedly", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, _ := writeFakeX86Sim(t, `
+case "$1" in
+  ctl)
+    if [ "$2" = "boot" ] && [ "$3" != "--stop" ]; then
+      trap 'exit 0' TERM INT
+      sleep 30 &
+      wait $!
+    fi
+    exit 0
+    ;;
+  serve)
+    sleep 0.05
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`)
+
+		probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		displayTCPAddr, ok := probeLn.Addr().(*net.TCPAddr)
+		require.True(t, ok)
+
+		displayPort := int32(displayTCPAddr.Port)
+
+		require.NoError(t, probeLn.Close())
+
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			BinaryPath:        bin,
+			DisplayPort:       displayPort,
+			DisplayListenHost: "127.0.0.1",
+			ActivityTracker:   NewActivityTracker(),
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err = drv.Start(context.Background())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			cur, msg := drv.State()
+
+			return cur == devicev1alpha1.GuestState_GUEST_STATE_FAILED && strings.Contains(msg, "display server exited")
+		}, 3*time.Second, 20*time.Millisecond)
+
+		displayAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(displayPort)))
+		require.Eventually(t, func() bool {
+			rebound, listenErr := net.Listen("tcp", displayAddr)
+			if listenErr != nil {
+				return false
+			}
+
+			_ = rebound.Close()
+
+			return true
+		}, 2*time.Second, 20*time.Millisecond, "DisplayPort must be released after unexpected display server exit")
 	})
 
 	// ROOT CAUSE:

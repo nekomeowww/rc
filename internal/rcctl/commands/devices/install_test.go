@@ -104,6 +104,8 @@ const (
 	testInstallAppPath     = "/path/to/App.app"
 	testInstallSignOffFlag = "--sign=off"
 	testInstallTeamIDFlag  = "--team-id"
+	testInstallEntFlag     = "--entitlements"
+	testInstallPhoneFlag   = "--phone"
 	testInstallTeamID      = "ABCDE12345"
 	testInstallEntPath     = "/tmp/App.entitlements"
 	testInstallBundleID    = "com.example.demo"
@@ -191,7 +193,7 @@ func TestInstallCommandFlags(t *testing.T) {
 		},
 		{
 			name:             "EntitlementsImpliesAutoSign",
-			args:             []string{testInstallDeviceName, testInstallAppPath, "--entitlements", testInstallEntPath},
+			args:             []string{testInstallDeviceName, testInstallAppPath, testInstallEntFlag, testInstallEntPath},
 			wantPositional:   []string{testInstallDeviceName, testInstallAppPath},
 			wantSignMode:     signModeAuto,
 			wantEntitlements: testInstallEntPath,
@@ -205,7 +207,7 @@ func TestInstallCommandFlags(t *testing.T) {
 		},
 		{
 			name:             "ExplicitSignOffOverridesEntitlementsImplication",
-			args:             []string{testInstallDeviceName, testInstallAppPath, "--entitlements", testInstallEntPath, testInstallSignOffFlag},
+			args:             []string{testInstallDeviceName, testInstallAppPath, testInstallEntFlag, testInstallEntPath, testInstallSignOffFlag},
 			wantPositional:   []string{testInstallDeviceName, testInstallAppPath},
 			wantSignMode:     signModeOff,
 			wantEntitlements: testInstallEntPath,
@@ -795,4 +797,60 @@ func TestRunInstallDevice(t *testing.T) {
 		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallSubcmdInst, "/tmp/rc-install-ipa123456789/payload/Demo.ipa"}, calls[1].Command)
 		assert.Equal(t, []string{"rm", testInstallRmRecursive, "/tmp/rc-install-ipa123456789"}, calls[2].Command)
 	})
+}
+
+func TestPrepareInstallSigningPlan(t *testing.T) {
+	t.Parallel()
+
+	sources := map[string]inspectedSource{
+		"archive file": {
+			Kind:     installSourceArchiveFile,
+			BaseName: "Demo.ipa",
+		},
+		"xcarchive without an app": {
+			Kind:     installSourceXCArchive,
+			BaseName: "Demo.xcarchive",
+		},
+	}
+
+	// ROOT CAUSE:
+	//
+	// Sources without an inspectable .app bundle returned only a warning, also
+	// when the caller passed --sign=force, --entitlements, or --team-id. The app
+	// was installed without the requested signature and rcctl exited with 0.
+	//
+	// These options now fail. A plain --sign=auto still only warns.
+	rejected := map[string]resolvedInstallOptions{
+		"--sign=force": {
+			signMode: signModeForce,
+		},
+		testInstallEntFlag: {
+			signMode:     signModeAuto,
+			entitlements: testInstallEntPath,
+		},
+		"--team-id": {
+			signMode: signModeAuto,
+			teamID:   testInstallTeamID,
+		},
+	}
+
+	for sourceName, source := range sources {
+		for optionName, opts := range rejected {
+			t.Run("rejects "+optionName+" for "+sourceName, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := prepareInstallSigningPlan(source, opts, testInstallBundleID)
+				require.ErrorContains(t, err, "cannot sign "+source.BaseName)
+			})
+		}
+
+		t.Run("only warns with --sign=auto for "+sourceName, func(t *testing.T) {
+			t.Parallel()
+
+			plan, err := prepareInstallSigningPlan(source, resolvedInstallOptions{signMode: signModeAuto}, testInstallBundleID)
+			require.NoError(t, err)
+			assert.False(t, plan.ShouldSign)
+			assert.Len(t, plan.Warnings, 1)
+		})
+	}
 }

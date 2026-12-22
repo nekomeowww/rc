@@ -70,6 +70,12 @@ type resolvedInstallOptions struct {
 	noTerminate  bool
 }
 
+// requiresSigning reports whether the caller asked for a signature that must not
+// be skipped. A plain --sign=auto may be skipped with a warning.
+func (o resolvedInstallOptions) requiresSigning() bool {
+	return o.signMode == signModeForce || o.entitlements != "" || o.teamID != ""
+}
+
 type installSourceKind int
 
 const (
@@ -262,6 +268,10 @@ func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptio
 	case installSourceURL:
 		return signingPlan{}, errors.New("assisted signing (--sign, --entitlements, --team-id) requires a local .app bundle, not a remote URL")
 	case installSourceArchiveFile:
+		if opts.requiresSigning() {
+			return signingPlan{}, fmt.Errorf("cannot sign %s: --sign=force, --entitlements, and --team-id require an unpacked .app bundle", source.BaseName)
+		}
+
 		return signingPlan{
 			BundleID: bundleID,
 			Warnings: []string{
@@ -270,6 +280,10 @@ func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptio
 		}, nil
 	case installSourceAppBundle, installSourceXCArchive:
 		if source.Bundle == nil {
+			if opts.requiresSigning() {
+				return signingPlan{}, fmt.Errorf("cannot sign %s: no single readable .app bundle found inside", source.BaseName)
+			}
+
 			return signingPlan{
 				BundleID: bundleID,
 				Warnings: []string{

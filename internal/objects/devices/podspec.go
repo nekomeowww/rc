@@ -35,6 +35,10 @@ import (
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
+// DeviceModelEnv is the environment variable of the runtime container that holds
+// the resolved device model.
+const DeviceModelEnv = "RC_DEVICE_MODEL"
+
 const (
 	DeviceRuntimeContainerName = "device"
 	stateVolumeName            = "device-state"
@@ -154,7 +158,7 @@ func BuildPod(
 	env := make([]corev1.EnvVar, 0, len(plan.Env)+7)
 	env = append(env,
 		corev1.EnvVar{
-			Name:  "RC_DEVICE_MODEL",
+			Name:  DeviceModelEnv,
 			Value: resolvedModel,
 		},
 		corev1.EnvVar{

@@ -28,6 +28,10 @@ import (
 const (
 	testCmdCtl      = "ctl"
 	testCmdSimtouch = "simtouch"
+	testCmdLaunch   = "launch"
+	testBundleID    = "com.example.app"
+	testPhoneFlag   = "--phone"
+	testPhone       = "device-a64-iphone-duo"
 )
 
 func TestCLI(t *testing.T) {
@@ -183,6 +187,88 @@ func TestCLI(t *testing.T) {
 		}, cli.BuildRecoverCommand("duo", "backboardd", 60*time.Second).Args())
 	})
 
+	t.Run("builds app lifecycle and rcodesign commands", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"install",
+			"/tmp/example/App.app",
+		}, cli.BuildInstallCommand("/tmp/example/App.app").Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"terminate",
+			testBundleID,
+		}, cli.BuildTerminateCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testCmdLaunch,
+			testBundleID,
+		}, cli.BuildLaunchCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testCmdLaunch,
+			testBundleID,
+			"--debug",
+			"--mode=test",
+		}, cli.BuildLaunchCommand(testBundleID, "--debug", "--mode=test").Args())
+
+		phoneCLI := NewCLI(WithCLIPhone(testPhone))
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testPhoneFlag,
+			testPhone,
+			"install",
+			"/tmp/example/App.app",
+		}, phoneCLI.BuildInstallCommand("/tmp/example/App.app").Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testPhoneFlag,
+			testPhone,
+			"terminate",
+			testBundleID,
+		}, phoneCLI.BuildTerminateCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testPhoneFlag,
+			testPhone,
+			testCmdLaunch,
+			testBundleID,
+		}, phoneCLI.BuildLaunchCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultRCodesignExecutable,
+			"sign",
+			"--binary-identifier",
+			testBundleID,
+			"--entitlements-xml-file",
+			"/tmp/rc-install/entitlements.plist",
+			"/tmp/rc-install/payload/App.app/App",
+		}, BuildRCodesignSignCommand(
+			"",
+			testBundleID,
+			"/tmp/rc-install/entitlements.plist",
+			"/tmp/rc-install/payload/App.app/App",
+		).Args())
+
+		assert.Equal(t, []string{
+			"/custom/rcodesign",
+			"sign",
+			"/tmp/rc-install/payload/App.app/App",
+		}, BuildRCodesignSignCommand(
+			"/custom/rcodesign",
+			"",
+			"",
+			"/tmp/rc-install/payload/App.app/App",
+		).Args())
+	})
+
 	t.Run("parses fidelity and asset links", func(t *testing.T) {
 		t.Parallel()
 
@@ -206,4 +292,49 @@ func TestCLI(t *testing.T) {
 		assert.Equal(t, "iphone-17-pro", SanitizeDeviceSlug("iPhone 17 Pro"))
 		assert.Equal(t, "default", SanitizeDeviceSlug("   "))
 	})
+}
+
+func TestDeviceDirName(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// x86sim cuts the slug in a device directory name to 24 characters.
+	// DeviceDirName returned the full slug. For models with longer names,
+	// `--phone` failed with "no device", and rc-kube did not find the device that
+	// it created before a restart.
+	//
+	// DeviceDirName now cuts the slug in the same way.
+	for _, tt := range []struct {
+		name  string
+		model string
+		want  string
+	}{
+		{
+			name:  "keeps a short name",
+			model: "iPhone Duo",
+			want:  "device-a64-iphone-duo",
+		},
+		{
+			name:  "keeps a slug of 24 characters",
+			model: "iPhone SE (3rd generation)",
+			want:  "device-a64-iphone-se-3rd-generation",
+		},
+		{
+			name:  "cuts a longer slug to 24 characters",
+			model: "iPad Pro (12.9-inch) (6th generation)",
+			want:  "device-a64-ipad-pro-12-9-inch-6th-g",
+		},
+		{
+			name:  "removes a dash at the cut",
+			model: "iPad Pro (12.9-inch) Mini (M9)",
+			want:  "device-a64-ipad-pro-12-9-inch-mini",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, DeviceDirName(tt.model))
+		})
+	}
 }

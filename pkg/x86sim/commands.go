@@ -35,6 +35,11 @@ const (
 	// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	DefaultExecutable = "/opt/x86sim/AppRun"
 
+	// DefaultRCodesignExecutable is the bundled rcodesign binary shipped inside
+	// the extracted x86sim AppImage for ad-hoc Mach-O code signing and
+	// entitlement injection.
+	DefaultRCodesignExecutable = "/opt/x86sim/usr/share/x86sim/bin/rcodesign"
+
 	// DefaultDisplayPort is the default TCP port for `x86sim serve run`
 	// (upstream x86sim v0.18.0: https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	DefaultDisplayPort int32 = 7380
@@ -204,6 +209,7 @@ type CLI struct {
 	dataDir    string
 	cacheDir   string
 	deviceDir  string
+	phone      string
 	extraEnv   map[string]string
 }
 
@@ -237,6 +243,18 @@ func WithCLICacheDir(dir string) CLIOption {
 func WithCLIDeviceDir(dir string) CLIOption {
 	return func(cli *CLI) {
 		cli.deviceDir = strings.TrimSpace(dir)
+	}
+}
+
+// WithCLIPhone selects the device of app commands with the `--phone` flag. The
+// flag is part of the arguments, so it also applies when a command runs without
+// its environment, such as in a Pod exec session. x86sim fails when the device
+// does not exist.
+//
+// Reference: https://github.com/x86sim/x86sim/blob/629d26c87fa292bdafedea2974c3fece9ad1e837/tools/launcher/core/src/bin/x86sim.rs#L118-L126
+func WithCLIPhone(name string) CLIOption {
+	return func(cli *CLI) {
+		cli.phone = strings.TrimSpace(name)
 	}
 }
 
@@ -464,6 +482,51 @@ func (cli *CLI) BuildRecoverCommand(device, service string, wait time.Duration) 
 	return cli.cmd(args...)
 }
 
+// BuildInstallCommand builds `x86sim install <target>`.
+func (cli *CLI) BuildInstallCommand(target string) *Command {
+	return cli.appCmd("install", target)
+}
+
+// BuildTerminateCommand builds `x86sim terminate <bundleID>`.
+func (cli *CLI) BuildTerminateCommand(bundleID string) *Command {
+	return cli.appCmd("terminate", bundleID)
+}
+
+// BuildLaunchCommand builds `x86sim launch <bundleID> [args...]`.
+func (cli *CLI) BuildLaunchCommand(bundleID string, args ...string) *Command {
+	cmdArgs := make([]string, 0, 2+len(args))
+	cmdArgs = append(cmdArgs, "launch", bundleID)
+	cmdArgs = append(cmdArgs, args...)
+
+	return cli.appCmd(cmdArgs...)
+}
+
+// BuildRCodesignSignCommand builds an ad-hoc `rcodesign sign` invocation for
+// signing a staged Mach-O binary with an optional binary identifier and
+// entitlements XML file. When rcodesignBin is empty, DefaultRCodesignExecutable
+// is used.
+func BuildRCodesignSignCommand(rcodesignBin, binaryIdentifier, entitlementsXMLPath, targetPath string) *Command {
+	bin := strings.TrimSpace(rcodesignBin)
+	if bin == "" {
+		bin = DefaultRCodesignExecutable
+	}
+
+	args := make([]string, 0, 6)
+	args = append(args, "sign")
+
+	if trimmedID := strings.TrimSpace(binaryIdentifier); trimmedID != "" {
+		args = append(args, "--binary-identifier", trimmedID)
+	}
+
+	if trimmedXML := strings.TrimSpace(entitlementsXMLPath); trimmedXML != "" {
+		args = append(args, "--entitlements-xml-file", trimmedXML)
+	}
+
+	args = append(args, targetPath)
+
+	return NewCommand(bin, args...)
+}
+
 func (cli *CLI) baseEnv() map[string]string {
 	env := make(map[string]string, len(cli.extraEnv)+4)
 	maps.Copy(env, cli.extraEnv)
@@ -482,6 +545,14 @@ func (cli *CLI) baseEnv() map[string]string {
 	}
 
 	return env
+}
+
+func (cli *CLI) appCmd(args ...string) *Command {
+	if cli.phone != "" {
+		args = append([]string{"--phone", cli.phone}, args...)
+	}
+
+	return cli.cmd(args...)
 }
 
 func (cli *CLI) cmd(args ...string) *Command {

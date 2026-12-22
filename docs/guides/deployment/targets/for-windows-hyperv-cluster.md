@@ -16,8 +16,10 @@ Windows container nodes:
   (`AutoAdminLogon` + Task Scheduler `-LogonType Interactive -AtLogOn`),
   enabling DWM/DXGI desktop capture, GUI automation, and optional Hyper-V GPU
   Partitioning (GPU-P);
-- `rc` skips Home PVC creation and omits Kubernetes PVC/emptyDir volumes from
-  the Pod spec when a Windows Workspace targets
+- `rc` skips Home PersistentVolumeClaim (PVC) creation—a PVC is a Kubernetes
+  storage request that attaches a cluster-managed persistent disk to a
+  container, which Virtual Kubelet VM nodes do not mount—and omits Kubernetes
+  PVC/emptyDir volumes from the Pod spec when a Windows Workspace targets
   `virtual-kubelet.io/provider=hyperv`;
 - `rcctl exec`, `rcctl logs` (while running), resident `spec.services`, and
   `rcctl workspace port-forward` work through the standard Windows `rc-kube.exe`

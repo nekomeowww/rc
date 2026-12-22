@@ -28,7 +28,10 @@ import (
 const (
 	testCmdCtl      = "ctl"
 	testCmdSimtouch = "simtouch"
+	testCmdLaunch   = "launch"
 	testBundleID    = "com.example.app"
+	testPhoneFlag   = "--phone"
+	testPhone       = "device-a64-iphone-duo"
 )
 
 func TestCLI(t *testing.T) {
@@ -201,17 +204,43 @@ func TestCLI(t *testing.T) {
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
-			"launch",
+			testCmdLaunch,
 			testBundleID,
 		}, cli.BuildLaunchCommand(testBundleID).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
-			"launch",
+			testCmdLaunch,
 			testBundleID,
 			"--debug",
 			"--mode=test",
 		}, cli.BuildLaunchCommand(testBundleID, "--debug", "--mode=test").Args())
+
+		phoneCLI := NewCLI(WithCLIPhone(testPhone))
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testPhoneFlag,
+			testPhone,
+			"install",
+			"/tmp/example/App.app",
+		}, phoneCLI.BuildInstallCommand("/tmp/example/App.app").Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testPhoneFlag,
+			testPhone,
+			"terminate",
+			testBundleID,
+		}, phoneCLI.BuildTerminateCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testPhoneFlag,
+			testPhone,
+			testCmdLaunch,
+			testBundleID,
+		}, phoneCLI.BuildLaunchCommand(testBundleID).Args())
 
 		assert.Equal(t, []string{
 			DefaultRCodesignExecutable,

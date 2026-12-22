@@ -209,6 +209,7 @@ type CLI struct {
 	dataDir    string
 	cacheDir   string
 	deviceDir  string
+	phone      string
 	extraEnv   map[string]string
 }
 
@@ -242,6 +243,18 @@ func WithCLICacheDir(dir string) CLIOption {
 func WithCLIDeviceDir(dir string) CLIOption {
 	return func(cli *CLI) {
 		cli.deviceDir = strings.TrimSpace(dir)
+	}
+}
+
+// WithCLIPhone selects the device of app commands with the `--phone` flag. The
+// flag is part of the arguments, so it also applies when a command runs without
+// its environment, such as in a Pod exec session. x86sim fails when the device
+// does not exist.
+//
+// Reference: https://github.com/x86sim/x86sim/blob/629d26c87fa292bdafedea2974c3fece9ad1e837/tools/launcher/core/src/bin/x86sim.rs#L118-L126
+func WithCLIPhone(name string) CLIOption {
+	return func(cli *CLI) {
+		cli.phone = strings.TrimSpace(name)
 	}
 }
 
@@ -462,12 +475,12 @@ func (cli *CLI) BuildRecoverCommand(device, service string, wait time.Duration) 
 
 // BuildInstallCommand builds `x86sim install <target>`.
 func (cli *CLI) BuildInstallCommand(target string) *Command {
-	return cli.cmd("install", target)
+	return cli.appCmd("install", target)
 }
 
 // BuildTerminateCommand builds `x86sim terminate <bundleID>`.
 func (cli *CLI) BuildTerminateCommand(bundleID string) *Command {
-	return cli.cmd("terminate", bundleID)
+	return cli.appCmd("terminate", bundleID)
 }
 
 // BuildLaunchCommand builds `x86sim launch <bundleID> [args...]`.
@@ -476,7 +489,7 @@ func (cli *CLI) BuildLaunchCommand(bundleID string, args ...string) *Command {
 	cmdArgs = append(cmdArgs, "launch", bundleID)
 	cmdArgs = append(cmdArgs, args...)
 
-	return cli.cmd(cmdArgs...)
+	return cli.appCmd(cmdArgs...)
 }
 
 // BuildRCodesignSignCommand builds an ad-hoc `rcodesign sign` invocation for
@@ -523,6 +536,14 @@ func (cli *CLI) baseEnv() map[string]string {
 	}
 
 	return env
+}
+
+func (cli *CLI) appCmd(args ...string) *Command {
+	if cli.phone != "" {
+		args = append([]string{"--phone", cli.phone}, args...)
+	}
+
+	return cli.cmd(args...)
 }
 
 func (cli *CLI) cmd(args ...string) *Command {

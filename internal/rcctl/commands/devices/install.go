@@ -34,6 +34,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -248,7 +249,13 @@ func runInstallDevice(
 		Pod:       dev.Status.RuntimePodName,
 		Container: deviceobj.DeviceRuntimeContainerName,
 	}
-	x86CLI := x86sim.NewCLI()
+
+	simDevice, err := fetchSimulatorDeviceName(ctx, kube, namespace, dev.Status.RuntimePodName)
+	if err != nil {
+		return err
+	}
+
+	x86CLI := x86sim.NewCLI(x86sim.WithCLIPhone(simDevice))
 
 	if source.Kind == installSourceURL {
 		return runRemoteURLInstall(ctx, execRunner, execTarget, x86CLI, deviceName, source.Raw, bundleID, opts, out, errOut)
@@ -342,6 +349,35 @@ func fetchInstallTargetDevice(
 	}
 
 	return &dev, nil
+}
+
+// fetchSimulatorDeviceName returns the x86sim device that rc-kube booted in the
+// runtime Pod. Without it, x86sim uses its default device directory, which
+// rc-kube does not create.
+//
+// The name comes from the Pod, because Device.status.model does not include the
+// model override of the x86sim driver.
+func fetchSimulatorDeviceName(ctx context.Context, kube client.Client, namespace, podName string) (string, error) {
+	var pod corev1.Pod
+
+	err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: podName}, &pod)
+	if err != nil {
+		return "", fmt.Errorf("get Device Pod %q: %w", podName, err)
+	}
+
+	for _, container := range pod.Spec.Containers {
+		if container.Name != deviceobj.DeviceRuntimeContainerName {
+			continue
+		}
+
+		for _, env := range container.Env {
+			if env.Name == deviceobj.DeviceModelEnv {
+				return x86sim.DeviceDirName(env.Value), nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("device Pod %q has no %s in container %q", podName, deviceobj.DeviceModelEnv, deviceobj.DeviceRuntimeContainerName)
 }
 
 func runRemoteURLInstall(

@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"howett.net/plist"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -112,6 +113,7 @@ const (
 	testInstallSubcmdTerm  = "terminate"
 	testInstallSubcmdInst  = "install"
 	testInstallRmRecursive = "-rf"
+	testInstallSimDevice   = "device-a64-iphone-duo"
 )
 
 func runningX86SimDevice() *devicesv1alpha1.Device {
@@ -125,6 +127,41 @@ func runningX86SimDevice() *devicesv1alpha1.Device {
 			Platform:       devicesv1alpha1.DevicePlatformAppleiOS,
 			DriverKind:     devicedef.DriverKindX86Sim,
 			RuntimePodName: testDeviceCLI + "-pod",
+		},
+	}
+}
+
+func runningX86SimPod() *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+			Name:      testDeviceCLI + "-pod",
+			Namespace: testNamespace,
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{
+					Name: "sidecar",
+					Env: []corev1.EnvVar{
+						{
+							Name:  deviceobj.DeviceModelEnv,
+							Value: "iPhone 17",
+						},
+					},
+				},
+				{
+					Name: deviceobj.DeviceRuntimeContainerName,
+					Env: []corev1.EnvVar{
+						{
+							Name:  "RC_DEVICE_DRIVER",
+							Value: "x86Sim",
+						},
+						{
+							Name:  deviceobj.DeviceModelEnv,
+							Value: "iPhone Duo",
+						},
+					},
+				},
+			},
 		},
 	}
 }
@@ -382,15 +419,15 @@ func TestRunInstallDevice(t *testing.T) {
 </plist>`
 		require.NoError(t, os.WriteFile(entPath, []byte(entXML), 0o600))
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{
 			handler: func(call recordedExecCall, stdout io.Writer, _ io.Writer) error {
-				if len(call.Command) >= 2 && call.Command[1] == testInstallSubcmdTerm {
+				if slices.Contains(call.Command, testInstallSubcmdTerm) {
 					// Simulate best-effort terminate failing because app is not running.
 					return errors.New("nothing to terminate")
 				}
 
-				if len(call.Command) >= 2 && call.Command[1] == testInstallSubcmdInst {
+				if slices.Contains(call.Command, testInstallSubcmdInst) {
 					_, _ = io.WriteString(stdout, "Installed bundle\n")
 				}
 
@@ -478,6 +515,8 @@ func TestRunInstallDevice(t *testing.T) {
 		// 3. Best-effort terminate
 		assert.Equal(t, []string{
 			x86sim.DefaultExecutable,
+			testInstallPhoneFlag,
+			testInstallSimDevice,
 			testInstallSubcmdTerm,
 			testInstallBundleID,
 		}, calls[2].Command)
@@ -485,6 +524,8 @@ func TestRunInstallDevice(t *testing.T) {
 		// 4. x86sim install
 		assert.Equal(t, []string{
 			x86sim.DefaultExecutable,
+			testInstallPhoneFlag,
+			testInstallSimDevice,
 			testInstallSubcmdInst,
 			"/tmp/rc-install-fixed1234567/payload/Demo.app",
 		}, calls[3].Command)
@@ -492,6 +533,8 @@ func TestRunInstallDevice(t *testing.T) {
 		// 5. x86sim launch
 		assert.Equal(t, []string{
 			x86sim.DefaultExecutable,
+			testInstallPhoneFlag,
+			testInstallSimDevice,
 			"launch",
 			testInstallBundleID,
 		}, calls[4].Command)
@@ -506,10 +549,10 @@ func TestRunInstallDevice(t *testing.T) {
 		appDir := filepath.Join(t.TempDir(), "Demo.app")
 		writeTestAppBundle(t, appDir, testInstallBundleID, "Demo", plist.XMLFormat, buildTestMachO64(t, nil))
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{
 			handler: func(call recordedExecCall, _ io.Writer, _ io.Writer) error {
-				if len(call.Command) >= 2 && call.Command[1] == testInstallSubcmdInst {
+				if slices.Contains(call.Command, testInstallSubcmdInst) {
 					return errors.New("installd rejected bundle")
 				}
 
@@ -540,14 +583,14 @@ func TestRunInstallDevice(t *testing.T) {
 		calls := executor.Calls()
 		require.Len(t, calls, 3)
 		assert.Equal(t, "sh", calls[0].Command[0])
-		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallSubcmdInst, "/tmp/rc-install-fail99999999/payload/Demo.app"}, calls[1].Command)
+		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallPhoneFlag, testInstallSimDevice, testInstallSubcmdInst, "/tmp/rc-install-fail99999999/payload/Demo.app"}, calls[1].Command)
 		assert.Equal(t, []string{"rm", testInstallRmRecursive, "/tmp/rc-install-fail99999999"}, calls[2].Command)
 	})
 
 	t.Run("RemoteURLInstallDirectWithoutUpload", func(t *testing.T) {
 		t.Parallel()
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{}
 
 		var out, errOut bytes.Buffer
@@ -572,15 +615,15 @@ func TestRunInstallDevice(t *testing.T) {
 
 		calls := executor.Calls()
 		require.Len(t, calls, 3)
-		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallSubcmdTerm, testInstallBundleID}, calls[0].Command)
-		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallSubcmdInst, "https://example.com/releases/Demo.ipa"}, calls[1].Command)
-		assert.Equal(t, []string{x86sim.DefaultExecutable, "launch", testInstallBundleID}, calls[2].Command)
+		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallPhoneFlag, testInstallSimDevice, testInstallSubcmdTerm, testInstallBundleID}, calls[0].Command)
+		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallPhoneFlag, testInstallSimDevice, testInstallSubcmdInst, "https://example.com/releases/Demo.ipa"}, calls[1].Command)
+		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallPhoneFlag, testInstallSimDevice, "launch", testInstallBundleID}, calls[2].Command)
 	})
 
 	t.Run("RejectsSigningOnRemoteURL", func(t *testing.T) {
 		t.Parallel()
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{}
 
 		var out, errOut bytes.Buffer
@@ -607,7 +650,7 @@ func TestRunInstallDevice(t *testing.T) {
 	t.Run("RejectsLaunchWithoutBundleIDOnURL", func(t *testing.T) {
 		t.Parallel()
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{}
 
 		var out, errOut bytes.Buffer
@@ -734,7 +777,7 @@ func TestRunInstallDevice(t *testing.T) {
 </plist>`
 		writeTestAppBundle(t, appDir, testInstallBundleID, "Demo", plist.XMLFormat, buildTestMachO64(t, []byte(entXML)))
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{}
 
 		var out, errOut bytes.Buffer
@@ -770,7 +813,7 @@ func TestRunInstallDevice(t *testing.T) {
 		ipaPath := filepath.Join(t.TempDir(), "Demo.ipa")
 		require.NoError(t, os.WriteFile(ipaPath, []byte("fake-ipa-zip"), 0o600))
 
-		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice())
+		fakeClient := k8stest.NewFakeClient(t, runningX86SimDevice(), runningX86SimPod())
 		executor := &fakePodExecutor{}
 
 		var out, errOut bytes.Buffer
@@ -794,7 +837,7 @@ func TestRunInstallDevice(t *testing.T) {
 
 		calls := executor.Calls()
 		require.Len(t, calls, 3)
-		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallSubcmdInst, "/tmp/rc-install-ipa123456789/payload/Demo.ipa"}, calls[1].Command)
+		assert.Equal(t, []string{x86sim.DefaultExecutable, testInstallPhoneFlag, testInstallSimDevice, testInstallSubcmdInst, "/tmp/rc-install-ipa123456789/payload/Demo.ipa"}, calls[1].Command)
 		assert.Equal(t, []string{"rm", testInstallRmRecursive, "/tmp/rc-install-ipa123456789"}, calls[2].Command)
 	})
 }
@@ -892,6 +935,20 @@ func TestResolveInstallBundleID(t *testing.T) {
 
 		_, err := resolveInstallBundleID(local, "com.example.other")
 		require.ErrorContains(t, err, "does not match CFBundleIdentifier")
+	})
+}
+
+func TestFetchSimulatorDeviceName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reports a Pod without the device model", func(t *testing.T) {
+		t.Parallel()
+
+		pod := runningX86SimPod()
+		pod.Spec.Containers[1].Env = nil
+
+		_, err := fetchSimulatorDeviceName(context.Background(), k8stest.NewFakeClient(t, pod), testNamespace, pod.Name)
+		require.ErrorContains(t, err, deviceobj.DeviceModelEnv)
 	})
 }
 

@@ -91,6 +91,13 @@ func SanitizeDeviceSlug(raw string) string {
 	return cmp.Or(strings.Trim(b.String(), "-"), "default")
 }
 
+// DeviceDirName returns the name of the directory below <dataDir>/var that
+// `x86sim device create` uses for a model or device label. The x86sim `--phone`
+// flag accepts this name.
+func DeviceDirName(raw string) string {
+	return "device-a64-" + SanitizeDeviceSlug(raw)
+}
+
 // ResolveDataDir resolves X86SIM_DATA from an explicit value or environment.
 func ResolveDataDir(configured string) string {
 	dir := cmp.Or(strings.TrimSpace(configured), strings.TrimSpace(os.Getenv("X86SIM_DATA")))
@@ -131,7 +138,7 @@ func ResolveDeviceDir(configured, dataDir, slug string) string {
 	}
 
 	if cleaned := strings.TrimSpace(dataDir); cleaned != "" {
-		return filepath.Join(filepath.Clean(cleaned), "var", "device-a64-"+SanitizeDeviceSlug(slug))
+		return filepath.Join(filepath.Clean(cleaned), "var", DeviceDirName(slug))
 	}
 
 	return ""

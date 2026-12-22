@@ -91,7 +91,6 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(workspaceForDevicesSecret),
-			builder.WithPredicates(predicate.NewPredicateFuncs(hasDeviceWorkspaceLabel)),
 		)
 
 	if reconcilex.HasGVK(mgr, resourcev1.SchemeGroupVersion.WithKind("ResourceClaimTemplate")) {
@@ -125,15 +124,7 @@ func workspaceForProcess(_ context.Context, obj client.Object) []reconcile.Reque
 	}
 }
 
-func hasDeviceWorkspaceLabel(obj client.Object) bool {
-	return obj != nil && obj.GetLabels()[metadata.LabelDeviceWorkspace] != ""
-}
-
 func workspaceForDevicesSecret(_ context.Context, obj client.Object) []reconcile.Request {
-	if obj == nil {
-		return nil
-	}
-
 	wsName := obj.GetLabels()[metadata.LabelDeviceWorkspace]
 	if wsName == "" {
 		return nil

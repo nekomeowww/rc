@@ -272,7 +272,7 @@ func (ws *Workspace) PodNeedsRebuild(expectedTopology string, desired corev1.Res
 // lacks the rc-devices Projected Secret volume while at least one Device
 // is attached to the Workspace.
 func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, error) {
-	if ws.Pod == nil || ws.Plan == nil || ws.Plan.Runtime.OS() == rcplatform.Darwin {
+	if ws.Plan.Runtime.OS() == rcplatform.Darwin {
 		return false, nil
 	}
 
@@ -302,10 +302,6 @@ func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, err
 // NOTICE: The manifest.json key and {"devices":[...]} shape must match
 // workspaceDeviceManifest in internal/controllers/devices/device_runtime.go.
 func workspaceDevicesSecretHasEntries(session reconcilex.Session, secret *corev1.Secret) bool {
-	if secret == nil || len(secret.Data[deviceobj.WorkspaceDevicesManifestKey]) == 0 {
-		return false
-	}
-
 	var manifest struct {
 		Devices []json.RawMessage `json:"devices"`
 	}

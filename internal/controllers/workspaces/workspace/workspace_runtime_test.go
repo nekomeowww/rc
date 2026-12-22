@@ -644,16 +644,12 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 	t.Run("enqueues Workspace from labeled devices Secret only", func(t *testing.T) {
 		t.Parallel()
 
-		assert.False(t, hasDeviceWorkspaceLabel(nil))
-		assert.Nil(t, workspaceForDevicesSecret(t.Context(), nil))
-
 		unlabeled := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
 				Name:      "other-secret",
 				Namespace: testNamespace,
 			},
 		}
-		assert.False(t, hasDeviceWorkspaceLabel(unlabeled))
 		assert.Nil(t, workspaceForDevicesSecret(t.Context(), unlabeled))
 
 		labeled := &corev1.Secret{
@@ -665,7 +661,6 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 				},
 			},
 		}
-		assert.True(t, hasDeviceWorkspaceLabel(labeled))
 		assert.Equal(t, []reconcile.Request{
 			{
 				Namespace: testNamespace,

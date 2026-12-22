@@ -293,3 +293,48 @@ func TestCLI(t *testing.T) {
 		assert.Equal(t, "default", SanitizeDeviceSlug("   "))
 	})
 }
+
+func TestDeviceDirName(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// x86sim cuts the slug in a device directory name to 24 characters.
+	// DeviceDirName returned the full slug. For models with longer names,
+	// `--phone` failed with "no device", and rc-kube did not find the device that
+	// it created before a restart.
+	//
+	// DeviceDirName now cuts the slug in the same way.
+	for _, tt := range []struct {
+		name  string
+		model string
+		want  string
+	}{
+		{
+			name:  "keeps a short name",
+			model: "iPhone Duo",
+			want:  "device-a64-iphone-duo",
+		},
+		{
+			name:  "keeps a slug of 24 characters",
+			model: "iPhone SE (3rd generation)",
+			want:  "device-a64-iphone-se-3rd-generation",
+		},
+		{
+			name:  "cuts a longer slug to 24 characters",
+			model: "iPad Pro (12.9-inch) (6th generation)",
+			want:  "device-a64-ipad-pro-12-9-inch-6th-g",
+		},
+		{
+			name:  "removes a dash at the cut",
+			model: "iPad Pro (12.9-inch) Mini (M9)",
+			want:  "device-a64-ipad-pro-12-9-inch-mini",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, DeviceDirName(tt.model))
+		})
+	}
+}

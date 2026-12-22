@@ -38,6 +38,12 @@ const (
 	// under X86SIM_CACHE by upstream x86sim v0.18.0
 	// (https://github.com/x86sim/x86sim/releases/tag/v0.18.0, `device prune`).
 	darlingPrefix = "a64prefix-*"
+
+	// maxDeviceSlugLength is the length to which x86sim cuts the slug in a device
+	// directory name, because Unix socket paths below it are limited in length.
+	//
+	// Source: https://github.com/x86sim/x86sim/blob/629d26c87fa292bdafedea2974c3fece9ad1e837/tools/launcher/core/src/devlife.rs#L130-L135
+	maxDeviceSlugLength = 24
 )
 
 // AssetLink maps a read-only mounted OCI ImageVolume path to a symlink target
@@ -95,7 +101,9 @@ func SanitizeDeviceSlug(raw string) string {
 // `x86sim device create` uses for a model or device label. The x86sim `--phone`
 // flag accepts this name.
 func DeviceDirName(raw string) string {
-	return "device-a64-" + SanitizeDeviceSlug(raw)
+	slug := SanitizeDeviceSlug(raw)
+
+	return "device-a64-" + strings.TrimRight(slug[:min(len(slug), maxDeviceSlugLength)], "-")
 }
 
 // ResolveDataDir resolves X86SIM_DATA from an explicit value or environment.

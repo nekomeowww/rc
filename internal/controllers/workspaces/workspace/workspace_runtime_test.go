@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -630,7 +629,6 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
 					Name: fixture.workspace.Name,
 				},
-				Command: []string{"sleep", "60"},
 			},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{
 				Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning,
@@ -660,20 +658,18 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 
 		labeled := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
-				Name:      deviceobj.WorkspaceDevicesSecretName("ws-a"),
+				Name:      deviceobj.WorkspaceDevicesSecretName(testWorkspaceName),
 				Namespace: testNamespace,
 				Labels: map[string]string{
-					metadata.LabelDeviceWorkspace: "ws-a",
+					metadata.LabelDeviceWorkspace: testWorkspaceName,
 				},
 			},
 		}
 		assert.True(t, hasDeviceWorkspaceLabel(labeled))
 		assert.Equal(t, []reconcile.Request{
 			{
-				NamespacedName: types.NamespacedName{
-					Namespace: testNamespace,
-					Name:      "ws-a",
-				},
+				Namespace: testNamespace,
+				Name:      testWorkspaceName,
 			},
 		}, workspaceForDevicesSecret(t.Context(), labeled))
 	})

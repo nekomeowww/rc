@@ -25,7 +25,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -142,10 +141,8 @@ func workspaceForDevicesSecret(_ context.Context, obj client.Object) []reconcile
 
 	return []reconcile.Request{
 		{
-			NamespacedName: types.NamespacedName{
-				Namespace: obj.GetNamespace(),
-				Name:      wsName,
-			},
+			Namespace: obj.GetNamespace(),
+			Name:      wsName,
 		},
 	}
 }

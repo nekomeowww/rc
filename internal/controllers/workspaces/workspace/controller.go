@@ -570,25 +570,9 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 		return err
 	}
 
-	if topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources); topologyChanged || resourcesChanged {
-		subject := "topology"
-		if resourcesChanged {
-			subject = "resources"
-		}
-
-		return r.replaceRunningPod(ctx, ws, subject, active)
-	}
-
-	devicesMountNeeded, err := ws.PodNeedsDevicesMount(ctx)
+	err = r.replaceOutdatedPod(ctx, ws, expectedTopology, active)
 	if err != nil {
 		return err
-	}
-	if devicesMountNeeded {
-		if !active {
-			return r.replaceRunningPod(ctx, ws, "devices mount", false)
-		}
-
-		logf.FromContext(ctx).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
 	}
 
 	err = ws.SyncEnvironmentConfigMap(ctx)
@@ -654,6 +638,34 @@ func (r *WorkspaceReconciler) syncRunningPod(ctx *workspaceContext, ws *workspac
 	applyWorkspaceStatus(ws.Raw, ctx.Generation(), ws.Plan, metav1.ConditionTrue, workspaceobj.ReasonWorkspaceReady, "Workspace runtime is ready", nil)
 
 	return nil
+}
+
+// replaceOutdatedPod replaces a running Pod whose topology, resources, or
+// devices mount no longer match the Workspace. A missing devices mount waits
+// until the Workspace is idle instead of blocking the rest of the sync.
+func (r *WorkspaceReconciler) replaceOutdatedPod(ctx *workspaceContext, ws *workspace.Workspace, expectedTopology string, active bool) error {
+	topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources)
+	if resourcesChanged {
+		return r.replaceRunningPod(ctx, ws, "resources", active)
+	}
+	if topologyChanged {
+		return r.replaceRunningPod(ctx, ws, "topology", active)
+	}
+
+	devicesMountNeeded, err := ws.PodNeedsDevicesMount(ctx)
+	if err != nil {
+		return err
+	}
+	if !devicesMountNeeded {
+		return nil
+	}
+	if active {
+		logf.FromContext(ctx).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
+
+		return nil
+	}
+
+	return r.replaceRunningPod(ctx, ws, "devices mount", active)
 }
 
 func (r *WorkspaceReconciler) replaceRunningPod(ctx *workspaceContext, ws *workspace.Workspace, subject string, active bool) error {

@@ -262,7 +262,7 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata: metav1.ObjectMeta{
 				Name:      "ws-dev",
-				Namespace: "default",
+				Namespace: testNamespace,
 			},
 			Image:             testDataPlaneRunnerImage,
 			HomeClaim:         "ws-dev-home",
@@ -338,7 +338,7 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata: metav1.ObjectMeta{
 				Name:      "ws-win",
-				Namespace: "default",
+				Namespace: testNamespace,
 			},
 			Image:             "example.com/rc/windows-runner:latest",
 			HomeClaim:         "ws-win-home",
@@ -371,7 +371,7 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata: metav1.ObjectMeta{
 				Name:      "warm-slot",
-				Namespace: "default",
+				Namespace: testNamespace,
 			},
 			Image:       testDataPlaneRunnerImage,
 			HomeClaim:   "warm-slot-home",
@@ -399,7 +399,7 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 		_, err = runtime.WorkspacePod(WorkspacePodIntent{
 			Metadata: metav1.ObjectMeta{
 				Name:      "ws-mac",
-				Namespace: "default",
+				Namespace: testNamespace,
 			},
 			Image:             "example.com/rc/macos-runner:latest",
 			HomeHostPath:      "/Users/agent/home",

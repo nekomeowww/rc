@@ -1046,15 +1046,12 @@ func TestHardwareInfoCommand(t *testing.T) {
 		root := &cobra.Command{Use: "rcctl"}
 		Register(root, nil)
 
-		cmd, _, err := root.Find([]string{"devices", "hardware-info"})
-		require.NoError(t, err)
-		assert.Equal(t, "hardware-info NAME", cmd.Use)
-		assert.Equal(t, []string{"hw-info", "hwinfo"}, cmd.Aliases)
+		const devicesCommand = "devices"
 
-		for _, alias := range []string{"hw-info", "hwinfo"} {
-			aliasCmd, _, aliasErr := root.Find([]string{"devices", alias})
-			require.NoError(t, aliasErr)
-			assert.Equal(t, cmd, aliasCmd)
+		for _, name := range []string{"hardware-info", "hw-info", "hwinfo"} {
+			cmd, _, err := root.Find([]string{devicesCommand, name})
+			require.NoError(t, err)
+			assert.Equal(t, "hardware-info NAME", cmd.Use)
 		}
 	})
 

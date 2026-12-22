@@ -885,17 +885,13 @@ func (runtime Runtime) devicesPodWiring(secretName string) ([]corev1.Volume, []c
 
 	volume := corev1.Volume{
 		Name: DevicesVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(devicesSecretMode),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: secretName,
-							},
-							Optional: ptr.To(true),
-						},
+		Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: ptr.To(devicesSecretMode),
+			Sources: []corev1.VolumeProjection{
+				{
+					Secret: &corev1.SecretProjection{
+						Name:     secretName,
+						Optional: ptr.To(true),
 					},
 				},
 			},

@@ -5,6 +5,7 @@ package builder
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -64,6 +65,51 @@ JSON
 	;;
 esac
 `
+
+// fakeToolsDir holds the fake tools the tests run: pixi and mise. They are
+// written once in TestMain, before any test starts, and linked into the
+// tests' tool directories. A test that writes a binary and then execs it
+// can see ETXTBSY (fork/exec: text file busy) when another parallel test
+// forks while the file is still open for writing, as the child inherits
+// the write descriptor until it execs; a file written once up front has no
+// write descriptor left to inherit.
+var fakeToolsDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "rc-builder-fake-tools-")
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "create fake tools dir:", err)
+
+		os.Exit(1)
+	}
+
+	fakeToolsDir = dir
+
+	for name, body := range map[string]string{
+		"pixi": fakePixi,
+		"mise": fakeMise,
+	} {
+		err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755)
+		if err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "write fake tool "+name+":", err)
+			_ = os.RemoveAll(dir)
+
+			os.Exit(1)
+		}
+	}
+
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+
+	os.Exit(code)
+}
+
+// linkTool links the fake tool name into dir, where the builder looks it up.
+func linkTool(t *testing.T, dir, name string) {
+	t.Helper()
+
+	require.NoError(t, os.Symlink(filepath.Join(fakeToolsDir, name), filepath.Join(dir, name)))
+}
 
 // applyRunner runs steps on the host, except the system package install,
 // which it only records so the test needs no root and no apt.
@@ -132,7 +178,7 @@ func newApplyTest(t *testing.T) (*Builder, *applyRunner, *bytes.Buffer, Options)
 	require.NoError(t, spec.Validate())
 
 	tools := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "pixi"), []byte(fakePixi), 0o755))
+	linkTool(t, tools, "pixi")
 
 	dirs := make([]string, 0, 3)
 
@@ -391,7 +437,7 @@ func TestApply(t *testing.T) {
 		t.Parallel()
 
 		b, runner, logs, opts := newApplyTest(t)
-		require.NoError(t, os.WriteFile(filepath.Join(opts.ToolsDir, "mise"), []byte(fakeMise), 0o755))
+		linkTool(t, opts.ToolsDir, "mise")
 		opts.Spec.UserSpace.ToolManager = envspec.ToolManagerAuto
 		opts.Spec.UserSpace.Tools = map[string]string{
 			testDeno: "2",
@@ -435,7 +481,7 @@ func TestApply(t *testing.T) {
 		t.Parallel()
 
 		b, _, logs, opts := newApplyTest(t)
-		require.NoError(t, os.WriteFile(filepath.Join(opts.ToolsDir, "mise"), []byte(fakeMise), 0o755))
+		linkTool(t, opts.ToolsDir, "mise")
 		opts.Spec.Overlays = []envspec.OverlayRef{
 			{
 				Name: "web",

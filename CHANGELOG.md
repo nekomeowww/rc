@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.62.0](https://github.com/nekomeowww/rc/compare/v0.61.3...v0.62.0) (2026-12-22)
+
+
+### Features
+
+* **rcctl:** add devices install with AppleDouble filtering and assisted signing ([#609](https://github.com/nekomeowww/rc/issues/609)) ([fa02497](https://github.com/nekomeowww/rc/commit/fa024977079021d6944cd02840872a28f4cb46d4))
+* **workspaces,rcctl:** mount /run/rc/devices and add hardware-info ([#593](https://github.com/nekomeowww/rc/issues/593)) ([2c27ca5](https://github.com/nekomeowww/rc/commit/2c27ca5a8272ce0e3cf1c9309610ed19fed92d72))
+
+
+### Bug Fixes
+
+* **devices:** bootstrap com.apple.swcd on x86sim boot for Associated Domains ([#607](https://github.com/nekomeowww/rc/issues/607)) ([aa39d18](https://github.com/nekomeowww/rc/commit/aa39d187f713cb809ba5244b820a7eef4c73a40e))
+* **device:** track active display stream connections in ActivityTracker ([#608](https://github.com/nekomeowww/rc/issues/608)) ([b9ca32f](https://github.com/nekomeowww/rc/commit/b9ca32f83203e96d8fcd63c9d2191945eeef2d2d))
+* **enva:** write the fake builder tools once so a parallel test cannot exec one while it is open ([#611](https://github.com/nekomeowww/rc/issues/611)) ([4eea8f5](https://github.com/nekomeowww/rc/commit/4eea8f5f88278d052edcf341b83cc27994e1b50f))
+
 ## [0.61.3](https://github.com/nekomeowww/rc/compare/v0.61.2...v0.61.3) (2026-12-22)
 
 

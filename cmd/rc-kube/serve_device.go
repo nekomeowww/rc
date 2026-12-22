@@ -199,18 +199,20 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		}
 	}
 
+	tracker := sandboxdevice.NewActivityTracker()
+
 	drvCfg := sandboxdevice.X86SimDriverConfig{
-		Model:        opts.model,
-		BinaryPath:   opts.x86simBin,
-		RuntimeBuild: opts.runtimeBuild,
-		Fidelity:     x86sim.Fidelity(opts.fidelity),
-		DisplayPort:  opts.displayPort,
-		AssetLinks:   assetLinks,
-		Output:       cmd.ErrOrStderr(),
-		Foldable:     opts.foldable,
+		Model:           opts.model,
+		BinaryPath:      opts.x86simBin,
+		RuntimeBuild:    opts.runtimeBuild,
+		Fidelity:        x86sim.Fidelity(opts.fidelity),
+		DisplayPort:     opts.displayPort,
+		ActivityTracker: tracker,
+		AssetLinks:      assetLinks,
+		Output:          cmd.ErrOrStderr(),
+		Foldable:        opts.foldable,
 	}
 
-	tracker := sandboxdevice.NewActivityTracker()
 	drv := sandboxdevice.NewX86SimDriver(drvCfg)
 
 	lifecycleOpts := buildDeviceServerOptions(internalToken, opts.allowUnauthenticated, tracker)

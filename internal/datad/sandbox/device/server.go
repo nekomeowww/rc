@@ -59,8 +59,22 @@ func (t *ActivityTracker) Touch(now time.Time) {
 	t.mu.Unlock()
 }
 
+// TouchStream records display stream activity, advancing both
+// LastStreamActivityTime and LastActivityTime when now is newer than the
+// currently recorded timestamps.
+func (t *ActivityTracker) TouchStream(now time.Time) {
+	t.mu.Lock()
+	if now.After(t.lastStreamActivity) {
+		t.lastStreamActivity = now
+	}
+
+	if now.After(t.lastActivity) {
+		t.lastActivity = now
+	}
+	t.mu.Unlock()
+}
+
 // SetActiveStreams updates the connected display stream viewer count.
-// TODO: Wire SetActiveStreams to the display stream proxy once stream viewer telemetry is integrated.
 func (t *ActivityTracker) SetActiveStreams(count int32, now time.Time) {
 	if count < 0 {
 		count = 0

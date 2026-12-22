@@ -17,11 +17,14 @@ limitations under the License.
 package device
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,20 +58,22 @@ func DefaultX86SimButtons() []devicev1alpha1.HardwareButton {
 
 // X86SimDriverConfig configures X86SimDriver.
 type X86SimDriverConfig struct {
-	Model            string
-	BinaryPath       string
-	DataDir          string
-	CacheDir         string
-	DeviceDir        string
-	RuntimeBuild     string
-	Fidelity         x86sim.Fidelity
-	DisplayPort      int32
-	AssetLinks       []x86sim.AssetLink
-	Output           io.Writer
-	Foldable         bool
-	HingeMinAngle    int32
-	HingeMaxAngle    int32
-	SupportedButtons []devicev1alpha1.HardwareButton
+	Model             string
+	BinaryPath        string
+	DataDir           string
+	CacheDir          string
+	DeviceDir         string
+	RuntimeBuild      string
+	Fidelity          x86sim.Fidelity
+	DisplayPort       int32
+	DisplayListenHost string
+	ActivityTracker   *ActivityTracker
+	AssetLinks        []x86sim.AssetLink
+	Output            io.Writer
+	Foldable          bool
+	HingeMinAngle     int32
+	HingeMaxAngle     int32
+	SupportedButtons  []devicev1alpha1.HardwareButton
 }
 
 // X86SimDriver drives a rootless x86sim process inside a Device Pod using pkg/x86sim.
@@ -78,19 +83,20 @@ type X86SimDriver struct {
 	opMu sync.Mutex
 	mu   sync.Mutex
 
-	cfg         X86SimDriverConfig
-	client      *x86sim.Client
-	state       devicev1alpha1.GuestState
-	message     string
-	cmd         *exec.Cmd
-	done        chan struct{}
-	serveCmd    *exec.Cmd
-	serveDone   chan struct{}
-	stopping    bool
-	claimed     bool
-	posture     devicev1alpha1.FoldPosture
-	hingeAngle  int32
-	orientation devicev1alpha1.Orientation
+	cfg          X86SimDriverConfig
+	client       *x86sim.Client
+	state        devicev1alpha1.GuestState
+	message      string
+	cmd          *exec.Cmd
+	done         chan struct{}
+	serveCmd     *exec.Cmd
+	serveDone    chan struct{}
+	displayProxy *DisplayStreamProxy
+	stopping     bool
+	claimed      bool
+	posture      devicev1alpha1.FoldPosture
+	hingeAngle   int32
+	orientation  devicev1alpha1.Orientation
 }
 
 var _ Driver = (*X86SimDriver)(nil)
@@ -103,6 +109,7 @@ func NewX86SimDriver(cfg X86SimDriverConfig) *X86SimDriver {
 	cfg.CacheDir = strings.TrimSpace(cfg.CacheDir)
 	cfg.DeviceDir = strings.TrimSpace(cfg.DeviceDir)
 	cfg.RuntimeBuild = strings.TrimSpace(cfg.RuntimeBuild)
+	cfg.DisplayListenHost = strings.TrimSpace(cfg.DisplayListenHost)
 	cfg.AssetLinks = append([]x86sim.AssetLink(nil), cfg.AssetLinks...)
 
 	if len(cfg.SupportedButtons) == 0 {
@@ -364,6 +371,7 @@ func (d *X86SimDriver) pauseLocked(skipIfClaimed bool) (devicev1alpha1.GuestStat
 
 	pid := d.cmd.Process.Pid
 	servePID := processPID(d.serveCmd)
+	proxy := d.displayProxy
 	d.mu.Unlock()
 
 	err := pauseProcessGroup(pid)
@@ -373,6 +381,10 @@ func (d *X86SimDriver) pauseLocked(skipIfClaimed bool) (devicev1alpha1.GuestStat
 
 	if servePID > 0 {
 		_ = pauseProcessGroup(servePID)
+	}
+
+	if proxy != nil {
+		proxy.CloseConnections()
 	}
 
 	d.mu.Lock()
@@ -492,8 +504,10 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 
 	staleServeCmd := d.serveCmd
 	staleServeDone := d.serveDone
+	staleProxy := d.displayProxy
 	d.mu.Unlock()
 
+	closeDisplayProxy(staleProxy)
 	stopCompanion(ctx, staleServeCmd, staleServeDone, true)
 
 	ctxErr := ctx.Err()
@@ -537,7 +551,7 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 
 	done := make(chan struct{})
 
-	serveCmd, serveDone, serveErr := d.startDisplayServer(cmd)
+	serveCmd, serveDone, displayProxy, serveErr := d.startDisplayServer(cmd)
 	if serveErr != nil {
 		d.setStatus(devicev1alpha1.GuestState_GUEST_STATE_FAILED, "failed to start display server")
 
@@ -549,6 +563,7 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 	d.done = done
 	d.serveCmd = serveCmd
 	d.serveDone = serveDone
+	d.displayProxy = displayProxy
 	d.stopping = false
 	d.state = devicev1alpha1.GuestState_GUEST_STATE_RUNNING
 	d.message = ""
@@ -568,19 +583,75 @@ func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestSta
 	return devicev1alpha1.GuestState_GUEST_STATE_RUNNING, nil
 }
 
-func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan struct{}, error) {
+func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan struct{}, *DisplayStreamProxy, error) {
 	if d.cfg.DisplayPort <= 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
-	listenAddr := fmt.Sprintf("0.0.0.0:%d", d.cfg.DisplayPort)
+	listenHost := cmp.Or(d.cfg.DisplayListenHost, "0.0.0.0")
+	publicAddr := net.JoinHostPort(listenHost, strconv.Itoa(int(d.cfg.DisplayPort)))
 
+	if d.cfg.ActivityTracker == nil {
+		serve, err := d.startServeProcess(publicAddr, guestCmd)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		return serve, make(chan struct{}), nil, nil
+	}
+
+	// Bind the external display port before allocating the ephemeral loopback
+	// upstream port so the kernel never hands out DisplayPort as upstreamAddr.
+	publicListener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", publicAddr)
+	if err != nil {
+		_ = terminateProcessGroup(guestCmd.Process, true)
+		_ = guestCmd.Wait()
+
+		return nil, nil, nil, fmt.Errorf("listen display stream proxy %s: %w", publicAddr, err)
+	}
+
+	upstreamAddr, err := allocateLoopbackAddr()
+	if err != nil {
+		_ = publicListener.Close()
+		_ = terminateProcessGroup(guestCmd.Process, true)
+		_ = guestCmd.Wait()
+
+		return nil, nil, nil, err
+	}
+
+	serve, err := d.startServeProcess(upstreamAddr, guestCmd)
+	if err != nil {
+		_ = publicListener.Close()
+
+		return nil, nil, nil, err
+	}
+
+	proxy, err := NewDisplayStreamProxy(
+		"",
+		upstreamAddr,
+		d.cfg.ActivityTracker,
+		WithStreamProxyListener(publicListener),
+	)
+	if err != nil {
+		_ = publicListener.Close()
+		_ = terminateProcessGroup(serve.Process, true)
+		_ = serve.Wait()
+		_ = terminateProcessGroup(guestCmd.Process, true)
+		_ = guestCmd.Wait()
+
+		return nil, nil, nil, fmt.Errorf("start display stream proxy: %w", err)
+	}
+
+	return serve, make(chan struct{}), proxy, nil
+}
+
+func (d *X86SimDriver) startServeProcess(listenAddr string, guestCmd *exec.Cmd) (*exec.Cmd, error) {
 	serve, err := d.client.BuildServeCommand(listenAddr)
 	if err != nil {
 		_ = terminateProcessGroup(guestCmd.Process, true)
 		_ = guestCmd.Wait()
 
-		return nil, nil, fmt.Errorf("build display server command: %w", mapX86SimError(err))
+		return nil, fmt.Errorf("build display server command: %w", mapX86SimError(err))
 	}
 
 	prepareGuestCommand(serve)
@@ -590,22 +661,44 @@ func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan s
 		_ = terminateProcessGroup(guestCmd.Process, true)
 		_ = guestCmd.Wait()
 
-		return nil, nil, fmt.Errorf("start display server: %w", err)
+		return nil, fmt.Errorf("start display server: %w", err)
 	}
 
-	return serve, make(chan struct{}), nil
+	return serve, nil
+}
+
+func allocateLoopbackAddr() (string, error) {
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("allocate loopback display port: %w", err)
+	}
+
+	addr := ln.Addr().String()
+	err = ln.Close()
+	if err != nil {
+		return "", fmt.Errorf("release loopback display port %s: %w", addr, err)
+	}
+
+	return addr, nil
+}
+
+func closeDisplayProxy(proxy *DisplayStreamProxy) {
+	if proxy != nil {
+		_ = proxy.Close()
+	}
 }
 
 func (d *X86SimDriver) reapCompanion(watched *exec.Cmd, watchedDone chan struct{}) {
 	waitErr := watched.Wait()
 
-	var killGuest *exec.Cmd
+	var (
+		killGuest  *exec.Cmd
+		closeProxy *DisplayStreamProxy
+	)
 
 	d.mu.Lock()
 	if d.serveCmd == watched {
-		d.serveCmd = nil
-		d.serveDone = nil
-
+		closeProxy = d.displayProxy
 		if !d.stopping && (d.state == devicev1alpha1.GuestState_GUEST_STATE_RUNNING || d.state == devicev1alpha1.GuestState_GUEST_STATE_PAUSED) {
 			d.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
 			if waitErr != nil {
@@ -615,6 +708,18 @@ func (d *X86SimDriver) reapCompanion(watched *exec.Cmd, watchedDone chan struct{
 			}
 
 			killGuest = d.cmd
+		}
+	}
+	d.mu.Unlock()
+
+	closeDisplayProxy(closeProxy)
+
+	d.mu.Lock()
+	if d.serveCmd == watched {
+		d.serveCmd = nil
+		d.serveDone = nil
+		if d.displayProxy == closeProxy {
+			d.displayProxy = nil
 		}
 	}
 	d.mu.Unlock()
@@ -629,7 +734,10 @@ func (d *X86SimDriver) reapCompanion(watched *exec.Cmd, watchedDone chan struct{
 func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 	waitErr := watched.Wait()
 
-	var killServe *exec.Cmd
+	var (
+		killServe  *exec.Cmd
+		closeProxy *DisplayStreamProxy
+	)
 
 	d.mu.Lock()
 	if d.cmd == watched {
@@ -641,6 +749,7 @@ func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 			d.message = ""
 		} else {
 			killServe = d.serveCmd
+			closeProxy = d.displayProxy
 			if d.state != devicev1alpha1.GuestState_GUEST_STATE_FAILED {
 				d.state = devicev1alpha1.GuestState_GUEST_STATE_FAILED
 				d.message = formatUnexpectedExit("guest process", waitErr)
@@ -650,6 +759,8 @@ func (d *X86SimDriver) reapGuest(watched *exec.Cmd, watchedDone chan struct{}) {
 		d.stopping = false
 	}
 	d.mu.Unlock()
+
+	closeDisplayProxy(closeProxy)
 
 	if killServe != nil && killServe.Process != nil {
 		_ = terminateProcessGroup(killServe.Process, true)
@@ -674,22 +785,27 @@ func (d *X86SimDriver) stopLocked(ctx context.Context, opts ...StopOption) (devi
 	done := d.done
 	serveCmd := d.serveCmd
 	serveDone := d.serveDone
+	proxy := d.displayProxy
 	wasPaused := d.state == devicev1alpha1.GuestState_GUEST_STATE_PAUSED
 
 	if cmd == nil || cmd.Process == nil {
 		d.state = devicev1alpha1.GuestState_GUEST_STATE_STOPPED
 		d.message = ""
 		d.stopping = false
+		d.displayProxy = nil
 		d.mu.Unlock()
 
+		closeDisplayProxy(proxy)
 		stopCompanion(ctx, serveCmd, serveDone, stopCfg.force || wasPaused)
 
 		return devicev1alpha1.GuestState_GUEST_STATE_STOPPED, nil
 	}
 
 	d.stopping = true
+	d.displayProxy = nil
 	d.mu.Unlock()
 
+	closeDisplayProxy(proxy)
 	stopCompanion(ctx, serveCmd, serveDone, stopCfg.force || wasPaused)
 
 	// Skip graceful CLI shutdown when force-stopping or when the guest is SIGSTOP'd

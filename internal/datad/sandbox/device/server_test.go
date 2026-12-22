@@ -257,6 +257,31 @@ func TestActivityTracker(t *testing.T) {
 		assert.Equal(t, t1, lastStream)
 		assert.Equal(t, int32(0), active)
 	})
+
+	t.Run("TouchStream advances stream and overall activity while ignoring stale timestamps", func(t *testing.T) {
+		t.Parallel()
+
+		tracker := NewActivityTracker()
+		t1 := time.Now().Add(time.Minute)
+		earlier := t1.Add(-10 * time.Second)
+		t2 := t1.Add(time.Minute)
+
+		tracker.TouchStream(t1)
+		lastAct, lastStream, active := tracker.Snapshot()
+		assert.Equal(t, t1, lastAct)
+		assert.Equal(t, t1, lastStream)
+		assert.Equal(t, int32(0), active)
+
+		tracker.TouchStream(earlier)
+		lastAct, lastStream, _ = tracker.Snapshot()
+		assert.Equal(t, t1, lastAct)
+		assert.Equal(t, t1, lastStream)
+
+		tracker.TouchStream(t2)
+		lastAct, lastStream, _ = tracker.Snapshot()
+		assert.Equal(t, t2, lastAct)
+		assert.Equal(t, t2, lastStream)
+	})
 }
 
 func TestLifecycleServer(t *testing.T) {

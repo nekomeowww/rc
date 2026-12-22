@@ -71,7 +71,7 @@ case "$1" in
     echo "ios-27.2" > "$dir/runtime"
     echo "$dir"
     ;;
-  fidelity|wait|ctl|aot)
+  fidelity|wait|ctl|aot|install|terminate|launch)
     ;;
   *)
     echo "unknown: $*" >&2
@@ -107,6 +107,9 @@ esac
 		require.NoError(t, client.PressButton(context.Background(), ButtonHome, 0))
 		require.NoError(t, client.SetHingeAngle(context.Background(), 0, DefaultHingeAnimation))
 		require.NoError(t, client.SetOrientation(context.Background(), OrientationLandscapeLeft))
+		require.NoError(t, client.Install(context.Background(), "/tmp/example/App.app"))
+		require.NoError(t, client.Terminate(context.Background(), "com.example.app"))
+		require.NoError(t, client.Launch(context.Background(), "com.example.app", "--flag"))
 
 		logBytes, err := os.ReadFile(logPath)
 		require.NoError(t, err)
@@ -119,6 +122,13 @@ esac
 		assert.Contains(t, logText, "ctl simtouch button home")
 		assert.Contains(t, logText, "ctl simtouch raw hinge 0 300")
 		assert.Contains(t, logText, "ctl simtouch orientation landscapeLeft")
+		assert.Contains(t, logText, "install /tmp/example/App.app")
+		assert.Contains(t, logText, "terminate com.example.app")
+		assert.Contains(t, logText, "launch com.example.app --flag")
+
+		require.ErrorIs(t, client.Install(context.Background(), "  "), ErrInvalidArgument)
+		require.ErrorIs(t, client.Terminate(context.Background(), ""), ErrInvalidArgument)
+		require.ErrorIs(t, client.Launch(context.Background(), ""), ErrInvalidArgument)
 	})
 
 	t.Run("clears stale Darling prefix caches when version changes while keeping AOT cache", func(t *testing.T) {

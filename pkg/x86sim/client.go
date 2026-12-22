@@ -421,6 +421,55 @@ func (c *Client) UpdateAOT(ctx context.Context) error {
 	return c.runStreaming(ctx, cli.BuildAOTUpdateCommand())
 }
 
+// Install installs an app bundle, archive, or URL via `x86sim install <target>`,
+// streaming output to the configured output writer.
+func (c *Client) Install(ctx context.Context, target string) error {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return fmt.Errorf("install target is required: %w", ErrInvalidArgument)
+	}
+
+	cli, err := c.BuildCLI()
+	if err != nil {
+		return err
+	}
+
+	return c.runStreaming(ctx, cli.BuildInstallCommand(trimmed))
+}
+
+// Terminate stops a running app identified by bundleID via `x86sim terminate <bundleID>`.
+func (c *Client) Terminate(ctx context.Context, bundleID string) error {
+	trimmed := strings.TrimSpace(bundleID)
+	if trimmed == "" {
+		return fmt.Errorf("bundle identifier is required: %w", ErrInvalidArgument)
+	}
+
+	cli, err := c.BuildCLI()
+	if err != nil {
+		return err
+	}
+
+	_, err = c.runOutput(ctx, cli.BuildTerminateCommand(trimmed))
+
+	return err
+}
+
+// Launch starts an installed app via `x86sim launch <bundleID> [args...]`,
+// streaming output to the configured output writer.
+func (c *Client) Launch(ctx context.Context, bundleID string, args ...string) error {
+	trimmed := strings.TrimSpace(bundleID)
+	if trimmed == "" {
+		return fmt.Errorf("bundle identifier is required: %w", ErrInvalidArgument)
+	}
+
+	cli, err := c.BuildCLI()
+	if err != nil {
+		return err
+	}
+
+	return c.runStreaming(ctx, cli.BuildLaunchCommand(trimmed, args...))
+}
+
 func (c *Client) attachOutput(cmd *exec.Cmd) {
 	c.mu.RLock()
 	out := c.output

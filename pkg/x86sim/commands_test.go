@@ -28,6 +28,7 @@ import (
 const (
 	testCmdCtl      = "ctl"
 	testCmdSimtouch = "simtouch"
+	testBundleID    = "com.example.app"
 )
 
 func TestCLI(t *testing.T) {
@@ -181,6 +182,62 @@ func TestCLI(t *testing.T) {
 			"--wait",
 			"60",
 		}, cli.BuildRecoverCommand("duo", "backboardd", 60*time.Second).Args())
+	})
+
+	t.Run("builds app lifecycle and rcodesign commands", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"install",
+			"/tmp/example/App.app",
+		}, cli.BuildInstallCommand("/tmp/example/App.app").Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"terminate",
+			testBundleID,
+		}, cli.BuildTerminateCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"launch",
+			testBundleID,
+		}, cli.BuildLaunchCommand(testBundleID).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			"launch",
+			testBundleID,
+			"--debug",
+			"--mode=test",
+		}, cli.BuildLaunchCommand(testBundleID, "--debug", "--mode=test").Args())
+
+		assert.Equal(t, []string{
+			DefaultRCodesignExecutable,
+			"sign",
+			"--binary-identifier",
+			testBundleID,
+			"--entitlements-xml-file",
+			"/tmp/rc-install/entitlements.plist",
+			"/tmp/rc-install/payload/App.app/App",
+		}, BuildRCodesignSignCommand(
+			"",
+			testBundleID,
+			"/tmp/rc-install/entitlements.plist",
+			"/tmp/rc-install/payload/App.app/App",
+		).Args())
+
+		assert.Equal(t, []string{
+			"/custom/rcodesign",
+			"sign",
+			"/tmp/rc-install/payload/App.app/App",
+		}, BuildRCodesignSignCommand(
+			"/custom/rcodesign",
+			"",
+			"",
+			"/tmp/rc-install/payload/App.app/App",
+		).Args())
 	})
 
 	t.Run("parses fidelity and asset links", func(t *testing.T) {

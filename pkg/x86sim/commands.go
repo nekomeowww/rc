@@ -35,6 +35,11 @@ const (
 	// https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	DefaultExecutable = "/opt/x86sim/AppRun"
 
+	// DefaultRCodesignExecutable is the bundled rcodesign binary shipped inside
+	// the extracted x86sim AppImage for ad-hoc Mach-O code signing and
+	// entitlement injection.
+	DefaultRCodesignExecutable = "/opt/x86sim/usr/share/x86sim/bin/rcodesign"
+
 	// DefaultDisplayPort is the default TCP port for `x86sim serve run`
 	// (upstream x86sim v0.18.0: https://github.com/x86sim/x86sim/releases/tag/v0.18.0).
 	DefaultDisplayPort int32 = 7380
@@ -453,6 +458,51 @@ func (cli *CLI) BuildRecoverCommand(device, service string, wait time.Duration) 
 	}
 
 	return cli.cmd(args...)
+}
+
+// BuildInstallCommand builds `x86sim install <target>`.
+func (cli *CLI) BuildInstallCommand(target string) *Command {
+	return cli.cmd("install", target)
+}
+
+// BuildTerminateCommand builds `x86sim terminate <bundleID>`.
+func (cli *CLI) BuildTerminateCommand(bundleID string) *Command {
+	return cli.cmd("terminate", bundleID)
+}
+
+// BuildLaunchCommand builds `x86sim launch <bundleID> [args...]`.
+func (cli *CLI) BuildLaunchCommand(bundleID string, args ...string) *Command {
+	cmdArgs := make([]string, 0, 2+len(args))
+	cmdArgs = append(cmdArgs, "launch", bundleID)
+	cmdArgs = append(cmdArgs, args...)
+
+	return cli.cmd(cmdArgs...)
+}
+
+// BuildRCodesignSignCommand builds an ad-hoc `rcodesign sign` invocation for
+// signing a staged Mach-O binary with an optional binary identifier and
+// entitlements XML file. When rcodesignBin is empty, DefaultRCodesignExecutable
+// is used.
+func BuildRCodesignSignCommand(rcodesignBin, binaryIdentifier, entitlementsXMLPath, targetPath string) *Command {
+	bin := strings.TrimSpace(rcodesignBin)
+	if bin == "" {
+		bin = DefaultRCodesignExecutable
+	}
+
+	args := make([]string, 0, 6)
+	args = append(args, "sign")
+
+	if trimmedID := strings.TrimSpace(binaryIdentifier); trimmedID != "" {
+		args = append(args, "--binary-identifier", trimmedID)
+	}
+
+	if trimmedXML := strings.TrimSpace(entitlementsXMLPath); trimmedXML != "" {
+		args = append(args, "--entitlements-xml-file", trimmedXML)
+	}
+
+	args = append(args, targetPath)
+
+	return NewCommand(bin, args...)
 }
 
 func (cli *CLI) baseEnv() map[string]string {

@@ -54,7 +54,10 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 
   # Control physical hardware chassis (rotate, fold, buttons)
   rcctl devices rotate ios-dev landscape-left
-  rcctl devices button ios-dev side`,
+  rcctl devices button ios-dev side
+
+  # Install an iOS app bundle with assisted signing
+  rcctl devices install ios-dev -s ./build/MyApp.app --launch`,
 	}
 
 	cmd.AddCommand(
@@ -73,6 +76,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 		newButtonCommand(kubeconfigFlags),
 		newFoldCommand(kubeconfigFlags),
 		newRotateCommand(kubeconfigFlags),
+		newInstallCommand(kubeconfigFlags),
 	)
 
 	root.AddCommand(cmd)

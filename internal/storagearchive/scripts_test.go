@@ -122,7 +122,7 @@ func TestKopiaScriptFlags(t *testing.T) {
 		assert.Contains(t, cmd, `--metadata-cache-size-mb="${ARCHIVE_KOPIA_METADATA_CACHE_MB:-128}"`)
 		assert.Contains(t, cmd, `--metadata-cache-size-limit-mb="${ARCHIVE_KOPIA_METADATA_CACHE_MB:-128}"`)
 		assert.Contains(t, cmd, `kopia repository connect s3 "$@"`)
-		assert.Contains(t, cmd, `kopia snapshot restore --disable-file-logging`)
+		assert.Contains(t, cmd, `kopia snapshot restore --disable-file-logging --skip-owners --write-files-atomically --skip-existing`)
 	})
 
 	t.Run("push script sets policy only on create and ignores cache dirs", func(t *testing.T) {
@@ -141,14 +141,16 @@ func TestKopiaScriptFlags(t *testing.T) {
 // OOMKill, Spot preemption, or a transient S3 error) after writing read-only
 // files such as git packfiles (0444) or Go module cache directories (0555), the
 // home PVC retains those partial entries without writing $ARCHIVE_RESTORE_MARKER.
-// On retry, kopia snapshot restore runs as the non-root Workspace UID and opens
-// existing 0444 files with O_WRONLY|O_TRUNC, failing permanently with EACCES
-// ("permission denied") in an Init:CrashLoopBackOff loop.
+// On retry, kopia snapshot restore previously ran without --write-files-atomically
+// or --skip-existing as the non-root Workspace UID and opened existing 0444 files
+// with O_WRONLY|O_TRUNC, failing permanently with EACCES ("permission denied") in
+// an Init:CrashLoopBackOff loop.
 //
-// The fix cleans leftover partial entries under $ARCHIVE_HOME_DIR (after
-// connecting to S3 and confirming a non-empty snapshot ID, while preserving
-// ext4's lost+found directory and making read-only subdirectories writable
-// before removal) right before running kopia snapshot restore.
+// The fix restores u+rwx on non-lost+found directories under $ARCHIVE_HOME_DIR
+// (after connecting to S3 and confirming a non-empty snapshot ID) and runs kopia
+// snapshot restore with --write-files-atomically --skip-existing so completed
+// files are skipped cleanly (resumable restore) while missing files inside
+// read-only directories are written atomically and directory modes re-applied.
 func TestKopiaRestoreScript(t *testing.T) {
 	t.Parallel()
 
@@ -182,15 +184,15 @@ func TestKopiaRestoreScript(t *testing.T) {
 		return string(out), string(logBytes), err
 	}
 
-	t.Run("cleans partial read-only files and directories before retrying restore", func(t *testing.T) {
+	t.Run("resumes over read-only files and directories without deleting already-restored entries", func(t *testing.T) {
 		t.Parallel()
 
 		homeDir := t.TempDir()
 		markerPath := filepath.Join(homeDir, ".rc-restored")
 
-		// Simulate ext4 lost+found plus partial read-only artifacts left by an
-		// interrupted Kopia restore (0444 git packfile, 0555 Go module cache
-		// directories, dangling symlink, and a stale temp file).
+		// Simulate ext4 lost+found plus read-only artifacts left by an earlier
+		// interrupted atomic restore: 0444 git packfile, 0444 mod1.go inside a
+		// 0555 Go module cache directory, with mod2.go still missing.
 		lostAndFound := filepath.Join(homeDir, "lost+found")
 		require.NoError(t, os.Mkdir(lostAndFound, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(lostAndFound, "sentinel"), []byte("keep"), 0o600))
@@ -198,57 +200,59 @@ func TestKopiaRestoreScript(t *testing.T) {
 		packDir := filepath.Join(homeDir, ".git", "objects", "pack")
 		packFile := filepath.Join(packDir, "pack-32d62d.pack")
 		require.NoError(t, os.MkdirAll(packDir, 0o755))
-		require.NoError(t, os.WriteFile(packFile, []byte("partial-pack"), 0o444))
+		require.NoError(t, os.WriteFile(packFile, []byte("existing-pack"), 0o444))
 
 		modDir := filepath.Join(homeDir, "go", "pkg", "mod", "example.com@v1.0.0")
 		modSubDir := filepath.Join(modDir, "sub")
-		modFile := filepath.Join(modSubDir, "mod.go")
+		modFile1 := filepath.Join(modSubDir, "mod1.go")
+		modFile2 := filepath.Join(modSubDir, "mod2.go")
 		require.NoError(t, os.MkdirAll(modSubDir, 0o755))
-		require.NoError(t, os.WriteFile(modFile, []byte("partial-mod"), 0o444))
+		require.NoError(t, os.WriteFile(modFile1, []byte("existing-mod1"), 0o444))
 		require.NoError(t, os.Chmod(modSubDir, 0o555))
 		require.NoError(t, os.Chmod(modDir, 0o555))
 
-		// Restore write bits in cleanup so Go's t.TempDir() removal always succeeds
-		// even when the test fails before the fix is applied.
 		t.Cleanup(func() {
 			_ = os.Chmod(modDir, 0o755)
 			_ = os.Chmod(modSubDir, 0o755)
 			_ = os.Chmod(packFile, 0o644)
-			_ = os.Chmod(modFile, 0o644)
+			_ = os.Chmod(modFile1, 0o644)
+			_ = os.Chmod(modFile2, 0o644)
 		})
 
-		require.NoError(t, os.Symlink("/nonexistent/target", filepath.Join(homeDir, "dangling-link")))
-		require.NoError(t, os.WriteFile(filepath.Join(homeDir, "stale.tmp"), []byte("stale"), 0o644))
-
-		// Simulate real `kopia snapshot restore` behavior: creating/overwriting
-		// restored files directly without unlinking existing 0444 entries first.
+		// Simulate `kopia snapshot restore --write-files-atomically --skip-existing`:
+		// skips existing files (preserving already-restored 0444 entries) and
+		// creates missing mod2.go inside the previously 0555 directory.
 		kopiaStub := `
 if [ "$1" = "snapshot" ] && [ "$2" = "restore" ]; then
-  mkdir -p "$ARCHIVE_HOME_DIR/.git/objects/pack" "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub"
-  printf 'fresh-pack' > "$ARCHIVE_HOME_DIR/.git/objects/pack/pack-32d62d.pack"
-  printf 'fresh-mod' > "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub/mod.go"
-  chmod 0444 "$ARCHIVE_HOME_DIR/.git/objects/pack/pack-32d62d.pack" "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub/mod.go"
+  if [ ! -e "$ARCHIVE_HOME_DIR/.git/objects/pack/pack-32d62d.pack" ]; then
+    echo "expected existing packfile to be preserved for resumable restore" >&2
+    exit 1
+  fi
+  if [ ! -e "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub/mod1.go" ]; then
+    echo "expected existing mod1.go to be preserved for resumable restore" >&2
+    exit 1
+  fi
+  printf 'restored-mod2' > "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub/mod2.go"
+  chmod 0444 "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub/mod2.go"
   chmod 0555 "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0/sub" "$ARCHIVE_HOME_DIR/go/pkg/mod/example.com@v1.0.0"
 fi
 `
 
 		out, kopiaLog, err := runRestoreScript(t, homeDir, markerPath, "snap-123", kopiaStub)
-		require.NoError(t, err, "restore retry should succeed; output: %s", out)
-		assert.Contains(t, kopiaLog, "snapshot restore")
+		require.NoError(t, err, "resumable restore retry should succeed; output: %s", out)
+		assert.Contains(t, kopiaLog, "--write-files-atomically --skip-existing")
 
 		packData, err := os.ReadFile(packFile)
 		require.NoError(t, err)
-		assert.Equal(t, "fresh-pack", string(packData))
+		assert.Equal(t, "existing-pack", string(packData), "existing 0444 packfile should be preserved")
 
-		modData, err := os.ReadFile(modFile)
+		mod1Data, err := os.ReadFile(modFile1)
 		require.NoError(t, err)
-		assert.Equal(t, "fresh-mod", string(modData))
+		assert.Equal(t, "existing-mod1", string(mod1Data), "existing 0444 mod1.go should be preserved")
 
-		_, err = os.Stat(filepath.Join(homeDir, "stale.tmp"))
-		assert.True(t, os.IsNotExist(err), "stale partial file should be removed before restore")
-
-		_, err = os.Lstat(filepath.Join(homeDir, "dangling-link"))
-		assert.True(t, os.IsNotExist(err), "stale dangling symlink should be removed before restore")
+		mod2Data, err := os.ReadFile(modFile2)
+		require.NoError(t, err)
+		assert.Equal(t, "restored-mod2", string(mod2Data), "missing mod2.go should be restored into previously 0555 dir")
 
 		sentinel, err := os.ReadFile(filepath.Join(lostAndFound, "sentinel"))
 		require.NoError(t, err)
@@ -258,7 +262,7 @@ fi
 		require.NoError(t, err, "restore marker should be written after restore succeeds")
 	})
 
-	t.Run("skips cleanup and restore when restore marker already exists", func(t *testing.T) {
+	t.Run("skips chmod and restore when restore marker already exists", func(t *testing.T) {
 		t.Parallel()
 
 		homeDir := t.TempDir()
@@ -277,13 +281,14 @@ fi
 		assert.Equal(t, "precious", string(got))
 	})
 
-	t.Run("does not clean home directory when repository connect fails", func(t *testing.T) {
+	t.Run("does not modify home directory when repository connect fails", func(t *testing.T) {
 		t.Parallel()
 
 		homeDir := t.TempDir()
 		markerPath := filepath.Join(homeDir, ".rc-restored")
-		existingFile := filepath.Join(homeDir, "existing.txt")
-		require.NoError(t, os.WriteFile(existingFile, []byte("keep-on-connect-err"), 0o644))
+		roDir := filepath.Join(homeDir, "readonly-dir")
+		require.NoError(t, os.Mkdir(roDir, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
 
 		_, _, err := runRestoreScript(t, homeDir, markerPath, "snap-123", `
 if [ "$1" = "repository" ] && [ "$2" = "connect" ]; then
@@ -292,16 +297,18 @@ fi
 `)
 		require.Error(t, err)
 
-		got, err := os.ReadFile(existingFile)
+		info, err := os.Stat(roDir)
 		require.NoError(t, err)
-		assert.Equal(t, "keep-on-connect-err", string(got))
+		assert.Equal(t, os.FileMode(0o555), info.Mode().Perm(), "must not chmod directories before repository connect succeeds")
 	})
 }
 
 // TestKopiaRestoreRetryContainer runs the embedded kopia_restore.sh against the
 // real DefaultKopiaImage container as non-root uid=1000 with a root-owned 0700
-// lost+found directory, proving both that a direct retry fails with EACCES on
-// 0444/0555 partial trees and that kopia_restore.sh recovers cleanly.
+// lost+found directory, proving both that a raw retry fails with EACCES on
+// 0444/0555 partial trees and that kopia_restore.sh resumes cleanly (skipping
+// already-restored files, restoring only missing entries, and re-applying 0555
+// directory permissions).
 // Enable with: RC_TEST_KOPIA_DOCKER=1 go test -v -run TestKopiaRestoreRetryContainer ./internal/storagearchive/...
 func TestKopiaRestoreRetryContainer(t *testing.T) {
 	t.Parallel()
@@ -322,10 +329,11 @@ func TestKopiaRestoreRetryContainer(t *testing.T) {
 set -eu
 mkdir -p /tmp/src/.git/objects/pack /tmp/src/go/pkg/mod/example.com@v1.0.0/sub /tmp/repo /tmp/home/lost+found /tmp/kopia /tmp/bin
 printf 'pack-bytes' > /tmp/src/.git/objects/pack/pack-test.pack
-printf 'package sub\n' > /tmp/src/go/pkg/mod/example.com@v1.0.0/sub/mod.go
+printf 'package sub1\n' > /tmp/src/go/pkg/mod/example.com@v1.0.0/sub/mod1.go
+printf 'package sub2\n' > /tmp/src/go/pkg/mod/example.com@v1.0.0/sub/mod2.go
 printf 'hello\n' > /tmp/src/normal.txt
 ln -s normal.txt /tmp/src/link
-chmod 0444 /tmp/src/.git/objects/pack/pack-test.pack /tmp/src/go/pkg/mod/example.com@v1.0.0/sub/mod.go
+chmod 0444 /tmp/src/.git/objects/pack/pack-test.pack /tmp/src/go/pkg/mod/example.com@v1.0.0/sub/mod1.go /tmp/src/go/pkg/mod/example.com@v1.0.0/sub/mod2.go
 chmod 0555 /tmp/src/go/pkg/mod/example.com@v1.0.0/sub /tmp/src/go/pkg/mod/example.com@v1.0.0
 printf 'root-sentinel' > /tmp/home/lost+found/sentinel
 chmod 0700 /tmp/home/lost+found
@@ -350,23 +358,32 @@ export ARCHIVE_HOME_DIR=/tmp/home ARCHIVE_RESTORE_MARKER=/tmp/home/.rc-restored
 SNAP_ID=$(/bin/kopia snapshot create /tmp/src --json --disable-file-logging | sed -n "s/.*\"id\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1)
 export ARCHIVE_SNAPSHOT_ID="$SNAP_ID"
 
-# Attempt 1: simulate an interrupted restore that populated read-only entries without writing the marker.
-/bin/kopia snapshot restore --disable-file-logging --skip-owners --parallel=4 "$SNAP_ID" /tmp/home
-ln -s /nonexistent /tmp/home/dangling-link
+# Attempt 1: simulate an interrupted restore where 4 entries (0444 packfile,
+# 0444 mod1.go, normal.txt, symlink) exist inside 0555 dirs and mod2.go is missing.
+/bin/kopia snapshot restore --disable-file-logging --skip-owners --write-files-atomically --parallel=4 "$SNAP_ID" /tmp/home
+chmod u+rwx /tmp/home/go/pkg/mod/example.com@v1.0.0 /tmp/home/go/pkg/mod/example.com@v1.0.0/sub
+rm -f /tmp/home/go/pkg/mod/example.com@v1.0.0/sub/mod2.go
+chmod 0555 /tmp/home/go/pkg/mod/example.com@v1.0.0/sub /tmp/home/go/pkg/mod/example.com@v1.0.0
 
-# Confirm raw retry reproduces EACCES on 0444/0555 entries.
+# Confirm raw retry without the fix reproduces EACCES on 0444/0555 entries.
 if /bin/kopia snapshot restore --disable-file-logging --skip-owners --parallel=4 "$SNAP_ID" /tmp/home; then
   echo "expected direct retry to fail with permission denied" >&2
   exit 1
 fi
 
-# Attempt 2: embedded kopia_restore.sh must clean partial state and succeed.
-sh -eu /scripts/kopia_restore.sh
+# Attempt 2: embedded kopia_restore.sh must resume cleanly without re-downloading
+# the 4 existing entries, restore missing mod2.go, and restore 0555 on sub/.
+sh -eu /scripts/kopia_restore.sh > /tmp/restore.log 2>&1
+cat /tmp/restore.log
+grep -q "Restored 1 files" /tmp/restore.log
+grep -q "skipped 4" /tmp/restore.log
 
 test "$(cat /tmp/home/.git/objects/pack/pack-test.pack)" = "pack-bytes"
-test "$(cat /tmp/home/go/pkg/mod/example.com@v1.0.0/sub/mod.go)" = "package sub"
+test "$(cat /tmp/home/go/pkg/mod/example.com@v1.0.0/sub/mod1.go)" = "package sub1"
+test "$(cat /tmp/home/go/pkg/mod/example.com@v1.0.0/sub/mod2.go)" = "package sub2"
+test "$(stat -c %a /tmp/home/go/pkg/mod/example.com@v1.0.0/sub)" = "555"
+test "$(stat -c %a /tmp/home/.git/objects/pack/pack-test.pack)" = "444"
 test -f /tmp/home/.rc-restored
-test ! -L /tmp/home/dangling-link
 '
 
 test "$(cat /tmp/home/lost+found/sentinel)" = "root-sentinel"
@@ -380,7 +397,7 @@ test "$(cat /tmp/home/lost+found/sentinel)" = "root-sentinel"
 		"-eu", "-c", harness,
 	)
 	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "real kopia container retry test failed:\n%s", string(out))
+	require.NoError(t, err, "real kopia container resumable retry test failed:\n%s", string(out))
 }
 
 func TestBlockArchiveScripts(t *testing.T) {

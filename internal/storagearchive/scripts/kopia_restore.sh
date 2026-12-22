@@ -10,12 +10,16 @@
 #     or debug CLI logs from exhausting /tmp/kopia) and restores
 #     directly by $ARCHIVE_SNAPSHOT_ID (skipping an extra `kopia snapshot list`
 #     round-trip when known).
-#  3. Cleans any partial files left behind by an earlier interrupted restore
-#     attempt (preserving ext4's root-owned lost+found and making read-only
-#     directories writable before removal so retries never fail with EACCES on
-#     0444 git packfiles or 0555 Go module cache trees).
-#  4. Uses --skip-owners because the container runs as the non-root Workspace
-#     UID and cannot chown restored files, then writes the marker.
+#  3. Makes any existing non-lost+found directories writable (u+rwx) before
+#     resuming so retries can write missing entries into previously restored
+#     read-only trees (such as 0555 Go module caches) without touching ext4's
+#     root-owned lost+found.
+#  4. Restores with --write-files-atomically --skip-existing so every committed
+#     file is complete (never truncated on crash) and retries resume without
+#     re-downloading already-restored 0444 files (such as git packfiles) or
+#     hitting EACCES. (--delete-extra is omitted because it fails on root-owned
+#     lost+found.) Uses --skip-owners because the container runs as the non-root
+#     Workspace UID, then writes the marker.
 kopia repository connect s3 "$@"
 snap_id="${ARCHIVE_SNAPSHOT_ID:-}"
 if [ -z "$snap_id" ] || [ "$snap_id" = "latest" ]; then
@@ -26,8 +30,7 @@ if [ -n "$snap_id" ]; then
   if [ -n "$home_dir" ] && [ -d "$home_dir" ]; then
     find "$home_dir" -mindepth 1 -maxdepth 1 ! -name 'lost+found' -type d -exec chmod u+rwx {} +
     find "$home_dir" -mindepth 1 -path "$home_dir/lost+found" -prune -o -type d -exec chmod u+rwx {} +
-    find "$home_dir" -mindepth 1 -maxdepth 1 ! -name 'lost+found' -exec rm -rf -- {} +
   fi
-  kopia snapshot restore --disable-file-logging --skip-owners --parallel="${ARCHIVE_RESTORE_PARALLEL:-8}" "$snap_id" "$ARCHIVE_HOME_DIR"
+  kopia snapshot restore --disable-file-logging --skip-owners --write-files-atomically --skip-existing --parallel="${ARCHIVE_RESTORE_PARALLEL:-8}" "$snap_id" "$ARCHIVE_HOME_DIR"
 fi
 touch "$ARCHIVE_RESTORE_MARKER"

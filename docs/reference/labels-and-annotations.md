@@ -14,7 +14,7 @@ Total registered keys: **63** (**27** labels, **36** annotations) across **6** d
 
 | Key | Applies To | Internal-Only | Stage | Values | Description |
 | --- | --- | --- | --- | --- | --- |
-| `rc.ayaka.io/secret-consumer` | `Secret` | No | Alpha | `credentials`, `needy` | Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. The manager may restrict its Secret cache to Secrets that carry this key, so a Secret without it is invisible to cached reads. |
+| `rc.ayaka.io/secret-consumer` | `Secret` | No | Alpha | `credentials`, `needy`, `workspaceexec` | Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. rcctl adds it to the environment Secret of a WorkspaceExec. The manager may restrict its Secret cache to Secrets that carry this key, so a Secret without it is invisible to cached reads. |
 
 ## Devices
 

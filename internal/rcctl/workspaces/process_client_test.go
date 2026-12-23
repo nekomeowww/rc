@@ -29,6 +29,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
@@ -83,4 +84,41 @@ func TestProcessClientRejectsDeletingOrFencedOwnerBeforeCreatingResources(t *tes
 			require.Empty(t, secrets.Items)
 		})
 	}
+}
+
+func TestProcessClientStart(t *testing.T) {
+	t.Parallel()
+
+	t.Run("labels the environment Secret for the manager Secret cache", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(scheme))
+		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+		workspace := &workspacesv1alpha1.Workspace{Name: "owner", Namespace: "development", UID: "owner-uid"}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+		processClient := &ProcessClient{Kube: kubeClient}
+
+		_, err := processClient.Start(ctx, ProcessStartRequest{
+			Namespace: workspace.Namespace,
+			Target: workspacesv1alpha1.WorkspaceExecTargetReference{
+				Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+				Name: workspace.Name,
+			},
+			Command: []string{
+				"env",
+			},
+			Environment: map[string]string{
+				"EXAMPLE_VARIABLE": "value",
+			},
+		})
+		require.NoError(t, err)
+
+		secrets := new(corev1.SecretList)
+		require.NoError(t, kubeClient.List(ctx, secrets))
+		require.Len(t, secrets.Items, 1)
+		require.Equal(t, "workspaceexec", secrets.Items[0].Labels[metadata.LabelSecretConsumer])
+	})
 }

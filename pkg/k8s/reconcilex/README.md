@@ -18,6 +18,12 @@ independent work can continue. The earliest pending timer wins. The runner
 retains a finalizer until its cleanup callback returns nil. A control signal
 from cleanup keeps the finalizer in place.
 
+With `WithRunnerOptimisticLock`, a status patch conflict schedules a fresh
+reconcile after 250 ms. Return checkpoint errors to the runner. It skips
+the stale flush and the post-reconcile hook. A separate failure joined to
+the conflict still reaches the work queue. Direct `Scope.Checkpoint` and
+`Scope.Flush` callers can inspect the conflict with `apierrors.IsConflict`.
+
 ## Return observations directly
 
 A helper can return an object and an error. Its caller propagates a non-nil

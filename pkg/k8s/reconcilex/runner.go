@@ -127,7 +127,8 @@ func WithTracer[T client.Object](tracer trace.Tracer) RunnerOption[T] {
 }
 
 // WithRunnerOptimisticLock enables resourceVersion optimistic locking on status
-// merge patches issued by Scope.
+// merge patches issued by Scope. A status conflict schedules a new pass
+// without running the post-reconcile hook. Other failures still propagate.
 func WithRunnerOptimisticLock[T client.Object]() RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.optimisticLock = true
@@ -270,6 +271,12 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 
 	flushed, runErr := r.run(ctx, scope)
 
+	// A checkpoint or finalizer already tried to publish this stale snapshot.
+	// ResultFromError preserves any independent failure joined to the conflict.
+	if _, stale := errors.AsType[*statusConflictError](runErr); stale {
+		return ResultFromError(runErr)
+	}
+
 	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil && IsControlError(runErr) {
 		r.onConditionError(scope, condErr)
 
@@ -280,7 +287,7 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		flushErr := scope.Flush(ctx)
 		if flushErr != nil {
 			if runErr == nil || IsControlError(runErr) {
-				return ctrl.Result{}, flushErr
+				return ResultFromError(flushErr)
 			}
 
 			return ctrl.Result{}, errors.Join(runErr, flushErr)

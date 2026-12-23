@@ -27,6 +27,16 @@ import (
 
 const nextLoopDelay = time.Millisecond
 
+// Give the informer time to observe the winning write before re-reading the
+// object. A watch event may wake the controller sooner.
+const statusConflictDelay = 250 * time.Millisecond
+
+// Keep the API error inspectable by checkpoint callers. Only optimistic
+// status writes through Scope qualify for a fresh pass.
+type statusConflictError struct{ error }
+
+func (e *statusConflictError) Unwrap() error { return e.error }
+
 // ErrNextLoop signals that the current reconcile pass mutated state and should
 // stop immediately and re-run on the next loop without counting as an error.
 var ErrNextLoop = errors.New("reconcile next loop")
@@ -190,6 +200,8 @@ func ResultFromError(err error) (ctrl.Result, error) {
 // matching child of a join and hide failures or shorter waits in its siblings.
 func classifyControl(err error) (time.Duration, bool) {
 	switch signal := any(err).(type) {
+	case *statusConflictError:
+		return statusConflictDelay, true
 	case *ConditionError:
 		return max(0, signal.RequeueAfter), true
 	case *requeueAfterError:

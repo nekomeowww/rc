@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -277,6 +278,46 @@ func FindForArchiveCycle(
 	}
 
 	return matched
+}
+
+// ResolveSourceMode reads the bound CSI content for archives created before
+// the controller recorded the source volume mode. Check both sides of the
+// binding before trusting a cluster-scoped object referenced by name.
+func ResolveSourceMode(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, name string) (corev1.PersistentVolumeMode, error) {
+	reader := session.Kube().LiveReader()
+	snap := new(unstructured.Unstructured)
+	snap.SetGroupVersionKind(GVK)
+	err := reader.Get(session, client.ObjectKey{Namespace: ws.Namespace, Name: name}, snap)
+	if err != nil {
+		return "", fmt.Errorf("get restore VolumeSnapshot %s: %w", name, err)
+	}
+	if !metav1.IsControlledBy(snap, ws) || !IsReadyToUse(snap) || snap.GetDeletionTimestamp() != nil || snap.GetUID() == "" {
+		return "", fmt.Errorf("VolumeSnapshot %s is not a ready Workspace archive", name)
+	}
+
+	bound, _, err := unstructured.NestedString(snap.Object, "status", "boundVolumeSnapshotContentName")
+	if err != nil || bound == "" {
+		return "", fmt.Errorf("VolumeSnapshot %s has no bound content", name)
+	}
+
+	content := new(unstructured.Unstructured)
+	content.SetGroupVersionKind(GVK.GroupVersion().WithKind("VolumeSnapshotContent"))
+	err = reader.Get(session, client.ObjectKey{Name: bound}, content)
+	if err != nil {
+		return "", fmt.Errorf("get content for VolumeSnapshot %s: %w", name, err)
+	}
+
+	ref, _, err := unstructured.NestedMap(content.Object, "spec", "volumeSnapshotRef")
+	if err != nil || ref["namespace"] != ws.Namespace || ref["name"] != name || ref["uid"] != string(snap.GetUID()) || content.GetDeletionTimestamp() != nil {
+		return "", fmt.Errorf("VolumeSnapshot %s content binding does not match", name)
+	}
+
+	mode, _, err := unstructured.NestedString(content.Object, "spec", "sourceVolumeMode")
+	if err != nil || (mode != string(corev1.PersistentVolumeBlock) && mode != string(corev1.PersistentVolumeFilesystem)) {
+		return "", fmt.Errorf("VolumeSnapshot %s has no valid source volume mode", name)
+	}
+
+	return corev1.PersistentVolumeMode(mode), nil
 }
 
 // IsReadyToUse reports whether snap.status.readyToUse is true.

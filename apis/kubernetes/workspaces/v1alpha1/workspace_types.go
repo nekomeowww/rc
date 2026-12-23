@@ -676,7 +676,12 @@ type WorkspaceStorageArchiveStatus struct {
 	// +optional
 	State WorkspaceStorageArchiveState `json:"state,omitempty"`
 
-	// snapshotID records the latest verified kopia snapshot identifier.
+	// sourceVolumeMode records the Home PVC mode of a CSI snapshot.
+	// +optional
+	// +kubebuilder:validation:Enum=Block;Filesystem
+	SourceVolumeMode corev1.PersistentVolumeMode `json:"sourceVolumeMode,omitempty"`
+
+	// snapshotID identifies the latest verified archive.
 	// +optional
 	SnapshotID string `json:"snapshotID,omitempty"`
 

@@ -374,9 +374,10 @@ func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 }
 
 type homeVolumeInput struct {
-	Requested cfval.Field[corev1.PersistentVolumeMode]
-	Existing  cfval.Field[corev1.PersistentVolumeMode]
-	CloneFrom cfval.Field[corev1.PersistentVolumeMode]
+	Requested   cfval.Field[corev1.PersistentVolumeMode]
+	Existing    cfval.Field[corev1.PersistentVolumeMode]
+	CloneFrom   cfval.Field[corev1.PersistentVolumeMode]
+	RestoreFrom cfval.Field[corev1.PersistentVolumeMode]
 }
 
 type homeVolumePlan struct {
@@ -388,7 +389,7 @@ type homeVolumePlan struct {
 // platforms have no RuntimeDefinition, but still honor PVC constraints.
 func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition) (homeVolumePlan, error) {
 	requested := in.Requested.Or(cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin))
-	constraint := in.Existing.Or(in.CloneFrom)
+	constraint := in.Existing.Or(in.RestoreFrom).Or(in.CloneFrom)
 	if constraint.IsSet() && requested.IsExplicit() && constraint.ToValue() != requested.ToValue() {
 		return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
 	}

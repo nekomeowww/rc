@@ -126,6 +126,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			Namespace: testVolSnapNamespace,
 			UID:       types.UID("home-pvc-uid-1"),
 			Spec: corev1.PersistentVolumeClaimSpec{
+				VolumeMode:       ptr.To(corev1.PersistentVolumeBlock),
 				StorageClassName: ptr.To(testVolSnapRestoreClass),
 			},
 			Status: corev1.PersistentVolumeClaimStatus{
@@ -218,6 +219,8 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		err = cli.Get(ctx, client.ObjectKeyFromObject(homePVC), new(corev1.PersistentVolumeClaim))
 		assert.True(t, apierrors.IsNotFound(err), "Home PVC must be deleted once VolumeSnapshot is ready")
 
+		assert.Equal(t, corev1.PersistentVolumeBlock, current.Status.StorageArchive.SourceVolumeMode)
+
 		// Pass 5: Wake Workspace -> provisions Home PVC with DataSource=VolumeSnapshot, NO restore Job or initContainer.
 		current.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
 		require.NoError(t, cli.Update(ctx, current))
@@ -227,6 +230,11 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 
 		restoredPVC := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(homePVC), restoredPVC))
+		// ROOT CAUSE:
+		// Restores used the current default after deleting the source PVC.
+		// A Block snapshot must constrain the new claim even under a Filesystem default.
+		require.NotNil(t, restoredPVC.Spec.VolumeMode)
+		assert.Equal(t, corev1.PersistentVolumeBlock, *restoredPVC.Spec.VolumeMode)
 		require.NotNil(t, restoredPVC.Spec.DataSource)
 		assert.Equal(t, "snapshot.storage.k8s.io", ptr.Deref(restoredPVC.Spec.DataSource.APIGroup, ""))
 		assert.Equal(t, "VolumeSnapshot", restoredPVC.Spec.DataSource.Kind)
@@ -600,8 +608,9 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				HomeVolumeClaimName: "workspace-ws-fallback-home",
 				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
-					SnapshotID: storagearchive.VolumeSnapshotPrefix + "ws-fallback-snap-1",
+					State:            workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
+					SnapshotID:       storagearchive.VolumeSnapshotPrefix + "ws-fallback-snap-1",
+					SourceVolumeMode: corev1.PersistentVolumeFilesystem,
 				},
 			},
 		}
@@ -1088,8 +1097,9 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				HomeVolumeClaimName: "workspace-ws-imm-poll-home",
 				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
-					SnapshotID: storagearchive.VolumeSnapshotPrefix + "ws-imm-snap-1",
+					State:            workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
+					SnapshotID:       storagearchive.VolumeSnapshotPrefix + "ws-imm-snap-1",
+					SourceVolumeMode: corev1.PersistentVolumeFilesystem,
 				},
 			},
 		}

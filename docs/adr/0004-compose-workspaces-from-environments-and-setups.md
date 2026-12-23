@@ -4,6 +4,12 @@ status: accepted
 
 # Compose Workspaces from one Environment and multiple Setups
 
+> [!NOTE]
+> **Migration notice (2026-12-24).** Workspace Setups were not built. A Workspace
+> composes one Home Environment and any number of Prefix Environments instead,
+> and an Environment Build replaces the setup build. The Environment half of this
+> decision still applies. See [Terms and Concepts](../TERMS_AND_CONCEPTS.md).
+
 ADR-0003 established the Workspace as a persistent development machine and the
 Workspace Environment as the source of its Runner Image and writable user home.
 Using the same Environment to carry every optional tool also couples the home

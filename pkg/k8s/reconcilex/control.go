@@ -203,6 +203,13 @@ func classifyControl(err error) (time.Duration, bool) {
 	case *statusConflictError:
 		return statusConflictDelay, true
 	case *ConditionError:
+		// A condition that wraps a real failure must still back off.
+		if signal.Err != nil {
+			if _, ok := classifyControl(signal.Err); !ok {
+				return 0, false
+			}
+		}
+
 		return max(0, signal.RequeueAfter), true
 	case *requeueAfterError:
 		return signal.after, true

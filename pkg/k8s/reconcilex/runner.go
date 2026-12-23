@@ -277,7 +277,9 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		return ResultFromError(runErr)
 	}
 
-	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil && IsControlError(runErr) {
+	// Report the condition even when it wraps a real failure; that failure
+	// still reaches the work queue below and backs off.
+	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil {
 		r.onConditionError(scope, condErr)
 
 		flushed = false

@@ -619,6 +619,33 @@ func TestConditionError(t *testing.T) {
 		assert.Positive(t, clamped.RequeueAfter)
 	})
 
+	// ROOT CAUSE:
+	//
+	// classifyControl treated every *ConditionError as a control signal, so a
+	// condition error that wrapped a failed API call returned no error to the
+	// work queue and skipped its backoff.
+	//
+	// A ConditionError is now a control signal only when its cause is nil or
+	// itself a control signal; a real cause reaches the queue.
+	t.Run("keeps backoff when the cause is a real failure", func(t *testing.T) {
+		t.Parallel()
+
+		apiErr := apierrors.NewServiceUnavailable("etcd is down")
+		err := &reconcilex.ConditionError{
+			Reason:       "PodCreateFailed",
+			Message:      "could not create Pod",
+			RequeueAfter: time.Second,
+			Err:          apiErr,
+		}
+		assert.False(t, reconcilex.IsControlError(err))
+
+		_, outErr := reconcilex.ResultFromError(err)
+		require.ErrorIs(t, outErr, apiErr)
+
+		waiting := &reconcilex.ConditionError{Reason: "Waiting", Err: reconcilex.Stop()}
+		assert.True(t, reconcilex.IsControlError(waiting))
+	})
+
 	t.Run("unwraps underlying cause and formats variants", func(t *testing.T) {
 		t.Parallel()
 

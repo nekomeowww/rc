@@ -3214,8 +3214,14 @@ spec:
                       message.
                     type: string
                   snapshotID:
-                    description: snapshotID records the latest verified kopia snapshot
-                      identifier.
+                    description: snapshotID identifies the latest verified archive.
+                    type: string
+                  sourceVolumeMode:
+                    description: sourceVolumeMode records the Home PVC mode of a CSI
+                      snapshot.
+                    enum:
+                    - Block
+                    - Filesystem
                     type: string
                   state:
                     description: state is the current archive lifecycle state.

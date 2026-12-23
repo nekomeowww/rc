@@ -360,6 +360,17 @@ func TestPlanHomeVolume(t *testing.T) {
 	assert.Equal(t, corev1.PersistentVolumeFilesystem, plan.Requested.ToValue())
 	assert.Equal(t, corev1.PersistentVolumeBlock, plan.Effective)
 
+	_, err = planHomeVolume(homeVolumeInput{
+		RestoreFrom: cfval.Inherited(corev1.PersistentVolumeFilesystem),
+	}, blockOnlyClass, def)
+	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, requireConditionError(t, err).Reason)
+
+	_, err = planHomeVolume(homeVolumeInput{
+		Requested:   cfval.Explicit(corev1.PersistentVolumeFilesystem),
+		RestoreFrom: cfval.Inherited(corev1.PersistentVolumeBlock),
+	}, blockOnlyClass, def)
+	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, requireConditionError(t, err).Reason)
+
 	volume.Modes = nil
 	_, err = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
 	rejection := requireConditionError(t, err)

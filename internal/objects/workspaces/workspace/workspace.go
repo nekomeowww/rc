@@ -193,6 +193,20 @@ func (ws *Workspace) ResolveRuntime(session reconcilex.Session) error {
 		ws.Plan.HomeVolume.CloneFrom = cfval.Inherited(mode)
 	}
 
+	if !ws.DesiredSuspended() && !ws.HomeBound() && homeclaims.RecoverableFromArchive(ws.Raw) {
+		mode, err := snapshotSourceMode(session, ws.Raw)
+		if err != nil {
+			return err
+		}
+		if mode != "" {
+			if ws.Home != nil && homeclaims.IsBlockVolume(ws.Home) != (mode == corev1.PersistentVolumeBlock) {
+				return reconcilex.PermanentRejection(workspaceobj.ReasonIncompatibleRuntimeCapabilities,
+					fmt.Sprintf("Pending home PVC conflicts with snapshot volumeMode=%s", mode))
+			}
+			ws.Plan.HomeVolume.RestoreFrom = cfval.Inherited(mode)
+		}
+	}
+
 	runtimeDefs, err := runtimedefinitions.FindAll(session)
 	if err != nil {
 		return err

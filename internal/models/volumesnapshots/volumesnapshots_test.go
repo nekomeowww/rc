@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -180,4 +181,43 @@ func TestFindForArchiveCycleMatchesNilSuspendedAtOnlyInSameGeneration(t *testing
 
 	stale := volumesnapshots.FindForArchiveCycle([]unstructured.Unstructured{*snap}, types.UID("pvc-1"), 4, &laterSuspended)
 	assert.Nil(t, stale, "snapshot from an earlier suspend generation must not be reused after a wake and re-suspend")
+}
+
+func TestResolveSourceMode(t *testing.T) {
+	t.Parallel()
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      testVolSnapWorkspace,
+		Namespace: testVolSnapNamespace,
+		UID:       "owner",
+	}
+	snap := volumesnapshots.New(ws, "home-snap", "home")
+	snap.SetUID("snapshot")
+	snap.SetOwnerReferences([]metav1.OwnerReference{
+		*metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind("Workspace")),
+	})
+	require.NoError(t, unstructured.SetNestedField(snap.Object, true, "status", "readyToUse"))
+	require.NoError(t, unstructured.SetNestedField(snap.Object, "content", "status", "boundVolumeSnapshotContentName"))
+
+	content := new(unstructured.Unstructured)
+	content.SetGroupVersionKind(volumesnapshots.GVK.GroupVersion().WithKind("VolumeSnapshotContent"))
+	content.SetName("content")
+	require.NoError(t, unstructured.SetNestedMap(content.Object, map[string]any{
+		"name":      snap.GetName(),
+		"namespace": ws.Namespace,
+		"uid":       string(snap.GetUID()),
+	}, "spec", "volumeSnapshotRef"))
+	require.NoError(t, unstructured.SetNestedField(content.Object, "Block", "spec", "sourceVolumeMode"))
+	cli := k8stest.NewFakeClient(t, ws, snap, content)
+	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cli, reconcilex.WithLiveReader(cli)))
+	mode, err := volumesnapshots.ResolveSourceMode(session, ws, snap.GetName())
+	require.NoError(t, err)
+	assert.Equal(t, corev1.PersistentVolumeBlock, mode)
+
+	require.NoError(t, cli.Get(t.Context(), client.ObjectKeyFromObject(content), content))
+	require.NoError(t, unstructured.SetNestedField(content.Object, "previous", "spec", "volumeSnapshotRef", "uid"))
+	require.NoError(t, cli.Update(t.Context(), content))
+
+	_, err = volumesnapshots.ResolveSourceMode(session, ws, snap.GetName())
+	require.ErrorContains(t, err, "binding does not match")
 }

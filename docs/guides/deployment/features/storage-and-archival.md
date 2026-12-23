@@ -18,6 +18,20 @@ Every `StorageClass` used with `rc` must satisfy:
 - **`Block` (`volumeMode: Block`, Kata CLH `kata-*`)**: Attaches a direct `virtio-blk` device with native `ext4` inside the guest (no `virtio-fs` metadata overhead). Pairs with `ext4-block` (`partclone.ext4` + `zstd`) S3 archival, whose restore time scales with `O(allocated blocks)` independent of inode count (fast for `node_modules`, Cargo, `.git`).
 - **`Filesystem` (`volumeMode: Filesystem`, `gvisor` / `runc` / Kind)**: Standard mounted filesystem. Pairs with `kopia` file-level incremental S3 snapshots, whose restore time scales with `O(files + bytes)`.
 
+### CSI snapshot restore modes
+
+Upgrade the Workspace CRD and manager RBAC before rolling out the controller.
+For CSI archives, check `status.storageArchive.sourceVolumeMode` before changing
+the runtime class. A restore preserves the original mode even when the default
+has changed. If the requested mode or runtime conflicts, choose a compatible
+runtime or migrate the data to a new snapshot before waking the Workspace.
+
+For older archives the controller reads the bound `VolumeSnapshotContent`
+with cluster-scoped `get` permission and checks the snapshot identity. If the
+binding or mode cannot be verified, check the snapshot controller and its
+content record before retrying. See the [controller regression tests](../../../../internal/controllers/workspaces/workspace/volumesnapshot_archive_test.go)
+and [binding checks](../../../../internal/models/volumesnapshots/volumesnapshots_test.go).
+
 ### TopoLVM Operational Invariants
 
 - **Align TopoLVM DaemonSet tolerations with tainted device NodePools**: If your cluster taints dedicated device NodePools (for example `devices-kvm` or `devices-gvisor`), add matching `deviceTolerations` to the `topolvm-node` DaemonSet so TopoLVM schedules on every device node before Workspace Pods arrive.

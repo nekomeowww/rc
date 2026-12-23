@@ -111,6 +111,21 @@ func NewArchiver(archiveClient storagearchive.Client, clk clock.PassiveClock) *A
 	return &Archiver{client: archiveClient, clk: reconcilex.ClockOrReal(clk)}
 }
 
+// snapshotSourceMode returns no constraint for non-CSI archives. Older
+// snapshots need a live lookup until the next archived status is persisted.
+func snapshotSourceMode(session reconcilex.Session, raw *workspacesv1alpha1.Workspace) (corev1.PersistentVolumeMode, error) {
+	archive := raw.Status.StorageArchive
+	name, ok := storagearchive.VolumeSnapshotNameFromID(archive.SnapshotID)
+	if !ok {
+		return "", nil
+	}
+	if archive.SourceVolumeMode != "" {
+		return archive.SourceVolumeMode, nil
+	}
+
+	return volumesnapshots.ResolveSourceMode(session, raw, name)
+}
+
 // ResolveVolumeSnapshotRestore returns the source VolumeSnapshot name and
 // StorageClass override (empty if the Workspace's default StorageClass should
 // be used) when ws is waking from a CSI VolumeSnapshot archive.
@@ -271,7 +286,14 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 		a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 		a.clearFailureBackoff(raw.UID, archiveRetryPhaseRestore)
 
-		err := cleanupSuspended(session, ws, true)
+		archived := raw.Status.StorageArchive.DeepCopy()
+		mode, err := snapshotSourceMode(session, raw)
+		if err != nil {
+			return err
+		}
+		archived.SourceVolumeMode = mode
+
+		err = cleanupSuspended(session, ws, true)
 		if err != nil {
 			return err
 		}
@@ -290,7 +312,7 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 		}
 
 		msg := ws.ArchivedHomeStatusMessage()
-		plan.StorageArchiveStatus = raw.Status.StorageArchive.DeepCopy()
+		plan.StorageArchiveStatus = archived
 		plan.SetStorage(metav1.ConditionTrue, "Archived", msg)
 
 		return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, msg)
@@ -952,6 +974,10 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 		SnapshotID: storagearchive.VolumeSnapshotPrefix + current.GetName(),
 		ArchivedAt: &archivedAt,
 	}
+	if ws.Home != nil {
+		plan.StorageArchiveStatus.SourceVolumeMode = ptr.Deref(ws.Home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem)
+	}
+
 	plan.SetStorage(metav1.ConditionTrue, "Archived", archivedVolumeSnapshotMessage)
 
 	if checkpoint != nil {
@@ -1511,6 +1537,7 @@ func archiveStatusWithSnapshot(ws *workspacesv1alpha1.Workspace, state workspace
 	status := &workspacesv1alpha1.WorkspaceStorageArchiveStatus{State: state, LastError: lastError}
 	if ws.Status.StorageArchive != nil {
 		status.SnapshotID = ws.Status.StorageArchive.SnapshotID
+		status.SourceVolumeMode = ws.Status.StorageArchive.SourceVolumeMode
 		status.ArchivedAt = ws.Status.StorageArchive.ArchivedAt.DeepCopy()
 	}
 

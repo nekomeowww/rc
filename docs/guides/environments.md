@@ -571,10 +571,14 @@ The conditions of a WorkspaceEnvironment tell you what went wrong:
   is one of `Building`, `BuildFailed`, `InvalidEnvSpec`, `EnvSpecNotFound`,
   `UnsupportedEnvSpecFields`, `UnsupportedRuntime`, `OverlaysNeedPrefix`,
   `OverlayOutsidePrefix`, or `EmptyPrefix`.
-- `DraftReady`: the draft and its commit. A rejected commit reports
-  `InvalidPendingCommit`, `UnsupportedEnvSpecFields`, `UnsupportedRuntime`,
-  or `OverlaysNeedPrefix`. A commit that captures the system part reports
+- `RuntimeResolved`, `RevisionReady`, and `StorageReady`: the parts of
+  `Ready`. `Ready` copies the reason of the first of them that is `False`.
+- `Committed`: the latest `rcctl env commit`. A rejected commit reports
+  `NoDraft`, `ActiveProcesses`, `DraftMissing`, `InvalidPendingCommit`,
+  `UnsupportedEnvSpecFields`, `UnsupportedRuntime`, `OverlaysNeedPrefix`, or
+  `EnvSpecConflict`. A commit that captures the system part reports
   `CapturingSystem`, or `CaptureFailed` (commit again to retry).
+- `DraftReady`: the draft volume and the editor Pod of `rcctl env edit`.
 - `SystemChangesNeedImage`: the current revision of a Linux Home environment
   changes the system without an image, so Workspaces refuse it; see
   [System packages](#system-packages).
@@ -784,7 +788,7 @@ spec:
 ```
 
 The commit's revision becomes current once its capture succeeds.
-`DraftReady` reports `CapturingSystem` while it runs. The image's digest is
+`Committed` reports `CapturingSystem` while it runs. The image's digest is
 recorded in the revision. A Workspace with that Home revision uses the image
 as its runner image.
 

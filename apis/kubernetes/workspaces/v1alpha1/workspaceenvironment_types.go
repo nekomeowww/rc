@@ -47,6 +47,18 @@ const (
 	// such a revision. Setting spec.distribution.image, so commits and
 	// builds capture the system part, resolves it.
 	WorkspaceEnvironmentConditionSystemChangesNeedImage = "SystemChangesNeedImage"
+	// WorkspaceEnvironmentConditionRuntimeResolved reports whether the
+	// Environment's OS and placement resolve to a runtime platform and it
+	// has an image to run.
+	WorkspaceEnvironmentConditionRuntimeResolved = "RuntimeResolved"
+	// WorkspaceEnvironmentConditionRevisionReady reports whether the current
+	// revision holds what the spec defines: for an Environment with
+	// spec.envSpec, a revision built from it rather than the blank one.
+	WorkspaceEnvironmentConditionRevisionReady = "RevisionReady"
+	// WorkspaceEnvironmentConditionCommitted reports the latest spec.commit
+	// request: True once the draft became a revision, False with the reason
+	// while it waits or when it was rejected.
+	WorkspaceEnvironmentConditionCommitted = "Committed"
 )
 
 // WorkspaceEnvironmentSpec defines the reusable image and home volume state.

@@ -39,6 +39,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -1009,7 +1010,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		By("failing long enough ago")
 
-		for attempt := int32(2); attempt <= environmentctrl.MaxBuildAttempts; attempt++ {
+		for attempt := int32(2); attempt <= environmentbuild.MaxAttempts; attempt++ {
 			fixture.failBuildAt(environment, broken, time.Now().Add(-time.Hour))
 			pod := fixture.awaitNewBuild(environment, first.UID)
 			Expect(pod.Annotations[workspaceobj.EnvironmentBuildAttemptAnnotation]).To(Equal(strconv.Itoa(int(attempt))))
@@ -1022,7 +1023,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		exhausted := fixture.reconcile(environment)
 		Expect(fixture.buildPod(environment).UID).To(Equal(first.UID), "the attempts are bounded")
 		Expect(meta.FindStatusCondition(exhausted.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionBuilt).Message).To(
-			ContainSubstring(fmt.Sprintf("after %d attempts", environmentctrl.MaxBuildAttempts)))
+			ContainSubstring(fmt.Sprintf("after %d attempts", environmentbuild.MaxAttempts)))
 	})
 
 	It("keeps the end of a long step log", func() {
@@ -1081,9 +1082,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.commit(environment)
 		fixture.writePendingCommit(environment, testRuntimeEnvSpec("/workspace/proj"), workspacesv1alpha1.EnvironmentActivation{})
 		rejected := fixture.reconcile(environment)
-		draft := meta.FindStatusCondition(rejected.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
-		Expect(draft.Reason).To(Equal(workspaceobj.ReasonUnsupportedRuntime))
-		Expect(draft.Message).To(ContainSubstring("runtime.workdir"))
+		rejection := meta.FindStatusCondition(rejected.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
+		Expect(rejection.Reason).To(Equal(workspaceobj.ReasonUnsupportedRuntime))
+		Expect(rejection.Message).To(ContainSubstring("runtime.workdir"))
 		Expect(rejected.Status.CurrentRevision).To(Equal(int64(2)), "nothing is committed")
 
 		By("building an EnvSpec whose runtime sets a working directory")
@@ -1201,9 +1202,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		refused := fixture.reconcile(environment)
 
-		draftReady := meta.FindStatusCondition(refused.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
-		Expect(draftReady.Reason).To(Equal(workspacesv1alpha1.EnvironmentReasonEnvSpecConflict))
-		Expect(workspacesv1alpha1.IsEnvironmentCommitRejection(draftReady.Reason)).To(BeTrue(), "rcctl env commit stops waiting")
+		committed := meta.FindStatusCondition(refused.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
+		Expect(committed.Reason).To(Equal(workspacesv1alpha1.EnvironmentReasonEnvSpecConflict))
+		Expect(workspacesv1alpha1.IsEnvironmentCommitRejection(committed.Reason)).To(BeTrue(), "rcctl env commit stops waiting")
 		Expect(refused.Status.CurrentRevision).To(Equal(int64(1)), "nothing is committed")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
 		Expect(foreign.Data).To(Equal(map[string]string{"settings": "someone else's"}), "the ConfigMap is left alone")
@@ -1268,8 +1269,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		fixture.commit(home)
 		fixture.writePendingCommit(home, testPrefixEnvSpec("", ""), workspacesv1alpha1.EnvironmentActivation{})
 		rejected := fixture.reconcile(home)
-		draft := meta.FindStatusCondition(rejected.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
-		Expect(draft.Reason).To(Equal(workspaceobj.ReasonOverlaysNeedPrefix))
+		committed := meta.FindStatusCondition(rejected.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
+		Expect(committed.Reason).To(Equal(workspaceobj.ReasonOverlaysNeedPrefix))
 		Expect(rejected.Status.CurrentRevision).To(Equal(int64(1)), "nothing is committed")
 	})
 
@@ -1321,7 +1322,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		capturing := fixture.reconcile(environment)
 
 		Expect(capturing.Status.CurrentRevision).To(Equal(int64(1)), "the commit waits for its image")
-		Expect(meta.FindStatusCondition(capturing.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady).Reason).To(Equal(workspacesv1alpha1.EnvironmentReasonCapturingSystem))
+		Expect(meta.FindStatusCondition(capturing.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted).Reason).To(Equal(workspacesv1alpha1.EnvironmentReasonCapturingSystem))
 
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "captured-build", Namespace: fixture.namespace}, pod)).To(Succeed())

@@ -77,5 +77,6 @@ Check `rcctl -n <ns> env get <name>` and `rcctl -n <ns> env logs <name>`:
 
 - `Ready`: usable by Workspaces. Once `spec.envSpec` is set, stays `False` (`AwaitingBuild` or error reason) until the first build succeeds; later failed rebuilds keep `Ready=True` on the last good revision.
 - `Built`: status of the latest build (`Building`, `BuildFailed`, `InvalidEnvSpec`, `EnvSpecNotFound`, `UnsupportedEnvSpecFields`, `UnsupportedRuntime`, `OverlaysNeedPrefix`, `OverlayOutsidePrefix`, `EmptyPrefix`).
-- `DraftReady`: draft/commit status (`InvalidPendingCommit`, `UnsupportedEnvSpecFields`, `UnsupportedRuntime`, `OverlaysNeedPrefix`, `CapturingSystem`, `CaptureFailed`).
+- `Committed`: status of the latest commit (`NoDraft`, `ActiveProcesses`, `DraftMissing`, `InvalidPendingCommit`, `UnsupportedEnvSpecFields`, `UnsupportedRuntime`, `OverlaysNeedPrefix`, `EnvSpecConflict`, `CapturingSystem`, `CaptureFailed`).
+- `DraftReady`: status of the draft volume and the editor Pod.
 - `SystemChangesNeedImage`: Linux Home revision has `system` changes without a captured image.

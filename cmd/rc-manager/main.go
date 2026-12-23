@@ -394,6 +394,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
 				PodLogs:   environmentctrl.NewPodLogReader(deps.clientset),
+				History:   deps.processRuntime,
 				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
@@ -455,13 +456,6 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				History:  deps.processRuntime,
 				Activity: deps.processRuntime,
 				Config:   cfgRuntime.store,
-			}).SetupWithManager,
-		},
-		{
-			Name: "workspaces-environment-retention",
-			Setup: (&environmentctrl.WorkspaceEnvironmentRetentionReconciler{
-				Client:  mgr.GetClient(),
-				History: deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{

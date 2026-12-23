@@ -54,6 +54,7 @@ import (
 	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
+	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
@@ -423,7 +424,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-devicedefinition",
-			Setup: (&devicescontroller.DeviceDefinitionReconciler{
+			Setup: (&devicedefinitionctrl.DeviceDefinitionReconciler{
 				Client:   mgr.GetClient(),
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorder("devices-devicedefinition"),

@@ -1622,3 +1622,87 @@ func TestContextResources(t *testing.T) {
 	err = c.AwaitDeletedOne[*corev1.ConfigMap](key, time.Second)
 	require.NoError(t, err)
 }
+
+// ROOT CAUSE:
+//
+// A competing status update invalidated the optimistic patch. Runner repeated
+// a failed checkpoint at Flush with the same resourceVersion. A new pass must
+// instead recompute the patch against the winner's status.
+func TestRunnerStatusConflict(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("cleanup failed")
+	for _, tc := range []struct {
+		name       string
+		checkpoint bool
+		failure    error
+	}{
+		{name: "final flush"},
+		{name: "wrapped checkpoint", checkpoint: true},
+		{name: "checkpoint joined with failure", checkpoint: true, failure: failure},
+		{name: "final flush after failure", failure: failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			pod := &corev1.Pod{Name: "status-conflict", Namespace: testNamespace}
+			key := client.ObjectKeyFromObject(pod)
+			patches := 0
+			c := fake.NewClientBuilder().WithStatusSubresource(pod).WithObjects(pod).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						patches++
+						if patches == 1 {
+							winner := new(corev1.Pod)
+							require.NoError(t, c.Get(ctx, key, winner))
+							winner.Status.Reason = "ConcurrentUpdate"
+							require.NoError(t, c.Status().Update(ctx, winner))
+						}
+
+						return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+					},
+				}).Build()
+			postRuns := 0
+			runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(c),
+				func() *corev1.Pod { return new(corev1.Pod) },
+				reconcilex.WithRunnerOptimisticLock[*corev1.Pod](),
+				reconcilex.WithPostReconcile[*corev1.Pod](func(context.Context, client.ObjectKey) error {
+					postRuns++
+					return nil
+				}),
+				reconcilex.WithReconciler(func(ctx *reconcilex.Context[*corev1.Pod]) error {
+					ctx.Object().Status.Message = "observed " + ctx.Object().Status.Reason
+					if tc.checkpoint {
+						err := ctx.Checkpoint()
+						if err != nil {
+							return errors.Join(fmt.Errorf("save: %w", err), tc.failure)
+						}
+					}
+
+					return tc.failure
+				}),
+			)
+			req := ctrl.Request{NamespacedName: key}
+			result, err := runner.Reconcile(t.Context(), req)
+			assert.Equal(t, 1, patches)
+			assert.Zero(t, postRuns)
+			if tc.failure != nil {
+				require.ErrorIs(t, err, tc.failure)
+				assert.True(t, apierrors.IsConflict(err))
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Positive(t, result.RequeueAfter)
+
+			_, err = runner.Reconcile(t.Context(), req)
+			require.NoError(t, err)
+			assert.Equal(t, 2, patches)
+			assert.Equal(t, 1, postRuns)
+			require.NoError(t, c.Get(t.Context(), key, pod))
+			assert.Equal(t, "ConcurrentUpdate", pod.Status.Reason)
+			assert.Equal(t, "observed ConcurrentUpdate", pod.Status.Message)
+		})
+	}
+}

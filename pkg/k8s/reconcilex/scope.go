@@ -19,6 +19,7 @@ package reconcilex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -289,6 +290,21 @@ func (s *Scope[T]) syncBefore() error {
 	return nil
 }
 
+func (s *Scope[T]) statusPatchError(err error) error {
+	patchErr := fmt.Errorf("patch status %s: %w", s.Key(), err)
+	// IsConflict searches joined errors. Only classify a single cause, so a
+	// client that joins an unrelated failure still returns it to the queue.
+	_, joined := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err)
+	if s.optimisticLock && !joined && apierrors.IsConflict(err) {
+		return &statusConflictError{patchErr}
+	}
+
+	return patchErr
+}
+
 func (s *Scope[T]) flush(ctx context.Context, ignoreNotFound bool) error {
 	hasObjectChange, hasStatusChange, err := diffObjectAndStatus(s.before, s.obj)
 	if err != nil {
@@ -346,7 +362,7 @@ func (s *Scope[T]) flush(ctx context.Context, ignoreNotFound bool) error {
 				return nil
 			}
 
-			return fmt.Errorf("patch status %s: %w", s.Key(), err)
+			return s.statusPatchError(err)
 		}
 
 		err = s.syncBefore()

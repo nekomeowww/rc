@@ -54,7 +54,7 @@ const (
 // environment along with its materialization mode and clone volumeMode.
 // It performs only read queries and in-memory validation (zero writes).
 func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
-	if ws.IsDarwin() {
+	if !ws.UsesHomePVC() {
 		return nil
 	}
 

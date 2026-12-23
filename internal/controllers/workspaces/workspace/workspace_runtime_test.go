@@ -400,6 +400,50 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	assert.Equal(t, resolved.HomeHostPath, pod.Spec.Volumes[0].HostPath.Path)
 }
 
+func TestHyperVVMRuntimeSkipsHomePVC(t *testing.T) {
+	t.Parallel()
+
+	kube := fake.NewClientBuilder().Build()
+	reconciler := &WorkspaceReconciler{
+		Client:    kube,
+		APIReader: kube,
+		Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.RunnerImage = testLinuxImage
+			cfg.Runtime.WindowsRunnerImage = "hyperv/win11:base"
+		}),
+	}
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      "win-desktop",
+		Namespace: "rc-dev",
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			OS: corev1.Windows,
+			NodeSelector: map[string]string{
+				rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+			},
+			Tolerations: []corev1.Toleration{
+				{
+					Key:      rcplatform.VirtualKubeletProviderKey,
+					Value:    rcplatform.HyperVVirtualKubeletProvider,
+					Operator: corev1.TolerationOpEqual,
+					Effect:   corev1.TaintEffectNoSchedule,
+				},
+			},
+		},
+	}
+
+	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "hyperv/win11:base", resolved.Image)
+	assert.Empty(t, resolved.HomeClaimName)
+
+	pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
+	require.NoError(t, err)
+	require.NotNil(t, pod.Spec.OS)
+	assert.Equal(t, corev1.Windows, pod.Spec.OS.Name)
+	assert.Empty(t, pod.Spec.Volumes)
+	assert.Empty(t, pod.Spec.Containers[0].VolumeMounts)
+}
+
 func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 	t.Parallel()
 

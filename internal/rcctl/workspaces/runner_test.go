@@ -544,6 +544,39 @@ func TestRunnerDarwinSkipsHomePVCPreflight(t *testing.T) {
 	require.ErrorIs(t, err, denied)
 }
 
+func TestRunnerHyperVVMSkipsHomePVCPreflight(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	denied := errors.New("PVC reads are unavailable")
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, kube client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if _, ok := object.(*corev1.PersistentVolumeClaim); ok {
+				return denied
+			}
+
+			return kube.Get(ctx, key, object, options...)
+		},
+	}).Build()
+	runner := &Runner{Client: kube}
+
+	target, err := runner.Prepare(t.Context(), RunRequest{
+		Namespace: runnerTestNamespace,
+		Create:    true,
+		Name:      "win-vm",
+		Image:     runnerTestImage,
+		OS:        corev1.Windows,
+		NodeSelector: map[string]string{
+			rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, target.Created)
+}
+
 func TestRunnerTreatsGPURequestAsRequirementForExistingWorkspace(t *testing.T) {
 	t.Parallel()
 

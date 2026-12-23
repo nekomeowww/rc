@@ -777,6 +777,60 @@ func TestWorkspaceCreateRejectsInvalidLabelsAndComputeBeforeConnecting(t *testin
 	}
 }
 
+func TestWorkspaceCreateRejectsUnsupportedHyperVFlagsBeforeConnecting(t *testing.T) {
+	t.Parallel()
+
+	baseArgs := []string{
+		testWorkspaceName,
+		"--os",
+		"windows",
+		"--node-selector",
+		"virtual-kubelet.io/provider=hyperv",
+	}
+
+	cases := map[string]struct {
+		extraArgs []string
+		wantMatch string
+	}{
+		"environment flag": {
+			extraArgs: []string{"--env", "dev"},
+			wantMatch: `hyper-v VM Workspaces do not support --env`,
+		},
+		"size flag": {
+			extraArgs: []string{"--size", "20Gi"},
+			wantMatch: `hyper-v VM Workspaces use differencing VHDX storage`,
+		},
+		"storage-class flag": {
+			extraArgs: []string{"--storage-class", "smb-sc"},
+			wantMatch: `hyper-v VM Workspaces use differencing VHDX storage`,
+		},
+		"docker flag": {
+			extraArgs: []string{"--docker"},
+			wantMatch: `hyper-v VM Workspaces do not support --docker`,
+		},
+		"warm-pool flag": {
+			extraArgs: []string{"--warm-pool", "pool"},
+			wantMatch: `hyper-v VM Workspaces do not support --warm-pool`,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			command := newCreateCommand(kubeconfig.NewFlags())
+			command.SetArgs(append(append([]string{}, baseArgs...), tc.extraArgs...))
+			command.SetOut(io.Discard)
+			command.SetErr(io.Discard)
+
+			err := command.Execute()
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantMatch)
+		})
+	}
+}
+
 // conflictOnFirstWorkspaceUpdate changes the stored Workspace before the
 // first Update reaches the fake API server, the way a controller writing a
 // finalizer or an annotation between rcctl's read and write does, so that

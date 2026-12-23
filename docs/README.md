@@ -44,7 +44,7 @@ flowchart LR
 - [Composable Deployment Hub](guides/deployment/README.md): Five-question scoping guide, capability compatibility matrix, Helm composition, and reference value presets.
 - [Support Matrix](guides/deployment/support-matrix.md): Kubernetes and `containerd` minimums, OS and isolation runtime compatibility, and storage and archival pairings.
 - **Features**: [Runtimes & Isolation](guides/deployment/features/runtimes.md) · [Storage & S3 Archival](guides/deployment/features/storage-and-archival.md) · [Warm Pools](guides/deployment/features/warm-pools.md) · [Registries & Upgrades](guides/deployment/features/registries-and-upgrades.md) · [LXCFS (`runc`-only)](guides/deployment/features/lxcfs.md)
-- **Platform Targets**: [macOS Workspaces](guides/deployment/targets/for-macos-cluster.md) · [Windows Workspaces](guides/deployment/targets/for-windows-11-cluster.md) · [Windows 11 Worker (experimental)](guides/deployment/targets/for-windows-11-worker.md)
+- **Platform Targets**: [macOS Workspaces](guides/deployment/targets/for-macos-cluster.md) · [Windows Workspaces](guides/deployment/targets/for-windows-11-cluster.md) · [Windows Hyper-V VM Workspaces](guides/deployment/targets/for-windows-hyperv-cluster.md) · [Windows 11 Worker (experimental)](guides/deployment/targets/for-windows-11-worker.md)
 
 ## Use Cases
 

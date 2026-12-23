@@ -84,6 +84,23 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 	}
 }
 
+func runtimeCapabilities(runtime rcplatform.Runtime) osCapabilities {
+	if runtime.IsHyperVVM() {
+		return osCapabilities{
+			SupportsEnvironments:    false,
+			SupportsMounts:          false,
+			SupportsProjections:     false,
+			SupportsServices:        true,
+			SupportsPVC:             false,
+			SupportsHotMounts:       false,
+			SupportsLXCFS:           false,
+			DefaultAutomountSAToken: false,
+		}
+	}
+
+	return platformCapabilities(runtime.OS())
+}
+
 // PlanPlatform resolves the target platform, validates OS capability
 // constraints against the Workspace spec, and populates platform-derived fields
 // on the planned workspace without performing any cluster I/O.
@@ -109,21 +126,32 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 	}
 
 	resolved.Runtime = platform
-	caps := platformCapabilities(platform.OS())
+	caps := runtimeCapabilities(platform)
 
-	// TODO: Darwin can only replay an environment, but its runtime mounts
-	// no volumes to replay into and no ConfigMap with the activation and
-	// replay configs. Support environments once a Darwin runtime can
-	// receive those files.
+	// TODO: Darwin and Hyper-V VM runtimes mount no Kubernetes volumes for
+	// environments or projected configs. Support environments once those
+	// VM providers can receive activation and replay inputs.
 	if !caps.SupportsEnvironments && len(workspace.Spec.Environments) > 0 {
+		if platform.IsHyperVVM() {
+			return resolved, reconcilex.PermanentRejection("UnsupportedHyperVEnvironment", "Hyper-V VM Workspaces do not support WorkspaceEnvironments")
+		}
+
 		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironments")
 	}
 
 	if !caps.SupportsMounts && len(workspace.Spec.Mounts) > 0 {
+		if platform.IsHyperVVM() {
+			return resolved, reconcilex.PermanentRejection("UnsupportedHyperVMount", "Hyper-V VM Workspaces do not support Repository or Worktree PVC mounts")
+		}
+
 		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinMount", "Darwin Workspaces do not support Repository or Worktree PVC mounts")
 	}
 
 	if !caps.SupportsProjections && (len(workspace.Spec.ConfigMapRefs) > 0 || len(workspace.Spec.SecretRefs) > 0) {
+		if platform.IsHyperVVM() {
+			return resolved, reconcilex.PermanentRejection("UnsupportedHyperVProjection", "Hyper-V VM Workspaces do not support ConfigMap or Secret volume mounts")
+		}
+
 		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinProjection", "Darwin Workspaces do not support ConfigMap or Secret volume mounts")
 	}
 
@@ -145,6 +173,20 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 
 		if resolved.Image == "" {
 			return resolved, reconcilex.PermanentRejection(ReasonImageRequired, "Darwin Workspace runtime image is empty")
+		}
+
+		return resolved, nil
+	}
+
+	if platform.IsHyperVVM() {
+		resolved.DesiredImage = resolved.ManagerConfig.RunnerImage().ToValue()
+
+		if resolved.Image == "" {
+			resolved.Image = resolved.DesiredImage
+		}
+
+		if resolved.Image == "" {
+			return resolved, reconcilex.PermanentRejection(ReasonImageRequired, "Hyper-V VM Workspace runtime image is empty")
 		}
 
 		return resolved, nil
@@ -227,9 +269,9 @@ func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 }
 
 // PlanServiceAccount resolves the runtime ServiceAccount and token
-// automount flag from the Workspace spec and target OS capabilities.
-func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, os corev1.OSName) (string, bool) {
-	automount := platformCapabilities(os).DefaultAutomountSAToken
+// automount flag from the Workspace spec and target runtime capabilities.
+func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, runtime rcplatform.Runtime) (string, bool) {
+	automount := runtimeCapabilities(runtime).DefaultAutomountSAToken
 	if workspace.Spec.AutomountServiceAccountToken != nil {
 		automount = *workspace.Spec.AutomountServiceAccountToken
 	}

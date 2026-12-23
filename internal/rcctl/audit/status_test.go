@@ -58,9 +58,18 @@ func TestStorageNameIsNeverGuessedFromObjectName(t *testing.T) {
 	// storage, and an unpublished name must not become MissingStorage.
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName)}
 	darwin := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("mac"), Spec: workspacesv1alpha1.WorkspaceSpec{OS: "darwin"}}
+	hyperv := &workspacesv1alpha1.Workspace{
+		ObjectMeta: fixtureMeta("win-vm"),
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			OS: corev1.Windows,
+			NodeSelector: map[string]string{
+				"virtual-kubelet.io/provider": "hyperv",
+			},
+		},
+	}
 	repository := &repositoriesv1alpha1.Repository{ObjectMeta: fixtureMeta("repo")}
 	lookalike := &corev1.PersistentVolumeClaim{ObjectMeta: fixtureMeta(testWorkspaceName)}
-	report := scanReport(t, fixtureClient(t, workspace, darwin, repository, lookalike))
+	report := scanReport(t, fixtureClient(t, workspace, darwin, hyperv, repository, lookalike))
 	assert.Empty(t, findings(report, missingStorageCode))
 	assert.Empty(t, findings(report, "PVCConflict"))
 	unpublished := findings(report, "StorageUnpublished")
@@ -72,7 +81,7 @@ func TestStorageNameIsNeverGuessedFromObjectName(t *testing.T) {
 		names = append(names, finding.Resource.Name)
 	}
 
-	assert.ElementsMatch(t, []string{workspace.Name, repository.Name}, names, "Darwin Workspaces publish no PVC")
+	assert.ElementsMatch(t, []string{workspace.Name, repository.Name}, names, "Darwin and Hyper-V VM Workspaces publish no PVC")
 
 	for _, r := range report.Inventory.Resources {
 		if r.Kind == workspaceKind {

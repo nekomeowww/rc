@@ -180,10 +180,24 @@ func TestPlanWorkspaceMountPath(t *testing.T) {
 func TestPlanWorkspaceServiceAccount(t *testing.T) {
 	t.Parallel()
 
+	linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	require.NoError(t, err)
+	darwinRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: rcplatform.Darwin})
+	require.NoError(t, err)
+	hypervRuntime, err := rcplatform.Resolve(rcplatform.Target{
+		OS: corev1.Windows,
+		Placement: rcplatform.Placement{
+			NodeSelector: map[string]string{
+				rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+			},
+		},
+	})
+	require.NoError(t, err)
+
 	t.Run("defaults to rc-workspace with automount on linux", func(t *testing.T) {
 		t.Parallel()
 
-		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, corev1.Linux)
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, linuxRuntime)
 		assert.Equal(t, DefaultWorkspaceServiceAccount, sa)
 		assert.True(t, automount)
 	})
@@ -191,7 +205,15 @@ func TestPlanWorkspaceServiceAccount(t *testing.T) {
 	t.Run("defaults to disabled automount on darwin", func(t *testing.T) {
 		t.Parallel()
 
-		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, rcplatform.Darwin)
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, darwinRuntime)
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+	})
+
+	t.Run("defaults to disabled automount on hyper-v vm", func(t *testing.T) {
+		t.Parallel()
+
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, hypervRuntime)
 		assert.Empty(t, sa)
 		assert.False(t, automount)
 	})
@@ -206,7 +228,7 @@ func TestPlanWorkspaceServiceAccount(t *testing.T) {
 			},
 		}
 
-		sa, automount := PlanServiceAccount(ws, rcplatform.Darwin)
+		sa, automount := PlanServiceAccount(ws, darwinRuntime)
 		assert.Equal(t, "custom-sa", sa)
 		assert.True(t, automount)
 	})

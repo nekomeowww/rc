@@ -281,6 +281,10 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 		return errors.New("darwin process logs require the Workspace runtime Pod to be running")
 	}
 
+	if volume.Runtime.IsHyperVVM() {
+		return errors.New("hyper-v VM process logs require the Workspace runtime Pod to be running")
+	}
+
 	if processes.Config == nil {
 		return errors.New("kubernetes REST config is required for suspended transcript reads")
 	}

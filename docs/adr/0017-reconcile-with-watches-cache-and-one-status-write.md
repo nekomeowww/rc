@@ -58,9 +58,13 @@ prevents.
 ### A pass is a table of phases that own conditions
 
 Each object kind has one controller. Its pass is a table of phases. Each phase
-declares the condition it owns and the conditions it needs. A phase runs when
-its needs are True. Otherwise it is skipped, and the conditions it owns report
-that they are blocked. A wait in one phase therefore does not stop phases that
+declares the condition it owns and the conditions it needs. A phase has two
+steps. Its observe step always runs and reads only from the cache. Its act step
+runs only when its needs are True. A phase's condition comes from what it
+observed: a healthy Workspace Pod keeps `RuntimeReady=True` even while another
+phase waits. When the needs are not True and the observation is not healthy,
+the condition reports that it is blocked on the named condition. A phase owns
+at most one condition. Housekeeping phases, such as history pruning, own none. A wait in one phase therefore does not stop phases that
 do not depend on it. The table is checked when the controller starts: every
 owned condition has one owner, and every need names a condition that exists.
 
@@ -77,9 +81,12 @@ Supervisor has a timeout, and its deadline requeue carries a `NOTICE:`, because
 the Supervisor cannot be watched.
 
 The controller package holds only the condition set and the phase table, with
-one file for each owned condition. A phase is a few lines that call packages
-named after the object they model, such as `runtime.Resolve`,
-`workspace.Plan`, and `pod.Render`. Those packages hold pure logic that can be
+one file for each phase. A phase is a few lines that call packages named after
+the object they model, such as `runtimeplan.Resolve` and
+`workspacepod.Render`. Package names must not shadow a standard library or
+apimachinery package, or a common local variable: no package named `runtime`
+or `pod`. AGENTS.md describes this layout and replaces the
+`controllers`/`objects`/`models` tier rules in the same change. Those packages hold pure logic that can be
 tested without a controller. `reconcilex` provides the runner, the condition
 set, the phase table and its check, expectations, and the guard against stale
 reads.
@@ -92,8 +99,10 @@ waits, and only it kept `reconcilex` as a shared foundation.
 
 ### Prove the steady state
 
-A Ready object with nothing to do causes no writes, no uncached reads, and no
-`RequeueAfter`. Call-budget tests cover this for every controller, including
+A Ready object with nothing to do causes no writes and no uncached reads. Its
+only `RequeueAfter` is a declared deadline, such as the idle timeout or the
+Supervisor activity read, and the call-budget test asserts that the requeue
+equals that deadline. Call-budget tests cover this for every controller, including
 Workspaces with Worktree mounts.
 
 ## Considered options

@@ -94,6 +94,36 @@ described above.
 Image changes keep the rule of
 [ADR 0011](0011-workspace-image-upgrades.md): they never replace a running Pod.
 
+### Running Workspaces never fall back
+
+A resolution failure never changes a Workspace Pod that already runs. These
+rules keep a cluster-wide change, such as an upgrade, a new definition, or an
+invalid one, from restarting or downgrading running Workspaces:
+
+- **First fingerprint.** A Workspace that has a Workspace Pod but no recorded
+  fingerprint, for example on the first pass after a manager upgrade, records
+  the fingerprint of its current plan and keeps its Pod. It does not become
+  `Outdated`.
+- **No fallback to another candidate.** When the applied definition becomes
+  `Accepted=False` or is deleted, when a tie appears at the top priority, or
+  when a Feature Gate now refuses the request, `RuntimeResolved` becomes False
+  with the reason. A Workspace that has a Pod keeps it and keeps the Resolved
+  Runtime it recorded. A Workspace without a Pod does not start. The
+  controller never switches to the next candidate on its own, because that
+  could silently run a Workspace on a weaker runtime build.
+- **Changing winner.** When a different definition becomes the applied one,
+  the update policy is `Pin` if either the old or the new definition says
+  `Pin`. Otherwise it is `ReplaceWhenIdle`.
+
+### Which workloads a change wakes
+
+A change to a Runtime Definition enqueues the workloads that recorded it in
+`status.runtime`, as applied or skipped, and the workloads its `match` selects.
+A change to a Feature Gate enqueues the workloads its rollout rule selects and
+the workloads that recorded the gate, including those whose request it
+refused. Both lookups use field indexes on the cached workloads, never a full
+list per event.
+
 ### One resolver for every workload, and its result is visible
 
 Workspaces and Devices resolve their runtime through the same resolver. It

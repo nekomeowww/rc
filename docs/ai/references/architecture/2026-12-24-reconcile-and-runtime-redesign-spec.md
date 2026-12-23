@@ -80,8 +80,10 @@ deprecation window. Legacy paths are removed.
    conditions it needs, so that the order and the dependencies are visible
    without tracing calls.
 4. As a maintainer, I want phases to call packages named after the object they
-   model (`runtime.Resolve`, `workspace.Plan`, `pod.Render`), so that the
-   controller reads as domain steps.
+   model (`runtimeplan.Resolve`, `workspacepod.Render`), so that the controller
+   reads as domain steps, and I want no package named `runtime` or `pod`,
+   so that it never shadows the standard library, apimachinery, or a local
+   variable.
 5. As a maintainer, I want no packages named after a concern such as
    lifecycle or retention, so that every package name tells me what it models.
 6. As a maintainer, I want domain packages to hold pure logic, so that I can
@@ -254,8 +256,8 @@ deprecation window. Legacy paths are removed.
 64. As a cluster operator, I want watches the planner does not read removed,
     so that the controller does not wake for nothing.
 65. As a cluster operator, I want a Ready object with nothing to do to cause
-    zero writes, zero uncached reads, and zero requeues, so that steady-state
-    cost is zero.
+    zero writes, zero uncached reads, and no requeue other than a declared
+    deadline, so that steady-state cost is zero.
 
 ### Safety
 
@@ -285,6 +287,25 @@ deprecation window. Legacy paths are removed.
 74. As a future maintainer of a standalone `reconcilex`, I want it free of rc
     domain types, so that it can leave the repository later.
 
+### Upgrade and change safety
+
+75. As an operator, I want a running Workspace with no recorded fingerprint to
+    record its current plan and keep its Pod, so that upgrading rc does not
+    restart every Workspace.
+76. As a Workspace user, I want my running Pod kept, without falling back to
+    another definition, when my applied definition becomes unaccepted or
+    deleted, a tie appears, or a gate now refuses my request, so that a
+    cluster-wide change never silently downgrades my runtime.
+77. As an operator, I want a change of applied definition to use `Pin` when
+    either the old or the new definition says `Pin`, so that pinned Workspaces
+    stay pinned.
+78. As a cluster operator, I want a new or edited definition to wake the
+    workloads its `match` selects, and a gate change to wake the workloads it
+    refused, so that a newly allowed or newly matched workload is not missed.
+79. As a maintainer, I want each phase to observe before it acts, and its
+    condition to reflect what it observed, so that a blocked phase never hides
+    a healthy child.
+
 ## Implementation Decisions
 
 ### Vocabulary
@@ -302,10 +323,11 @@ deprecation window. Legacy paths are removed.
 
 - One controller per object kind. Retention controllers for Workspaces and
   Environments are folded into their kind's controller as phases.
-- A pass runs a phase table. Each phase declares the condition it owns, the
-  conditions it needs, and its run step. A phase whose needs are not True is
-  skipped, and its owned conditions report that they are blocked on the named
-  condition.
+- A pass runs a phase table. Each phase declares at most one condition it
+  owns, the conditions it needs, an observe step that always runs from the
+  cache, and an act step that runs only when its needs are True. Its
+  condition comes from what it observed; it reports blocked on the named
+  condition only when its observation is not healthy.
 - The table is checked at controller start: each owned condition has exactly
   one owner, every need names a known condition, and there are no cycles.
 - A condition set declares, for each condition, its polarity and whether it
@@ -351,6 +373,17 @@ deprecation window. Legacy paths are removed.
   Expectations and pure decision tables were taken from the effects-as-data
   candidate. A spec-aware apply helper for desired children was taken from the
   hybrid candidate.
+
+### Change safety (ADR 0016)
+
+- A first fingerprint is recorded without replacing the Pod.
+- A resolution failure keeps a running Pod and its recorded Resolved Runtime.
+  There is no fallback to the next candidate.
+- `Pin` wins when the applied definition changes and either side pins.
+- Definition and gate changes enqueue recorded workloads plus the workloads
+  their selectors match, through field indexes.
+- `status.runtimePodName` is renamed with `rcctl` in the same commit. Older
+  `rcctl` binaries are not supported.
 
 ### Runtime resolution (ADR 0016)
 

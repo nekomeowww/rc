@@ -4,4 +4,4 @@ Cross-cutting design decisions, system boundaries, and repository-wide reviews.
 
 | Date | Document | Type | Summary |
 | --- | --- | --- | --- |
-| — | _(No notes yet; see [`docs/adr/`](../../../adr/) for accepted ADRs)_ | — | — |
+| 2026-12-24 | [Reconcile and runtime redesign](2026-12-24-reconcile-and-runtime-redesign-spec.md) | spec | One controller per kind with condition-owned phases, one Runtime Definition per workload, and the delivery order of the refactor |

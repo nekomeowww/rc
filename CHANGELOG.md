@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.63.0](https://github.com/nekomeowww/rc/compare/v0.62.1...v0.63.0) (2026-12-23)
+
+
+### Features
+
+* **workspaces:** support Windows Hyper-V Virtual Kubelet Workspaces without Home PVC ([#610](https://github.com/nekomeowww/rc/issues/610)) ([752859b](https://github.com/nekomeowww/rc/commit/752859b92ca80754034c604542498881ce99814d))
+
+
+### Bug Fixes
+
+* **workspaces:** skip device Secret mounts on Hyper-V VMs ([#623](https://github.com/nekomeowww/rc/issues/623)) ([4eedac7](https://github.com/nekomeowww/rc/commit/4eedac7da02479de61cbfd7429c0e9b14723226d))
+
 ## [0.62.1](https://github.com/nekomeowww/rc/compare/v0.62.0...v0.62.1) (2026-12-23)
 
 

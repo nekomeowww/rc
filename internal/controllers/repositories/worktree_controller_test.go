@@ -267,6 +267,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		job := new(batchv1.Job)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: testNamespace}, job)).To(Succeed())
+		Expect(job.Spec.TTLSecondsAfterFinished).To(BeNil())
 		container := job.Spec.Template.Spec.Containers[0]
 		Expect(container.Image).To(Equal(runnerImage))
 		Expect(container.Args).To(ContainElement(repoobj.GitCheckoutSubcommand))
@@ -305,6 +306,9 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(ready.Status).To(Equal(metav1.ConditionTrue))
 		Expect(persisted.Status.VolumeClaimName).To(Equal(claim.Name))
 		Expect(persisted.Status.WorktreePath).To(Equal(repoobj.WorkerMountPath))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).To(Succeed())
+		Expect(job.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(worktreeBootstrapJobTTLSeconds)))
 
 		// Kubernetes deletes the completed bootstrap Job after its TTL. The
 		// Worktree Ready condition is the durable record that initialization

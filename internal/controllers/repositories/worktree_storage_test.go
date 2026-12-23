@@ -68,6 +68,110 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 	return c, repository, source, worktree
 }
 
+// ROOT CAUSE:
+//
+// The Job TTL could erase the only checkout result before the Worktree status
+// write succeeded. A restart then retried checkout -b on an existing branch.
+// Returning a TTL write error also skipped publishing InUse on every retry.
+// Record the result first and keep publishing usage while cleanup retries.
+// Reference: https://github.com/nekomeowww/rc/issues/35
+func TestWorktreeBootstrapJobRetention(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name    string
+		outcome batchv1.JobConditionType
+		reason  string
+	}{
+		{name: "preserves a successful checkout", outcome: batchv1.JobComplete, reason: "WorktreeReady"},
+		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: worktreeBootstrapFailedReason},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			c, _, _, worktree := cloneStorageFixture(t)
+			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+			r := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			_, err := r.Reconcile(ctx, req)
+			require.NoError(t, err)
+
+			claim := new(corev1.PersistentVolumeClaim)
+			claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
+			require.NoError(t, c.Get(ctx, claimKey, claim))
+			claim.Status.Phase = corev1.ClaimBound
+			require.NoError(t, c.Status().Update(ctx, claim))
+			_, err = r.Reconcile(ctx, req)
+			require.NoError(t, err)
+
+			jobKey := client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}
+			job := new(batchv1.Job)
+			require.NoError(t, c.Get(ctx, jobKey, job))
+			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
+			job.Status.Conditions = []batchv1.JobCondition{{Type: tt.outcome, Status: corev1.ConditionTrue}}
+			require.NoError(t, c.Status().Update(ctx, job))
+
+			statusFailure := errors.New("interrupted status write")
+			r.Client = interceptor.NewClient(c, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if wt, ok := obj.(*repositoriesv1alpha1.Worktree); ok {
+						ready := meta.FindStatusCondition(wt.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+						if ready != nil && ready.Reason == tt.reason {
+							return statusFailure
+						}
+					}
+
+					return cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			_, err = r.Reconcile(ctx, req)
+			require.ErrorIs(t, err, statusFailure)
+			require.NoError(t, c.Get(ctx, jobKey, job))
+			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
+
+			pod := &corev1.Pod{
+				Name:      "consumer",
+				Namespace: worktree.Namespace,
+				Spec:      *job.Spec.Template.Spec.DeepCopy(),
+			}
+			require.NoError(t, c.Create(ctx, pod))
+
+			ttlFailure := errors.New("interrupted TTL write")
+			r.Client = interceptor.NewClient(c, interceptor.Funcs{
+				Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*batchv1.Job); ok {
+						return ttlFailure
+					}
+
+					return cl.Update(ctx, obj, opts...)
+				},
+			})
+			_, err = r.Reconcile(ctx, req)
+			require.ErrorIs(t, err, ttlFailure)
+			require.NoError(t, c.Get(ctx, jobKey, job))
+			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
+			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
+			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, tt.reason, ready.Reason)
+			assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
+
+			require.NoError(t, c.Delete(ctx, pod))
+			_, err = r.Reconcile(ctx, req)
+			require.ErrorIs(t, err, ttlFailure)
+			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
+			assert.True(t, meta.IsStatusConditionFalse(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
+
+			r = &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			_, err = r.Reconcile(ctx, req)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, jobKey, job))
+			require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
+			assert.Equal(t, int32(3*24*60*60), *job.Spec.TTLSecondsAfterFinished)
+		})
+	}
+}
+
 // TestWorktreeCloneRecoversSourceAfterStatusWriteFailure reproduces the durable
 // PVC / missing Worktree status window, then restarts with a different parent.
 func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {

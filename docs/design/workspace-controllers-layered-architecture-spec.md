@@ -22,7 +22,7 @@ Restructure workspace controllers around three goals—**shallow decision trees,
    - **`objects` layer (domain wrappers and multi-model orchestration)**: Provide cohesive domain wrappers (such as `Workspace`) and stateful or external collaborators (`HotMounter`, `Archiver`) in `internal/objects/workspaces/workspace` for the multi-subsystem `Workspace` aggregate, alongside shared pure builders and resize/retention primitives in `internal/objects/workspaces`. Single-concern CRDs (`warmpool`, `exec`, `environment`) remain self-contained without shallow transport DTO layers.
    - **`models` layer (atomic data access)**: Keep stateless, single-resource CRUD, query, and CAS packages with zero upward dependencies.
 3. **Explicit side-effect contracts and modern Go idioms**: Distinguish pure computation, read-only queries, idempotent writes, and lock/eviction operations by verb prefix and whether a method takes `reconcilex.Session` (`ctx`). Use Go 1.27 generic methods in `pkg/k8s/reconcilex` to collapse repeated `Get`/`Require`/`Delete`/watch boilerplate. Use `samber/lo`, stdlib `slices`/`maps`, and `iter.Seq` for pure in-memory data shaping, while keeping straight-line error returns for orchestration.
-4. **Uncompromised performance and convergence**: Never trade clean layering for `Requeue` cascades or polling loops. Verify zero writes and zero live reads in steady-state `Running`, plus minimal-pass watch convergence, using call-budget tests and real `ctrl.Manager` `envtest` suites.
+4. **Uncompromised performance and convergence**: Never trade clean layering for `Requeue` cascades or polling loops. Verify zero writes and one live Workspace read per pass in steady-state `Running`, plus minimal-pass watch convergence, using call-budget tests and real `ctrl.Manager` `envtest` suites.
 5. **Offline static call-chain and side-effect diagnostics (follow-up)**: Track an offline `go/packages` + `go/types` analysis tool separately from the core refactor to measure call depth, single-caller pass-through wrappers, hidden side effects, non-standard tuple returns, cross-controller symbol sharing, and net LOC delta against the pre-refactor baseline.
 
 The diagram below illustrates the target mental model. Decisions stay in the top-level flow, while external actions collapse into leaf calls:
@@ -61,7 +61,7 @@ flowchart TD
 10. As a maintainer, I want read-named helpers (`check*`, `verify*`, `resolve*`) stripped of hidden cluster writes so read-only validation and mutating actions stay honest.
 11. As a Go developer, I want Go 1.27 generic methods in `pkg/k8s/reconcilex` to fold repeated `Get + IsNotFound -> RetryableRejection`, ownership delete, and watch-mapper boilerplate with compile-time type safety.
 12. As a developer writing planning and collection logic, I want to use `samber/lo`, stdlib `slices`/`maps`, and `iter.Seq` for concise, low-allocation in-memory transformations while keeping straight-line error returns inside loops.
-13. As an engineer responsible for cluster load, I want steady-state `Running` `Workspace` reconciles to remain at 0 API writes, 0 live API reads, and 0 unnecessary requeues after refactoring.
+13. As an engineer responsible for cluster load, I want steady-state `Running` `Workspace` reconciles to remain at 0 API writes, 1 live Workspace read, and 0 unnecessary requeues after refactoring.
 14. As an engineer responsible for startup latency, I want independent idempotent child resources (RBAC, DataPlane, Docker, GPU DRA) aligned in a single pass and converged via watches rather than polling requeues.
 15. As an engineer responsible for data safety, I want every irreversible safety barrier—Home PVC creation `Checkpoint`, acquiring `Worktree` write locks before Pod creation and releasing them only after live absence confirmation, and waiting for archive restore before Pod creation—kept explicit in the top-level flow.
 16. As a developer auditing code structure, I want an offline static call-chain and side-effect analyzer (tracked as a follow-up) to compare call depth, pass-through shells, hidden side effects, tuple returns, and net LOC objectively.
@@ -162,7 +162,7 @@ Existing hidden side effects resolved under this contract:
 
 The refactor preserves and verifies three runtime invariants:
 
-- **Zero steady-state cost**: A steady-state `Running` `Workspace` reconcile must perform **0 cluster writes**, **0 live `APIReader` reads**, and **0 unnecessary requeues** (state changes arrive via `Owns`/`Watches`).
+- **Steady-state call budget**: A steady-state `Running` `Workspace` reconcile must perform **0 cluster writes**, **1 live Workspace GET**, and **0 unnecessary requeues** (state changes arrive via `Owns`/`Watches`). The live GET prevents a Pod event from replaying an older Workspace version before the informer observes a successful status patch.
 - **No requeue cascades**: Reconcile independent idempotent child resources in one pass rather than returning a requeue after each creation. Return `Stop()` (waiting for watch wakeup) or a bounded `RequeueAfter` only at real asynchronous barriers (PVC creation/binding, Pod startup, Job execution, unmount wait, or admission/hot-mount exponential backoff).
 - **Uncompromised live-read safety boundaries**: Deletions, lock releases, absent runtime Pod or hot-mount verification, and terminal recovery paths always use live `APIReader` reads so cache staleness never causes RWO double-mounts or premature `Worktree` write-lock release.
 
@@ -199,7 +199,7 @@ Tests assert **externally observable behavior and performance/convergence invari
 1. **Primary behavior and performance seam: each controller's `Reconcile(ctx, req)`**
    - **Fake-client + status-subresource unit tests**: Drive tests through `Reconcile()` and assert observable Kubernetes state (CR Status/Conditions, Pod/PVC/ConfigMap/Secret/Job/RBAC changes, `Worktree` and `Repository` holder annotations, admission backoff, terminal recovery, suspend/archive, `Executor Workspace` and `Executor-use lease` handling, and `Temporary Workspace` / retention behavior). Lift legacy tests that called private helpers directly onto `Reconcile()` or exported domain methods.
    - **API call-budget and anti-requeue regression tests (`k8stest.CallCounter`)**:
-     - Assert steady-state `Running` `Workspace` achieves `Writes == 0`, `LiveReads == 0`, `RequeueAfter == 0`, and `Requeue == false`.
+     - Assert steady-state `Running` `Workspace` achieves `Writes == 0`, `LiveReads == 1`, `RequeueAfter == 0`, and `Requeue == false`.
      - Assert startup, wake, topology update, and config reload paths converge in minimal passes without redundant requeues or duplicate writes.
      - Assert cache-miss and teardown lock-release paths fall back to live `APIReader` reads, preventing RWO double-mounts and premature lock release.
    - **`envtest` real `ctrl.Manager` integration tests**: Verify watch-driven zero-polling convergence, real API server validation, and end-to-end lifecycle behavior under an isolated namespace cache.

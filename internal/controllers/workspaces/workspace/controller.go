@@ -120,6 +120,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		"workspaces-workspace",
 		r.kube(),
 		func() *workspacesv1alpha1.Workspace { return new(workspacesv1alpha1.Workspace) },
+		// Pod events can arrive before our previous status patch reaches the cache.
+		reconcilex.WithLiveFetch[*workspacesv1alpha1.Workspace](),
 		reconcilex.WithFinalizer(workspaceFinalizer, r.finalizeWorkspace),
 		reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.Workspace](),
 		reconcilex.WithClock[*workspacesv1alpha1.Workspace](r.clock),

@@ -267,6 +267,12 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 		return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, "Workspace runtime is suspended")
 	}
 
+	if homeclaims.RecoverableFromArchive(raw) && (plan.HomeClaimUnbound || (plan.HomeClaimMissing && storagearchive.IsRestoring(raw))) {
+		if name, ok := storagearchive.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
+			return a.cancelSnapshotRestore(session, ws, name)
+		}
+	}
+
 	if storagearchive.IsArchived(raw) {
 		a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 		a.clearFailureBackoff(raw.UID, archiveRetryPhaseRestore)
@@ -749,6 +755,52 @@ func (a *Archiver) CleanupForDeletion(session reconcilex.Session, ws *workspaces
 	a.clearAllState(ws.UID)
 
 	return true, nil
+}
+
+func (a *Archiver) cancelSnapshotRestore(session reconcilex.Session, ws *Workspace, name string) error {
+	snap := new(unstructured.Unstructured)
+	snap.SetGroupVersionKind(volumesnapshots.GVK)
+	err := session.Kube().LiveReader().Get(session, client.ObjectKey{Namespace: ws.Raw.Namespace, Name: name}, snap)
+	if err != nil {
+		return fmt.Errorf("check restore snapshot %s: %w", name, err)
+	}
+	if !metav1.IsControlledBy(snap, ws.Raw) || snap.GetDeletionTimestamp() != nil || !volumesnapshots.IsReadyToUse(snap) {
+		return reconcilex.RetryableRejection("SnapshotUnavailable", "Waiting for the Workspace restore snapshot", workspaceobj.DefaultDependencyRequeue)
+	}
+
+	if ws.Home != nil {
+		source, ok := homeclaims.SourceSnapshot(ws.Home)
+		if !ok || source != name || !metav1.IsControlledBy(ws.Home, ws.Raw) {
+			return reconcilex.PermanentRejection("RestoreConflict", "Home PVC does not match the Workspace restore snapshot")
+		}
+		if ws.Home.Spec.VolumeName != "" || ws.Home.Status.Phase == corev1.ClaimLost {
+			return reconcilex.RequeueAfter(workspaceobj.DefaultDependencyRequeue)
+		}
+
+		// The volume may bind while the runtime Pod is stopping. A newer
+		// resource version must go through normal suspension on the next pass.
+		_, err = session.Kube().DeleteOne(session, ws.Home, client.Preconditions{
+			UID:             &ws.Home.UID,
+			ResourceVersion: &ws.Home.ResourceVersion,
+		})
+		if apierrors.IsConflict(err) {
+			return reconcilex.NextLoop()
+		}
+		if err != nil {
+			return fmt.Errorf("cancel snapshot restore PVC: %w", err)
+		}
+	}
+
+	a.ClearSnapshotFallback(ws.Raw.UID)
+	err = cleanupSuspended(session, ws, false)
+	if err != nil {
+		return err
+	}
+
+	ws.Plan.StorageArchiveStatus = archiveStatusWithSnapshot(ws.Raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, "")
+	ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", archivedVolumeSnapshotMessage)
+
+	return reconcilex.PermanentRejection(workspaceobj.ReasonSuspended, archivedVolumeSnapshotMessage)
 }
 
 func (a *Archiver) pendingFailureBackoff(uid types.UID, phase archiveRetryPhase) (time.Duration, bool) {

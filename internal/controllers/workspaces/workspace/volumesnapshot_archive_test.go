@@ -46,13 +46,14 @@ import (
 )
 
 const (
-	testVolSnapClass         = "csi-snapclass"
-	testVolSnapRestoreClass  = "fast-ssd"
-	testVolSnapFallbackClass = "standard-ssd"
-	testVolSnapProvisioner   = "csi.example.com"
-	testVolSnapNamespace     = "snap-tenant"
-	testVolSnapImage         = "runner:snap-v1"
-	testVolSnapNode          = "snap-node-a"
+	testSnapshotProvisionFailure = "ProvisioningFailed"
+	testVolSnapClass             = "csi-snapclass"
+	testVolSnapRestoreClass      = "fast-ssd"
+	testVolSnapFallbackClass     = "standard-ssd"
+	testVolSnapProvisioner       = "csi.example.com"
+	testVolSnapNamespace         = "snap-tenant"
+	testVolSnapImage             = "runner:snap-v1"
+	testVolSnapNode              = "snap-node-a"
 )
 
 func newVolumeSnapshotTestStore(t *testing.T, afterSuspended time.Duration) *managerconfig.Store {
@@ -256,6 +257,41 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		res, err = reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
 		assert.Equal(t, workspaceobj.DefaultDependencyRequeue, res.RequeueAfter)
+
+		// ROOT CAUSE:
+		// Provisioning warnings stopped reconciliation before Suspend could
+		// remove the waiting Pod and cancel the unbound snapshot restore.
+		// A cancelled restore must return to the original ready snapshot.
+		require.NoError(t, cli.Get(ctx, req.NamespacedName, current))
+		current.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+		current.Spec.Storage.Archive.VolumeSnapshot = &workspacesv1alpha1.VolumeSnapshotArchiveTarget{FallbackStorageClassName: testVolSnapRestoreClass}
+		require.NoError(t, cli.Update(ctx, current))
+		require.NoError(t, cli.Create(ctx, &corev1.Event{
+			Name:      "restore-failed",
+			Namespace: ws.Namespace,
+			InvolvedObject: corev1.ObjectReference{
+				Kind:      "PersistentVolumeClaim",
+				Name:      restoredPVC.Name,
+				Namespace: ws.Namespace,
+				UID:       restoredPVC.UID,
+			},
+			Type:          corev1.EventTypeWarning,
+			Reason:        testSnapshotProvisionFailure,
+			Message:       "restore rejected",
+			LastTimestamp: metav1.NewTime(clk.Now()),
+		}))
+
+		for range 3 {
+			_, err = reconciler.Reconcile(ctx, req)
+			require.NoError(t, err)
+		}
+
+		require.NoError(t, cli.Get(ctx, req.NamespacedName, current))
+		require.NotNil(t, current.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, current.Status.StorageArchive.State)
+		assert.Equal(t, storagearchive.VolumeSnapshotPrefix+snap.GetName(), current.Status.StorageArchive.SnapshotID)
+		assert.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(wokenPod), new(corev1.Pod))))
+		assert.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(restoredPVC), new(corev1.PersistentVolumeClaim))))
 
 		// Pass 8: Deleting the Workspace cleans up owned VolumeSnapshots before removing the finalizer.
 		require.NoError(t, cli.Get(ctx, req.NamespacedName, current))
@@ -597,7 +633,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 				UID:       failedPVC.UID,
 			},
 			Type:          corev1.EventTypeWarning,
-			Reason:        "ProvisioningFailed",
+			Reason:        testSnapshotProvisionFailure,
 			Message:       "VolumeInitializationRate quota exceeded",
 			LastTimestamp: metav1.NewTime(now),
 		}

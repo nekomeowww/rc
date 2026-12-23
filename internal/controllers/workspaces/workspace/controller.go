@@ -380,6 +380,13 @@ func (r *WorkspaceReconciler) reconcileHomeVolume(ctx *workspaceContext, ws *wor
 		return reconcilex.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimLost, message)
 
 	case !ws.HomeBound():
+		// Cancel the restore through the normal suspend path, which stops
+		// consumers before dropping the unbound PVC. Never initiate fallback.
+		if ws.DesiredSuspended() && homeclaims.RecoverableFromArchive(ws.Raw) &&
+			storagearchive.IsVolumeSnapshot(ws.Raw.Status.StorageArchive.SnapshotID) {
+			return nil
+		}
+
 		failureReason, failureMessage, err := volumeclaim.FailureReason(ctx, r.Client, ws.Home)
 		if err != nil {
 			return err

@@ -34,13 +34,16 @@ never come from other definitions.
 When two or more candidates share the highest priority, resolution fails.
 `RuntimeResolved` becomes False, and its message names the definitions.
 
-A definition whose `when` expression does not compile gets `Accepted=False`,
-with the compile error in the message, and it matches nothing.
+A RuntimeDefinition controller validates each definition and sets its
+`Accepted` condition. The condition is shown as a printer column. A definition
+whose `when` expression does not compile gets `Accepted=False`, with the
+compile error in the message. Only accepted definitions are candidates. Each
+workload that an unaccepted definition would have matched lists it as skipped
+in `status.runtime` and gets a Warning Event. One bad definition does not stop
+Workspaces in the whole cluster, and the workloads it skipped can see why.
 
-**Open question.** The invalid definition still disappears from the
-candidates of the workloads it would have matched, and those workloads do not
-see why. The alternative, failing those workloads, lets one bad definition stop
-Workspaces in the whole cluster.
+The controller also covers a definition that becomes invalid without an edit,
+for example after a manager upgrade changes the CEL environment.
 
 ### A collision is an error, not a precedence
 
@@ -70,8 +73,9 @@ the Workspace, where the cause is hard to see.
 
 ### Edits reach running Workspaces through an update policy
 
-`RuntimeDefinition.spec.updatePolicy` decides what a change to the applied
-definition does to a Workspace that already has a Workspace Pod:
+`RuntimeDefinition.spec.updatePolicy` is a string enum. It decides what a
+change to the applied definition, or to a Feature Gate that the Workspace Plan
+used, does to a Workspace that already has a Workspace Pod:
 
 - `ReplaceWhenIdle` (default): the Workspace becomes `Outdated` with reason
   `RuntimeDefinitionAdvanced`. The controller replaces the Workspace Pod when
@@ -83,8 +87,28 @@ The comparison uses the fingerprint of the Workspace Plan, not the rendered
 Pod. A change in how rc renders a Pod reaches running Workspaces only when the
 renderer version changes on purpose.
 
+When a Feature Gate change makes the Workspace's request invalid, the
+replacement Pod is not created: resolution fails with the gate's field path, as
+described above.
+
 Image changes keep the rule of
 [ADR 0011](0011-workspace-image-upgrades.md): they never replace a running Pod.
+
+### One resolver for every workload, and its result is visible
+
+Workspaces and Devices resolve their runtime through the same resolver. It
+reads only what every workload has: namespace, labels, annotations,
+RuntimeClass, and the Features it requests. Devices request fewer Features.
+
+The resolver's result is published in `status.runtime`:
+
+- the applied definition, by name and generation
+- the fingerprint of the Workspace Plan
+- each enabled Feature and its mode
+- each skipped definition and the reason
+
+A Normal Event is recorded when the applied definition or the fingerprint
+changes.
 
 ### What this removes
 
@@ -105,9 +129,8 @@ definitions that rely on stacking, before an upgrade.
   config default. Choosing a runtime build automatically from the Features a
   Workspace requests (filter, then score, like the Kubernetes scheduler) is not
   part of this decision and needs its own ADR.
-- Publishing the Resolved Runtime and its sources (`status.runtime`,
-  `rcctl runtime explain`), and using the same resolver for Devices, are
-  decided after the reconcile-pattern experiment.
+- A client-side `rcctl` command that explains every candidate and merge
+  decision is not part of this decision.
 
 ## Considered options
 
@@ -116,6 +139,9 @@ definitions that rely on stacking, before an upgrade.
   policy cannot be defined when the fields come from several definitions.
 - **The definition always wins** or **the workload always wins**. Both are
   silent precedences. They keep today's review problem in a smaller form.
+- **Reject invalid definitions with an admission webhook.** This reports the
+  error at apply time, but rc would need cert-manager. A controller is still
+  needed for definitions that become invalid after a manager upgrade.
 - **Pin every edit as in ADR 0011.** This is safe, but cluster-wide runtime
   fixes, for example security settings, would never reach long-lived
   Workspaces.
@@ -124,6 +150,8 @@ definitions that rely on stacking, before an upgrade.
 
 - Operators who used several definitions as layers must merge them into one
   definition for each target.
+- `kubectl apply` accepts an invalid definition. The error appears on the
+  definition's status a moment later, not at apply time.
 - Golden tests of resolved plans and Pods
   (`internal/objects/workspaces/testdata/runtime/`) show each intended
   behavior change as a reviewed diff.

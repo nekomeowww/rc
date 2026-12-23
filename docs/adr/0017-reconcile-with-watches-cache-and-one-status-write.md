@@ -55,6 +55,41 @@ true:
 It is an explicit, named step with a `NOTICE:` comment that names the crash it
 prevents.
 
+### A pass is a table of phases that own conditions
+
+Each object kind has one controller. Its pass is a table of phases. Each phase
+declares the condition it owns and the conditions it needs. A phase runs when
+its needs are True. Otherwise it is skipped, and the conditions it owns report
+that they are blocked. A wait in one phase therefore does not stop phases that
+do not depend on it. The table is checked when the controller starts: every
+owned condition has one owner, and every need names a condition that exists.
+
+`Ready` is derived from the other conditions. It copies the reason and message
+of the first one that is not satisfied, and it is True only when the pass
+observed the current generation.
+
+Retention, which covers idle suspension, deletion after expiry, and history
+pruning, is a set of phases in the same table, for both Workspaces and
+Environments. It is not a second controller on the same object. Idle
+suspension still sets `spec.desiredState` to `Suspended`, so waking a Workspace
+and resuming it are the same act. The call that reads activity from the
+Supervisor has a timeout, and its deadline requeue carries a `NOTICE:`, because
+the Supervisor cannot be watched.
+
+The controller package holds only the condition set and the phase table, with
+one file for each owned condition. A phase is a few lines that call packages
+named after the object they model, such as `runtime.Resolve`,
+`workspace.Plan`, and `pod.Render`. Those packages hold pure logic that can be
+tested without a controller. `reconcilex` provides the runner, the condition
+set, the phase table and its check, expectations, and the guard against stale
+reads.
+
+The shape was chosen by building four reconcile patterns in a toy operator
+with the same scenarios, and reviewing each against one rubric: desired state
+with apply helpers, effects as data, an ordered phase list, and phases that
+own conditions. Only the last kept independent work running while one phase
+waits, and only it kept `reconcilex` as a shared foundation.
+
 ### Prove the steady state
 
 A Ready object with nothing to do causes no writes, no uncached reads, and no
@@ -70,6 +105,14 @@ Workspaces with Worktree mounts.
 - **No write-ahead records.** This is simplest, but some protocols, such as
   adopting a warm Pod, cannot always be designed so that every step can be
   found again from the cluster.
+- **An ordered phase list that stops at the first wait.** This is the easiest
+  to read top to bottom, but a wait for a Worktree claim would also stop
+  certificate rotation and retention.
+- **A pure planner that returns actions.** This gives the fewest writes and
+  the easiest tests, but every controller would rebuild its own runner. Its
+  expectations and pure decision tables are kept inside phases.
+- **Retention as a second controller.** This keeps calls to the Supervisor
+  out of the main pass, but two controllers then write one status.
 
 ## Consequences
 
@@ -77,6 +120,12 @@ Workspaces with Worktree mounts.
   namespace. Watches that the planner does not read must be removed.
 - A cache of a whole kind, such as Secrets in the cluster, must be filtered by
   label.
+- Before a controller uses or deletes a child object found by name, it checks
+  the owner reference, so a PVC or Pod that rc did not create is never mounted
+  or deleted.
+- Changes to a definition or a Feature Gate enqueue only the workloads that
+  used them, through an index, not every workload.
+- Finalizer patches carry an optimistic lock.
 - The 2-second dependency polls and the per-mount uncached reads go away. The
   call-budget tests on `test/pin-workspace-behavior` record today's numbers as
   the baseline.

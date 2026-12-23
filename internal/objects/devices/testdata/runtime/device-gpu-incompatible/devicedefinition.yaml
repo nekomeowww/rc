@@ -1,0 +1,20 @@
+apiVersion: devices.rc.ayaka.io/v1alpha1
+kind: DeviceDefinition
+metadata:
+  name: phone-sim
+  generation: 1
+spec:
+  platform: AppleiOS
+  displayName: Phone Simulator
+  model: phone
+  os:
+    name: iOS
+    version: "27.2"
+    build: 24B91016s
+  image: registry.example.com/rc/x86sim:golden
+  driver:
+    x86sim:
+      fidelity: Fast
+      displayPort: 7380
+  defaults:
+    runtimeClassName: gvisor

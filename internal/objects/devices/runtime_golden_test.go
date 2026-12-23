@@ -35,7 +35,6 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -110,10 +109,10 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) *runtimeGoldenPlan {
 		RuntimeDefinitions: decodeRuntimeGoldenDefinitions(t, readRuntimeGoldenFile(t, dir, "definitions.yaml")),
 	})
 	if err != nil {
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
-		require.True(t, ok, "planning failed with a non-condition error: %v", err)
+		rejection, ok := stderrors.AsType[*Rejection](err)
+		require.True(t, ok, "planning failed with an error that is not a Rejection: %v", err)
 
-		return &runtimeGoldenPlan{Error: &runtimeGoldenError{Reason: condErr.Reason, Message: condErr.Message}}
+		return &runtimeGoldenPlan{Error: &runtimeGoldenError{Reason: rejection.Reason, Message: rejection.Message}}
 	}
 
 	return &runtimeGoldenPlan{

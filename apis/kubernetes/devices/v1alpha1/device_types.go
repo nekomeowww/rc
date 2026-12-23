@@ -58,7 +58,18 @@ const (
 	DeviceConditionStorageReady       = "StorageReady"
 	DeviceConditionRuntimeReady       = "RuntimeReady"
 	DeviceConditionEndpointsReady     = "EndpointsReady"
+	// DeviceConditionRuntimeResolved reports whether the Device's runtime
+	// resolved (ADR 0016): its RuntimeDefinition, Features, scheduling, and
+	// driver configuration. False keeps a running Pod and blocks a new one.
+	DeviceConditionRuntimeResolved = "RuntimeResolved"
+	// DeviceConditionOutdated is True while the Device Pod runs an older
+	// Resolved Runtime than the one that resolves now.
+	DeviceConditionOutdated = "Outdated"
 )
+
+// DeviceDefinitionConditionAccepted reports whether a DeviceDefinition passed
+// validation. Devices that reference it resolve against it either way.
+const DeviceDefinitionConditionAccepted = "Accepted"
 
 // DeviceDefinitionRef references a cluster-scoped DeviceDefinition by name.
 type DeviceDefinitionRef struct {

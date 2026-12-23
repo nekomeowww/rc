@@ -327,7 +327,7 @@ func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, err
 }
 
 // NOTICE: The manifest.json key and {"devices":[...]} shape must match
-// workspaceDeviceManifest in internal/controllers/devices/device_runtime.go.
+// devices.WorkspaceManifest in internal/objects/devices/manifest.go.
 func workspaceDevicesSecretHasEntries(session reconcilex.Session, secret *corev1.Secret) bool {
 	var manifest struct {
 		Devices []json.RawMessage `json:"devices"`

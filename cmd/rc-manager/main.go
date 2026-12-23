@@ -53,6 +53,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
+	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
@@ -430,7 +431,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-device",
-			Setup: (&devicescontroller.DeviceReconciler{
+			Setup: (&devicectrl.DeviceReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),

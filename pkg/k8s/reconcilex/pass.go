@@ -1,0 +1,492 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcilex
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+)
+
+// Object is a pointer to a Kubernetes object struct, such as *corev1.Pod for
+// T = corev1.Pod. The pointer constraint lets Pass.Get return nil for an
+// object that does not exist.
+type Object[T any] interface {
+	*T
+	client.Object
+}
+
+// ObjectList is a pointer to a Kubernetes list struct, such as
+// *corev1.PodList.
+type ObjectList[T any] interface {
+	*T
+	client.ObjectList
+}
+
+type pendingEvent struct {
+	related   client.Object
+	eventType string
+	reason    string
+	action    string
+	message   string
+}
+
+// Pass is one reconcile pass over one object. It carries the request context,
+// the object as fetched from the cache, the pass clock, and typed Kubernetes
+// access that reads this controller's own writes.
+//
+// Phases change status by mutating Object() in memory. The runner writes the
+// status once, at the end of the pass. Changes to metadata or spec go through
+// PatchObject; the runner rejects any other change to them.
+type Pass[T client.Object] struct {
+	context.Context
+
+	kube     *Kube
+	exp      *expectations
+	recorder events.EventRecorder
+
+	obj        T
+	before     T
+	generation int64
+	now        time.Time
+
+	requeueAt  time.Time
+	events     []pendingEvent
+	superseded []string
+}
+
+// Object returns the reconciled object. Mutate its status in place.
+func (p *Pass[T]) Object() T {
+	return p.obj
+}
+
+// Key returns the namespace and name of the reconciled object.
+func (p *Pass[T]) Key() client.ObjectKey {
+	return client.ObjectKeyFromObject(p.obj)
+}
+
+// Generation returns the generation the pass observes. Conditions set in this
+// pass carry it as their observedGeneration.
+func (p *Pass[T]) Generation() int64 {
+	return p.generation
+}
+
+// Now returns the time the pass started. It does not move during the pass,
+// so every phase sees the same deadlines.
+func (p *Pass[T]) Now() time.Time {
+	return p.now
+}
+
+// Kube returns the controller's Kubernetes handle, for reads that Pass does
+// not cover. Writes made through it bypass expectations.
+func (p *Pass[T]) Kube() *Kube {
+	return p.kube
+}
+
+// RequeueAt asks for another pass at deadline. It does not stop the pass, and
+// the earliest deadline wins. A deadline that is not after Now is ignored: a
+// phase acts on a deadline that has passed instead of waiting for it.
+//
+// Use it only for a real deadline, such as an idle timeout or a grace period,
+// or for a system that cannot be watched, and put a NOTICE: comment at the
+// call that names which one. Wait for everything else with a watch.
+func (p *Pass[T]) RequeueAt(deadline time.Time) {
+	if !deadline.After(p.now) {
+		return
+	}
+
+	if p.requeueAt.IsZero() || deadline.Before(p.requeueAt) {
+		p.requeueAt = deadline
+	}
+}
+
+// Eventf queues an Event about the reconciled object, and about related when
+// it is not nil. Queued Events are emitted after the status write succeeds,
+// and dropped when it fails, so an Event never describes a decision that was
+// not recorded.
+func (p *Pass[T]) Eventf(related client.Object, eventType, reason, action, note string, args ...any) {
+	p.events = append(p.events, pendingEvent{
+		related:   related,
+		eventType: eventType,
+		reason:    reason,
+		action:    action,
+		message:   fmt.Sprintf(note, args...),
+	})
+}
+
+// Get reads key from the cache and returns nil when it does not exist. It
+// reads this controller's own writes: a child created by Create that the
+// cache does not show yet is returned as created, and a child deleted by
+// Delete that the cache still shows is returned with a deletion timestamp.
+func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
+	obj := P(new(U))
+
+	expKey, err := p.expectationKey(obj, key)
+	if err != nil {
+		return nil, err
+	}
+
+	var cached client.Object
+
+	err = p.kube.cached.Get(p, key, obj)
+
+	switch {
+	case err == nil:
+		cached = obj
+	case !apierrors.IsNotFound(err):
+		return nil, fmt.Errorf("get cached %T %s: %w", obj, key, err)
+	}
+
+	seen, ok := p.exp.overlay(expKey, cached, p.now).(P)
+	if !ok {
+		return nil, nil
+	}
+
+	return seen, nil
+}
+
+// GetLive reads key from the API server, uncached, and returns nil when it
+// does not exist. Use it only right before an irreversible act, such as
+// confirming that no Pod exists before creating one that mounts a
+// ReadWriteOnce volume, and say so in a NOTICE: comment.
+func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
+	obj := P(new(U))
+
+	expKey, err := p.expectationKey(obj, key)
+	if err != nil {
+		return nil, err
+	}
+
+	err = p.kube.live.Get(p, key, obj)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			p.exp.forget(expKey)
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("get live %T %s: %w", obj, key, err)
+	}
+
+	// The API server is the truth, so whatever was expected is settled.
+	p.exp.forget(expKey)
+
+	return obj, nil
+}
+
+// List lists objects from the cache. It does not add this controller's own
+// recent writes: find children by deterministic name with Get when a missed
+// create would cause a second one.
+func (p *Pass[T]) List[U any, P ObjectList[U]](opts ...client.ListOption) (P, error) {
+	list := P(new(U))
+
+	err := p.kube.cached.List(p, list, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("list cached %T: %w", list, err)
+	}
+
+	return list, nil
+}
+
+// ListLive lists objects from the API server, uncached. The same rule as
+// GetLive applies.
+func (p *Pass[T]) ListLive[U any, P ObjectList[U]](opts ...client.ListOption) (P, error) {
+	list := P(new(U))
+
+	err := p.kube.live.List(p, list, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("list live %T: %w", list, err)
+	}
+
+	return list, nil
+}
+
+// Create creates child with the reconciled object as its controller owner and
+// remembers it until the cache shows it.
+//
+// TODO: children that cannot carry an owner reference (cluster-scoped
+// children of a namespaced object) have no Create variant yet. Add one when
+// the first controller on this model needs it.
+func (p *Pass[T]) Create(child client.Object) error {
+	expKey, err := p.expectationKey(child, client.ObjectKeyFromObject(child))
+	if err != nil {
+		return err
+	}
+
+	err = controllerutil.SetControllerReference(p.obj, child, p.kube.scheme)
+	if err != nil {
+		return fmt.Errorf("create %T %s: set controller reference: %w", child, client.ObjectKeyFromObject(child), err)
+	}
+
+	err = p.kube.cached.Create(p, child)
+	if err != nil {
+		return fmt.Errorf("create %T %s: %w", child, client.ObjectKeyFromObject(child), err)
+	}
+
+	expKey.key = client.ObjectKeyFromObject(child)
+	p.exp.expectCreate(expKey, child, p.now)
+
+	return nil
+}
+
+// Delete deletes child, preconditioned on its UID so a replacement with the
+// same name is never deleted, and remembers it until the cache shows it
+// gone. A second Delete of the same child before then makes no API call. A
+// child that is already gone is not an error.
+//
+// Check that the reconciled object controls child (metav1.IsControlledBy)
+// before deleting a child found by name.
+func (p *Pass[T]) Delete(child client.Object) error {
+	key := client.ObjectKeyFromObject(child)
+
+	expKey, err := p.expectationKey(child, key)
+	if err != nil {
+		return err
+	}
+
+	uid := child.GetUID()
+	if uid != "" && p.exp.isDeleting(expKey, uid, p.now) {
+		return nil
+	}
+
+	var opts []client.DeleteOption
+	if uid != "" {
+		opts = append(opts, client.Preconditions{UID: &uid})
+	}
+
+	err = p.kube.cached.Delete(p, child, opts...)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			p.exp.forget(expKey)
+			return nil
+		}
+
+		return fmt.Errorf("delete %T %s: %w", child, key, err)
+	}
+
+	if uid != "" {
+		p.exp.expectDelete(expKey, uid, p.now)
+	}
+
+	return nil
+}
+
+// Apply makes the cluster hold desired, a child of the reconciled object,
+// and returns the child as the cluster now holds it. When actual is nil, it
+// creates desired. Otherwise it merges the labels and annotations of desired
+// into a copy of actual, sets the controller owner, and patches only when the
+// copy differs. It fails when another controller owns actual.
+//
+// NOTICE: Apply never syncs spec. A change to the spec of a child, such as a
+// Pod's containers, is a replace protocol that the phase runs on purpose.
+func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
+	if actual == nil {
+		err := p.Create(desired)
+		if err != nil {
+			return nil, err
+		}
+
+		return desired, nil
+	}
+
+	next, ok := actual.DeepCopyObject().(P)
+	if !ok {
+		return nil, fmt.Errorf("deep copy %T for apply", actual)
+	}
+
+	next.SetLabels(mergeStrings(next.GetLabels(), desired.GetLabels()))
+	next.SetAnnotations(mergeStrings(next.GetAnnotations(), desired.GetAnnotations()))
+
+	err := controllerutil.SetControllerReference(p.obj, next, p.kube.scheme)
+	if err != nil {
+		return nil, fmt.Errorf("apply %T %s: %w", next, client.ObjectKeyFromObject(next), err)
+	}
+
+	if equality.Semantic.DeepEqual(actual, next) {
+		return actual, nil
+	}
+
+	err = p.kube.cached.Patch(p, next, client.MergeFromWithOptions(actual, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return nil, fmt.Errorf("apply %T %s: %w", next, client.ObjectKeyFromObject(next), err)
+	}
+
+	return next, nil
+}
+
+// PatchObject writes a change to the metadata or spec of the reconciled
+// object right away, with an optimistic lock. mutate runs on the object and
+// must not change status. The status changes the pass made so far stay in
+// memory for the final write. A conflict ends the pass without a status
+// write; the watch event of the competing write starts the next one.
+func (p *Pass[T]) PatchObject(mutate func(T)) error {
+	target, ok := p.before.DeepCopyObject().(T)
+	if !ok {
+		return fmt.Errorf("deep copy %T for object patch", p.before)
+	}
+
+	mutate(target)
+	mutate(p.obj)
+
+	from := p.before.GetResourceVersion()
+
+	err := p.kube.cached.Patch(p, target, client.MergeFromWithOptions(p.before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		patchErr := fmt.Errorf("patch %s: %w", p.Key(), err)
+		if apierrors.IsConflict(err) {
+			return &statusConflictError{patchErr}
+		}
+
+		return patchErr
+	}
+
+	p.superseded = append(p.superseded, from)
+	p.before = target
+
+	// Copy what the server set so the final status diff sees no metadata
+	// change. Spec already matches because mutate ran on both copies.
+	p.obj.SetResourceVersion(target.GetResourceVersion())
+	p.obj.SetGeneration(target.GetGeneration())
+	p.obj.SetManagedFields(target.GetManagedFields())
+	p.obj.SetLabels(target.GetLabels())
+	p.obj.SetAnnotations(target.GetAnnotations())
+	p.obj.SetFinalizers(target.GetFinalizers())
+	p.obj.SetOwnerReferences(target.GetOwnerReferences())
+
+	return nil
+}
+
+// WriteAhead writes the status as it stands now, before the end of the pass.
+// record names the fact the write protects, for logs and errors.
+//
+// Use it only when the fact could not be found again from the cluster
+// (through labels, owner references, or deterministic names) and a crash
+// between two side effects would lose it. Put a NOTICE: comment at the call
+// that names the crash it prevents. A conflict ends the pass, as with
+// PatchObject.
+func (p *Pass[T]) WriteAhead(record string) error {
+	err := p.writeStatus()
+	if err != nil {
+		return fmt.Errorf("write %s ahead: %w", record, err)
+	}
+
+	return nil
+}
+
+// writeStatus patches the status subresource when it differs from the last
+// write, with an optimistic lock. It returns a *statusConflictError on 409.
+func (p *Pass[T]) writeStatus() error {
+	objectChanged, statusChanged, err := diffObjectAndStatus(p.before, p.obj)
+	if err != nil {
+		return fmt.Errorf("compute status diff for %s: %w", p.Key(), err)
+	}
+
+	if objectChanged {
+		return fmt.Errorf("%s: metadata or spec changed in memory; write it with PatchObject", p.Key())
+	}
+
+	if !statusChanged {
+		return nil
+	}
+
+	from := p.before.GetResourceVersion()
+
+	err = p.kube.cached.Status().Patch(p, p.obj, client.MergeFromWithOptions(p.before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		patchErr := fmt.Errorf("patch status %s: %w", p.Key(), err)
+		if apierrors.IsConflict(err) {
+			return &statusConflictError{patchErr}
+		}
+
+		return patchErr
+	}
+
+	p.superseded = append(p.superseded, from)
+
+	before, ok := p.obj.DeepCopyObject().(T)
+	if !ok {
+		return fmt.Errorf("deep copy %T after status patch", p.obj)
+	}
+
+	p.before = before
+
+	return nil
+}
+
+func (p *Pass[T]) emitEvents() {
+	if p.recorder != nil {
+		for _, ev := range p.events {
+			p.recorder.Eventf(p.obj, ev.related, ev.eventType, ev.reason, ev.action, "%s", ev.message)
+		}
+	}
+
+	p.events = nil
+}
+
+func (p *Pass[T]) expectationKey(obj client.Object, key client.ObjectKey) (expectationKey, error) {
+	gvk, err := apiutil.GVKForObject(obj, p.kube.scheme)
+	if err != nil {
+		return expectationKey{}, fmt.Errorf("resolve kind of %T: %w", obj, err)
+	}
+
+	return expectationKey{
+		gvk: gvk,
+		key: key,
+	}, nil
+}
+
+// isOnlyConflict reports whether err is a status or object conflict of this
+// pass with nothing else joined to it.
+func isOnlyConflict(err error) bool {
+	for err != nil {
+		statusConflictError := &statusConflictError{}
+		if errors.As(err, &statusConflictError) {
+			return true
+		}
+
+		if _, joined := err.(interface{ Unwrap() []error }); joined {
+			return false
+		}
+
+		err = errors.Unwrap(err)
+	}
+
+	return false
+}
+
+func mergeStrings(dst, src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return dst
+	}
+
+	out := maps.Clone(dst)
+	if out == nil {
+		out = map[string]string{}
+	}
+
+	maps.Copy(out, src)
+
+	return out
+}

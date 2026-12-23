@@ -71,7 +71,7 @@ func TestAwaitPrimitives(t *testing.T) {
 		var conditions []metav1.Condition
 
 		waitErr := reconcilex.AwaitCondition(&conditions, metav1.Condition{
-			Type:               "Ready",
+			Type:               condReady,
 			Status:             metav1.ConditionFalse,
 			Reason:             "Waiting",
 			Message:            "waiting for dependency",

@@ -1,0 +1,225 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcilex
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Phase is one row of a controller's phase table. It owns at most one
+// condition and runs in two steps:
+//
+//   - Observe always runs and reads only from the cache. Its Observation
+//     becomes the owned condition, so a healthy child keeps a healthy
+//     condition even while another phase waits.
+//   - Act runs only when every condition in Needs is healthy. It makes the
+//     writes. It may return a newer Observation, which replaces the observed
+//     one, or the zero Observation to keep it.
+//
+// When a need is not healthy, Act does not run. If the observation is not
+// healthy either, the condition reports ReasonBlocked and names the need, or
+// Blocked decides what to report.
+//
+// A housekeeping phase, such as history pruning, owns no condition: it sets
+// Name and Act, and leaves Owns and Observe empty.
+type Phase[S any] struct {
+	// Name identifies the phase in errors. It defaults to Owns and is
+	// required when Owns is empty.
+	Name string
+	// Owns is the condition type this phase sets, or empty.
+	Owns string
+	// Needs lists the conditions that must be healthy before Act runs. Each
+	// must be owned by an earlier phase of the table.
+	Needs []string
+	// Observe reads the cache and reports the owned condition. Required when
+	// Owns is set.
+	Observe func(S) (Observation, error)
+	// Act changes the cluster. Optional for a phase that only reports.
+	Act func(S) (Observation, error)
+	// Blocked, when set, decides the reported observation while a need is not
+	// healthy and the observation is not healthy either. need is the first
+	// need that is not healthy.
+	Blocked func(s S, need metav1.Condition) Observation
+}
+
+func (p Phase[S]) name() string {
+	if p.Name != "" {
+		return p.Name
+	}
+
+	return p.Owns
+}
+
+// Controller describes how to reconcile one object kind: its conditions, its
+// phase table, and its finalizer. It is plain data. New checks it.
+type Controller[T client.Object, S any] struct {
+	// Conditions is the condition vocabulary. Every declared type has
+	// exactly one owning phase.
+	Conditions ConditionSet
+	// ConditionsOf returns the object's status.conditions slice.
+	ConditionsOf func(T) *[]metav1.Condition
+	// ObservedGenerationOf returns the object's status.observedGeneration,
+	// for kinds that have one. The runner sets it after a complete pass.
+	ObservedGenerationOf func(T) *int64
+	// NewState builds the state the phases of one pass share, usually a
+	// struct that embeds the *Pass and holds cached observations.
+	NewState func(*Pass[T]) (S, error)
+	// Phases run in order, top to bottom.
+	Phases []Phase[S]
+	// Finalizer is added before the first pass and removed once Finalize
+	// reports done. Leave both empty for kinds without cleanup.
+	Finalizer string
+	// Finalize runs instead of the phases while the object is being
+	// deleted. It returns done once cleanup has finished; until then the
+	// pass waits for a watch event or a deadline set with RequeueAt.
+	Finalize func(*Pass[T]) (done bool, err error)
+}
+
+// Validate checks the phase table against the condition set: every declared
+// condition has exactly one owner, every owner and need names a declared
+// condition, a need is owned by an earlier phase (which also rules out
+// cycles), and phase names are unique. New calls it, so a bad table fails
+// when the controller starts.
+func (c Controller[T, S]) Validate() error {
+	errs := []error{c.Conditions.validate()}
+
+	if c.ConditionsOf == nil {
+		errs = append(errs, errors.New("ConditionsOf is nil"))
+	}
+
+	if c.NewState == nil {
+		errs = append(errs, errors.New("NewState is nil"))
+	}
+
+	if (c.Finalizer == "") != (c.Finalize == nil) {
+		errs = append(errs, errors.New("set Finalizer and Finalize together"))
+	}
+
+	owners := map[string]string{}
+	names := map[string]bool{}
+
+	for i, p := range c.Phases {
+		name := p.name()
+		if name == "" {
+			errs = append(errs, fmt.Errorf("phase %d: set Owns or Name", i))
+			name = fmt.Sprintf("#%d", i)
+		}
+
+		if names[name] {
+			errs = append(errs, fmt.Errorf("phase %s: name is used twice", name))
+		}
+
+		names[name] = true
+
+		errs = append(errs, c.validatePhase(name, p, owners)...)
+
+		if p.Owns != "" {
+			if prev, dup := owners[p.Owns]; dup {
+				errs = append(errs, fmt.Errorf("phase %s: condition %s is already owned by phase %s", name, p.Owns, prev))
+			} else {
+				owners[p.Owns] = name
+			}
+		}
+	}
+
+	for _, t := range c.Conditions.Types {
+		if _, owned := owners[t.Name]; !owned {
+			errs = append(errs, fmt.Errorf("condition %s has no owning phase", t.Name))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// validatePhase checks one phase. owners holds the conditions owned by the
+// phases above it.
+func (c Controller[T, S]) validatePhase(name string, phase Phase[S], owners map[string]string) []error {
+	var errs []error
+
+	if phase.Owns != "" {
+		if _, ok := c.Conditions.find(phase.Owns); !ok {
+			errs = append(errs, fmt.Errorf("phase %s: owns undeclared condition %s", name, phase.Owns))
+		}
+
+		if phase.Observe == nil {
+			errs = append(errs, fmt.Errorf("phase %s: owns %s but has no Observe step", name, phase.Owns))
+		}
+	} else {
+		if phase.Observe != nil || phase.Blocked != nil {
+			errs = append(errs, fmt.Errorf("phase %s: owns no condition, so it must not set Observe or Blocked", name))
+		}
+
+		if phase.Act == nil {
+			errs = append(errs, fmt.Errorf("phase %s: owns no condition and has no Act step", name))
+		}
+	}
+
+	for i, need := range phase.Needs {
+		_, declared := c.Conditions.find(need)
+		_, earlier := owners[need]
+
+		switch {
+		case slices.Contains(phase.Needs[:i], need):
+			errs = append(errs, fmt.Errorf("phase %s: needs %s twice", name, need))
+		case need == phase.Owns:
+			errs = append(errs, fmt.Errorf("phase %s: needs its own condition %s", name, need))
+		case !declared:
+			errs = append(errs, fmt.Errorf("phase %s: needs unknown condition %s", name, need))
+		case !earlier:
+			errs = append(errs, fmt.Errorf("phase %s: needs %s, which no earlier phase owns (needs must point up the table, so cycles are impossible)", name, need))
+		}
+	}
+
+	return errs
+}
+
+// PhaseError is a phase failure that also names the reason to report on the
+// phase's condition. The error still reaches the work queue, so the pass is
+// retried with backoff.
+type PhaseError struct {
+	Reason string
+	Err    error
+}
+
+// Fail returns err as a *PhaseError with reason. The phase's condition
+// becomes unhealthy with reason and err's message, and err goes to the work
+// queue with backoff. A nil err returns nil.
+func Fail(reason string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &PhaseError{
+		Reason: reason,
+		Err:    err,
+	}
+}
+
+// Error implements error.
+func (e *PhaseError) Error() string {
+	return e.Reason + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying failure.
+func (e *PhaseError) Unwrap() error {
+	return e.Err
+}

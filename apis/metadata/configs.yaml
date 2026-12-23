@@ -1,0 +1,19 @@
+# Kubernetes labels and annotations owned by the configs domain.
+group: configs
+labels:
+  - name: rc.ayaka.io/secret-consumer
+    const: LabelSecretConsumer
+    resources:
+      - Secret
+    values:
+      - credentials
+      - needy
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Marks a Secret that rc reads through its informer cache, and names the
+      domain that reads it. The Credential and AgentCredential controllers add
+      it to the Secrets they reference, and the needy controllers add it to
+      the Secrets they create. The manager may restrict its Secret cache to
+      Secrets that carry this key, so a Secret without it is invisible to
+      cached reads.

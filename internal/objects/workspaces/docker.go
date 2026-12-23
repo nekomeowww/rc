@@ -19,7 +19,6 @@ package workspaces
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/labels"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -51,10 +50,6 @@ type DockerConfig struct {
 	AllowUnsafeDefaultRuntime bool
 	// DinDImage is the container image used by the docker native sidecar.
 	DinDImage string
-	// NodeSelector and Tolerations place Docker-enabled Workspaces on the
-	// cluster's VM/KVM node pool.
-	NodeSelector labels.Set
-	Tolerations  []corev1.Toleration
 	// StorageClass backs ephemeral /var/lib/docker Generic Ephemeral Volumes
 	// when spec.docker.volume is omitted. Empty falls back to guest tmpfs.
 	StorageClass string
@@ -75,21 +70,6 @@ type DockerConfig struct {
 // Kubernetes Block volumeMode.
 func (config DockerConfig) UseBlockVolume() bool {
 	return config.StorageVolumeMode == DockerStorageVolumeModeBlock
-}
-
-// IsEnabled reports whether the controller allows Workspaces to enable spec.docker.
-func (config DockerConfig) IsEnabled() bool {
-	return config.RuntimeClass != "" || config.AllowUnsafeDefaultRuntime
-}
-
-// UnavailableReason explains why spec.docker cannot be admitted, or returns
-// empty when Docker Workspaces are allowed.
-func (config DockerConfig) UnavailableReason() string {
-	if !config.IsEnabled() {
-		return "the manager has no Docker RuntimeClass (--docker-runtime-class)"
-	}
-
-	return ""
 }
 
 // Resolve image and volume defaults once for both Pod rendering and hashing.

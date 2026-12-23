@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -40,6 +41,7 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -201,7 +203,11 @@ func replaceEditorIfChanged(ctx *environmentContext, env *workspacesv1alpha1.Wor
 	editorTopology := editor.Annotations[workspaceobj.EnvironmentEditorTopologyAnnotation]
 	topologyChanged := (editorTopology != "" && editorTopology != expectedTopology) ||
 		(editorTopology == "" && env.Status.ObservedGeneration < env.Generation)
-	replaceForResources := !topologyChanged && workspaceobj.IsPodRebuildRequiredForResourcesChanges(editor, env.Spec.Resources)
+	// TODO: editors use the built-in preset of their RuntimeClass, not the
+	// RuntimeDefinition that applies to them. Ticket T4 resolves Environment
+	// editors through the shared RuntimeDefinition resolver.
+	preset := runtimedef.ResolveDefault(ptr.Deref(editor.Spec.RuntimeClassName, ""))
+	replaceForResources := !topologyChanged && workspaceobj.IsPodRebuildRequiredForResourcesChanges(editor, env.Spec.Resources, &preset)
 	if !topologyChanged && !replaceForResources {
 		return false, nil
 	}

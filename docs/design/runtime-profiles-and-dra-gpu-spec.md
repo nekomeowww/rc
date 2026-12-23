@@ -4,6 +4,16 @@
 - **Companion Design Doc**: [runtime-profiles-and-dra-gpu.md](runtime-profiles-and-dra-gpu.md)
 - **Target API Versions**: `configs.rc.ayaka.io/v1alpha1`, `workspaces.rc.ayaka.io/v1alpha1`, `config.rc.ayaka.io/v1alpha1`, `resource.k8s.io/v1`
 
+> **Migration notice (ADR 0016):** RuntimeDefinitions no longer stack.
+> Exactly one definition, the selecting one with the highest priority, applies
+> to a workload; a tie at the top fails resolution. Its Pod requirements
+> combine with the workload's by one rule per field, and conflicts fail
+> resolution. Manager config `docker.nodeSelector` and `docker.tolerations`
+> (and their flags) are removed; express them as a RuntimeDefinition. Resize
+> behavior comes only from Capabilities. See
+> [ADR 0016](../adr/0016-resolve-one-runtime-definition-per-workload.md).
+> The sections below describe the design before that decision.
+
 ---
 
 ## 1. Goals & Non-Goals

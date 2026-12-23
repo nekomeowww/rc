@@ -1,8 +1,8 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/runtime-config-hash: edc05141cb00673d
+    workspaces.rc.ayaka.io/runtime-config-hash: 6b71e9c3e1037cad
     workspaces.rc.ayaka.io/runtime-policy: platform-v3
-    workspaces.rc.ayaka.io/topology: 49a146fb73bba9ac10fb6dc734b4618914d51ff94cacd37b00c8685044258e65
+    workspaces.rc.ayaka.io/topology: 4700bbe3fca5dadb85a33f905b8aa28fd8cc6a1c59d47efd9863b5940d9fa7ff
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -23,11 +23,6 @@ spec:
     command:
     - /opt/rc/bin/rc-kube
     - serve
-    env:
-    - name: DOCKER_HOST
-      value: unix:///run/rc/docker/docker.sock
-    - name: DOCKER_CONFIG
-      value: /home/agent/.docker
     image: registry.example.com/rc/runner:golden
     name: rc-kube
     readinessProbe:
@@ -66,68 +61,46 @@ spec:
     - mountPath: /mnt/rc/worktrees
       mountPropagation: HostToContainer
       name: hot-worktree-roots
+    - mountPath: /proc/cpuinfo
+      name: lxcfs-proc-cpuinfo
+      readOnly: true
+    - mountPath: /proc/meminfo
+      name: lxcfs-proc-meminfo
+      readOnly: true
+    - mountPath: /proc/stat
+      name: lxcfs-proc-stat
+      readOnly: true
+    - mountPath: /proc/uptime
+      name: lxcfs-proc-uptime
+      readOnly: true
+    - mountPath: /proc/loadavg
+      name: lxcfs-proc-loadavg
+      readOnly: true
+    - mountPath: /proc/diskstats
+      name: lxcfs-proc-diskstats
+      readOnly: true
+    - mountPath: /proc/swaps
+      name: lxcfs-proc-swaps
+      readOnly: true
+    - mountPath: /sys/devices/system/cpu/online
+      name: lxcfs-sys-devices-system-cpu-online
+      readOnly: true
     - mountPath: /run/rc
       name: rc-runtime
     - mountPath: /opt/rc/bin
       name: rc-kube-bin
       readOnly: true
       subPath: usr/local/bin
-    - mountPath: /run/rc/docker
-      name: rc-docker-sock
     - mountPath: /run/rc/devices
       name: rc-devices
       readOnly: true
   enableServiceLinks: false
-  hostUsers: false
-  initContainers:
-  - args:
-    - --host=unix:///run/rc/docker/docker.sock
-    - --group=1000
-    env:
-    - name: DOCKER_TLS_CERTDIR
-    image: docker:28-dind
-    name: docker
-    resizePolicy:
-    - resourceName: cpu
-      restartPolicy: NotRequired
-    - resourceName: memory
-      restartPolicy: NotRequired
-    resources: {}
-    restartPolicy: Always
-    securityContext:
-      runAsGroup: 0
-      runAsNonRoot: false
-      runAsUser: 0
-    startupProbe:
-      exec:
-        command:
-        - docker
-        - -H
-        - unix:///run/rc/docker/docker.sock
-        - info
-      failureThreshold: 60
-      periodSeconds: 2
-      timeoutSeconds: 5
-    volumeMounts:
-    - mountPath: /run/rc/docker
-      name: rc-docker-sock
-    - mountPath: /var/lib/docker
-      name: rc-docker-data
-    - mountPath: /home/agent
-      name: home
-    - mountPath: /workspace
-      mountPropagation: HostToContainer
-      name: hot-worktrees
-    - mountPath: /mnt/rc/worktrees
-      mountPropagation: HostToContainer
-      name: hot-worktree-roots
   nodeSelector:
-    docker.example.com/ready: "true"
     kubernetes.io/os: linux
+    pool.example.com/name: new
   os:
     name: linux
   restartPolicy: Always
-  runtimeClassName: sysbox-runc
   securityContext:
     fsGroup: 1000
     fsGroupChangePolicy: OnRootMismatch
@@ -137,10 +110,6 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   serviceAccountName: rc-workspace
-  tolerations:
-  - effect: NoSchedule
-    key: docker.example.com/dedicated
-    operator: Exists
   volumes:
   - name: home
     persistentVolumeClaim:
@@ -153,6 +122,38 @@ spec:
       path: /var/lib/rc/hot-mounts/team-a/00000000-0000-0000-0000-000000000001/roots
       type: DirectoryOrCreate
     name: hot-worktree-roots
+  - hostPath:
+      path: /var/lib/lxcfs/proc/cpuinfo
+      type: File
+    name: lxcfs-proc-cpuinfo
+  - hostPath:
+      path: /var/lib/lxcfs/proc/meminfo
+      type: File
+    name: lxcfs-proc-meminfo
+  - hostPath:
+      path: /var/lib/lxcfs/proc/stat
+      type: File
+    name: lxcfs-proc-stat
+  - hostPath:
+      path: /var/lib/lxcfs/proc/uptime
+      type: File
+    name: lxcfs-proc-uptime
+  - hostPath:
+      path: /var/lib/lxcfs/proc/loadavg
+      type: File
+    name: lxcfs-proc-loadavg
+  - hostPath:
+      path: /var/lib/lxcfs/proc/diskstats
+      type: File
+    name: lxcfs-proc-diskstats
+  - hostPath:
+      path: /var/lib/lxcfs/proc/swaps
+      type: File
+    name: lxcfs-proc-swaps
+  - hostPath:
+      path: /var/lib/lxcfs/sys/devices/system/cpu/online
+      type: File
+    name: lxcfs-sys-devices-system-cpu-online
   - emptyDir:
       medium: Memory
       sizeLimit: 64Mi
@@ -161,14 +162,6 @@ spec:
       pullPolicy: IfNotPresent
       reference: registry.example.com/rc/rc-kube:golden
     name: rc-kube-bin
-  - emptyDir:
-      medium: Memory
-      sizeLimit: 64Mi
-    name: rc-docker-sock
-  - emptyDir:
-      medium: Memory
-      sizeLimit: 20Gi
-    name: rc-docker-data
   - name: rc-devices
     projected:
       defaultMode: 288

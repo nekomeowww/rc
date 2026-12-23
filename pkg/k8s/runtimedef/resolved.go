@@ -84,7 +84,7 @@ type EnabledFeature struct {
 	Name Feature `json:"name"`
 
 	// mode is the Capability mode the Feature runs in, for example
-	// "unprivileged" for docker.
+	// "Unprivileged" for docker.
 	// +optional
 	Mode string `json:"mode,omitempty"`
 }

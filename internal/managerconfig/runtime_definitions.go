@@ -17,55 +17,8 @@ limitations under the License.
 package managerconfig
 
 import (
-	"cmp"
-
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
-
-// ResolveRuntimeDefinition computes the effective runtimedef.Definition for
-// evalCtx by starting from runtimedef.ResolveDefault(evalCtx.RuntimeClass) and
-// applying every matching cluster-scoped RuntimeDefinition in deterministic
-// (priority ascending, metadata.name ascending) order.
-func ResolveRuntimeDefinition(
-	evalCtx EvalContext,
-	defs []configsv1alpha1.RuntimeDefinition,
-) runtimedef.Definition {
-	type origin struct {
-		priority int32
-		name     string
-	}
-
-	var matches cfval.Layers[origin, runtimedef.Definition]
-	for i := range defs {
-		item := &defs[i]
-		matcher := projectRuntimeMatch(&item.Spec.Match)
-		matcher.Name = item.Name
-
-		if !matcher.matches(evalCtx) {
-			continue
-		}
-
-		// Borrow the matching fields until ApplyOverride copies them into the result.
-		source := origin{priority: item.Spec.Priority, name: item.Name}
-		matches = append(matches, cfval.From(source, runtimedef.Definition{
-			Pod:          item.Spec.Pod,
-			Capabilities: item.Spec.Capabilities,
-		}))
-	}
-
-	ordered := matches.Ordered(func(a, b origin) int {
-		return cmp.Or(cmp.Compare(a.priority, b.priority), cmp.Compare(a.name, b.name))
-	})
-
-	resolved := runtimedef.ResolveDefault(evalCtx.RuntimeClass)
-	for _, layer := range ordered {
-		resolved = resolved.ApplyOverride(layer.Data)
-	}
-
-	return resolved
-}
 
 // RuntimeMatcher is a compiled RuntimeDefinition match. The zero value
 // matches every workload.

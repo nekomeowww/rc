@@ -36,6 +36,13 @@ homeVolume:
 hostUsers: false
 placement:
   runtimeClassName: sysbox-runc
+resolution:
+  action: Create
+  runtime:
+    features:
+    - mode: Unprivileged
+      name: docker
+    fingerprint: d8945f1c96a827da38de09c937b9dfd503fdfb50ef3a1e7977fbdb1a674c789a
 resourcePlan:
   resources: {}
 runtimeClassName: sysbox-runc

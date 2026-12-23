@@ -40,6 +40,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -64,7 +65,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		return resolved
 	}
 
-	t.Run("rejects when controller has no Docker RuntimeClass", func(t *testing.T) {
+	t.Run("rejects Docker on the default runtime without the unsafe Feature Gate", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
@@ -82,16 +83,12 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 
 		resolved := newBaseResolved(t, r, ws)
-		resolved.RuntimeDef = new(workspaceobj.PlannedRuntimeDefinition)
 
-		err := (&workspace.Workspace{
-			Raw:  ws,
-			Plan: resolved,
-		}).SyncDocker(newTestSession(context.Background(), r))
+		err := resolved.ResolveRuntime(ws, nil, nil)
 		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 		require.True(t, ok)
-		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, rej.Reason)
-		assert.Contains(t, rej.Message, "--docker-runtime-class")
+		assert.Equal(t, runtimedefinition.ReasonFeatureGateRefused, rej.Reason)
+		assert.Equal(t, `spec.docker: Feature Gate docker.allowUnsafeDefaultRuntime does not allow docker mode UnsafePrivileged, the mode RuntimeClass "" provides`, rej.Message)
 	})
 
 	t.Run("rejects incompatible spec.runtimeClassName", func(t *testing.T) {
@@ -139,23 +136,12 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
 
-		const testKVMKey = "example.com/kvm"
-
 		r := &WorkspaceReconciler{
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
 			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
 				cfg.Docker.RuntimeClass = "kata-runtime"
-				cfg.Docker.NodeSelector = map[string]string{testKVMKey: testTrueValue}
-				cfg.Docker.Tolerations = []corev1.Toleration{
-					{
-						Key:      testKVMKey,
-						Operator: corev1.TolerationOpEqual,
-						Value:    testTrueValue,
-						Effect:   corev1.TaintEffectNoSchedule,
-					},
-				}
 			}),
 		}
 
@@ -189,10 +175,8 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		assert.Empty(t, resolved.LXCFSDir)
 	})
 
-	t.Run("ControllerNodeSelectorOverridesWorkspaceAndPropagatesToArchive", func(t *testing.T) {
+	t.Run("ArchivePlacementKeepsWorkspacePlacementWithoutRuntimeClass", func(t *testing.T) {
 		t.Parallel()
-
-		const testKVMKey = "example.com/kvm"
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "ws-4",
@@ -208,38 +192,14 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		mgrCfg := newTestWorkspaceManagerConfig(t, ws, func(cfg *managerconfig.ManagerConfig) {
 			cfg.Docker.RuntimeClass = "kata-clh-runtime-rs"
-			cfg.Docker.NodeSelector = map[string]string{"example.com/pool": "kvm"}
-			cfg.Docker.Tolerations = []corev1.Toleration{
-				{
-					Key:      testKVMKey,
-					Operator: corev1.TolerationOpEqual,
-					Value:    testTrueValue,
-					Effect:   corev1.TaintEffectNoSchedule,
-				},
-			}
 		})
 		placement := mgrCfg.ArchivePlacement(ws, nil)
 		assert.Nil(t, placement.RuntimeClassName)
-		assert.Equal(t, "kvm", placement.NodeSelector["example.com/pool"])
-		assert.Equal(t, "zone-a", placement.NodeSelector["example.com/zone"])
-		require.Len(t, placement.Tolerations, 1)
-		assert.Equal(t, testKVMKey, placement.Tolerations[0].Key)
+		assert.Equal(t, ws.Spec.NodeSelector, placement.NodeSelector)
+		assert.Empty(t, placement.Tolerations)
 
 		hold := storagearchive.BuildHoldPod(ws, "ws-4-home", false, storagearchive.Config{}, placement)
-		assert.Equal(t, "kvm", hold.Spec.NodeSelector["example.com/pool"])
-		assert.Equal(t, []corev1.Toleration{
-			placement.Tolerations[0],
-			{
-				Key:      corev1.TaintNodeUnschedulable,
-				Operator: corev1.TolerationOpExists,
-				Effect:   corev1.TaintEffectNoSchedule,
-			},
-			{
-				Key:      storagearchive.KarpenterDisruptedKey,
-				Operator: corev1.TolerationOpExists,
-				Effect:   corev1.TaintEffectNoSchedule,
-			},
-		}, hold.Spec.Tolerations)
+		assert.Equal(t, "standard", hold.Spec.NodeSelector["example.com/pool"])
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
 	})
 }

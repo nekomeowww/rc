@@ -2,7 +2,7 @@ metadata:
   annotations:
     workspaces.rc.ayaka.io/runtime-config-hash: 6b71e9c3e1037cad
     workspaces.rc.ayaka.io/runtime-policy: platform-v3
-    workspaces.rc.ayaka.io/topology: eab554b9944d6c85032df324490b1a58703458971f0582bb33ea0cd8d61a91d1
+    workspaces.rc.ayaka.io/topology: 4700bbe3fca5dadb85a33f905b8aa28fd8cc6a1c59d47efd9863b5940d9fa7ff
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -97,8 +97,6 @@ spec:
   enableServiceLinks: false
   nodeSelector:
     kubernetes.io/os: linux
-    pool.example.com/name: definition-choice
-    pool.example.com/workspace-only: "true"
   os:
     name: linux
   restartPolicy: Always

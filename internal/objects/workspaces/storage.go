@@ -25,7 +25,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 func ObservedPVCResizeCondition(
@@ -89,18 +88,16 @@ func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha
 		return placement
 	}
 
-	// Suspended Workspaces may have no active runtime plan. Keep the Docker
-	// node constraints without inheriting the runner's RuntimeClass.
+	// Suspended Workspaces may have no active runtime plan. Keep the
+	// Workspace's own node constraints without inheriting the runner's
+	// RuntimeClass.
 	in := runtimeDefinitionInput{
 		NodeSelector: workspace.Spec.NodeSelector,
 		Tolerations:  workspace.Spec.Tolerations,
 		Affinity:     workspace.Spec.Affinity,
 	}
-	if cfg.DockerEnabled().ToValue() {
-		in.Docker = &cfg.Docker
-	}
 
-	return in.resolvePlacement(runtimedef.PodRequirements{})
+	return in.requestedPlacement()
 }
 
 func ApplyStorageArchiveStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) {

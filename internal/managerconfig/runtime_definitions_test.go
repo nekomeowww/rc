@@ -25,187 +25,21 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
-	testTeamGlob       = "team-*"
-	testSysboxGlob     = "sysbox-*"
-	testInvalidCEL     = "this is not valid CEL !!!"
-	testOtherNamespace = "default"
-	testSysboxRC       = "sysbox-runc"
-	testPoolKey        = "pool"
-	testGPUPool        = "gpu-pool"
-	testDeviceClass    = "gpu.nvidia.com"
+	testTeamGlob    = "team-*"
+	testSysboxRC    = "sysbox-runc"
+	testPoolKey     = "pool"
+	testGPUPool     = "gpu-pool"
+	testDeviceClass = "gpu.nvidia.com"
 )
-
-func TestResolveRuntimeDefinition(t *testing.T) {
-	t.Parallel()
-
-	t.Run("returns default definition when defs is empty", func(t *testing.T) {
-		t.Parallel()
-
-		got := ResolveRuntimeDefinition(EvalContext{RuntimeClass: testSysboxRC}, nil)
-		assert.Equal(t, runtimedef.ResolveDefault(testSysboxRC), got)
-	})
-
-	t.Run("applies matching definitions in priority then metadata.name order without mutating input", func(t *testing.T) {
-		t.Parallel()
-
-		defs := []configsv1alpha1.RuntimeDefinition{
-			{
-				Name: "b-high",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 20,
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						RuntimeClasses: []string{"sysbox-*"},
-						When:           "hasGPU || hasResourceClaims",
-					},
-					Pod: &runtimedef.PodRequirements{
-						NodeSelector: map[string]string{testPoolKey: testGPUPool},
-					},
-					Capabilities: &runtimedef.Capabilities{
-						Resources: &runtimedef.ResourcesCapability{
-							GPU: runtimedef.NewGPUCapabilityHostDevice(),
-						},
-					},
-				},
-			},
-			{
-				Name: "a-low",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 10,
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						RuntimeClasses: []string{"sysbox-*"},
-					},
-					Pod: &runtimedef.PodRequirements{
-						NodeSelector: map[string]string{testPoolKey: "cpu"},
-					},
-					Capabilities: &runtimedef.Capabilities{
-						Resources: &runtimedef.ResourcesCapability{
-							GPU: runtimedef.NewGPUCapabilityDisabled(),
-						},
-					},
-				},
-			},
-		}
-
-		gpuCtx := EvalContext{
-			Namespace:    "default",
-			Name:         "ws-gpu",
-			RuntimeClass: testSysboxRC,
-			HasGPU:       true,
-		}
-		got := ResolveRuntimeDefinition(gpuCtx, defs)
-		require.NotNil(t, got.Pod)
-		assert.Equal(t, map[string]string{testPoolKey: testGPUPool}, got.Pod.NodeSelector)
-		assert.Equal(t, runtimedef.GPUModeHostDevice, got.GPUMode())
-
-		got.Pod.NodeSelector[testPoolKey] = "modified"
-		got.Capabilities.Resources.GPU.HostDevice = nil
-
-		assert.Equal(t, testGPUPool, defs[0].Spec.Pod.NodeSelector[testPoolKey])
-		assert.NotNil(t, defs[0].Spec.Capabilities.Resources.GPU.HostDevice)
-
-		// Caller slice order must remain untouched.
-		assert.Equal(t, "b-high", defs[0].Name)
-		assert.Equal(t, "a-low", defs[1].Name)
-
-		cpuCtx := EvalContext{
-			Namespace:    "default",
-			Name:         "ws-cpu",
-			RuntimeClass: testSysboxRC,
-		}
-		gotCPU := ResolveRuntimeDefinition(cpuCtx, defs)
-		require.NotNil(t, gotCPU.Pod)
-		assert.Equal(t, map[string]string{testPoolKey: "cpu"}, gotCPU.Pod.NodeSelector)
-		assert.Equal(t, runtimedef.GPUModeDisabled, gotCPU.GPUMode())
-	})
-
-	t.Run("matches hasResourceClaims-only CEL expression", func(t *testing.T) {
-		t.Parallel()
-
-		defs := []configsv1alpha1.RuntimeDefinition{
-			{
-				Name: "dra-only",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 10,
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						When: "hasResourceClaims && !hasGPU",
-					},
-					Pod: &runtimedef.PodRequirements{
-						NodeSelector: map[string]string{testPoolKey: "dra-pool"},
-					},
-				},
-			},
-		}
-
-		matched := ResolveRuntimeDefinition(EvalContext{
-			RuntimeClass:      testSysboxRC,
-			HasResourceClaims: true,
-		}, defs)
-		require.NotNil(t, matched.Pod)
-		assert.Equal(t, map[string]string{testPoolKey: "dra-pool"}, matched.Pod.NodeSelector)
-
-		unmatched := ResolveRuntimeDefinition(EvalContext{
-			RuntimeClass:      testSysboxRC,
-			HasGPU:            true,
-			HasResourceClaims: true,
-		}, defs)
-		assert.Equal(t, runtimedef.ResolveDefault(testSysboxRC), unmatched)
-	})
-
-	t.Run("breaks priority ties lexicographically by name and ignores invalid CEL", func(t *testing.T) {
-		t.Parallel()
-
-		defs := []configsv1alpha1.RuntimeDefinition{
-			{
-				Name: "z-second",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 10,
-					Capabilities: &runtimedef.Capabilities{
-						Storage: &runtimedef.StorageCapability{
-							LXCFS: runtimedef.NewToggleCapability(true),
-						},
-					},
-				},
-			},
-			{
-				Name: "a-first",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 10,
-					Capabilities: &runtimedef.Capabilities{
-						Storage: &runtimedef.StorageCapability{
-							LXCFS: runtimedef.NewToggleCapability(false),
-						},
-					},
-				},
-			},
-			{
-				Name: "bad-cel",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Priority: 99,
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						When: "this is not valid CEL !!!",
-					},
-					Capabilities: &runtimedef.Capabilities{
-						Docker: runtimedef.NewDockerCapabilityDisabled(),
-					},
-				},
-			},
-		}
-
-		got := ResolveRuntimeDefinition(EvalContext{RuntimeClass: testSysboxRC}, defs)
-		assert.True(t, got.LXCFSSupported())
-		assert.Equal(t, runtimedef.DockerModeUnprivileged, got.DockerMode())
-	})
-}
 
 func TestCompileRuntimeMatch(t *testing.T) {
 	t.Parallel()
 
 	gpuMatch := &configsv1alpha1.RuntimeDefinitionMatch{
-		RuntimeClasses: []string{testSysboxGlob},
+		RuntimeClasses: []string{"sysbox-*"},
 		Namespaces:     []string{testTeamGlob},
 		Labels:         map[string]string{testPoolKey: testGPUPool},
 		When:           "hasGPU || hasResourceClaims",
@@ -243,14 +77,14 @@ func TestCompileRuntimeMatch(t *testing.T) {
 		require.NoError(t, err)
 
 		other := selected
-		other.Namespace = testOtherNamespace
+		other.Namespace = "default"
 		assert.False(t, matcher.Matches(other))
 	})
 
 	t.Run("returns the compile error of an invalid when expression", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := CompileRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{When: testInvalidCEL})
+		_, err := CompileRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{When: "this is not valid CEL !!!"})
 		require.Error(t, err)
 	})
 
@@ -258,8 +92,8 @@ func TestCompileRuntimeMatch(t *testing.T) {
 		t.Parallel()
 
 		matcher := CompileStaticRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{
-			RuntimeClasses: []string{testSysboxGlob},
-			When:           testInvalidCEL,
+			RuntimeClasses: []string{"sysbox-*"},
+			When:           "this is not valid CEL !!!",
 		})
 		assert.True(t, matcher.Matches(EvalContext{RuntimeClass: testSysboxRC}))
 		assert.False(t, matcher.Matches(EvalContext{RuntimeClass: "runc"}))

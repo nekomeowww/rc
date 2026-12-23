@@ -136,9 +136,6 @@ func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
 	if rtPlan == nil {
 		return stderrors.New("workspace runtime definition is not resolved")
 	}
-	if reason := dockerCfg.UnavailableReason(); reason != "" && !rtPlan.AllowsDockerWithoutFlag() {
-		return reconcilex.PermanentRejection(workspaceobj.ReasonDockerUnavailable, "Docker is disabled on this controller: "+reason)
-	}
 	if resolved.Runtime.OS() != corev1.Linux {
 		return reconcilex.PermanentRejection(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}

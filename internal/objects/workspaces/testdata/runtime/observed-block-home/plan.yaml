@@ -30,6 +30,10 @@ homeVolume:
   requestedSource: Builtin
 lxcfsDir: /var/lib/lxcfs
 placement: {}
+resolution:
+  action: Create
+  runtime:
+    fingerprint: ebb1f4dd7a591f7d53d621dc79e594c78c26f9364a48e0eb4a630d8723c3cd4b
 resourcePlan:
   resources: {}
 useBlockDocker: false

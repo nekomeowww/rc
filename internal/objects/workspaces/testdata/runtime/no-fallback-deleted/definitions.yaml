@@ -1,0 +1,12 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: other-pool
+  generation: 1
+spec:
+  match:
+    namespaces:
+      - team-*
+  pod:
+    nodeSelector:
+      pool.example.com/name: other

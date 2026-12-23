@@ -1,41 +1,4 @@
-definition:
-  capabilities:
-    docker:
-      unsafePrivileged: {}
-    resources:
-      cpu:
-        resizeBehavior:
-          inPlace: {}
-      gpu:
-        hostDevice: {}
-      memory:
-        resizeBehavior:
-          inPlace: {}
-    storage:
-      lxcfs:
-        supported: true
-      volume:
-        modes:
-        - Filesystem
-        - Block
-    trust:
-      spiffe:
-        modes:
-        - CSI
-        - PodCertificate
-  pod:
-    nodeSelector:
-      pool.example.com/owner: beta
-dockerUnprivileged: false
-homeVolume:
-  effective: Filesystem
-  requested: Filesystem
-  requestedSource: Builtin
-lxcfsDir: /var/lib/lxcfs
-placement:
-  nodeSelector:
-    pool.example.com/owner: beta
-resourcePlan:
-  resources: {}
-useBlockDocker: false
-useLxcfs: true
+error:
+  message: RuntimeDefinitions "alpha", "beta" select this workload at the same priority
+    5; exactly one must have the highest priority
+  reason: RuntimeDefinitionTie

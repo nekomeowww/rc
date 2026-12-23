@@ -387,8 +387,6 @@ rollouts:
 apiVersion: config.rc.ayaka.io/v1alpha1
 docker:
   runtimeClass: kata-docker
-  nodeSelector:
-    example.com/pool: docker
 defaults:
   rules:
     - name: prod-kata
@@ -444,12 +442,8 @@ rollouts:
 			assert.Equal(t, "kata-block=Block", cfg.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
 
 			placement := cfg.ArchivePlacement(ws, nil)
-			assert.Equal(t, "docker", placement.NodeSelector["example.com/pool"])
+			assert.Empty(t, placement.NodeSelector, "manager config Docker settings are no longer a placement source")
 			assert.Nil(t, placement.RuntimeClassName)
-
-			ws.Spec.Docker = &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: false}
-			optOut := resolveTestWorkspaceConfig(t, rec, t.Context(), ws)
-			assert.Empty(t, optOut.ArchivePlacement(ws, nil).NodeSelector)
 		})
 	})
 

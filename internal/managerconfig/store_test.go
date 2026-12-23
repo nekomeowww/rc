@@ -74,11 +74,6 @@ lifecycle:
 docker:
   runtimeClass: kata-runtime
   storageVolumeMode: block
-  tolerations:
-    - key: example.com/kvm
-      operator: Equal
-      value: "true"
-      effect: NoSchedule
 storageArchive:
   afterSuspended: 24h
   restoreParallel: 4
@@ -96,8 +91,7 @@ storageArchive:
 	assert.Equal(t, 2*time.Hour, snap.Config.Lifecycle.WorkspaceStartTimeout.Duration)
 	assert.Equal(t, 24*time.Hour, snap.Config.StorageArchive.AfterSuspended.Duration)
 	assert.Equal(t, 4, *snap.Config.StorageArchive.RestoreParallel)
-	require.Len(t, snap.Config.Docker.Tolerations, 1)
-	assert.Equal(t, "example.com/kvm", snap.Config.Docker.Tolerations[0].Key)
+	assert.Equal(t, "kata-runtime", snap.Config.Docker.RuntimeClass)
 }
 
 func TestStoreValidateErrors(t *testing.T) {
@@ -867,9 +861,9 @@ func TestManagerConfigCopy(t *testing.T) {
 	const labelKey = "example.org/tier"
 
 	in := ManagerConfig{
-		Docker: DockerConfig{
-			NodeSelector: map[string]string{labelKey: "one"},
-			Tolerations:  []corev1.Toleration{},
+		Needy: NeedyConfig{
+			KVMNodeSelector: map[string]string{labelKey: "one"},
+			KVMTolerations:  []corev1.Toleration{},
 		},
 		StorageArchive: StorageArchiveConfig{
 			Kopia: &KopiaConfig{
@@ -889,10 +883,10 @@ func TestManagerConfigCopy(t *testing.T) {
 	check := assert.New(t)
 	check.NotSame(in.Rollouts.RunnerImage.Default, out.Rollouts.RunnerImage.Default)
 	check.NotSame(in.StorageArchive.Kopia.ExtraEnvs[0].ValueFrom, out.StorageArchive.Kopia.ExtraEnvs[0].ValueFrom)
-	out.Docker.NodeSelector[labelKey] = "two"
-	check.Equal("one", in.Docker.NodeSelector[labelKey])
-	check.NotNil(out.Docker.Tolerations)
-	check.Nil(out.Needy.KVMTolerations)
+	out.Needy.KVMNodeSelector[labelKey] = "two"
+	check.Equal("one", in.Needy.KVMNodeSelector[labelKey])
+	check.NotNil(out.Needy.KVMTolerations)
+	check.Nil(out.Needy.GatewayBlockCIDRs)
 }
 
 func TestStoreResolveForWorkspaceAndWarmPool(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -183,7 +184,8 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			Docker: new(DockerConfig),
 		})
 		rej := requireConditionError(t, err)
-		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
+		assert.Equal(t, runtimedefinition.ReasonFeatureGateRefused, rej.Reason)
+		assert.Contains(t, rej.Message, "docker.allowUnsafeDefaultRuntime")
 
 		_, err = PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS: corev1.Linux,
@@ -259,38 +261,6 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		assert.Nil(t, withoutGPU.Placement.Affinity)
 		assert.False(t, withoutGPU.Definition.SupportsInPlaceResize())
 	})
-	t.Run("preserves docker tolerations when RuntimeDefinition only sets nodeSelector", func(t *testing.T) {
-		t.Parallel()
-
-		defs := []configsv1alpha1.RuntimeDefinition{
-			{
-				Name: "sysbox-node-only",
-				Spec: configsv1alpha1.RuntimeDefinitionSpec{
-					Match: configsv1alpha1.RuntimeDefinitionMatch{
-						RuntimeClasses: []string{testSysboxGlob},
-					},
-					Pod: &runtimedef.PodRequirements{
-						NodeSelector: map[string]string{"sysbox-runtime": "running"},
-					},
-				},
-			},
-		}
-
-		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
-			OS:                 corev1.Linux,
-			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
-			RuntimeDefinitions: defs,
-			Docker: &DockerConfig{
-				RuntimeClass: testSysboxRuntimeClass,
-				Tolerations:  []corev1.Toleration{{Key: "dind", Operator: corev1.TolerationOpExists}},
-			},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"sysbox-runtime": "running"}, plan.Placement.NodeSelector)
-		require.Len(t, plan.Placement.Tolerations, 1)
-		assert.Equal(t, "dind", plan.Placement.Tolerations[0].Key)
-	})
-
 	t.Run("rejects DataPlane on Kata without podCertificateSigner", func(t *testing.T) {
 		t.Parallel()
 
@@ -301,7 +271,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		})
 		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
-		assert.Contains(t, rej.Message, "podCertificateSigner")
+		assert.Equal(t, `spec.dataPlane: dataPlane needs mode CSI, but RuntimeClass "kata-clh-runtime-rs" provides PodCertificate`, rej.Message)
 	})
 
 	t.Run("filters RuntimeDefinition watch namespaces via glob patterns", func(t *testing.T) {
@@ -375,58 +345,4 @@ func TestPlanHomeVolume(t *testing.T) {
 	_, err = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
 	rejection := requireConditionError(t, err)
 	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rejection.Reason)
-}
-
-func TestRuntimePlacement(t *testing.T) {
-	t.Parallel()
-
-	const poolKey = "example.com/pool"
-
-	docker := corev1.Toleration{Key: "docker"}
-	user := corev1.Toleration{Key: "user"}
-	in := runtimeDefinitionInput{
-		EvalContext:  managerconfig.EvalContext{RuntimeClass: "isolated"},
-		NodeSelector: map[string]string{poolKey: "requested"},
-		Tolerations:  []corev1.Toleration{user, docker},
-		Docker: &DockerConfig{
-			RuntimeClass: "isolated",
-			NodeSelector: map[string]string{poolKey: "docker"},
-			Tolerations:  []corev1.Toleration{docker},
-		},
-	}
-
-	t.Run("uses Docker tolerations when only the selector is defined", func(t *testing.T) {
-		t.Parallel()
-
-		pod := runtimedef.PodRequirements{
-			NodeSelector: map[string]string{poolKey: "runtime"},
-		}
-		placement := in.resolvePlacement(pod)
-		assert.Equal(t, "runtime", placement.NodeSelector[poolKey])
-		assert.Equal(t, []corev1.Toleration{docker, user}, placement.Tolerations)
-		placement.NodeSelector[poolKey] = "changed"
-		assert.Equal(t, "requested", in.NodeSelector[poolKey])
-		assert.Equal(t, "runtime", pod.NodeSelector[poolKey])
-	})
-
-	t.Run("uses the Docker selector when only tolerations are defined", func(t *testing.T) {
-		t.Parallel()
-
-		pod := runtimedef.PodRequirements{
-			Tolerations: []corev1.Toleration{user},
-		}
-		placement := in.resolvePlacement(pod)
-		assert.Equal(t, "docker", placement.NodeSelector[poolKey])
-		assert.Equal(t, []corev1.Toleration{user, docker}, placement.Tolerations)
-	})
-
-	t.Run("ignores Docker settings for a different runtime class", func(t *testing.T) {
-		t.Parallel()
-
-		other := in
-		other.EvalContext.RuntimeClass = "unrelated-runtime"
-		placement := other.resolvePlacement(runtimedef.PodRequirements{})
-		assert.Equal(t, in.NodeSelector, placement.NodeSelector)
-		assert.Equal(t, in.Tolerations, placement.Tolerations)
-	})
 }

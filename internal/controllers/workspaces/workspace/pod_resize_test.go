@@ -39,6 +39,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -663,6 +664,8 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 
 	kataClass := testResizeKataRuntimeClass
 	nonKataClass := testResizeNonKataRuntimeClass
+	rebuild := runtimedef.ResolveDefault(kataClass)
+	inPlace := runtimedef.ResolveDefault("")
 
 	small := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
@@ -685,7 +688,7 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 		},
 	}
 
-	t.Run("FalseForNonKataRuntimeClass", func(t *testing.T) {
+	t.Run("resizes in place when the Capabilities support it", func(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
@@ -699,10 +702,10 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				},
 			},
 		}
-		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large))
+		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large, &inPlace))
 	})
 
-	t.Run("FalseWhenRuntimeContainerMissing", func(t *testing.T) {
+	t.Run("does not rebuild a Pod without the runtime container", func(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
@@ -710,10 +713,10 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				RuntimeClassName: &kataClass,
 			},
 		}
-		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large))
+		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large, &rebuild))
 	})
 
-	t.Run("TrueForKataPodWithoutDockerWhenMemoryChanges", func(t *testing.T) {
+	t.Run("rebuilds when the Capabilities need a rebuild and memory changes", func(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
@@ -727,10 +730,10 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				},
 			},
 		}
-		assert.True(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large))
+		assert.True(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, large, &rebuild))
 	})
 
-	t.Run("FalseWhenOnlyNonResizableResourcesDiffer", func(t *testing.T) {
+	t.Run("does not rebuild when only non-resizable resources differ", func(t *testing.T) {
 		t.Parallel()
 
 		withEphemeral := small.DeepCopy()
@@ -747,6 +750,6 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 				},
 			},
 		}
-		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, *withEphemeral))
+		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, *withEphemeral, &rebuild))
 	})
 }

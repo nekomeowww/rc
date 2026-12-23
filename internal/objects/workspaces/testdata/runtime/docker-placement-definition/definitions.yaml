@@ -1,0 +1,16 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: sysbox-docker-pool
+  generation: 1
+spec:
+  match:
+    runtimeClasses:
+      - sysbox-*
+  pod:
+    nodeSelector:
+      docker.example.com/ready: "true"
+    tolerations:
+      - key: docker.example.com/dedicated
+        operator: Exists
+        effect: NoSchedule

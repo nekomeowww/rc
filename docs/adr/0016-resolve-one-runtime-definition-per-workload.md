@@ -60,6 +60,14 @@ each side. This matches the admission rule of Kubernetes `RuntimeClass` for
 `scheduling.nodeSelector`, and KubeVirt's conflicts between instance types and
 VMs.
 
+The same rule covers Feature Gates. When a Workspace asks for a Feature mode
+that a Feature Gate does not allow, for example privileged Docker while the
+gate allows only rootless Docker, resolution fails. `RuntimeResolved` becomes
+False with the field path, for example `spec.docker.mode`, and the name of the
+gate. The controller does not choose a weaker mode for the user, because a
+Workspace that silently runs with less than it asked for fails later, inside
+the Workspace, where the cause is hard to see.
+
 ### Edits reach running Workspaces through an update policy
 
 `RuntimeDefinition.spec.updatePolicy` decides what a change to the applied

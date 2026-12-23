@@ -475,8 +475,8 @@ func (r *WorkspaceReconciler) createRuntimePod(ctx *workspaceContext, pass *work
 	log := logf.FromContext(ctx)
 
 	// A Ready runtime vanished without controller deletion; publish once before replacing.
-	if meta.IsStatusConditionTrue(ws.Raw.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) && ws.Raw.Status.RuntimePodName != "" {
-		return reconcilex.RetryableRejection(workspacesv1alpha1.WorkspaceReasonRuntimeMissing, fmt.Sprintf("Workspace runtime Pod %s is missing; creating a replacement", ws.Raw.Status.RuntimePodName), workspaceobj.DefaultDependencyRequeue)
+	if meta.IsStatusConditionTrue(ws.Raw.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) && ws.Raw.Status.PodName != "" {
+		return reconcilex.RetryableRejection(workspacesv1alpha1.WorkspaceReasonRuntimeMissing, fmt.Sprintf("Workspace runtime Pod %s is missing; creating a replacement", ws.Raw.Status.PodName), workspaceobj.DefaultDependencyRequeue)
 	}
 
 	pass.clearRuntimePod = true

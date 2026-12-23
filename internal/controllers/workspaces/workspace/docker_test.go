@@ -278,7 +278,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				UID:       "docker-leak-ws-uid",
 				Status: workspacesv1alpha1.WorkspaceStatus{
 					// Cleared by suspend.
-					RuntimePodName: "",
+					PodName: "",
 				},
 			}
 
@@ -333,7 +333,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 					},
 				},
 				Status: workspacesv1alpha1.WorkspaceStatus{
-					RuntimePodName: "",
+					PodName: "",
 				},
 			}
 

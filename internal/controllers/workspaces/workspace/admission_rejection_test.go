@@ -156,7 +156,7 @@ func TestAdmissionRejection(t *testing.T) {
 		assert.Equal(t, fixture.workspace.Generation, fixture.workspace.Status.ObservedGeneration)
 		assert.Equal(t, admissionRetryInitial, result.RequeueAfter)
 		assert.Equal(t, 1, fixture.creates)
-		assert.Empty(t, fixture.workspace.Status.RuntimePodName, "no runtime Pod was created")
+		assert.Empty(t, fixture.workspace.Status.PodName, "no runtime Pod was created")
 
 		// An unrelated event inside the backoff does not repeat the create.
 		fixture.clock.Step(2 * time.Second)

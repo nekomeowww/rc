@@ -110,7 +110,7 @@ globalDefault: false
 			Expect(err).NotTo(HaveOccurred())
 
 			Eventually(func(g Gomega) {
-				pod := utils.Field(g, workspaceNamespace, "workspace", name, "{.status.runtimePodName}")
+				pod := utils.Field(g, workspaceNamespace, "workspace", name, "{.status.podName}")
 				g.Expect(utils.Field(g, workspaceNamespace, "pod", pod, "{.metadata.uid}")).NotTo(Equal(uid))
 				g.Expect(utils.Field(g, workspaceNamespace, "pod", pod, "{.spec.priorityClassName}")).To(Equal(priorityClass))
 				g.Expect(readyStatus(g, workspaceNamespace, name)).To(Equal("True"))
@@ -345,7 +345,7 @@ func text(name, jsonPath string) string {
 
 func podName(name string) string {
 	GinkgoHelper()
-	pod := text(name, "{.status.runtimePodName}")
+	pod := text(name, "{.status.podName}")
 	Expect(pod).NotTo(BeEmpty())
 	return pod
 }

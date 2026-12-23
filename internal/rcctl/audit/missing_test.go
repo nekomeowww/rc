@@ -21,7 +21,7 @@ func readyWorkspaceWithMissingDependencies() *workspacesv1alpha1.Workspace {
 		ObjectMeta: fixtureMeta("stale-ready"),
 		Spec:       workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
 		Status: workspacesv1alpha1.WorkspaceStatus{
-			RuntimePodName: "lost-runtime", HomeVolumeClaimName: "lost-home",
+			PodName: "lost-runtime", HomeVolumeClaimName: "lost-home",
 			Conditions: []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}},
 		},
 	}
@@ -39,7 +39,7 @@ func TestMissingRuntimeAndStorageOverrideStaleReady(t *testing.T) {
 	require.True(t, report.Inventory.Complete)
 
 	for _, expected := range []struct{ code, kind, name string }{
-		{missingRuntimeCode, podKind, workspace.Status.RuntimePodName},
+		{missingRuntimeCode, podKind, workspace.Status.PodName},
 		{missingStorageCode, pvcKind, workspace.Status.HomeVolumeClaimName},
 	} {
 		t.Run(expected.code, func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestMissingDependencyCannotBeSatisfiedByAnotherNamespace(t *testing.T) {
 	t.Parallel()
 
 	workspace := readyWorkspaceWithMissingDependencies()
-	pod := &corev1.Pod{Name: workspace.Status.RuntimePodName, Namespace: "other"}
+	pod := &corev1.Pod{Name: workspace.Status.PodName, Namespace: "other"}
 	pvc := &corev1.PersistentVolumeClaim{Name: workspace.Status.HomeVolumeClaimName, Namespace: "other"}
 	report, err := Scan(t.Context(), fixtureClient(t, workspace, pod, pvc), "", DefaultPolicy(), auditNow)
 	require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestExistingDependenciesAreNotReportedMissing(t *testing.T) {
 	t.Parallel()
 
 	workspace := readyWorkspaceWithMissingDependencies()
-	pod := &corev1.Pod{Name: workspace.Status.RuntimePodName, Namespace: testNamespace}
+	pod := &corev1.Pod{Name: workspace.Status.PodName, Namespace: testNamespace}
 	pvc := &corev1.PersistentVolumeClaim{Name: workspace.Status.HomeVolumeClaimName, Namespace: testNamespace}
 	report, err := Scan(t.Context(), fixtureClient(t, workspace, pod, pvc), testNamespace, DefaultPolicy(), auditNow)
 	require.NoError(t, err)

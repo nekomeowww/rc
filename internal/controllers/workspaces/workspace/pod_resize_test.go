@@ -161,7 +161,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			},
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				HomeVolumeClaimName: testResizeHomeClaimName,
-				RuntimePodName:      testResizeWorkspaceName,
+				PodName:             testResizeWorkspaceName,
 				RuntimeImage:        testResizeRunnerImageRef,
 			},
 		}
@@ -443,7 +443,7 @@ func TestWorkspacePodResize(t *testing.T) {
 				},
 				Status: workspacesv1alpha1.WorkspaceStatus{
 					HomeVolumeClaimName: testResizeHomeClaimName,
-					RuntimePodName:      testResizeWorkspaceName,
+					PodName:             testResizeWorkspaceName,
 					RuntimeImage:        testResizeRunnerImageRef,
 				},
 			}

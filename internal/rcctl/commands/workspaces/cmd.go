@@ -1224,7 +1224,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("get: %w", err)
 			}
 
-			if workspace.Status.RuntimePodName == "" {
+			if workspace.Status.PodName == "" {
 				return fmt.Errorf("workspace %q has no running Pod", workspace.Name)
 			}
 
@@ -1238,7 +1238,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("parse: %w", err)
 			}
 
-			serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, workspace.Status.RuntimePodName)
+			serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, workspace.Status.PodName)
 			dialer := spdy.NewDialer(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, serverURL)
 
 			port := args[1]
@@ -1324,7 +1324,7 @@ func workspaceListTable(workspaces []workspacesv1alpha1.Workspace, now time.Time
 
 		rows = append(rows, []any{
 			workspace.Name, clioutput.ValueOrDash(string(workspace.Spec.DesiredState)), ready, workspace.Spec.EffectiveRetentionPolicy(),
-			environment, clioutput.ValueOrDash(workspace.Status.RuntimeImage), clioutput.ValueOrDash(workspace.Status.RuntimePodName), age,
+			environment, clioutput.ValueOrDash(workspace.Status.RuntimeImage), clioutput.ValueOrDash(workspace.Status.PodName), age,
 		})
 	}
 
@@ -1392,7 +1392,7 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Runtime image", Value: clioutput.ValueOrDash(workspace.Status.RuntimeImage)},
 		{Name: "Storage", Value: storage},
 		{Name: "Home volume", Value: clioutput.ValueOrDash(workspace.Status.HomeVolumeClaimName)},
-		{Name: "Runtime Pod", Value: clioutput.ValueOrDash(workspace.Status.RuntimePodName)},
+		{Name: "Runtime Pod", Value: clioutput.ValueOrDash(workspace.Status.PodName)},
 		{Name: "Default working directory", Value: clioutput.ValueOrDash(workspace.Spec.DefaultWorkingDirectory)},
 		{Name: "Service account", Value: clioutput.ValueOrDash(workspace.Spec.ServiceAccountName)},
 		{Name: "Automount service account token", Value: automountToken},
@@ -1732,7 +1732,7 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 		return fmt.Errorf("get ready Workspace runtime: %w", err)
 	}
 
-	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.RuntimePodName, result.workspace.Generation)
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.PodName, result.workspace.Generation)
 	if err != nil {
 		return fmt.Errorf("fprintf: %w", err)
 	}

@@ -338,7 +338,7 @@ func TestWarmPoolClaim(t *testing.T) {
 
 				key := client.ObjectKeyFromObject(f.ws)
 				check.NoError(f.kube.Get(ctx, key, f.ws))
-				check.Empty(f.ws.Status.RuntimePodName)
+				check.Empty(f.ws.Status.PodName)
 				check.Empty(f.ws.Status.HomeVolumeClaimName)
 
 				pods := new(corev1.PodList)
@@ -366,7 +366,7 @@ func TestWarmPoolClaim(t *testing.T) {
 				check.NoError(err)
 				check.True(claimed)
 				check.NoError(f.kube.Get(ctx, key, f.ws))
-				verify.Equal(first.Name, f.ws.Status.RuntimePodName)
+				verify.Equal(first.Name, f.ws.Status.PodName)
 				verify.Equal(home.Name, f.ws.Status.HomeVolumeClaimName)
 				verify.Equal(testRunnerImage, f.ws.Status.RuntimeImage)
 				check.NoError(f.kube.Get(ctx, homeKey, home))
@@ -467,11 +467,11 @@ func TestWarmPoolClaim(t *testing.T) {
 				check.True(apierrors.IsConflict(staleWrite), "both workspaces must have selected the same pod")
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(f.ws), f.ws))
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(winner), winner))
-				verify.Equal(contested, winner.Status.RuntimePodName)
+				verify.Equal(contested, winner.Status.PodName)
 
 				if tc.replicas == 1 {
 					verify.False(claimed)
-					verify.Empty(f.ws.Status.RuntimePodName)
+					verify.Empty(f.ws.Status.PodName)
 					verify.Empty(f.ws.Status.HomeVolumeClaimName)
 				} else {
 					verify.True(claimed)
@@ -488,7 +488,7 @@ func TestWarmPoolClaim(t *testing.T) {
 
 					check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 					verify.True(metav1.IsControlledBy(pod, owner))
-					verify.Equal(pod.Name, owner.Status.RuntimePodName)
+					verify.Equal(pod.Name, owner.Status.PodName)
 
 					home := new(corev1.PersistentVolumeClaim)
 					check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(pod)}, home))
@@ -577,7 +577,7 @@ defaults:
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 
 				if tc.wantWarm {
-					verify.Equal(pod.Name, f.ws.Status.RuntimePodName)
+					verify.Equal(pod.Name, f.ws.Status.PodName)
 					verify.Equal(warm.Name, home.Name)
 					verify.True(metav1.IsControlledBy(pod, f.ws))
 
@@ -646,7 +646,7 @@ defaults:
 			check.True(claimed)
 			assert.Equal(t, []string{workspaceobj.PodHomeClaimName(first), home.Name}, homeReads)
 			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(f.ws), f.ws))
-			assert.Equal(t, second.Name, f.ws.Status.RuntimePodName)
+			assert.Equal(t, second.Name, f.ws.Status.PodName)
 			assert.Equal(t, home.Name, f.ws.Status.HomeVolumeClaimName)
 			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(first), first))
 			assert.True(t, metav1.IsControlledBy(first, f.pool))

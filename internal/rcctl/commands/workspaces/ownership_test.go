@@ -222,7 +222,7 @@ func TestWorkspaceDeletionRefreshesResourceVersionAfterStopping(t *testing.T) {
 	require.NoError(t, deleteWorkspace(cmd, kube, workspace, false, func(ctx context.Context, stale *workspacesv1alpha1.Workspace) ([]string, error) {
 		current := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(stale), current))
-		current.Status.RuntimePodName = "stopped-pod"
+		current.Status.PodName = "stopped-pod"
 		require.NoError(t, kube.Status().Update(ctx, current))
 
 		return []string{"exec-1"}, nil

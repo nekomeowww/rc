@@ -248,7 +248,7 @@ func WorkspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resol
 		return false
 	}
 
-	if workspace.Status.RuntimePodName != "" || workspace.Status.HomeVolumeClaimName != "" {
+	if workspace.Status.PodName != "" || workspace.Status.HomeVolumeClaimName != "" {
 		return false
 	}
 

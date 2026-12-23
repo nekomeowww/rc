@@ -88,13 +88,13 @@ func FindAdoptedWarmLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Wo
 		}
 	}
 
-	if ws.Status.RuntimePodName == "" || ws.Status.RuntimePodName == ws.Name {
+	if ws.Status.PodName == "" || ws.Status.PodName == ws.Name {
 		return nil, nil
 	}
 
-	claim, err := FindOneLive(session, ws.Namespace, ws.Status.RuntimePodName+"-docker")
+	claim, err := FindOneLive(session, ws.Namespace, ws.Status.PodName+"-docker")
 	if err != nil {
-		return nil, fmt.Errorf("get adopted warm Docker PVC %s-docker: %w", ws.Status.RuntimePodName, err)
+		return nil, fmt.Errorf("get adopted warm Docker PVC %s-docker: %w", ws.Status.PodName, err)
 	}
 
 	if claim == nil || IsTerminating(claim) || !IsOwnedBy(claim, ws) {
@@ -149,8 +149,8 @@ func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 	}
 
 	candidates := []string{EphemeralName(ws.Name)}
-	if ws.Status.RuntimePodName != "" && ws.Status.RuntimePodName != ws.Name {
-		candidates = append(candidates, ws.Status.RuntimePodName+"-docker")
+	if ws.Status.PodName != "" && ws.Status.PodName != ws.Name {
+		candidates = append(candidates, ws.Status.PodName+"-docker")
 	}
 
 	for _, claimName := range candidates {

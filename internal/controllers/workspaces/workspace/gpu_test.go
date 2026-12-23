@@ -126,7 +126,7 @@ func TestUnschedulableRuntimePodIsReported(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
 	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonUnschedulable, ready.Reason)
 	assert.Contains(t, ready.Message, schedulerMessage, "carry the scheduler's explanation")
-	assert.Equal(t, pod.Name, fixture.workspace.Status.RuntimePodName, "the Pod exists while it waits for a node")
+	assert.Equal(t, pod.Name, fixture.workspace.Status.PodName, "the Pod exists while it waits for a node")
 
 	pod.Status.Conditions[0].Status = corev1.ConditionTrue
 	pod.Status.Conditions[0].Reason = ""

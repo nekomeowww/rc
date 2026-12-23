@@ -250,6 +250,12 @@ type DeviceStatus struct {
 	// +optional
 	RuntimePodName string `json:"runtimePodName,omitempty"`
 
+	// Runtime is the Resolved Runtime the runtime Pod was created from: the
+	// applied RuntimeDefinition, the plan fingerprint, the enabled Features,
+	// and the RuntimeDefinitions that were skipped.
+	// +optional
+	Runtime *runtimedef.ResolvedRuntime `json:"runtime,omitempty"`
+
 	// RuntimePodIP is the Pod IP of the active runtime Pod.
 	// +optional
 	RuntimePodIP string `json:"runtimePodIP,omitempty"`

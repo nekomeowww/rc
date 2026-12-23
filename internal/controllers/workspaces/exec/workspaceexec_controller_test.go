@@ -129,7 +129,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 				},
 			},
 			Status: workspacesv1alpha1.WorkspaceStatus{
-				RuntimePodName: testWorkspaceName,
+				PodName: testWorkspaceName,
 				Conditions: []metav1.Condition{
 					{
 						Type:   workspacesv1alpha1.WorkspaceConditionReady,
@@ -221,7 +221,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 		assertions.Equal(testTrueValue, runtimeClient.startedRequest.Environment["CI"], "WorkspaceExec environment overrides the Workspace default")
 		assertions.Equal(testTrueValue, runtimeClient.startedRequest.Environment["WORKSPACE_ONLY"], "inherit Workspace environment without a process override")
 		assertions.Equal(workspace.Namespace, runtimeClient.startedTarget.Namespace, "target same namespace")
-		assertions.Equal(workspace.Status.RuntimePodName, runtimeClient.startedTarget.Pod, "target original runtime Pod")
+		assertions.Equal(workspace.Status.PodName, runtimeClient.startedTarget.Pod, "target original runtime Pod")
 
 		persisted := new(workspacesv1alpha1.WorkspaceExec)
 		requirements.NoError(kubeClient.Get(ctx, key, persisted), "get reconciled process")
@@ -256,7 +256,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 			Namespace: testNamespace,
 			UID:       types.UID("workspace-uid"),
 			Status: workspacesv1alpha1.WorkspaceStatus{
-				RuntimePodName: testWorkspaceName,
+				PodName: testWorkspaceName,
 				Conditions: []metav1.Condition{
 					{
 						Type:   workspacesv1alpha1.WorkspaceConditionReady,

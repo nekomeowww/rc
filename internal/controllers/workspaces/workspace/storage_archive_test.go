@@ -3878,7 +3878,7 @@ func TestStorageArchiveTerminatingHomeDeadlock(t *testing.T) {
 			},
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				HomeVolumeClaimName: "workspace-term-pvc-ws-home",
-				RuntimePodName:      "term-pvc-ws",
+				PodName:             "term-pvc-ws",
 				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 					State: workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
 				},
@@ -4344,7 +4344,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 			},
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				HomeVolumeClaimName: "workspace-overlap-suspend-ws-home",
-				RuntimePodName:      "overlap-suspend-ws",
+				PodName:             "overlap-suspend-ws",
 			},
 		}
 
@@ -4638,7 +4638,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 					},
 					Status: workspacesv1alpha1.WorkspaceStatus{
 						HomeVolumeClaimName: "workspace-suspend-fallback-ws-home",
-						RuntimePodName:      "suspend-fallback-ws",
+						PodName:             "suspend-fallback-ws",
 					},
 				}
 

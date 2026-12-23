@@ -1233,7 +1233,7 @@ status:
       materialization: Clone
   runtimeImage: ghcr.io/example/rc/runner:latest
   homeVolumeClaimName: rc-dev
-  runtimePodName: rc-dev
+  podName: rc-dev
   conditions: []
 ```
 

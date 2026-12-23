@@ -35,7 +35,7 @@ import (
 // KeyOf returns the NamespacedName of ws's active runtime Pod, preferring
 // Status.RuntimePodName (for adopted WarmPool Pods) and falling back to ws.Name.
 func KeyOf(ws *workspacesv1alpha1.Workspace) types.NamespacedName {
-	name := ws.Status.RuntimePodName
+	name := ws.Status.PodName
 	if name == "" {
 		name = ws.Name
 	}

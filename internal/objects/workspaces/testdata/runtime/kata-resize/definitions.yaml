@@ -1,0 +1,16 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: kata-in-place-resize
+spec:
+  match:
+    runtimeClasses:
+      - kata-*
+  capabilities:
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}

@@ -1,0 +1,25 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: beta
+spec:
+  priority: 5
+  match:
+    namespaces:
+      - team-a
+  pod:
+    nodeSelector:
+      pool.example.com/owner: beta
+---
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: alpha
+spec:
+  priority: 5
+  match:
+    namespaces:
+      - team-a
+  pod:
+    nodeSelector:
+      pool.example.com/owner: alpha

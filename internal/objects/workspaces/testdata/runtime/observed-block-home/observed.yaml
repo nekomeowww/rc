@@ -1,0 +1,6 @@
+homeClaim:
+  metadata:
+    name: workspace-golden-home
+    namespace: team-a
+  spec:
+    volumeMode: Block

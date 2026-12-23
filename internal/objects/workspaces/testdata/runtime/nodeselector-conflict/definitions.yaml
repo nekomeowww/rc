@@ -1,0 +1,11 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: pool-pin
+spec:
+  match:
+    namespaces:
+      - team-a
+  pod:
+    nodeSelector:
+      pool.example.com/name: definition-choice

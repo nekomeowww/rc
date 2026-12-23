@@ -1,0 +1,18 @@
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: Workspace
+metadata:
+  name: golden
+  namespace: team-a
+  uid: 00000000-0000-0000-0000-000000000001
+spec:
+  storage:
+    size: 10Gi
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: zone.example.com/name
+                operator: In
+                values:
+                  - workspace-zone

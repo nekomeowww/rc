@@ -1,8 +1,14 @@
 ---
-status: proposed
+status: superseded
 ---
 
 # ADR 0014: Build declarative EnvSpecs with WorkspaceSetupJob and WorkspaceSetup
+
+> [!NOTE]
+> **Superseded (2026-12-24).** `WorkspaceSetup` and `WorkspaceSetupJob` were not
+> built. Environment Builds of a Workspace Environment replace them, and Prefix
+> Environments replace read-only Setups. See
+> [Terms and Concepts](../TERMS_AND_CONCEPTS.md).
 
 [ADR-0004](0004-compose-workspaces-from-environments-and-setups.md) established
 that a Workspace composes one Runner Image and zero or more read-only

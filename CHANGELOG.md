@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.63.1](https://github.com/nekomeowww/rc/compare/v0.63.0...v0.63.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **controller:** retain Worktree bootstrap Jobs until status is recorded ([#624](https://github.com/nekomeowww/rc/issues/624)) ([642f8b8](https://github.com/nekomeowww/rc/commit/642f8b8a81d2766e75f979cb62773fb64a7cf914))
+* **reconcilex:** requeue optimistic status conflicts without replaying stale patches ([#626](https://github.com/nekomeowww/rc/issues/626)) ([d4a5670](https://github.com/nekomeowww/rc/commit/d4a5670e019b6e4a7f49407ed0a9a05a4f7194eb))
+* **workspaces:** read the current Workspace before reconciling Pod events ([#625](https://github.com/nekomeowww/rc/issues/625)) ([788b3a7](https://github.com/nekomeowww/rc/commit/788b3a73ac7308cc35a4a0e8fbcc7699af1fc035))
+
 ## [0.63.0](https://github.com/nekomeowww/rc/compare/v0.62.1...v0.63.0) (2026-12-23)
 
 

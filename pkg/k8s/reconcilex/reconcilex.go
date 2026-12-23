@@ -14,9 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package reconcilex provides generic Kubernetes controller-runtime reconciliation
-// primitives (conflict-retrying status patching, finalizer guards, and declarative
-// controller registration) free of project-specific CRD coupling.
+// Package reconcilex runs controller-runtime reconcilers as a table of
+// phases that own conditions, free of project-specific CRD coupling.
+//
+// A controller declares a ConditionSet and a Controller phase table, and New
+// turns it into a Reconciler. Each pass reads from the cache, runs every
+// phase's Observe step, runs an Act step only when the conditions it needs
+// are healthy, derives Ready, and writes status once at the end. Pass gives
+// phases typed Kubernetes access that reads the controller's own writes.
+// See the package example and README.md.
+//
+// The Runner, Scope, and Context model in this package is deprecated and is
+// removed once every controller uses New.
 package reconcilex
 
 import (
@@ -31,6 +40,10 @@ import (
 )
 
 // PatchOption configures PatchStatusOnConflict.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler, which writes status once per pass.
 type PatchOption func(*patchConfig)
 
 type patchConfig struct {
@@ -39,6 +52,10 @@ type patchConfig struct {
 
 // WithOptimisticLock attaches resourceVersion optimistic locking to the status
 // merge patch so stale concurrent writers retry on conflict.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler, which writes status once per pass.
 func WithOptimisticLock() PatchOption {
 	return func(cfg *patchConfig) {
 		cfg.optimisticLock = true
@@ -48,6 +65,10 @@ func WithOptimisticLock() PatchOption {
 // PatchStatusOnConflict fetches key with reader, applies mutate inside a
 // retry.RetryOnConflict loop, and patches the status subresource only when
 // mutate reports changed == true. NotFound errors on Get or Patch are ignored.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler, which writes status once per pass; see Pass.WriteAhead for the rare write-ahead record.
 func PatchStatusOnConflict[T client.Object](
 	ctx context.Context,
 	reader client.Reader,
@@ -110,6 +131,10 @@ func PatchStatusOnConflict[T client.Object](
 
 // EnsureFinalizer adds finalizer to obj and patches metadata when it is not
 // already present. It returns true when the finalizer was added.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Finalizer.
 func EnsureFinalizer(ctx context.Context, kubeClient client.Client, obj client.Object, finalizer string) (bool, error) {
 	if controllerutil.ContainsFinalizer(obj, finalizer) {
 		return false, nil

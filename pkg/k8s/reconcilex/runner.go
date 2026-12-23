@@ -30,13 +30,25 @@ import (
 
 // FinalizeFunc cleans up resources owned by an object before its finalizer is
 // removed. Returning nil allows Runner to remove the finalizer.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Finalize.
 type FinalizeFunc[T client.Object] func(ctx context.Context, s *Scope[T]) error
 
 // RunnerOption configures a Runner.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Option.
 type RunnerOption[T client.Object] func(*Runner[T])
 
 // WithLiveFetch makes Runner fetch the reconciled object via Kube.GetLive
 // instead of the informer cache.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use the cached read and stale-read guard of Reconciler.
 func WithLiveFetch[T client.Object]() RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.liveFetch = true
@@ -45,6 +57,10 @@ func WithLiveFetch[T client.Object]() RunnerOption[T] {
 
 // WithFinalizer registers a finalizer managed automatically by Runner: added
 // before Steps run, and removed once fn returns nil during deletion.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Finalizer and Controller.Finalize.
 func WithFinalizer[T client.Object](finalizer string, fn FinalizeFunc[T]) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.finalizer = finalizer
@@ -55,6 +71,10 @@ func WithFinalizer[T client.Object](finalizer string, fn FinalizeFunc[T]) Runner
 // WithRunnerOptimisticLock enables resourceVersion optimistic locking on status
 // merge patches issued by Scope. A status conflict schedules a new pass
 // without running the post-reconcile hook. Other failures still propagate.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler, which always writes status with an optimistic lock.
 func WithRunnerOptimisticLock[T client.Object]() RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.optimisticLock = true
@@ -63,6 +83,10 @@ func WithRunnerOptimisticLock[T client.Object]() RunnerOption[T] {
 
 // WithOnStatusCommitted registers a callback invoked after every committed
 // status patch with the pre-patch and post-patch snapshots.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use the status a phase sets; Reconciler writes it once, at the end of the pass.
 func WithOnStatusCommitted[T client.Object](fn func(before, after T)) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.onStatusCommitted = fn
@@ -70,6 +94,10 @@ func WithOnStatusCommitted[T client.Object](fn func(before, after T)) RunnerOpti
 }
 
 // WithRunnerClock configures the passive clock passed to each reconcile Scope.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use WithClock.
 func WithRunnerClock[T client.Object](clk clock.PassiveClock) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.clock = ClockOrReal(clk)
@@ -78,6 +106,10 @@ func WithRunnerClock[T client.Object](clk clock.PassiveClock) RunnerOption[T] {
 
 // WithOnConditionError registers a callback invoked before Scope.Flush when a
 // reconcile step or finalizer returns a *ConditionError.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use a Phase that owns its condition and Fail.
 func WithOnConditionError[T client.Object](fn func(*Scope[T], *ConditionError)) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.onConditionError = fn
@@ -87,6 +119,10 @@ func WithOnConditionError[T client.Object](fn func(*Scope[T], *ConditionError)) 
 // Runner executes ordered reconcilers on top of controller-runtime,
 // handling object fetch, finalizers, deferred status/metadata diff-patching,
 // and control-flow errors.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler.
 type Runner[T client.Object] struct {
 	name              string
 	kube              *Kube
@@ -102,6 +138,10 @@ type Runner[T client.Object] struct {
 }
 
 // NewRunner constructs a Runner for controller name.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use New.
 func NewRunner[T client.Object](
 	name string,
 	kube *Kube,

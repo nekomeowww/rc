@@ -111,6 +111,10 @@ func (k *Kube) Scheme() *runtime.Scheme {
 // Ensure creates or merge-patches desired without setting a controller owner
 // reference, skipping the patch when mutate produces no diff. It returns true
 // when the object was created or patched.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Apply.
 func (k *Kube) Ensure(
 	ctx context.Context,
 	desired client.Object,
@@ -133,6 +137,10 @@ func (k *Kube) Ensure(
 // EnsureOwned creates or merge-patches desired with owner set as its
 // controller reference, skipping the patch when mutate produces no diff.
 // It returns true when the object was created or patched.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Apply.
 func (k *Kube) EnsureOwned(
 	ctx context.Context,
 	owner client.Object,
@@ -171,6 +179,10 @@ func (k *Kube) EnsureOwned(
 
 // DeleteIfExists deletes obj and ignores NotFound errors. It returns true when
 // the delete request removed an existing object.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Delete.
 func (k *Kube) DeleteIfExists(ctx context.Context, obj client.Object, opts ...client.DeleteOption) (bool, error) {
 	err := k.cached.Delete(ctx, obj, opts...)
 	if err != nil {
@@ -186,6 +198,10 @@ func (k *Kube) DeleteIfExists(ctx context.Context, obj client.Object, opts ...cl
 
 // GetOne reads key directly from the configured uncached APIReader into a
 // freshly allocated T.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.GetLive, only right before an irreversible act.
 func (k *Kube) GetOne[T client.Object](ctx context.Context, key client.ObjectKey) (T, error) {
 	var zero T
 
@@ -201,6 +217,10 @@ func (k *Kube) GetOne[T client.Object](ctx context.Context, key client.ObjectKey
 
 // GetCachedOne reads key from the informer-backed client cache into a freshly
 // allocated T.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Get.
 func (k *Kube) GetCachedOne[T client.Object](ctx context.Context, key client.ObjectKey) (T, error) {
 	var zero T
 
@@ -218,6 +238,10 @@ func (k *Kube) GetCachedOne[T client.Object](ctx context.Context, key client.Obj
 // allocated U. When the object is not found, it returns a *ConditionError
 // (RetryableRejection when requeueAfter is positive, or PermanentRejection
 // otherwise). Real API errors are returned directly.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Get and an Unhealthy Observation.
 func (k *Kube) RequireCached[U client.Object](
 	ctx context.Context,
 	key client.ObjectKey,
@@ -245,6 +269,10 @@ func (k *Kube) RequireCached[U client.Object](
 
 // ListMany lists objects matching opts directly from the configured uncached
 // APIReader into a freshly allocated L.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.ListLive, only right before an irreversible act.
 func (k *Kube) ListMany[L client.ObjectList](ctx context.Context, opts ...client.ListOption) (L, error) {
 	var zero L
 
@@ -260,6 +288,10 @@ func (k *Kube) ListMany[L client.ObjectList](ctx context.Context, opts ...client
 
 // ListCachedMany lists objects matching opts from the informer-backed client
 // cache into a freshly allocated L.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.List.
 func (k *Kube) ListCachedMany[L client.ObjectList](ctx context.Context, opts ...client.ListOption) (L, error) {
 	var zero L
 
@@ -275,6 +307,10 @@ func (k *Kube) ListCachedMany[L client.ObjectList](ctx context.Context, opts ...
 
 // DeleteOne deletes obj and ignores NotFound errors. It returns true when the
 // delete request removed an existing object.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Delete.
 func (k *Kube) DeleteOne[T client.Object](ctx context.Context, obj T, opts ...client.DeleteOption) (bool, error) {
 	return k.DeleteIfExists(ctx, obj, opts...)
 }

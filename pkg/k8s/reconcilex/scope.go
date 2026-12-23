@@ -29,10 +29,18 @@ import (
 )
 
 // ScopeOption configures a per-reconcile Scope.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.
 type ScopeOption[T client.Object] func(*Scope[T])
 
 // WithScopeOptimisticLock enables resourceVersion optimistic locking on status
 // merge patches flushed through Scope.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.
 func WithScopeOptimisticLock[T client.Object]() ScopeOption[T] {
 	return func(s *Scope[T]) {
 		s.optimisticLock = true
@@ -42,6 +50,10 @@ func WithScopeOptimisticLock[T client.Object]() ScopeOption[T] {
 // Scope holds the per-reconcile state for a single Kubernetes object: the
 // live mutable object, its last-committed snapshot, the entry generation, a
 // Kube handle, clock, and requeue hint.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.
 type Scope[T client.Object] struct {
 	obj               T
 	before            T
@@ -54,6 +66,10 @@ type Scope[T client.Object] struct {
 }
 
 // NewScope creates a Scope snapshotting obj as the initial persisted baseline.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass, built by Reconciler.
 func NewScope[T client.Object](obj T, kube *Kube, opts ...ScopeOption[T]) (*Scope[T], error) {
 	before, ok := obj.DeepCopyObject().(T)
 	if !ok {

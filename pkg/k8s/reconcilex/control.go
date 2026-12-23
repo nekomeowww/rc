@@ -54,6 +54,10 @@ func (e *requeueAfterError) Error() string {
 
 // RequeueAfter returns a control-flow error that instructs Runner to stop the
 // current reconcile pass and requeue after d without recording an error.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.RequeueAt for a real deadline, and watches for everything else.
 func RequeueAfter(d time.Duration) error {
 	if d <= 0 {
 		return errNextLoop
@@ -66,12 +70,20 @@ func RequeueAfter(d time.Duration) error {
 
 // NextLoop returns a control-flow error that instructs Runner to stop the
 // current reconcile pass and re-run shortly without recording an error.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use a watch on the object the pass waits for.
 func NextLoop() error {
 	return errNextLoop
 }
 
 // Stop returns a control-flow error that instructs Runner to stop running
 // subsequent steps and finish the reconcile pass cleanly without requeuing.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use an Unhealthy Observation; the phase table decides what runs.
 func Stop() error {
 	return errStop
 }
@@ -80,6 +92,10 @@ func Stop() error {
 // that maps onto a status condition without triggering controller-runtime
 // error backoff. When RequeueAfter is positive, Runner requeues after that
 // duration; otherwise it finishes cleanly until a new watch event arrives.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Fail, or an Unhealthy Observation.
 type ConditionError struct {
 	Reason       string
 	Message      string
@@ -123,6 +139,10 @@ func (e *ConditionError) Unwrap() error {
 
 // PermanentRejection returns a ConditionError that does not requeue until a
 // new watch event arrives.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use an Unhealthy Observation.
 func PermanentRejection(reason, message string) *ConditionError {
 	return &ConditionError{
 		Reason:  reason,
@@ -132,6 +152,10 @@ func PermanentRejection(reason, message string) *ConditionError {
 
 // RetryableRejection returns a ConditionError that requeues after the given
 // duration. Non-positive durations are clamped to nextLoopDelay.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use an Unhealthy Observation and, for a real deadline, Pass.RequeueAt.
 func RetryableRejection(reason, message string, after time.Duration) *ConditionError {
 	if after <= 0 {
 		after = nextLoopDelay
@@ -146,6 +170,10 @@ func RetryableRejection(reason, message string, after time.Duration) *ConditionE
 
 // IsControlError reports whether every branch of err is a control signal.
 // A real failure joined with a wait or rejection must still reach the queue.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use plain errors; Reconciler has no control signals.
 func IsControlError(err error) bool {
 	_, ok := classifyControl(err)
 	return ok
@@ -153,6 +181,10 @@ func IsControlError(err error) bool {
 
 // ResultFromError translates control signals at the controller-runtime boundary.
 // When a hook joins control signals, keep the earliest requested wake-up.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler, which maps a pass to its result.
 func ResultFromError(err error) (ctrl.Result, error) {
 	delay, ok := classifyControl(err)
 	if !ok {

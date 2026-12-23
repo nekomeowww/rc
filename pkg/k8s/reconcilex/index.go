@@ -165,6 +165,10 @@ func (f FieldIndex[T]) EnqueueMapper(
 // EnqueueMatching returns a handler.MapFunc that lists objects of list type L
 // (scoped to the watched object's namespace when namespaced) and enqueues a
 // reconcile.Request for every item of type T where match returns true.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use FieldIndex.EnqueueMapper, which reads a field index instead of listing a namespace.
 func EnqueueMatching[L client.ObjectList, T client.Object](
 	reader client.Reader,
 	match func(T, client.Object) bool,

@@ -28,6 +28,10 @@ import (
 
 // Await returns nil when ready is true, or a RequeueAfter control error when
 // the reconcile step must wait for an external condition to converge.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use an Unhealthy Observation and a watch.
 func Await(ready bool, after time.Duration) error {
 	if ready {
 		return nil
@@ -38,6 +42,10 @@ func Await(ready bool, after time.Duration) error {
 
 // AwaitUntil returns nil once now has reached or passed deadline, or a
 // RequeueAfter control error for the remaining duration.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.RequeueAt.
 func AwaitUntil(deadline, now time.Time) error {
 	if remaining := deadline.Sub(now); remaining > 0 {
 		return RequeueAfter(remaining)
@@ -49,6 +57,10 @@ func AwaitUntil(deadline, now time.Time) error {
 // AwaitCondition updates cond inside conditions and returns a RequeueAfter
 // control error so the Runner flushes the updated condition and retries after
 // the given duration.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use a Phase that owns the condition.
 func AwaitCondition(conditions *[]metav1.Condition, cond metav1.Condition, after time.Duration) error {
 	meta.SetStatusCondition(conditions, cond)
 
@@ -80,6 +92,10 @@ func (k *Kube) awaitDeleted(ctx context.Context, key client.ObjectKey, obj clien
 // AwaitDeletedOne ensures the object of type T at key is deleted and returns
 // nil only once it is no longer found. While deletion is in flight it returns
 // RequeueAfter(after).
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Delete and an Observe step that reads Pass.Get.
 func (k *Kube) AwaitDeletedOne[T client.Object](
 	ctx context.Context,
 	key client.ObjectKey,

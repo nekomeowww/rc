@@ -271,8 +271,7 @@ func (r *DeviceReconciler) getRunner() *reconcilex.Runner[*devicesv1alpha1.Devic
 			func() *devicesv1alpha1.Device {
 				return new(devicesv1alpha1.Device)
 			},
-			reconcilex.WithClock[*devicesv1alpha1.Device](r.Clock),
-			reconcilex.WithEventRecorder[*devicesv1alpha1.Device](r.Recorder),
+			reconcilex.WithRunnerClock[*devicesv1alpha1.Device](r.Clock),
 			reconcilex.WithFinalizer(deviceFinalizer, r.finalizeDevice),
 			reconcilex.WithRunnerOptimisticLock[*devicesv1alpha1.Device](),
 			reconcilex.WithReconciler(reconcilex.Chain(

@@ -44,7 +44,7 @@ func newObject[T any]() T {
 // KubeOption configures a Kube client wrapper.
 type KubeOption func(*Kube)
 
-// WithLiveReader configures the uncached APIReader used by GetLive.
+// WithLiveReader configures the uncached APIReader used for live reads.
 func WithLiveReader(reader client.Reader) KubeOption {
 	return func(k *Kube) {
 		if reader != nil {
@@ -73,7 +73,7 @@ type Kube struct {
 }
 
 // NewKube constructs a Kube handle backed by cached. When WithLiveReader is
-// omitted, GetLive falls back to cached. When WithScheme is omitted, Scheme
+// omitted, live reads fall back to cached. When WithScheme is omitted, Scheme
 // defaults to cached.Scheme().
 func NewKube(cached client.Client, opts ...KubeOption) *Kube {
 	k := &Kube{
@@ -106,26 +106,6 @@ func (k *Kube) LiveReader() client.Reader {
 // Scheme returns the configured runtime.Scheme.
 func (k *Kube) Scheme() *runtime.Scheme {
 	return k.scheme
-}
-
-// GetCached reads key from the informer-backed client cache.
-func (k *Kube) GetCached(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-	err := k.cached.Get(ctx, key, obj)
-	if err != nil {
-		return fmt.Errorf("get cached %T %s: %w", obj, key, err)
-	}
-
-	return nil
-}
-
-// GetLive reads key directly from the configured uncached APIReader.
-func (k *Kube) GetLive(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-	err := k.live.Get(ctx, key, obj)
-	if err != nil {
-		return fmt.Errorf("get live %T %s: %w", obj, key, err)
-	}
-
-	return nil
 }
 
 // Ensure creates or merge-patches desired without setting a controller owner
@@ -299,41 +279,6 @@ func (k *Kube) DeleteOne[T client.Object](ctx context.Context, obj T, opts ...cl
 	return k.DeleteIfExists(ctx, obj, opts...)
 }
 
-// EnsureOne creates or merge-patches desired without setting a controller owner
-// reference, skipping the patch when mutate produces no diff. It returns true
-// when the object was created or patched.
-func (k *Kube) EnsureOne[T client.Object](
-	ctx context.Context,
-	desired T,
-	mutate func(T) error,
-) (bool, error) {
-	return k.Ensure(ctx, desired, func() error {
-		if mutate != nil {
-			return mutate(desired)
-		}
-
-		return nil
-	})
-}
-
-// EnsureOwnedBy creates or merge-patches desired with owner set as its
-// controller reference, skipping the patch when mutate produces no diff.
-// It returns true when the object was created or patched.
-func (k *Kube) EnsureOwnedBy[T client.Object](
-	ctx context.Context,
-	owner client.Object,
-	desired T,
-	mutate func(T) error,
-) (bool, error) {
-	return k.EnsureOwned(ctx, owner, desired, func() error {
-		if mutate != nil {
-			return mutate(desired)
-		}
-
-		return nil
-	})
-}
-
 // AdoptInto transfers ownership of target to newOwner by clearing existing
 // OwnerReferences, setting newOwner as controller reference, running mutate,
 // and issuing an Update that preserves target's ResourceVersion CAS so
@@ -372,4 +317,42 @@ func (k *Kube) AdoptInto[T client.Object](
 	}
 
 	return nil
+}
+
+// getCached reads key from the informer-backed client cache.
+func (k *Kube) getCached(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	err := k.cached.Get(ctx, key, obj)
+	if err != nil {
+		return fmt.Errorf("get cached %T %s: %w", obj, key, err)
+	}
+
+	return nil
+}
+
+// getLive reads key directly from the configured uncached APIReader.
+func (k *Kube) getLive(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	err := k.live.Get(ctx, key, obj)
+	if err != nil {
+		return fmt.Errorf("get live %T %s: %w", obj, key, err)
+	}
+
+	return nil
+}
+
+// ensureOwnedBy creates or merge-patches desired with owner set as its
+// controller reference, skipping the patch when mutate produces no diff.
+// It returns true when the object was created or patched.
+func (k *Kube) ensureOwnedBy[T client.Object](
+	ctx context.Context,
+	owner client.Object,
+	desired T,
+	mutate func(T) error,
+) (bool, error) {
+	return k.EnsureOwned(ctx, owner, desired, func() error {
+		if mutate != nil {
+			return mutate(desired)
+		}
+
+		return nil
+	})
 }

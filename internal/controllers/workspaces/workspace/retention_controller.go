@@ -144,7 +144,7 @@ func (r *WorkspaceRetentionReconciler) ensureRunner() *reconcilex.Runner[*worksp
 			func() *workspacesv1alpha1.Workspace { return new(workspacesv1alpha1.Workspace) },
 			reconcilex.WithLiveFetch[*workspacesv1alpha1.Workspace](),
 			reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.Workspace](),
-			reconcilex.WithClock[*workspacesv1alpha1.Workspace](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
+			reconcilex.WithRunnerClock[*workspacesv1alpha1.Workspace](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
 			reconcilex.WithReconciler(r.reconcileRetention),
 		)
 	})

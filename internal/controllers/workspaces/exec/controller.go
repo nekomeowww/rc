@@ -145,7 +145,7 @@ func (r *WorkspaceExecReconciler) ensureRunner() *reconcilex.Runner[*workspacesv
 			newWorkspaceExec,
 			reconcilex.WithFinalizer(Finalizer, r.finalize),
 			reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.WorkspaceExec](),
-			reconcilex.WithClock[*workspacesv1alpha1.WorkspaceExec](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
+			reconcilex.WithRunnerClock[*workspacesv1alpha1.WorkspaceExec](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
 			reconcilex.WithOnConditionError(func(scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec], condErr *reconcilex.ConditionError) {
 				workspaceobj.SetProcessCondition(scope.Object(), workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, condErr.Reason, condErr.Message)
 			}),

@@ -55,10 +55,10 @@ func AwaitCondition(conditions *[]metav1.Condition, cond metav1.Condition, after
 	return RequeueAfter(after)
 }
 
-// AwaitDeleted ensures obj is deleted and returns nil only once it is no
+// awaitDeleted ensures obj is deleted and returns nil only once it is no
 // longer found. While deletion is in flight it returns RequeueAfter(after).
-func (k *Kube) AwaitDeleted(ctx context.Context, key client.ObjectKey, obj client.Object, after time.Duration, opts ...client.DeleteOption) error {
-	err := k.GetCached(ctx, key, obj)
+func (k *Kube) awaitDeleted(ctx context.Context, key client.ObjectKey, obj client.Object, after time.Duration, opts ...client.DeleteOption) error {
+	err := k.getCached(ctx, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
@@ -86,5 +86,5 @@ func (k *Kube) AwaitDeletedOne[T client.Object](
 	after time.Duration,
 	opts ...client.DeleteOption,
 ) error {
-	return k.AwaitDeleted(ctx, key, newObject[T](), after, opts...)
+	return k.awaitDeleted(ctx, key, newObject[T](), after, opts...)
 }

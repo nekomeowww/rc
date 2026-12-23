@@ -142,7 +142,6 @@ func (r *DeviceWarmPoolReconciler) getRunner() *reconcilex.Runner[*devicesv1alph
 			func() *devicesv1alpha1.DeviceWarmPool {
 				return new(devicesv1alpha1.DeviceWarmPool)
 			},
-			reconcilex.WithEventRecorder[*devicesv1alpha1.DeviceWarmPool](r.Recorder),
 			reconcilex.WithReconciler(r.reconcilePool),
 			reconcilex.WithOnConditionError(func(
 				scope *reconcilex.Scope[*devicesv1alpha1.DeviceWarmPool],

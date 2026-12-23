@@ -86,7 +86,7 @@ func TestAwaitPrimitives(t *testing.T) {
 		assert.Equal(t, int64(2), conditions[0].ObservedGeneration)
 	})
 
-	t.Run("AwaitDeleted deletes existing object, requeues while terminating, and returns nil once gone", func(t *testing.T) {
+	t.Run("AwaitDeletedOne deletes existing object, requeues while terminating, and returns nil once gone", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := runtime.NewScheme()
@@ -105,19 +105,16 @@ func TestAwaitPrimitives(t *testing.T) {
 		}
 
 		// First call deletes the pod and asks to requeue.
-		var target corev1.Pod
-
-		waitErr := kube.AwaitDeleted(t.Context(), key, &target, 2*time.Second)
+		waitErr := kube.AwaitDeletedOne[*corev1.Pod](t.Context(), key, 2*time.Second)
 		res, err := reconcilex.ResultFromError(waitErr)
 		require.NoError(t, err)
 		assert.Equal(t, 2*time.Second, res.RequeueAfter)
 
 		// Second call observes NotFound and returns nil.
-		var gone corev1.Pod
-		require.NoError(t, kube.AwaitDeleted(t.Context(), key, &gone, 2*time.Second))
+		require.NoError(t, kube.AwaitDeletedOne[*corev1.Pod](t.Context(), key, 2*time.Second))
 	})
 
-	t.Run("AwaitDeleted returns non-NotFound Get error and Delete error", func(t *testing.T) {
+	t.Run("AwaitDeletedOne returns non-NotFound Get error and Delete error", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := runtime.NewScheme()
@@ -138,8 +135,7 @@ func TestAwaitPrimitives(t *testing.T) {
 			}).
 			Build()
 
-		var getTarget corev1.Pod
-		require.ErrorIs(t, reconcilex.NewKube(getErrClient).AwaitDeleted(t.Context(), key, &getTarget, time.Second), getErr)
+		require.ErrorIs(t, reconcilex.NewKube(getErrClient).AwaitDeletedOne[*corev1.Pod](t.Context(), key, time.Second), getErr)
 
 		pod := &corev1.Pod{
 			Name:      "err-delete",
@@ -156,7 +152,6 @@ func TestAwaitPrimitives(t *testing.T) {
 			}).
 			Build()
 
-		var deleteTarget corev1.Pod
-		require.ErrorIs(t, reconcilex.NewKube(deleteErrClient).AwaitDeleted(t.Context(), key, &deleteTarget, time.Second), deleteErr)
+		require.ErrorIs(t, reconcilex.NewKube(deleteErrClient).AwaitDeletedOne[*corev1.Pod](t.Context(), key, time.Second), deleteErr)
 	})
 }

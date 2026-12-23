@@ -26,22 +26,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/codes"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -77,8 +72,11 @@ func TestControlErrors(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 5*time.Second, res.RequeueAfter)
 
-		require.ErrorIs(t, reconcilex.RequeueAfter(0), reconcilex.ErrNextLoop)
-		require.ErrorIs(t, reconcilex.RequeueAfter(-time.Second), reconcilex.ErrNextLoop)
+		for _, d := range []time.Duration{0, -time.Second} {
+			next, err := reconcilex.ResultFromError(reconcilex.RequeueAfter(d))
+			require.NoError(t, err)
+			assert.Equal(t, time.Millisecond, next.RequeueAfter)
+		}
 	})
 
 	t.Run("NextLoop translates to short RequeueAfter without error", func(t *testing.T) {
@@ -86,7 +84,6 @@ func TestControlErrors(t *testing.T) {
 
 		ctrlErr := reconcilex.NextLoop()
 		assert.True(t, reconcilex.IsControlError(ctrlErr))
-		require.ErrorIs(t, ctrlErr, reconcilex.ErrNextLoop)
 
 		res, err := reconcilex.ResultFromError(ctrlErr)
 		require.NoError(t, err)
@@ -98,27 +95,10 @@ func TestControlErrors(t *testing.T) {
 
 		ctrlErr := reconcilex.Stop()
 		assert.True(t, reconcilex.IsControlError(ctrlErr))
-		require.ErrorIs(t, ctrlErr, reconcilex.ErrStop)
 
 		res, err := reconcilex.ResultFromError(ctrlErr)
 		require.NoError(t, err)
 		assert.True(t, res.IsZero())
-	})
-
-	t.Run("Terminal wraps in controller-runtime TerminalError", func(t *testing.T) {
-		t.Parallel()
-
-		require.NoError(t, reconcilex.Terminal(nil))
-
-		baseErr := errors.New("invalid spec")
-		termErr := reconcilex.Terminal(baseErr)
-		assert.False(t, reconcilex.IsControlError(termErr))
-		require.ErrorIs(t, termErr, reconcile.TerminalError(nil))
-		require.ErrorIs(t, termErr, baseErr)
-
-		res, err := reconcilex.ResultFromError(termErr)
-		assert.True(t, res.IsZero())
-		require.ErrorIs(t, err, reconcile.TerminalError(nil))
 	})
 }
 
@@ -162,20 +142,18 @@ func TestKube(t *testing.T) {
 			Namespace: testNamespace,
 		}
 
-		var gotCached corev1.Pod
-		require.NoError(t, kube.GetCached(t.Context(), key, &gotCached))
+		gotCached, err := kube.GetCachedOne[*corev1.Pod](t.Context(), key)
+		require.NoError(t, err)
 		assert.Equal(t, "cached", gotCached.Labels[testSourceLabel])
 
-		var gotLive corev1.Pod
-		require.NoError(t, kube.GetLive(t.Context(), key, &gotLive))
+		gotLive, err := kube.GetOne[*corev1.Pod](t.Context(), key)
+		require.NoError(t, err)
 		assert.Equal(t, "live", gotLive.Labels[testSourceLabel])
 
-		var missing corev1.Pod
-
-		err := kube.GetLive(t.Context(), types.NamespacedName{
+		_, err = kube.GetOne[*corev1.Pod](t.Context(), types.NamespacedName{
 			Name:      testMissingName,
 			Namespace: testNamespace,
-		}, &missing)
+		})
 		require.Error(t, err)
 		assert.True(t, apierrors.IsNotFound(err))
 	})
@@ -486,18 +464,10 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 			}).
 			Build()
 
-		var committedBefore, committedAfter string
-
-		recorder := events.NewFakeRecorder(10)
 		scope, err := reconcilex.NewScope(
 			pod,
 			reconcilex.NewKube(kubeClient),
-			reconcilex.WithScopeEventRecorder[*corev1.Pod](recorder),
 			reconcilex.WithScopeOptimisticLock[*corev1.Pod](),
-			reconcilex.WithScopeOnStatusCommitted(func(before, after *corev1.Pod) {
-				committedBefore = before.Status.Message
-				committedAfter = after.Status.Message
-			}),
 		)
 		require.NoError(t, err)
 		assert.Equal(t, int64(3), scope.Generation())
@@ -507,21 +477,10 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 			"example.io/checked": "true",
 		}
 		scope.Object().Status.Message = "starting"
-		scope.RecordEvent(corev1.EventTypeNormal, "Starting", "Start", "Pod is starting")
 
 		require.NoError(t, scope.Checkpoint(t.Context()))
 		assert.Equal(t, int32(1), objectPatchCount.Load())
 		assert.Equal(t, int32(1), statusPatchCount.Load())
-		assert.Empty(t, committedBefore)
-		assert.Equal(t, "starting", committedAfter)
-
-		select {
-		case ev := <-recorder.Events:
-			assert.Contains(t, ev, "Starting")
-			assert.Contains(t, ev, "Pod is starting")
-		default:
-			t.Fatal("expected event after Checkpoint")
-		}
 
 		// No further mutations -> Flush should perform zero patches.
 		require.NoError(t, scope.Flush(t.Context()))
@@ -533,8 +492,6 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 		require.NoError(t, scope.Flush(t.Context()))
 		assert.Equal(t, int32(1), objectPatchCount.Load())
 		assert.Equal(t, int32(2), statusPatchCount.Load())
-		assert.Equal(t, "starting", committedBefore)
-		assert.Equal(t, "running", committedAfter)
 
 		var got corev1.Pod
 		require.NoError(t, kubeClient.Get(t.Context(), scope.Key(), &got))
@@ -542,7 +499,7 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 		assert.Equal(t, "running", got.Status.Message)
 	})
 
-	t.Run("supports Kube, EnsureOwned, RecordRelatedEvent, and RefreshLive", func(t *testing.T) {
+	t.Run("supports Kube, EnsureOwned, and RefreshLive", func(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
@@ -574,13 +531,7 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 			Build()
 
 		kube := reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient))
-		recorder := events.NewFakeRecorder(10)
-
-		scope, err := reconcilex.NewScope(
-			pod,
-			kube,
-			reconcilex.WithScopeEventRecorder[*corev1.Pod](recorder),
-		)
+		scope, err := reconcilex.NewScope(pod, kube)
 		require.NoError(t, err)
 		assert.Equal(t, kube, scope.Kube())
 
@@ -600,20 +551,11 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 		require.Len(t, child.OwnerReferences, 1)
 		assert.Equal(t, pod.UID, child.OwnerReferences[0].UID)
 
-		// Object-only mutation + related event flushed without optimistic lock.
+		// Object-only mutation flushed without optimistic lock.
 		scope.Object().Annotations = map[string]string{
 			"example.io/only-meta": "yes",
 		}
-		scope.RecordRelatedEvent(child, corev1.EventTypeNormal, "Synced", "Sync", "Synced child %s", child.Name)
 		require.NoError(t, scope.Flush(t.Context()))
-
-		select {
-		case ev := <-recorder.Events:
-			assert.Contains(t, ev, "Synced")
-			assert.Contains(t, ev, "Synced child scope-child")
-		default:
-			t.Fatal("expected related event after Flush")
-		}
 
 		// Status-only mutation without optimistic lock.
 		scope.Object().Status.Message = "done"
@@ -636,73 +578,6 @@ func TestScopeCheckpointAndFlush(t *testing.T) {
 		errScope, err := reconcilex.NewScope(pod, reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(errLiveClient)))
 		require.NoError(t, err)
 		require.ErrorIs(t, errScope.RefreshLive(t.Context(), func() *corev1.Pod { return new(corev1.Pod) }), liveErr)
-	})
-
-	// ROOT CAUSE:
-	//
-	// Scope.RecordEvent and Scope.RecordRelatedEvent buffer events until Flush
-	// succeeds, so a 409 Conflict on optimistic-locked status patches drops
-	// queued events. Holding back decision events is intended, but side-effect
-	// fact events (for example a child Pod already deleted) were lost.
-	//
-	// EmitEvent and EmitRelatedEvent emit fact events immediately so they
-	// survive a 409 Conflict on Flush, while RecordEvent/RecordRelatedEvent
-	// remain gated on status commit.
-	t.Run("emits fact events immediately even when Flush hits a 409 conflict", func(t *testing.T) {
-		t.Parallel()
-
-		pod := &corev1.Pod{
-			Name:            "conflict-pod",
-			Namespace:       testNamespace,
-			UID:             types.UID("conflict-pod-uid"),
-			ResourceVersion: "1",
-		}
-		child := &corev1.ConfigMap{
-			Name:      "deleted-child",
-			Namespace: testNamespace,
-		}
-		conflictErr := apierrors.NewConflict(
-			schema.GroupResource{Resource: testPodsResource},
-			pod.Name,
-			errors.New("optimistic lock failed"),
-		)
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithStatusSubresource(pod).
-			WithObjects(pod).
-			WithInterceptorFuncs(interceptor.Funcs{
-				SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-					return conflictErr
-				},
-			}).
-			Build()
-
-		recorder := events.NewFakeRecorder(10)
-		scope, err := reconcilex.NewScope(
-			pod,
-			reconcilex.NewKube(kubeClient),
-			reconcilex.WithScopeEventRecorder[*corev1.Pod](recorder),
-			reconcilex.WithScopeOptimisticLock[*corev1.Pod](),
-		)
-		require.NoError(t, err)
-
-		scope.EmitEvent(corev1.EventTypeNormal, "PodReplaced", "Replace", "Replaced runtime Pod")
-		scope.EmitRelatedEvent(child, corev1.EventTypeNormal, "ChildDeleted", "Delete", "Deleted child %s", child.Name)
-		scope.RecordEvent(corev1.EventTypeNormal, "DecisionPending", "Update", "Decision should stay gated")
-		scope.Object().Status.Message = "replacing"
-
-		err = scope.Flush(t.Context())
-		require.ErrorIs(t, err, conflictErr)
-
-		var got []string
-		for len(recorder.Events) > 0 {
-			got = append(got, <-recorder.Events)
-		}
-
-		require.Len(t, got, 2)
-		assert.Contains(t, got[0], "PodReplaced")
-		assert.Contains(t, got[1], "ChildDeleted")
-		assert.Contains(t, got[1], "Deleted child deleted-child")
 	})
 
 	t.Run("handles object and status patch errors and NotFound differences between Flush and Checkpoint", func(t *testing.T) {
@@ -807,7 +682,7 @@ func TestRunner(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 
-	t.Run("runs steps, flushes status on RequeueAfter, runs post-hook, and records spans", func(t *testing.T) {
+	t.Run("runs steps and flushes status on RequeueAfter", func(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
@@ -820,17 +695,7 @@ func TestRunner(t *testing.T) {
 			WithObjects(pod).
 			Build()
 
-		exporter := tracetest.NewInMemoryExporter()
-		tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
-
-		t.Cleanup(func() {
-			_ = tp.Shutdown(context.Background())
-		})
-
-		var (
-			stepTwoCalled bool
-			postHookKey   client.ObjectKey
-		)
+		var stepTwoCalled bool
 
 		runner := reconcilex.NewRunner(
 			testDemoName,
@@ -839,18 +704,12 @@ func TestRunner(t *testing.T) {
 			reconcilex.WithFinalizer(testRunnerFinalizer, func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
 				return nil
 			}),
-			reconcilex.WithTracer[*corev1.Pod](tp.Tracer("test")),
-			reconcilex.WithPostReconcile[*corev1.Pod](func(_ context.Context, key client.ObjectKey) error {
-				postHookKey = key
-				return nil
-			}),
-			reconcilex.WithSteps(
-				nil,
-				reconcilex.StepFunc("prepare", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("prepare", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
 					s.Object().Status.Message = "waiting"
 					return reconcilex.RequeueAfter(3 * time.Second)
 				}),
-				reconcilex.StepFunc("never-reached", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
+				stepFunc("never-reached", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
 					stepTwoCalled = true
 					return nil
 				}),
@@ -866,25 +725,14 @@ func TestRunner(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 3*time.Second, res.RequeueAfter)
 		assert.False(t, stepTwoCalled)
-		assert.Equal(t, key, postHookKey)
 
 		var got corev1.Pod
 		require.NoError(t, kubeClient.Get(t.Context(), key, &got))
 		assert.True(t, controllerutil.ContainsFinalizer(&got, testRunnerFinalizer))
 		assert.Equal(t, "waiting", got.Status.Message)
-
-		spans := exporter.GetSpans()
-
-		spanNames := make([]string, 0, len(spans))
-		for _, sp := range spans {
-			spanNames = append(spanNames, sp.Name)
-		}
-
-		assert.Contains(t, spanNames, "demo.Reconcile")
-		assert.Contains(t, spanNames, "demo.prepare")
 	})
 
-	t.Run("finalizes deleting object, flushes status before removing finalizer, and skips post-hook on error", func(t *testing.T) {
+	t.Run("finalizes deleting object, and flushes status before removing finalizer", func(t *testing.T) {
 		t.Parallel()
 
 		now := metav1.Now()
@@ -915,8 +763,8 @@ func TestRunner(t *testing.T) {
 
 				return nil
 			}),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("should-not-run", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("should-not-run", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
 					return errors.New("must not run during deletion")
 				}),
 			),
@@ -980,7 +828,7 @@ func TestRunner(t *testing.T) {
 		assert.False(t, finalized)
 	})
 
-	t.Run("supports WithLiveFetch, WithEventRecorder, WithRunnerOptimisticLock, and WithOnStatusCommitted without tracer", func(t *testing.T) {
+	t.Run("supports WithLiveFetch, WithRunnerOptimisticLock, and WithOnStatusCommitted", func(t *testing.T) {
 		t.Parallel()
 
 		cachedPod := &corev1.Pod{
@@ -1009,8 +857,6 @@ func TestRunner(t *testing.T) {
 			WithObjects(livePod).
 			Build()
 
-		recorder := events.NewFakeRecorder(10)
-
 		var (
 			seenSource     string
 			committedAfter string
@@ -1021,16 +867,14 @@ func TestRunner(t *testing.T) {
 			reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)),
 			func() *corev1.Pod { return new(corev1.Pod) },
 			reconcilex.WithLiveFetch[*corev1.Pod](),
-			reconcilex.WithEventRecorder[*corev1.Pod](recorder),
 			reconcilex.WithRunnerOptimisticLock[*corev1.Pod](),
 			reconcilex.WithOnStatusCommitted(func(_, after *corev1.Pod) {
 				committedAfter = after.Status.Message
 			}),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("observe", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("observe", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
 					seenSource = s.Object().Labels[testSourceLabel]
 					s.Object().Status.Message = "ready"
-					s.RecordEvent(corev1.EventTypeNormal, "Ready", "Reconcile", "Pod ready")
 
 					return nil
 				}),
@@ -1047,13 +891,6 @@ func TestRunner(t *testing.T) {
 		assert.True(t, res.IsZero())
 		assert.Equal(t, "live", seenSource)
 		assert.Equal(t, "ready", committedAfter)
-
-		select {
-		case ev := <-recorder.Events:
-			assert.Contains(t, ev, "Pod ready")
-		default:
-			t.Fatal("expected event emitted by runner")
-		}
 	})
 
 	t.Run("ignores NotFound on fetch and returns non-NotFound fetch errors", func(t *testing.T) {
@@ -1100,10 +937,10 @@ func TestRunner(t *testing.T) {
 		require.ErrorIs(t, err, fetchErr)
 	})
 
-	t.Run("records error spans on step failure, combines runErr with flushErr, and handles flushErr on RequeueAfter and postReconcile error", func(t *testing.T) {
+	t.Run("combines runErr with flushErr and handles flushErr on RequeueAfter", func(t *testing.T) {
 		t.Parallel()
 
-		// Step error + tracer records error status on both step and reconcile spans.
+		// Step error reaches the queue.
 		pod := &corev1.Pod{
 			Name:      "step-err",
 			Namespace: testNamespace,
@@ -1114,27 +951,14 @@ func TestRunner(t *testing.T) {
 			WithObjects(pod).
 			Build()
 
-		exporter := tracetest.NewInMemoryExporter()
-		tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
-		t.Cleanup(func() {
-			_ = tp.Shutdown(context.Background())
-		})
-
 		stepErr := errors.New("step boom")
-
-		var postCalled bool
 
 		runner := reconcilex.NewRunner(
 			testDemoName,
 			reconcilex.NewKube(kubeClient),
 			func() *corev1.Pod { return new(corev1.Pod) },
-			reconcilex.WithTracer[*corev1.Pod](tp.Tracer("test")),
-			reconcilex.WithPostReconcile[*corev1.Pod](func(_ context.Context, _ client.ObjectKey) error {
-				postCalled = true
-				return nil
-			}),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("failing", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("failing", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
 					return stepErr
 				}),
 			),
@@ -1142,14 +966,6 @@ func TestRunner(t *testing.T) {
 
 		_, err := runner.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 		require.ErrorIs(t, err, stepErr)
-		assert.False(t, postCalled)
-
-		spans := exporter.GetSpans()
-		require.Len(t, spans, 2)
-
-		for _, sp := range spans {
-			assert.Equal(t, codes.Error, sp.Status.Code)
-		}
 
 		// Flush error joined with runErr.
 		flushErr := errors.New("status flush failed")
@@ -1172,8 +988,8 @@ func TestRunner(t *testing.T) {
 			testDemoName,
 			reconcilex.NewKube(flushErrClient),
 			func() *corev1.Pod { return new(corev1.Pod) },
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("mutate-and-fail", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("mutate-and-fail", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
 					s.Object().Status.Message = "failing"
 					return stepErr
 				}),
@@ -1189,8 +1005,8 @@ func TestRunner(t *testing.T) {
 			testDemoName,
 			reconcilex.NewKube(flushErrClient),
 			func() *corev1.Pod { return new(corev1.Pod) },
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("mutate-and-requeue", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("mutate-and-requeue", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
 					s.Object().Status.Message = "requeue"
 					return reconcilex.RequeueAfter(time.Second)
 				}),
@@ -1199,20 +1015,6 @@ func TestRunner(t *testing.T) {
 
 		_, err = requeueFlushRunner.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(flushErrPod)})
 		require.ErrorIs(t, err, flushErr)
-
-		// postReconcile error is returned.
-		postErr := errors.New("post hook failed")
-		postRunner := reconcilex.NewRunner(
-			testDemoName,
-			reconcilex.NewKube(kubeClient),
-			func() *corev1.Pod { return new(corev1.Pod) },
-			reconcilex.WithPostReconcile[*corev1.Pod](func(_ context.Context, _ client.ObjectKey) error {
-				return postErr
-			}),
-		)
-
-		_, err = postRunner.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
-		require.ErrorIs(t, err, postErr)
 	})
 
 	t.Run("handles EnsureFinalizer error and runFinalize error/NotFound/empty-finalizer branches", func(t *testing.T) {
@@ -1434,7 +1236,7 @@ func TestReconcilerFunc(t *testing.T) {
 		unexpected := func(*podContext) error {
 			return errors.New("continued after stop")
 		}
-		fn := reconcilex.WithHooks(reconcilex.Chain(observe, apply), hook("outer"), hook("inner"))
+		fn := reconcilex.Chain(observe, apply).WithHooks(hook("outer"), hook("inner"))
 		runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(cl), func() *corev1.Pod { return new(corev1.Pod) },
 			reconcilex.WithReconciler(fn),
 			reconcilex.WithReconciler(unexpected),
@@ -1473,9 +1275,10 @@ func TestReconcilerFunc(t *testing.T) {
 		t.Parallel()
 
 		failure := errors.New("rejected")
-		fn := reconcilex.WithHooks(func(context.Context) error {
+		body := reconcilex.ReconcilerFunc[context.Context](func(context.Context) error {
 			return errors.New("unexpected body")
-		}, func(_ reconcilex.ReconcilerFunc[context.Context]) reconcilex.ReconcilerFunc[context.Context] {
+		})
+		fn := body.WithHooks(func(_ reconcilex.ReconcilerFunc[context.Context]) reconcilex.ReconcilerFunc[context.Context] {
 			return func(context.Context) error { return failure }
 		})
 		err := fn(t.Context())
@@ -1491,19 +1294,13 @@ func TestReconcilerFunc(t *testing.T) {
 func TestControlSignals(t *testing.T) {
 	t.Parallel()
 
-	now := time.Unix(100, 0)
-	require.NoError(t, reconcilex.RequeueUntil(now, time.Time{}))
-	due, err := reconcilex.ResultFromError(reconcilex.RequeueUntil(now, now))
-	require.NoError(t, err)
-	assert.Equal(t, time.Millisecond, due.RequeueAfter)
-
-	rejected := reconcilex.Reject("Unavailable", "missing dependency")
+	rejected := reconcilex.PermanentRejection("Unavailable", "missing dependency")
 
 	var condition *reconcilex.ConditionError
 	require.ErrorAs(t, rejected, &condition)
 	assert.Equal(t, "Unavailable", condition.Reason)
 
-	retry := reconcilex.RequeueUntil(now, now.Add(time.Minute))
+	retry := reconcilex.RequeueAfter(time.Minute)
 	wrapped := fmt.Errorf("observe: %w", errors.Join(reconcilex.Stop(), retry, reconcilex.RequeueAfter(time.Second)))
 	assert.True(t, reconcilex.IsControlError(wrapped))
 	result, err := reconcilex.ResultFromError(wrapped)
@@ -1516,45 +1313,6 @@ func TestControlSignals(t *testing.T) {
 	result, err = reconcilex.ResultFromError(mixed)
 	require.ErrorIs(t, err, failure)
 	assert.Zero(t, result)
-}
-
-func TestAdapt(t *testing.T) {
-	t.Parallel()
-
-	type base = reconcilex.Context[*corev1.Pod]
-
-	type pass struct {
-		*base
-
-		observed int
-	}
-
-	type fn = reconcilex.ReconcilerFunc[*pass]
-
-	observe := func(c *pass) error {
-		c.observed++
-		return nil
-	}
-	verify := func(next fn) fn {
-		return func(c *pass) error {
-			assert.Zero(t, c.observed)
-			err := next(c)
-			assert.Equal(t, 2, c.observed)
-
-			return err
-		}
-	}
-	run := reconcilex.Chain(observe, observe).WithHooks(verify).Adapt(func(c *base) *pass {
-		return &pass{base: c}
-	})
-	pod := &corev1.Pod{Name: testDemoName, Namespace: testNamespace}
-	cl := fake.NewClientBuilder().WithObjects(pod).Build()
-
-	runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(cl), func() *corev1.Pod { return new(corev1.Pod) }, reconcilex.WithReconciler(run))
-	for range 2 {
-		_, err := runner.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
-		require.NoError(t, err)
-	}
 }
 
 func TestContextResources(t *testing.T) {
@@ -1662,14 +1420,9 @@ func TestRunnerStatusConflict(t *testing.T) {
 						return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 					},
 				}).Build()
-			postRuns := 0
 			runner := reconcilex.NewRunner(testDemoName, reconcilex.NewKube(c),
 				func() *corev1.Pod { return new(corev1.Pod) },
 				reconcilex.WithRunnerOptimisticLock[*corev1.Pod](),
-				reconcilex.WithPostReconcile[*corev1.Pod](func(context.Context, client.ObjectKey) error {
-					postRuns++
-					return nil
-				}),
 				reconcilex.WithReconciler(func(ctx *reconcilex.Context[*corev1.Pod]) error {
 					ctx.Object().Status.Message = "observed " + ctx.Object().Status.Reason
 					if tc.checkpoint {
@@ -1685,7 +1438,6 @@ func TestRunnerStatusConflict(t *testing.T) {
 			req := ctrl.Request{NamespacedName: key}
 			result, err := runner.Reconcile(t.Context(), req)
 			assert.Equal(t, 1, patches)
-			assert.Zero(t, postRuns)
 			if tc.failure != nil {
 				require.ErrorIs(t, err, tc.failure)
 				assert.True(t, apierrors.IsConflict(err))
@@ -1699,7 +1451,6 @@ func TestRunnerStatusConflict(t *testing.T) {
 			_, err = runner.Reconcile(t.Context(), req)
 			require.NoError(t, err)
 			assert.Equal(t, 2, patches)
-			assert.Equal(t, 1, postRuns)
 			require.NoError(t, c.Get(t.Context(), key, pod))
 			assert.Equal(t, "ConcurrentUpdate", pod.Status.Reason)
 			assert.Equal(t, "observed ConcurrentUpdate", pod.Status.Message)

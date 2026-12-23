@@ -124,7 +124,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		reconcilex.WithLiveFetch[*workspacesv1alpha1.Workspace](),
 		reconcilex.WithFinalizer(workspaceFinalizer, r.finalizeWorkspace),
 		reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.Workspace](),
-		reconcilex.WithClock[*workspacesv1alpha1.Workspace](r.clock),
+		reconcilex.WithRunnerClock[*workspacesv1alpha1.Workspace](r.clock),
 		reconcilex.WithOnStatusCommitted(func(before, after *workspacesv1alpha1.Workspace) {
 			if ready := meta.FindStatusCondition(after.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); ready != nil {
 				r.recordWorkspaceTransition(

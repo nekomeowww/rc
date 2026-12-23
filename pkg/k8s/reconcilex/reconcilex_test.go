@@ -288,7 +288,7 @@ func TestFinalizers(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 
-	t.Run("adds and removes finalizer idempotently", func(t *testing.T) {
+	t.Run("adds a finalizer idempotently", func(t *testing.T) {
 		t.Parallel()
 
 		pod := &corev1.Pod{
@@ -305,18 +305,9 @@ func TestFinalizers(t *testing.T) {
 		added, err = reconcilex.EnsureFinalizer(t.Context(), kubeClient, pod, testFinalizer)
 		require.NoError(t, err)
 		assert.False(t, added)
-
-		removed, err := reconcilex.RemoveFinalizer(t.Context(), kubeClient, pod, testFinalizer)
-		require.NoError(t, err)
-		assert.True(t, removed)
-		assert.False(t, controllerutil.ContainsFinalizer(pod, testFinalizer))
-
-		removed, err = reconcilex.RemoveFinalizer(t.Context(), kubeClient, pod, testFinalizer)
-		require.NoError(t, err)
-		assert.False(t, removed)
 	})
 
-	t.Run("returns patch error on EnsureFinalizer and RemoveFinalizer", func(t *testing.T) {
+	t.Run("returns the patch error of EnsureFinalizer", func(t *testing.T) {
 		t.Parallel()
 
 		patchErr := errors.New("patch denied")
@@ -337,16 +328,6 @@ func TestFinalizers(t *testing.T) {
 		added, err := reconcilex.EnsureFinalizer(t.Context(), kubeClient, pod, testFinalizer)
 		require.ErrorIs(t, err, patchErr)
 		assert.False(t, added)
-
-		podWithFin := &corev1.Pod{
-			Name:       "fin-err-remove",
-			Namespace:  testNamespace,
-			Finalizers: []string{testFinalizer},
-		}
-
-		removed, err := reconcilex.RemoveFinalizer(t.Context(), kubeClient, podWithFin, testFinalizer)
-		require.ErrorIs(t, err, patchErr)
-		assert.False(t, removed)
 	})
 }
 

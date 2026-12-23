@@ -130,9 +130,9 @@ func EnsureFinalizer(ctx context.Context, kubeClient client.Client, obj client.O
 	return true, nil
 }
 
-// RemoveFinalizer removes finalizer from obj and patches metadata when present.
+// removeFinalizer removes finalizer from obj and patches metadata when present.
 // It returns true when the finalizer was removed.
-func RemoveFinalizer(ctx context.Context, kubeClient client.Client, obj client.Object, finalizer string) (bool, error) {
+func removeFinalizer(ctx context.Context, kubeClient client.Client, obj client.Object, finalizer string) (bool, error) {
 	if !controllerutil.ContainsFinalizer(obj, finalizer) {
 		return false, nil
 	}

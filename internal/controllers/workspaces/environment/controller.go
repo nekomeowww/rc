@@ -156,7 +156,7 @@ func (r *WorkspaceEnvironmentReconciler) ensureRunner() *reconcilex.Runner[*work
 			"workspaces-workspaceenvironment",
 			kube,
 			func() *workspacesv1alpha1.WorkspaceEnvironment { return new(workspacesv1alpha1.WorkspaceEnvironment) },
-			reconcilex.WithClock[*workspacesv1alpha1.WorkspaceEnvironment](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
+			reconcilex.WithRunnerClock[*workspacesv1alpha1.WorkspaceEnvironment](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
 			reconcilex.WithReconciler(reconcilex.Chain(
 				r.stepRuntimeCheck,
 				r.stepCommit,

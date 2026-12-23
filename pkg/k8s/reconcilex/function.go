@@ -93,21 +93,8 @@ func (c *Context[T]) AwaitDeletedOne[U client.Object](key client.ObjectKey, afte
 // ReconcilerFunc reconciles one object or one of its dependencies.
 type ReconcilerFunc[C context.Context] func(C) error
 
-// Adapt derives a context for each invocation. Wrap the entire chain when
-// its functions need to share observations from the same pass.
-func (fn ReconcilerFunc[C]) Adapt[Base context.Context](derive func(Base) C) ReconcilerFunc[Base] {
-	return func(base Base) error {
-		return fn(derive(base))
-	}
-}
-
 // Hook wraps a reconciler. It may skip next or call it once.
 type Hook[C context.Context] func(next ReconcilerFunc[C]) ReconcilerFunc[C]
-
-// WithHooks wraps fn in registration order, with the first hook outermost.
-func WithHooks[C context.Context](fn ReconcilerFunc[C], hooks ...Hook[C]) ReconcilerFunc[C] {
-	return fn.WithHooks(hooks...)
-}
 
 // WithHooks wraps the receiver with the first hook outermost.
 func (fn ReconcilerFunc[C]) WithHooks(hooks ...Hook[C]) ReconcilerFunc[C] {

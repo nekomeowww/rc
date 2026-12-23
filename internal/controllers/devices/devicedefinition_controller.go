@@ -74,7 +74,6 @@ func (r *DeviceDefinitionReconciler) getRunner() *reconcilex.Runner[*devicesv1al
 			func() *devicesv1alpha1.DeviceDefinition {
 				return new(devicesv1alpha1.DeviceDefinition)
 			},
-			reconcilex.WithEventRecorder[*devicesv1alpha1.DeviceDefinition](r.Recorder),
 			reconcilex.WithReconciler(r.validateDefinition),
 			reconcilex.WithOnConditionError(func(
 				scope *reconcilex.Scope[*devicesv1alpha1.DeviceDefinition],

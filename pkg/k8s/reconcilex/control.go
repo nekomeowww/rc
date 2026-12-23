@@ -22,7 +22,6 @@ import (
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const nextLoopDelay = time.Millisecond
@@ -37,13 +36,13 @@ type statusConflictError struct{ error }
 
 func (e *statusConflictError) Unwrap() error { return e.error }
 
-// ErrNextLoop signals that the current reconcile pass mutated state and should
+// errNextLoop signals that the current reconcile pass mutated state and should
 // stop immediately and re-run on the next loop without counting as an error.
-var ErrNextLoop = errors.New("reconcile next loop")
+var errNextLoop = errors.New("reconcile next loop")
 
-// ErrStop signals that the current reconcile pass has converged and should stop
+// errStop signals that the current reconcile pass has converged and should stop
 // executing remaining steps without requeuing or recording an error.
-var ErrStop = errors.New("reconcile done")
+var errStop = errors.New("reconcile done")
 
 type requeueAfterError struct {
 	after time.Duration
@@ -57,7 +56,7 @@ func (e *requeueAfterError) Error() string {
 // current reconcile pass and requeue after d without recording an error.
 func RequeueAfter(d time.Duration) error {
 	if d <= 0 {
-		return ErrNextLoop
+		return errNextLoop
 	}
 
 	return &requeueAfterError{
@@ -65,44 +64,16 @@ func RequeueAfter(d time.Duration) error {
 	}
 }
 
-// RequeueUntil stops until deadline. A zero deadline continues the chain.
-// Pass the request clock as now to keep timer calculations deterministic.
-func RequeueUntil(now, deadline time.Time) error {
-	if deadline.IsZero() {
-		return nil
-	}
-
-	return RequeueAfter(delayUntil(now, deadline))
-}
-
-func delayUntil(now, deadline time.Time) time.Duration {
-	if remaining := deadline.Sub(now); remaining > 0 {
-		return remaining
-	}
-
-	return nextLoopDelay
-}
-
 // NextLoop returns a control-flow error that instructs Runner to stop the
 // current reconcile pass and re-run shortly without recording an error.
 func NextLoop() error {
-	return ErrNextLoop
+	return errNextLoop
 }
 
 // Stop returns a control-flow error that instructs Runner to stop running
 // subsequent steps and finish the reconcile pass cleanly without requeuing.
 func Stop() error {
-	return ErrStop
-}
-
-// Terminal wraps err as a controller-runtime TerminalError so the workqueue
-// logs and records the failure without retrying until a new event arrives.
-func Terminal(err error) error {
-	if err == nil {
-		return nil
-	}
-
-	return fmt.Errorf("terminal reconcile error: %w", reconcile.TerminalError(err))
+	return errStop
 }
 
 // ConditionError signals a structured domain rejection or precondition failure
@@ -148,11 +119,6 @@ func (e *ConditionError) Unwrap() error {
 	}
 
 	return e.Err
-}
-
-// Reject reports a permanent condition to the runner and waits for a watch event.
-func Reject(reason, message string) error {
-	return PermanentRejection(reason, message)
 }
 
 // PermanentRejection returns a ConditionError that does not requeue until a
@@ -231,10 +197,10 @@ func classifyControl(err error) (time.Duration, bool) {
 	case interface{ Unwrap() error }:
 		return classifyControl(signal.Unwrap())
 	default:
-		if errors.Is(err, ErrNextLoop) {
+		if errors.Is(err, errNextLoop) {
 			return nextLoopDelay, true
 		}
 
-		return 0, errors.Is(err, ErrStop)
+		return 0, errors.Is(err, errStop)
 	}
 }

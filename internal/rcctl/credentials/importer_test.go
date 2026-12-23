@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 )
 
 const (
@@ -61,6 +62,7 @@ func TestImportAgentCreatesAndUpdatesCredentialObjects(t *testing.T) {
 	assert.JSONEq(t, `{"auth":"first"}`, string(secret.Data[codexSecretKey]))
 	require.Len(t, secret.OwnerReferences, 1, "Secret is owned by AgentCredential")
 	assert.Equal(t, codexCredentialName, secret.OwnerReferences[0].Name)
+	assert.Equal(t, "credentials", secret.Labels[metadata.LabelSecretConsumer], "label the Secret for the rc Secret cache")
 
 	secret.Data["preserved"] = []byte("keep")
 	require.NoError(t, kubeClient.Update(context.Background(), secret), "add unrelated Secret data")

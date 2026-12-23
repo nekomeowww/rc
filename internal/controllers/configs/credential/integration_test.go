@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package configs
+package credentialctrl_test
 
 import (
 	"context"
@@ -28,6 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -42,7 +44,7 @@ var _ = Describe("Credential Controller", func() {
 	Context("When reconciling a resource", func() {
 		const (
 			resourceName      = "test-resource"
-			resourceNamespace = testNamespace
+			resourceNamespace = suiteNamespace
 		)
 
 		ctx := context.Background()
@@ -90,12 +92,13 @@ var _ = Describe("Credential Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 
-			controllerReconciler := &CredentialReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+			controllerReconciler, err := credentialctrl.New(reconcilex.NewKube(
+				k8sClient,
+				reconcilex.WithScheme(k8sClient.Scheme()),
+			))
+			Expect(err).NotTo(HaveOccurred())
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
@@ -118,7 +121,7 @@ var _ = Describe("Credential Controller", func() {
 	It("accepts each supported credential type with its matching payload", func() {
 		credentials := []*configsv1alpha1.Credential{
 			{
-				Name: "http-basic", Namespace: testNamespace,
+				Name: "http-basic", Namespace: suiteNamespace,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeHTTPBasicAuth,
 					HTTPBasicAuth: &configsv1alpha1.HTTPBasicAuthCredential{
@@ -131,7 +134,7 @@ var _ = Describe("Credential Controller", func() {
 				},
 			},
 			{
-				Name: "http-bearer", Namespace: testNamespace,
+				Name: "http-bearer", Namespace: suiteNamespace,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeHTTPBearerToken,
 					HTTPBearerToken: &configsv1alpha1.HTTPBearerTokenCredential{
@@ -143,7 +146,7 @@ var _ = Describe("Credential Controller", func() {
 				},
 			},
 			{
-				Name: "http-headers", Namespace: testNamespace,
+				Name: "http-headers", Namespace: suiteNamespace,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeHTTPHeaders,
 					HTTPHeaders: &configsv1alpha1.HTTPHeadersCredential{
@@ -170,7 +173,7 @@ var _ = Describe("Credential Controller", func() {
 	It("rejects an unsupported credential type", func() {
 		credential := &configsv1alpha1.Credential{
 			Name:      "unsupported-type",
-			Namespace: testNamespace,
+			Namespace: suiteNamespace,
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: "Password",
 				HTTPBasicAuth: &configsv1alpha1.HTTPBasicAuthCredential{
@@ -189,7 +192,7 @@ var _ = Describe("Credential Controller", func() {
 	It("rejects a credential payload that does not match its type", func() {
 		credential := &configsv1alpha1.Credential{
 			Name:      "mismatched-payload",
-			Namespace: testNamespace,
+			Namespace: suiteNamespace,
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: configsv1alpha1.CredentialTypeHTTPBearerToken,
 				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
@@ -210,7 +213,7 @@ var _ = Describe("Credential Controller", func() {
 
 	It("requires trusted host keys for an SSH private key", func() {
 		credential := &configsv1alpha1.Credential{
-			Name: "ssh-without-known-hosts", Namespace: testNamespace,
+			Name: "ssh-without-known-hosts", Namespace: suiteNamespace,
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
 				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{

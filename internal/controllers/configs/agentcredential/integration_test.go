@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package configs
+package agentcredentialctrl_test
 
 import (
 	"context"
@@ -28,6 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 var _ = Describe("AgentCredential Controller", func() {
@@ -36,7 +38,7 @@ var _ = Describe("AgentCredential Controller", func() {
 	Context("When reconciling a resource", func() {
 		const (
 			resourceName      = "test-resource"
-			resourceNamespace = testNamespace
+			resourceNamespace = suiteNamespace
 			agentSecretName   = "agent-auth"
 		)
 
@@ -79,12 +81,13 @@ var _ = Describe("AgentCredential Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 
-			controllerReconciler := &AgentCredentialReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+			controllerReconciler, err := agentcredentialctrl.New(reconcilex.NewKube(
+				k8sClient,
+				reconcilex.WithScheme(k8sClient.Scheme()),
+			))
+			Expect(err).NotTo(HaveOccurred())
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+			_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
@@ -102,7 +105,7 @@ var _ = Describe("AgentCredential Controller", func() {
 	It("rejects an unsupported agent type", func() {
 		agentCredential := &configsv1alpha1.AgentCredential{
 			Name:      "unsupported-agent",
-			Namespace: testNamespace,
+			Namespace: suiteNamespace,
 			Spec: configsv1alpha1.AgentCredentialSpec{
 				Agent: "other",
 				SecretKeyRef: configsv1alpha1.SecretKeyReference{

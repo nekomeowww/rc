@@ -51,7 +51,8 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
+	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
+	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
@@ -350,18 +351,12 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 
 	return []reconcilex.Registration{
 		{
-			Name: "agentcredential",
-			Setup: (&configscontroller.AgentCredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  agentcredentialctrl.Name,
+			Setup: agentcredentialctrl.SetupWithManager,
 		},
 		{
-			Name: "credential",
-			Setup: (&configscontroller.CredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  credentialctrl.Name,
+			Setup: credentialctrl.SetupWithManager,
 		},
 		{
 			Name: "repositories-repository",

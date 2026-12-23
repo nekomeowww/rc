@@ -63,6 +63,19 @@ func TestResolveDefault(t *testing.T) {
 		assert.False(t, def.LXCFSSupported())
 	})
 
+	// ROOT CAUSE:
+	// The Block home sidecar needs bidirectional mount propagation. runsc
+	// rejects rshared before the sidecar starts. Only offer Filesystem.
+	t.Run("rejects Block homes on gVisor and runsc", func(t *testing.T) {
+		t.Parallel()
+
+		for _, class := range []string{"gvisor", "runsc-nvproxy"} {
+			def := runtimedef.ResolveDefault(class)
+			assert.False(t, def.SupportsVolumeMode(corev1.PersistentVolumeBlock), class)
+			assert.True(t, def.SupportsVolumeMode(corev1.PersistentVolumeFilesystem), class)
+		}
+	})
+
 	t.Run("gvisor and runsc default to disabled DinD and nvproxy GPU", func(t *testing.T) {
 		t.Parallel()
 

@@ -101,7 +101,7 @@ var defaultRuntimePresets = []runtimePreset{
 						Memory: &ResourceResizeCapability{ResizeBehavior: NewResourceResizeBehaviorRebuild()},
 					},
 					Storage: &StorageCapability{
-						Volume: NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem, corev1.PersistentVolumeBlock),
+						Volume: NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
 						LXCFS:  NewToggleCapability(false),
 					},
 				},

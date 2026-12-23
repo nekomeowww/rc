@@ -108,7 +108,10 @@ invalid one, from restarting or downgrading running Workspaces:
   `Accepted=False` or is deleted, when a tie appears at the top priority, or
   when a Feature Gate now refuses the request, `RuntimeResolved` becomes False
   with the reason. A Workspace that has a Pod keeps it and keeps the Resolved
-  Runtime it recorded. A Workspace without a Pod does not start. The
+  Runtime it recorded. A Workspace without a Pod does not start, with one
+  exception: when the recorded definition was deleted, nothing is running to
+  protect and the deletion was an explicit act, so the Workspace resolves
+  fresh and records a Warning Event naming the old and new definition. The
   controller never switches to the next candidate on its own, because that
   could silently run a Workspace on a weaker runtime build.
 - **Changing winner.** When a different definition becomes the applied one,

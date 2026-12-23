@@ -291,6 +291,7 @@ func (a *Archiver) SyncSuspended(session reconcilex.Session, ws *Workspace, chec
 		if err != nil {
 			return err
 		}
+
 		archived.SourceVolumeMode = mode
 
 		err = cleanupSuspended(session, ws, true)

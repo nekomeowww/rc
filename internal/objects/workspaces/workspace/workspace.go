@@ -203,6 +203,7 @@ func (ws *Workspace) ResolveRuntime(session reconcilex.Session) error {
 				return reconcilex.PermanentRejection(workspaceobj.ReasonIncompatibleRuntimeCapabilities,
 					fmt.Sprintf("Pending home PVC conflicts with snapshot volumeMode=%s", mode))
 			}
+
 			ws.Plan.HomeVolume.RestoreFrom = cfval.Inherited(mode)
 		}
 	}

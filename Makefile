@@ -123,6 +123,8 @@ CSI_HOSTPATH_STORAGE_CLASS ?= csi-hostpath-sc
 # kwok fakes Nodes and Pod status for the controller-level e2e suite.
 KWOK_VERSION ?= v0.8.0
 KWOK_KIND_CLUSTER ?= rc-test-e2e-kwok
+# KIND_CONFIG optionally passes a kind cluster configuration file to "kind create cluster".
+KIND_CONFIG ?=
 
 .PHONY: setup-kind
 setup-kind: setup-kind-cluster ## Set up a single-node Kind cluster with CSI volume cloning.
@@ -138,7 +140,7 @@ setup-kind-cluster: ## Create a single-node Kind cluster without add-ons if it d
 		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
 	else \
 		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-		$(KIND) create cluster --name "$(KIND_CLUSTER)"; \
+		$(KIND) create cluster --name "$(KIND_CLUSTER)" $(if $(KIND_CONFIG),--config "$(KIND_CONFIG)"); \
 	fi
 
 .PHONY: setup-csi-hostpath
@@ -230,6 +232,53 @@ test-e2e-kwok: manifests generate fmt vet test-e2e-kwok-run ## Run the controlle
 .PHONY: cleanup-test-e2e-kwok
 cleanup-test-e2e-kwok: ## Tear down the Kind cluster used for kwok e2e tests.
 	@$(MAKE) cleanup-kind KIND_CLUSTER="$(KWOK_KIND_CLUSTER)"
+
+# The lifecycle benchmark runs create, suspend, wake, and delete loops against a
+# deployed manager and records latency, reconcile metrics, and audited API
+# server requests. See docs/ai/references/workspaces/2026-12-24-lifecycle-benchmark-note.md.
+BENCH_KIND_CONFIG ?= test/e2e/bench/kind-audit.yaml
+BENCH_KWOK_KIND_CLUSTER ?= rc-bench-kwok
+BENCH_KIND_CLUSTER ?= rc-bench-kind
+BENCH_OUTPUT_DIR ?= $(CURDIR)/bin/bench
+# BENCH_CYCLES, BENCH_CONCURRENCY, BENCH_STEADY_COUNT, and BENCH_STEADY_SECONDS
+# are read by the benchmark specs from the environment when set.
+
+.PHONY: setup-bench-e2e-kwok
+setup-bench-e2e-kwok: ## Set up an audited Kind cluster with kwok fake nodes for the lifecycle benchmark.
+	@start="$$(date +%s)"; \
+	$(MAKE) setup-kind-cluster KIND_CLUSTER="$(BENCH_KWOK_KIND_CLUSTER)" KIND_CONFIG="$(BENCH_KIND_CONFIG)" && \
+	$(MAKE) setup-kwok KIND_CLUSTER="$(BENCH_KWOK_KIND_CLUSTER)" && \
+	echo "Benchmark cluster '$(BENCH_KWOK_KIND_CLUSTER)' ready in $$(( $$(date +%s) - start ))s"
+
+.PHONY: bench-e2e-kwok
+bench-e2e-kwok: setup-bench-e2e-kwok ## Run the Workspace lifecycle benchmark on kwok fake nodes.
+	@e2e_tmp="$$(mktemp -d)"; \
+	trap 'rm -rf "$$e2e_tmp"' EXIT; \
+	$(KIND) get kubeconfig --name "$(BENCH_KWOK_KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
+	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND="$$(command -v $(KIND))" KIND_CLUSTER=$(BENCH_KWOK_KIND_CLUSTER) \
+		RC_BENCH=1 BENCH_OUTPUT_DIR="$(BENCH_OUTPUT_DIR)/kwok" BENCH_AUDIT_NODE="$(BENCH_KWOK_KIND_CLUSTER)-control-plane" \
+		go run github.com/onsi/ginkgo/v2/ginkgo --procs=1 --tags=e2e_kwok --label-filter=bench -v --timeout=60m ./test/e2e/kwok/
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+		$(MAKE) cleanup-kind KIND_CLUSTER="$(BENCH_KWOK_KIND_CLUSTER)"; \
+	fi
+
+.PHONY: setup-bench-e2e-kind
+setup-bench-e2e-kind: ## Set up an audited Kind cluster with CSI volume cloning for the lifecycle benchmark.
+	@start="$$(date +%s)"; \
+	$(MAKE) setup-kind KIND_CLUSTER="$(BENCH_KIND_CLUSTER)" KIND_CONFIG="$(BENCH_KIND_CONFIG)" && \
+	echo "Benchmark cluster '$(BENCH_KIND_CLUSTER)' ready in $$(( $$(date +%s) - start ))s"
+
+.PHONY: bench-e2e-kind
+bench-e2e-kind: setup-bench-e2e-kind ## Run the Workspace lifecycle benchmark with real runtime Pods on Kind.
+	@e2e_tmp="$$(mktemp -d)"; \
+	trap 'rm -rf "$$e2e_tmp"' EXIT; \
+	$(KIND) get kubeconfig --name "$(BENCH_KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
+	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND="$$(command -v $(KIND))" KIND_CLUSTER=$(BENCH_KIND_CLUSTER) \
+		RC_BENCH=1 CERT_MANAGER_INSTALL_SKIP=true BENCH_OUTPUT_DIR="$(BENCH_OUTPUT_DIR)/kind" BENCH_AUDIT_NODE="$(BENCH_KIND_CLUSTER)-control-plane" \
+		go run github.com/onsi/ginkgo/v2/ginkgo --procs=1 --tags=e2e --label-filter=bench -v --timeout=90m ./test/e2e/
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+		$(MAKE) cleanup-kind KIND_CLUSTER="$(BENCH_KIND_CLUSTER)"; \
+	fi
 
 .PHONY: cleanup-kind
 cleanup-kind: ## Tear down a named Kind cluster.

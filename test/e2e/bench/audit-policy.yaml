@@ -1,0 +1,15 @@
+# Audit policy for the lifecycle benchmark (make bench-e2e-kwok, bench-e2e-kind).
+# It records only requests from the rc controller-manager ServiceAccount, at
+# Metadata level, so the benchmark can count the manager's API server calls by
+# verb and resource. RequestReceived is omitted: a request is counted from its
+# ResponseComplete event, and a watch from its ResponseStarted event.
+# Reference: https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - RequestReceived
+rules:
+  - level: Metadata
+    users:
+      - system:serviceaccount:rc-system:rc-controller-manager
+  - level: None

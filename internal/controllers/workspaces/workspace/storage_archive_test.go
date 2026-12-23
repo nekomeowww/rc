@@ -2155,7 +2155,7 @@ func TestStorageArchiveWake(t *testing.T) {
 			return clk, wsObj, archiveClient, kubeClient, reconciler
 		}
 
-		const gvisorJobRolloutYAML = `
+		const standaloneJobRolloutYAML = `
 apiVersion: config.rc.ayaka.io/v1alpha1
 storageArchive:
   clusterName: example-cluster
@@ -2165,8 +2165,8 @@ storageArchive:
 rollouts:
   archiveRestoreMode:
     rules:
-      - name: gvisor-runc-restore
-        matchRuntimeClasses: ["gvisor"]
+      - name: standalone-restore
+        matchRuntimeClasses: ["gvisor", "kata-block-job"]
         value: job
 `
 
@@ -2179,7 +2179,7 @@ rollouts:
 				"ws-job-fs",
 				"gvisor",
 				corev1.PersistentVolumeFilesystem,
-				gvisorJobRolloutYAML,
+				standaloneJobRolloutYAML,
 			)
 			key := client.ObjectKeyFromObject(wsObj)
 
@@ -2258,9 +2258,9 @@ rollouts:
 			_, wsObj, _, kubeClient, reconciler := newArchivedWorkspaceFixture(
 				t,
 				"ws-job-block",
-				"gvisor",
+				"kata-block-job",
 				corev1.PersistentVolumeBlock,
-				gvisorJobRolloutYAML,
+				standaloneJobRolloutYAML,
 			)
 			key := client.ObjectKeyFromObject(wsObj)
 
@@ -2311,7 +2311,7 @@ rollouts:
 				"ws-job-suspend",
 				"gvisor",
 				corev1.PersistentVolumeFilesystem,
-				gvisorJobRolloutYAML,
+				standaloneJobRolloutYAML,
 			)
 			key := client.ObjectKeyFromObject(wsObj)
 
@@ -2349,7 +2349,7 @@ rollouts:
 				"ws-job-fail",
 				"gvisor",
 				corev1.PersistentVolumeFilesystem,
-				gvisorJobRolloutYAML,
+				standaloneJobRolloutYAML,
 			)
 			key := client.ObjectKeyFromObject(wsObj)
 
@@ -2407,7 +2407,7 @@ rollouts:
 				"ws-pod-mode",
 				"kata-clh",
 				corev1.PersistentVolumeFilesystem,
-				gvisorJobRolloutYAML,
+				standaloneJobRolloutYAML,
 			)
 			key := client.ObjectKeyFromObject(wsObj)
 

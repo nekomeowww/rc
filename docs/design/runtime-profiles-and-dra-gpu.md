@@ -51,7 +51,7 @@ Replace scattered RuntimeClass prefix checks with a declarative `runtimedef.Defi
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `kata-*` | `nil` (host) | `privileged: {}` | `[Filesystem, Block]` | `rebuild: {}` | `vfio: {}` | `[PodCertificate]` | `false` |
 | `sysbox-*` | `false` | `unprivileged: {}` | `[Filesystem]` | `rebuild: {}` | `hostDevice: {}` | `[CSI, PodCertificate]` | `false` |
-| `gvisor*` / `runsc*` | `nil` (host) | `disabled: {}` | `[Filesystem, Block]` | `rebuild: {}` | `nvproxy: {}`[^gvisor-nvproxy] | `[CSI, PodCertificate]` | `false` |
+| `gvisor*` / `runsc*` | `nil` (host) | `disabled: {}` | `[Filesystem]` | `rebuild: {}` | `nvproxy: {}`[^gvisor-nvproxy] | `[CSI, PodCertificate]` | `false` |
 | default (`""` / `runc`) | `nil` (host) | `unsafePrivileged: {}`[^unsafe] | `[Filesystem, Block]` | `inPlace: {}` | `hostDevice: {}` | `[CSI, PodCertificate]` | `true` |
 
 [^unsafe]: On the default `runc` runtime, DinD still requires `docker.allowUnsafeDefaultRuntime: true`.

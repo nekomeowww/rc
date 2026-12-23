@@ -205,6 +205,15 @@ linters:
       - linters:
           - noctx
         path: test/utils/
+      # WORKAROUND: the old reconcilex Runner model is marked Deprecated while
+      # controllers move to reconcilex.New one ticket at a time.
+      # Root cause: staticcheck SA1019 reports every use of a deprecated
+      # identifier, and about 25 packages still use the old model.
+      # Reference: pkg/k8s/reconcilex/README.md, "Migrating from Runner".
+      # Remove when: T10 of the reconcile redesign deletes the old model.
+      - linters:
+          - staticcheck
+        text: 'SA1019: .*github\.com/nekomeowww/rc/pkg/k8s/reconcilex\.'
     paths:
       - third_party$
       - builtin$

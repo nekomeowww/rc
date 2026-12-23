@@ -44,7 +44,7 @@ func newObject[T any]() T {
 // KubeOption configures a Kube client wrapper.
 type KubeOption func(*Kube)
 
-// WithLiveReader configures the uncached APIReader used by GetLive.
+// WithLiveReader configures the uncached APIReader used for live reads.
 func WithLiveReader(reader client.Reader) KubeOption {
 	return func(k *Kube) {
 		if reader != nil {
@@ -73,7 +73,7 @@ type Kube struct {
 }
 
 // NewKube constructs a Kube handle backed by cached. When WithLiveReader is
-// omitted, GetLive falls back to cached. When WithScheme is omitted, Scheme
+// omitted, live reads fall back to cached. When WithScheme is omitted, Scheme
 // defaults to cached.Scheme().
 func NewKube(cached client.Client, opts ...KubeOption) *Kube {
 	k := &Kube{
@@ -108,29 +108,13 @@ func (k *Kube) Scheme() *runtime.Scheme {
 	return k.scheme
 }
 
-// GetCached reads key from the informer-backed client cache.
-func (k *Kube) GetCached(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-	err := k.cached.Get(ctx, key, obj)
-	if err != nil {
-		return fmt.Errorf("get cached %T %s: %w", obj, key, err)
-	}
-
-	return nil
-}
-
-// GetLive reads key directly from the configured uncached APIReader.
-func (k *Kube) GetLive(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-	err := k.live.Get(ctx, key, obj)
-	if err != nil {
-		return fmt.Errorf("get live %T %s: %w", obj, key, err)
-	}
-
-	return nil
-}
-
 // Ensure creates or merge-patches desired without setting a controller owner
 // reference, skipping the patch when mutate produces no diff. It returns true
 // when the object was created or patched.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Apply.
 func (k *Kube) Ensure(
 	ctx context.Context,
 	desired client.Object,
@@ -153,6 +137,10 @@ func (k *Kube) Ensure(
 // EnsureOwned creates or merge-patches desired with owner set as its
 // controller reference, skipping the patch when mutate produces no diff.
 // It returns true when the object was created or patched.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Apply.
 func (k *Kube) EnsureOwned(
 	ctx context.Context,
 	owner client.Object,
@@ -191,6 +179,10 @@ func (k *Kube) EnsureOwned(
 
 // DeleteIfExists deletes obj and ignores NotFound errors. It returns true when
 // the delete request removed an existing object.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Delete.
 func (k *Kube) DeleteIfExists(ctx context.Context, obj client.Object, opts ...client.DeleteOption) (bool, error) {
 	err := k.cached.Delete(ctx, obj, opts...)
 	if err != nil {
@@ -206,6 +198,10 @@ func (k *Kube) DeleteIfExists(ctx context.Context, obj client.Object, opts ...cl
 
 // GetOne reads key directly from the configured uncached APIReader into a
 // freshly allocated T.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.GetLive, only right before an irreversible act.
 func (k *Kube) GetOne[T client.Object](ctx context.Context, key client.ObjectKey) (T, error) {
 	var zero T
 
@@ -221,6 +217,10 @@ func (k *Kube) GetOne[T client.Object](ctx context.Context, key client.ObjectKey
 
 // GetCachedOne reads key from the informer-backed client cache into a freshly
 // allocated T.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Get.
 func (k *Kube) GetCachedOne[T client.Object](ctx context.Context, key client.ObjectKey) (T, error) {
 	var zero T
 
@@ -238,6 +238,10 @@ func (k *Kube) GetCachedOne[T client.Object](ctx context.Context, key client.Obj
 // allocated U. When the object is not found, it returns a *ConditionError
 // (RetryableRejection when requeueAfter is positive, or PermanentRejection
 // otherwise). Real API errors are returned directly.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Get and an Unhealthy Observation.
 func (k *Kube) RequireCached[U client.Object](
 	ctx context.Context,
 	key client.ObjectKey,
@@ -265,6 +269,10 @@ func (k *Kube) RequireCached[U client.Object](
 
 // ListMany lists objects matching opts directly from the configured uncached
 // APIReader into a freshly allocated L.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.ListLive, only right before an irreversible act.
 func (k *Kube) ListMany[L client.ObjectList](ctx context.Context, opts ...client.ListOption) (L, error) {
 	var zero L
 
@@ -280,6 +288,10 @@ func (k *Kube) ListMany[L client.ObjectList](ctx context.Context, opts ...client
 
 // ListCachedMany lists objects matching opts from the informer-backed client
 // cache into a freshly allocated L.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.List.
 func (k *Kube) ListCachedMany[L client.ObjectList](ctx context.Context, opts ...client.ListOption) (L, error) {
 	var zero L
 
@@ -295,43 +307,12 @@ func (k *Kube) ListCachedMany[L client.ObjectList](ctx context.Context, opts ...
 
 // DeleteOne deletes obj and ignores NotFound errors. It returns true when the
 // delete request removed an existing object.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.Delete.
 func (k *Kube) DeleteOne[T client.Object](ctx context.Context, obj T, opts ...client.DeleteOption) (bool, error) {
 	return k.DeleteIfExists(ctx, obj, opts...)
-}
-
-// EnsureOne creates or merge-patches desired without setting a controller owner
-// reference, skipping the patch when mutate produces no diff. It returns true
-// when the object was created or patched.
-func (k *Kube) EnsureOne[T client.Object](
-	ctx context.Context,
-	desired T,
-	mutate func(T) error,
-) (bool, error) {
-	return k.Ensure(ctx, desired, func() error {
-		if mutate != nil {
-			return mutate(desired)
-		}
-
-		return nil
-	})
-}
-
-// EnsureOwnedBy creates or merge-patches desired with owner set as its
-// controller reference, skipping the patch when mutate produces no diff.
-// It returns true when the object was created or patched.
-func (k *Kube) EnsureOwnedBy[T client.Object](
-	ctx context.Context,
-	owner client.Object,
-	desired T,
-	mutate func(T) error,
-) (bool, error) {
-	return k.EnsureOwned(ctx, owner, desired, func() error {
-		if mutate != nil {
-			return mutate(desired)
-		}
-
-		return nil
-	})
 }
 
 // AdoptInto transfers ownership of target to newOwner by clearing existing
@@ -372,4 +353,42 @@ func (k *Kube) AdoptInto[T client.Object](
 	}
 
 	return nil
+}
+
+// getCached reads key from the informer-backed client cache.
+func (k *Kube) getCached(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	err := k.cached.Get(ctx, key, obj)
+	if err != nil {
+		return fmt.Errorf("get cached %T %s: %w", obj, key, err)
+	}
+
+	return nil
+}
+
+// getLive reads key directly from the configured uncached APIReader.
+func (k *Kube) getLive(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	err := k.live.Get(ctx, key, obj)
+	if err != nil {
+		return fmt.Errorf("get live %T %s: %w", obj, key, err)
+	}
+
+	return nil
+}
+
+// ensureOwnedBy creates or merge-patches desired with owner set as its
+// controller reference, skipping the patch when mutate produces no diff.
+// It returns true when the object was created or patched.
+func (k *Kube) ensureOwnedBy[T client.Object](
+	ctx context.Context,
+	owner client.Object,
+	desired T,
+	mutate func(T) error,
+) (bool, error) {
+	return k.EnsureOwned(ctx, owner, desired, func() error {
+		if mutate != nil {
+			return mutate(desired)
+		}
+
+		return nil
+	})
 }

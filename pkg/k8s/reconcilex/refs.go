@@ -46,7 +46,7 @@ func (k *Kube) ReadConfigMapKey(
 
 	var configMap corev1.ConfigMap
 
-	err := k.GetCached(ctx, types.NamespacedName{
+	err := k.getCached(ctx, types.NamespacedName{
 		Namespace: namespace,
 		Name:      ref.Name,
 	}, &configMap)
@@ -86,7 +86,7 @@ func (k *Kube) ReadSecretKey(
 
 	var secret corev1.Secret
 
-	err := k.GetCached(ctx, types.NamespacedName{
+	err := k.getCached(ctx, types.NamespacedName{
 		Namespace: namespace,
 		Name:      ref.Name,
 	}, &secret)

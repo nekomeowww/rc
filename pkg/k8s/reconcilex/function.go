@@ -27,6 +27,10 @@ import (
 
 // Context shares the request cancellation, clock, object and status snapshot
 // across all reconcilers and hooks in one pass.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass.
 type Context[T client.Object] struct {
 	context.Context
 	*Scope[T]
@@ -91,23 +95,18 @@ func (c *Context[T]) AwaitDeletedOne[U client.Object](key client.ObjectKey, afte
 }
 
 // ReconcilerFunc reconciles one object or one of its dependencies.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Phase.
 type ReconcilerFunc[C context.Context] func(C) error
 
-// Adapt derives a context for each invocation. Wrap the entire chain when
-// its functions need to share observations from the same pass.
-func (fn ReconcilerFunc[C]) Adapt[Base context.Context](derive func(Base) C) ReconcilerFunc[Base] {
-	return func(base Base) error {
-		return fn(derive(base))
-	}
-}
-
 // Hook wraps a reconciler. It may skip next or call it once.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Phase.
 type Hook[C context.Context] func(next ReconcilerFunc[C]) ReconcilerFunc[C]
-
-// WithHooks wraps fn in registration order, with the first hook outermost.
-func WithHooks[C context.Context](fn ReconcilerFunc[C], hooks ...Hook[C]) ReconcilerFunc[C] {
-	return fn.WithHooks(hooks...)
-}
 
 // WithHooks wraps the receiver with the first hook outermost.
 func (fn ReconcilerFunc[C]) WithHooks(hooks ...Hook[C]) ReconcilerFunc[C] {
@@ -119,6 +118,10 @@ func (fn ReconcilerFunc[C]) WithHooks(hooks ...Hook[C]) ReconcilerFunc[C] {
 }
 
 // Chain runs functions in order until one stops, requests a retry or fails.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Phases.
 func Chain[C context.Context](functions ...ReconcilerFunc[C]) ReconcilerFunc[C] {
 	return func(c C) error {
 		for _, fn := range functions {
@@ -134,6 +137,10 @@ func Chain[C context.Context](functions ...ReconcilerFunc[C]) ReconcilerFunc[C] 
 
 // WithReconciler registers a function on the normal path, after fetch and
 // finalizer setup. Deletion is handled separately by WithFinalizer.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Phases.
 func WithReconciler[T client.Object](fn ReconcilerFunc[*Context[T]]) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.functions = append(r.functions, fn)

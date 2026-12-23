@@ -457,7 +457,7 @@ func TestKubeGenericMethods(t *testing.T) {
 		assert.Len(t, cachedList.Items, 1)
 	})
 
-	t.Run("EnsureOne, EnsureOwnedBy, DeleteOne, and AwaitDeletedOne", func(t *testing.T) {
+	t.Run("Ensure, EnsureOwned, DeleteOne, and AwaitDeletedOne", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := testCoreScheme(t)
@@ -478,8 +478,8 @@ func TestKubeGenericMethods(t *testing.T) {
 			Namespace: testNamespace,
 		}
 
-		changed, err := kube.EnsureOwnedBy(t.Context(), owner, cm, func(target *corev1.ConfigMap) error {
-			target.Data = map[string]string{
+		changed, err := kube.EnsureOwned(t.Context(), owner, cm, func() error {
+			cm.Data = map[string]string{
 				"k": "v1",
 			}
 
@@ -494,8 +494,8 @@ func TestKubeGenericMethods(t *testing.T) {
 			Namespace: testNamespace,
 		}
 
-		changed, err = kube.EnsureOne(t.Context(), plain, func(target *corev1.ConfigMap) error {
-			target.Data = map[string]string{
+		changed, err = kube.Ensure(t.Context(), plain, func() error {
+			plain.Data = map[string]string{
 				"a": "b",
 			}
 
@@ -619,6 +619,33 @@ func TestConditionError(t *testing.T) {
 		assert.Positive(t, clamped.RequeueAfter)
 	})
 
+	// ROOT CAUSE:
+	//
+	// classifyControl treated every *ConditionError as a control signal, so a
+	// condition error that wrapped a failed API call returned no error to the
+	// work queue and skipped its backoff.
+	//
+	// A ConditionError is now a control signal only when its cause is nil or
+	// itself a control signal; a real cause reaches the queue.
+	t.Run("keeps backoff when the cause is a real failure", func(t *testing.T) {
+		t.Parallel()
+
+		apiErr := apierrors.NewServiceUnavailable("etcd is down")
+		err := &reconcilex.ConditionError{
+			Reason:       "PodCreateFailed",
+			Message:      "could not create Pod",
+			RequeueAfter: time.Second,
+			Err:          apiErr,
+		}
+		assert.False(t, reconcilex.IsControlError(err))
+
+		_, outErr := reconcilex.ResultFromError(err)
+		require.ErrorIs(t, outErr, apiErr)
+
+		waiting := &reconcilex.ConditionError{Reason: "Waiting", Err: reconcilex.Stop()}
+		assert.True(t, reconcilex.IsControlError(waiting))
+	})
+
 	t.Run("unwraps underlying cause and formats variants", func(t *testing.T) {
 		t.Parallel()
 
@@ -640,11 +667,8 @@ func TestConditionError(t *testing.T) {
 	})
 }
 
-func TestScopeClockRequeueAndGenericMethods(t *testing.T) {
+func TestScopeGenericMethods(t *testing.T) {
 	t.Parallel()
-
-	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	fakeClk := clocktesting.NewFakePassiveClock(now)
 
 	scheme := testCoreScheme(t)
 	owner := &corev1.ConfigMap{
@@ -663,28 +687,8 @@ func TestScopeClockRequeueAndGenericMethods(t *testing.T) {
 		Build()
 	kube := reconcilex.NewKube(c)
 
-	scope, err := reconcilex.NewScope(owner, kube, reconcilex.WithScopeClock[*corev1.ConfigMap](fakeClk))
+	scope, err := reconcilex.NewScope(owner, kube)
 	require.NoError(t, err)
-	assert.Equal(t, now, scope.Now())
-	assert.Equal(t, fakeClk, scope.Clock())
-
-	// Non-positive and zero deadlines are ignored.
-	scope.RequeueAfter(0)
-	scope.RequeueAfter(-time.Second)
-	scope.RequeueUntil(time.Time{})
-	assert.Zero(t, scope.PendingRequeueAfter())
-
-	// Earliest positive duration wins.
-	scope.RequeueAfter(30 * time.Second)
-	scope.RequeueAfter(45 * time.Second)
-	assert.Equal(t, 30*time.Second, scope.PendingRequeueAfter())
-
-	scope.RequeueUntil(now.Add(10 * time.Second))
-	assert.Equal(t, 10*time.Second, scope.PendingRequeueAfter())
-
-	// Past deadline clamps to nextLoopDelay.
-	scope.RequeueUntil(now.Add(-5 * time.Second))
-	assert.Equal(t, time.Millisecond, scope.PendingRequeueAfter())
 
 	// EnsureOwnedOne & Adopt.
 	child := &corev1.Secret{
@@ -717,7 +721,7 @@ func TestRunnerConditionErrorAndSoftRequeue(t *testing.T) {
 
 		scheme := testCoreScheme(t)
 		pod := &corev1.Pod{
-			Name:      "demo",
+			Name:      testDemoName,
 			Namespace: testNamespace,
 		}
 
@@ -728,15 +732,15 @@ func TestRunnerConditionErrorAndSoftRequeue(t *testing.T) {
 			Build()
 
 		runner := reconcilex.NewRunner(
-			"demo",
+			testDemoName,
 			reconcilex.NewKube(c),
 			func() *corev1.Pod { return new(corev1.Pod) },
 			reconcilex.WithOnConditionError(func(s *reconcilex.Scope[*corev1.Pod], ce *reconcilex.ConditionError) {
 				s.Object().Status.Reason = ce.Reason
 				s.Object().Status.Message = ce.Message
 			}),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("validate", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
+			withSteps(
+				stepFunc("validate", func(_ context.Context, _ *reconcilex.Scope[*corev1.Pod]) error {
 					return reconcilex.RetryableRejection("InvalidRuntime", "missing class", 12*time.Second)
 				}),
 			),
@@ -754,7 +758,7 @@ func TestRunnerConditionErrorAndSoftRequeue(t *testing.T) {
 		assert.Equal(t, "missing class", persisted.Status.Message)
 	})
 
-	t.Run("folds Scope.RequeueAfter and RequeueUntil with WithClock", func(t *testing.T) {
+	t.Run("folds Scope.RequeueAfter hints with WithRunnerClock", func(t *testing.T) {
 		t.Parallel()
 
 		now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
@@ -762,7 +766,7 @@ func TestRunnerConditionErrorAndSoftRequeue(t *testing.T) {
 
 		scheme := testCoreScheme(t)
 		pod := &corev1.Pod{
-			Name:      "demo",
+			Name:      testDemoName,
 			Namespace: testNamespace,
 		}
 
@@ -772,17 +776,19 @@ func TestRunnerConditionErrorAndSoftRequeue(t *testing.T) {
 			Build()
 
 		runner := reconcilex.NewRunner(
-			"demo",
+			testDemoName,
 			reconcilex.NewKube(c),
 			func() *corev1.Pod { return new(corev1.Pod) },
-			reconcilex.WithClock[*corev1.Pod](fakeClk),
-			reconcilex.WithSteps(
-				reconcilex.StepFunc("step-1", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
+			reconcilex.WithRunnerClock[*corev1.Pod](fakeClk),
+			withSteps(
+				stepFunc("step-1", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
 					s.RequeueAfter(20 * time.Second)
 					return nil
 				}),
-				reconcilex.StepFunc("step-2", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
-					s.RequeueUntil(s.Now().Add(7 * time.Second))
+				stepFunc("step-2", func(_ context.Context, s *reconcilex.Scope[*corev1.Pod]) error {
+					assert.Equal(t, now, s.Now())
+					s.RequeueAfter(7 * time.Second)
+
 					return nil
 				}),
 			),

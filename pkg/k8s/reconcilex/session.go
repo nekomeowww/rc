@@ -20,6 +20,10 @@ import "context"
 
 // Session carries a request context and its Kube client into stateless
 // package-level model functions. *Context[T] satisfies Session directly.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass in phases, and pure functions in domain packages.
 type Session interface {
 	context.Context
 	Kube() *Kube
@@ -33,6 +37,10 @@ type session struct {
 
 // NewSession pairs ctx with kube for callers outside a *Context[T] callback
 // (such as finalizers, watch mappers, or standalone helpers).
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Pass in phases, and pure functions in domain packages.
 func NewSession(ctx context.Context, kube *Kube) Session {
 	return &session{
 		Context: ctx,

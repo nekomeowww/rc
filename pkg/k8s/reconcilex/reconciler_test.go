@@ -1,0 +1,568 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcilex_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+// runningPod is the running Pod of the Widget "w".
+func runningPod(image string) *corev1.Pod {
+	return &corev1.Pod{
+		Namespace: testNamespace, Name: "w",
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: image}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+}
+
+func TestReconcilerPass(t *testing.T) {
+	t.Parallel()
+
+	t.Run("acts and writes status once at the end of the pass", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, res)
+		assert.Equal(t, 1, h.calls.get("create"))
+		assert.Equal(t, 1, h.calls.get("status"))
+
+		w := h.widget()
+		assert.Equal(t, "w", w.Status.PodName)
+		assert.Equal(t, int64(1), w.Status.ObservedGeneration)
+		pod := condition(t, w, condPodReady)
+		assert.Equal(t, metav1.ConditionFalse, pod.Status)
+		assert.Equal(t, reasonPodPending, pod.Reason)
+		assert.Equal(t, "Created Pod w", pod.Message)
+		ready := condition(t, w, condReady)
+		assert.Equal(t, reasonPodPending, ready.Reason)
+		assert.Equal(t, metav1.ConditionFalse, condition(t, w, condOutdated).Status)
+	})
+
+	t.Run("makes no write and no requeue in the steady state", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		r := h.reconciler(widgetController())
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, metav1.ConditionTrue, condition(t, h.widget(), condReady).Status)
+
+		writes := h.calls.writes()
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, res)
+		assert.Equal(t, writes, h.calls.writes())
+	})
+
+	t.Run("reports a blocked phase on the condition it needs and does not act", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", ""))
+		r := h.reconciler(widgetController())
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, h.calls.get("create"))
+
+		w := h.widget()
+		pod := condition(t, w, condPodReady)
+		assert.Equal(t, metav1.ConditionFalse, pod.Status)
+		assert.Equal(t, reconcilex.ReasonBlocked, pod.Reason)
+		assert.Equal(t, "Waiting for ImageResolved: spec.image is empty", pod.Message)
+		assert.Equal(t, reasonNoImage, condition(t, w, condReady).Reason)
+	})
+
+	t.Run("keeps a healthy observation while a need is not healthy", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", ""), runningPod("busybox"))
+		r := h.reconciler(widgetController())
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		w := h.widget()
+		assert.Equal(t, metav1.ConditionTrue, condition(t, w, condPodReady).Status)
+		assert.Equal(t, reasonPodRunning, condition(t, w, condPodReady).Reason)
+		assert.Equal(t, reasonNoImage, condition(t, w, condReady).Reason)
+	})
+
+	t.Run("lets a custom Blocked step choose the report", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", ""))
+		c := widgetController()
+		c.Phases[1].Blocked = func(_ *widgetPass, need metav1.Condition) reconcilex.Observation {
+			return reconcilex.Unhealthy("NoImageYet", "No image (%s)", need.Reason)
+		}
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, "No image (NoImage)", condition(t, h.widget(), condPodReady).Message)
+	})
+
+	t.Run("runs a housekeeping phase only when its needs are healthy", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", ""))
+		ran := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name:  "PruneHistory",
+			Needs: []string{condImageResolved},
+			Act: func(*widgetPass) (reconcilex.Observation, error) {
+				ran++
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, ran)
+	})
+
+	t.Run("returns the earliest future deadline as the requeue", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Idle",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.RequeueAt(s.Now().Add(time.Hour))
+				s.RequeueAt(s.Now().Add(time.Minute))
+				s.RequeueAt(s.Now().Add(-time.Minute))
+				s.RequeueAt(time.Time{})
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, time.Minute, res.RequeueAfter)
+	})
+
+	t.Run("rejects an in-memory metadata change that bypasses PatchObject", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Label",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.Object().Labels = map[string]string{"a": "b"}
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorContains(t, err, "write it with PatchObject")
+		assert.Zero(t, h.calls.get("status"))
+	})
+
+	t.Run("patches metadata with PatchObject and still writes status once", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Label",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
+			},
+		})
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, h.calls.get("patch"))
+		assert.Equal(t, 1, h.calls.get("status"))
+
+		w := h.widget()
+		assert.Equal(t, "b", w.Labels["a"])
+		assert.Equal(t, "w", w.Status.PodName)
+	})
+
+	t.Run("writes a named status record ahead of the end of the pass", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+
+		var seen string
+
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Record",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.Object().Status.PodName = "adopted"
+				err := s.WriteAhead("adopted Pod")
+				seen = h.widget().Status.PodName
+
+				return reconcilex.Observation{}, err
+			},
+		})
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, "adopted", seen)
+		assert.Equal(t, 2, h.calls.get("status"))
+	})
+}
+
+func TestReconcilerErrors(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// The old runner classified every *ConditionError as a control signal,
+	// even one that wrapped a failed API call, so the failure was retried on
+	// the condition's timer instead of the work queue's backoff.
+	//
+	// A phase now reports the reason on its condition with Fail and still
+	// returns the error, so the queue backs off.
+	t.Run("reports Fail on the condition and keeps backoff for the wrapped error", func(t *testing.T) {
+		t.Parallel()
+
+		apiErr := apierrors.NewServiceUnavailable("etcd is down")
+		h := newHarness(t, interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+				return apiErr
+			},
+		}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases[1].Act = func(s *widgetPass) (reconcilex.Observation, error) {
+			_, err := startPod(s)
+			return reconcilex.Observation{}, reconcilex.Fail("PodCreateFailed", err)
+		}
+		r := h.reconciler(c)
+
+		res, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, apiErr)
+		assert.Zero(t, res)
+
+		w := h.widget()
+		pod := condition(t, w, condPodReady)
+		assert.Equal(t, "PodCreateFailed", pod.Reason)
+		assert.Contains(t, pod.Message, "etcd is down")
+		assert.Equal(t, "PodCreateFailed", condition(t, w, condReady).Reason)
+		assert.Equal(t, 1, h.calls.get("status"))
+	})
+
+	t.Run("ends the pass at a plain error and keeps Ready from turning True", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		r := h.reconciler(widgetController())
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, metav1.ConditionTrue, condition(t, h.widget(), condReady).Status)
+
+		c := widgetController()
+		laterRan := false
+		c.Phases[2].Observe = func(*widgetPass) (reconcilex.Observation, error) {
+			return reconcilex.Observation{}, errors.New("supervisor did not answer")
+		}
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Later",
+			Act: func(*widgetPass) (reconcilex.Observation, error) {
+				laterRan = true
+				return reconcilex.Observation{}, nil
+			},
+		})
+		failing := h.reconciler(c)
+
+		_, err = reconcileWidget(t, failing)
+		require.ErrorContains(t, err, "phase Outdated: supervisor did not answer")
+		assert.False(t, laterRan)
+
+		ready := condition(t, h.widget(), condReady)
+		assert.Equal(t, metav1.ConditionUnknown, ready.Status)
+		assert.Equal(t, reconcilex.ReasonReconcileError, ready.Reason)
+	})
+
+	t.Run("rejects an Observe step that returns no observation", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases[0].Observe = func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil }
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorContains(t, err, "zero Observation")
+	})
+
+	// ROOT CAUSE:
+	//
+	// After a 409 on an optimistic status patch, a runner that retries from
+	// the same snapshot sends a second patch that must conflict again.
+	//
+	// The runner now ends the pass without error or requeue. The watch event
+	// of the competing write starts the next pass.
+	t.Run("sends no second patch after a status conflict", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+				return apierrors.NewConflict(schema.GroupResource{Resource: "widgets"}, "w", errors.New("stale"))
+			},
+		}, newWidget("w", "busybox"))
+		recorder := events.NewFakeRecorder(4)
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Announce",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.Eventf(nil, corev1.EventTypeNormal, "Started", "Start", "Started Pod")
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c, reconcilex.WithEventRecorder(recorder))
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, res)
+		assert.Equal(t, 1, h.calls.get("status"))
+		assert.Empty(t, recorder.Events, "an Event must not describe an unrecorded decision")
+	})
+
+	t.Run("emits queued Events after the status write", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		recorder := events.NewFakeRecorder(4)
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Announce",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.Eventf(nil, corev1.EventTypeNormal, "Started", "Start", "Started Pod %s", "w")
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c, reconcilex.WithEventRecorder(recorder))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Len(t, recorder.Events, 1)
+		assert.Contains(t, <-recorder.Events, "Started Pod w")
+	})
+}
+
+func TestReconcilerStaleReads(t *testing.T) {
+	t.Parallel()
+
+	t.Run("skips a pass over a cached object older than its own write", func(t *testing.T) {
+		t.Parallel()
+
+		var stale *Widget
+
+		h := newHarness(t, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if w, ok := obj.(*Widget); ok && stale != nil {
+					*w = *stale.DeepCopyObject().(*Widget)
+					return nil
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		before := h.widget()
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		stale = before
+		writes := h.calls.writes()
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, writes, h.calls.writes())
+
+		stale = nil
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+	})
+
+	t.Run("does not create a child twice while the cache lags its create", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: testPodsResource}, key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		for range 3 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, 1, h.calls.get("create"))
+		assert.Equal(t, reasonPodPending, condition(t, h.widget(), condPodReady).Reason)
+	})
+
+	t.Run("trusts the cache again once an expectation expires", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: testPodsResource}, key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		h.clock.SetTime(h.clock.Now().Add(6 * time.Minute))
+
+		_, err = reconcileWidget(t, r)
+		require.ErrorContains(t, err, "already exists")
+		assert.Equal(t, 2, h.calls.get("create"))
+	})
+
+	t.Run("does not delete a child twice while the cache lags its delete", func(t *testing.T) {
+		t.Parallel()
+
+		cachedPod := runningPod("old")
+		cachedPod.UID = "pod-uid"
+		h := newHarness(t, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if pod, ok := obj.(*corev1.Pod); ok {
+					cachedPod.DeepCopyInto(pod)
+					return nil
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, newWidget("w", "busybox"), cachedPod.DeepCopy())
+
+		var terminating []bool
+
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name:  "Replace",
+			Needs: []string{condImageResolved},
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				terminating = append(terminating, s.pod.DeletionTimestamp != nil)
+				return reconcilex.Observation{}, s.Delete(s.pod)
+			},
+		})
+		r := h.reconciler(c)
+
+		for range 3 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, 1, h.calls.get("delete"))
+		assert.Equal(t, []bool{false, true, true}, terminating)
+	})
+}
+
+func TestReconcilerFinalizer(t *testing.T) {
+	t.Parallel()
+
+	const finalizer = "example.com/cleanup"
+
+	withFinalizer := func(done *bool) reconcilex.Controller[*Widget, *widgetPass] {
+		c := widgetController()
+		c.Finalizer = finalizer
+		c.Finalize = func(p *reconcilex.Pass[*Widget]) (bool, error) {
+			p.Object().Status.PodName = ""
+			return *done, nil
+		}
+
+		return c
+	}
+
+	t.Run("adds the finalizer before the phases run", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		done := false
+		r := h.reconciler(withFinalizer(&done))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		w := h.widget()
+		assert.True(t, controllerutil.ContainsFinalizer(w, finalizer))
+		assert.Equal(t, "w", w.Status.PodName)
+	})
+
+	t.Run("keeps the finalizer until Finalize reports done", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		done := false
+		r := h.reconciler(withFinalizer(&done))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		w := h.widget()
+		assert.True(t, controllerutil.ContainsFinalizer(w, finalizer))
+		assert.Empty(t, w.Status.PodName)
+
+		done = true
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		err = h.client.Get(context.Background(), client.ObjectKeyFromObject(w), &Widget{})
+		assert.True(t, apierrors.IsNotFound(err))
+	})
+}

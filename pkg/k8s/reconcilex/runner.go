@@ -21,70 +21,34 @@ import (
 	"errors"
 	"fmt"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-// Step is a single focused phase inside a Runner pipeline.
-type Step[T client.Object] interface {
-	Name() string
-	Reconcile(ctx context.Context, s *Scope[T]) error
-}
-
-type stepFunc[T client.Object] struct {
-	name string
-	fn   func(context.Context, *Scope[T]) error
-}
-
-func (f stepFunc[T]) Name() string {
-	return f.name
-}
-
-func (f stepFunc[T]) Reconcile(ctx context.Context, s *Scope[T]) error {
-	return f.fn(ctx, s)
-}
-
-// StepFunc adapts a plain function into a named Step.
-func StepFunc[T client.Object](name string, fn func(context.Context, *Scope[T]) error) Step[T] {
-	return stepFunc[T]{
-		name: name,
-		fn:   fn,
-	}
-}
-
-// CompactSteps filters out nil steps so optional feature phases can be wired
-// cleanly without conditional boilerplate.
-func CompactSteps[T client.Object](steps ...Step[T]) []Step[T] {
-	out := make([]Step[T], 0, len(steps))
-	for _, step := range steps {
-		if step != nil {
-			out = append(out, step)
-		}
-	}
-
-	return out
-}
-
 // FinalizeFunc cleans up resources owned by an object before its finalizer is
 // removed. Returning nil allows Runner to remove the finalizer.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Finalize.
 type FinalizeFunc[T client.Object] func(ctx context.Context, s *Scope[T]) error
 
-// PostReconcileFunc runs after a reconcile pass completes without a real error
-// (including RequeueAfter and NextLoop returns) and after Scope.Flush succeeds.
-type PostReconcileFunc func(ctx context.Context, key client.ObjectKey) error
-
 // RunnerOption configures a Runner.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Option.
 type RunnerOption[T client.Object] func(*Runner[T])
 
 // WithLiveFetch makes Runner fetch the reconciled object via Kube.GetLive
 // instead of the informer cache.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use the cached read and stale-read guard of Reconciler.
 func WithLiveFetch[T client.Object]() RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.liveFetch = true
@@ -93,6 +57,10 @@ func WithLiveFetch[T client.Object]() RunnerOption[T] {
 
 // WithFinalizer registers a finalizer managed automatically by Runner: added
 // before Steps run, and removed once fn returns nil during deletion.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Controller.Finalizer and Controller.Finalize.
 func WithFinalizer[T client.Object](finalizer string, fn FinalizeFunc[T]) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.finalizer = finalizer
@@ -100,35 +68,13 @@ func WithFinalizer[T client.Object](finalizer string, fn FinalizeFunc[T]) Runner
 	}
 }
 
-// WithSteps appends ordered reconciliation steps to Runner. Nil steps are
-// ignored.
-func WithSteps[T client.Object](steps ...Step[T]) RunnerOption[T] {
-	return func(r *Runner[T]) {
-		for _, step := range CompactSteps(steps...) {
-			r.functions = append(r.functions, func(c *Context[T]) error {
-				return r.runStep(c.Context, c.Scope, step)
-			})
-		}
-	}
-}
-
-// WithEventRecorder attaches an events.k8s.io/v1 EventRecorder to each Scope.
-func WithEventRecorder[T client.Object](recorder events.EventRecorder) RunnerOption[T] {
-	return func(r *Runner[T]) {
-		r.recorder = recorder
-	}
-}
-
-// WithTracer enables OpenTelemetry spans for Reconcile and each Step.
-func WithTracer[T client.Object](tracer trace.Tracer) RunnerOption[T] {
-	return func(r *Runner[T]) {
-		r.tracer = tracer
-	}
-}
-
 // WithRunnerOptimisticLock enables resourceVersion optimistic locking on status
 // merge patches issued by Scope. A status conflict schedules a new pass
 // without running the post-reconcile hook. Other failures still propagate.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler, which always writes status with an optimistic lock.
 func WithRunnerOptimisticLock[T client.Object]() RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.optimisticLock = true
@@ -137,22 +83,22 @@ func WithRunnerOptimisticLock[T client.Object]() RunnerOption[T] {
 
 // WithOnStatusCommitted registers a callback invoked after every committed
 // status patch with the pre-patch and post-patch snapshots.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use the status a phase sets; Reconciler writes it once, at the end of the pass.
 func WithOnStatusCommitted[T client.Object](fn func(before, after T)) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.onStatusCommitted = fn
 	}
 }
 
-// WithPostReconcile registers a hook invoked after Flush when Reconcile
-// finishes without a failure error.
-func WithPostReconcile[T client.Object](fn PostReconcileFunc) RunnerOption[T] {
-	return func(r *Runner[T]) {
-		r.postReconcile = fn
-	}
-}
-
-// WithClock configures the passive clock passed to each reconcile Scope.
-func WithClock[T client.Object](clk clock.PassiveClock) RunnerOption[T] {
+// WithRunnerClock configures the passive clock passed to each reconcile Scope.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use WithClock.
+func WithRunnerClock[T client.Object](clk clock.PassiveClock) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.clock = ClockOrReal(clk)
 	}
@@ -160,6 +106,10 @@ func WithClock[T client.Object](clk clock.PassiveClock) RunnerOption[T] {
 
 // WithOnConditionError registers a callback invoked before Scope.Flush when a
 // reconcile step or finalizer returns a *ConditionError.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use a Phase that owns its condition and Fail.
 func WithOnConditionError[T client.Object](fn func(*Scope[T], *ConditionError)) RunnerOption[T] {
 	return func(r *Runner[T]) {
 		r.onConditionError = fn
@@ -168,7 +118,11 @@ func WithOnConditionError[T client.Object](fn func(*Scope[T], *ConditionError)) 
 
 // Runner executes ordered reconcilers on top of controller-runtime,
 // handling object fetch, finalizers, deferred status/metadata diff-patching,
-// event emission, OpenTelemetry spans, and control-flow errors.
+// and control-flow errors.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use Reconciler.
 type Runner[T client.Object] struct {
 	name              string
 	kube              *Kube
@@ -178,15 +132,16 @@ type Runner[T client.Object] struct {
 	finalize          FinalizeFunc[T]
 	functions         []ReconcilerFunc[*Context[T]]
 	clock             clock.PassiveClock
-	recorder          events.EventRecorder
-	tracer            trace.Tracer
 	optimisticLock    bool
 	onStatusCommitted func(before, after T)
 	onConditionError  func(*Scope[T], *ConditionError)
-	postReconcile     PostReconcileFunc
 }
 
 // NewRunner constructs a Runner for controller name.
+//
+// TODO: delete when the last controller has moved to New (T10 of the reconcile redesign).
+//
+// Deprecated: removed by T3–T8 of the reconcile redesign. Use New.
 func NewRunner[T client.Object](
 	name string,
 	kube *Kube,
@@ -211,28 +166,7 @@ func NewRunner[T client.Object](
 
 // Reconcile implements reconcile.Reconciler.
 func (r *Runner[T]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if r.tracer == nil {
-		return r.reconcile(ctx, req)
-	}
-
-	ctx, span := r.tracer.Start(
-		ctx,
-		r.name+".Reconcile",
-		trace.WithAttributes(
-			attribute.String("k8s.controller", r.name),
-			attribute.String("k8s.namespace", req.Namespace),
-			attribute.String("k8s.name", req.Name),
-		),
-	)
-	defer span.End()
-
-	result, err := r.reconcile(ctx, req)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-	}
-
-	return result, err
+	return r.reconcile(ctx, req)
 }
 
 func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -240,34 +174,27 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 
 	var fetchErr error
 	if r.liveFetch {
-		fetchErr = r.kube.GetLive(ctx, req.NamespacedName, obj)
+		fetchErr = r.kube.getLive(ctx, req.NamespacedName, obj)
 	} else {
-		fetchErr = r.kube.GetCached(ctx, req.NamespacedName, obj)
+		fetchErr = r.kube.getCached(ctx, req.NamespacedName, obj)
 	}
 
 	if fetchErr != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(fetchErr)
 	}
 
-	scopeOpts := make([]ScopeOption[T], 0, 4)
-	scopeOpts = append(scopeOpts, WithScopeClock[T](r.clock))
-
-	if r.recorder != nil {
-		scopeOpts = append(scopeOpts, WithScopeEventRecorder[T](r.recorder))
-	}
-
+	var scopeOpts []ScopeOption[T]
 	if r.optimisticLock {
 		scopeOpts = append(scopeOpts, WithScopeOptimisticLock[T]())
-	}
-
-	if r.onStatusCommitted != nil {
-		scopeOpts = append(scopeOpts, WithScopeOnStatusCommitted(r.onStatusCommitted))
 	}
 
 	scope, err := NewScope(obj, r.kube, scopeOpts...)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
+	scope.clock = r.clock
+	scope.onStatusCommitted = r.onStatusCommitted
 
 	flushed, runErr := r.run(ctx, scope)
 
@@ -277,7 +204,9 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 		return ResultFromError(runErr)
 	}
 
-	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil && IsControlError(runErr) {
+	// Report the condition even when it wraps a real failure; that failure
+	// still reaches the work queue below and backs off.
+	if condErr, ok := errors.AsType[*ConditionError](runErr); ok && r.onConditionError != nil {
 		r.onConditionError(scope, condErr)
 
 		flushed = false
@@ -301,13 +230,6 @@ func (r *Runner[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 
 	if scope.requeueAfter > 0 && (result.RequeueAfter <= 0 || scope.requeueAfter < result.RequeueAfter) {
 		result.RequeueAfter = scope.requeueAfter
-	}
-
-	if r.postReconcile != nil {
-		err = r.postReconcile(ctx, req.NamespacedName)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 
 	return result, nil
@@ -363,7 +285,7 @@ func (r *Runner[T]) runFinalize(ctx context.Context, scope *Scope[T]) (bool, err
 		return true, err
 	}
 
-	removed, err := RemoveFinalizer(ctx, r.kube.Client(), scope.Object(), r.finalizer)
+	removed, err := removeFinalizer(ctx, r.kube.Client(), scope.Object(), r.finalizer)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return true, nil
@@ -380,30 +302,4 @@ func (r *Runner[T]) runFinalize(ctx context.Context, scope *Scope[T]) (bool, err
 	}
 
 	return true, nil
-}
-
-func (r *Runner[T]) runStep(ctx context.Context, scope *Scope[T], step Step[T]) error {
-	if r.tracer != nil {
-		var span trace.Span
-
-		ctx, span = r.tracer.Start(
-			ctx,
-			r.name+"."+step.Name(),
-			trace.WithAttributes(
-				attribute.String("k8s.controller", r.name),
-				attribute.String("k8s.step", step.Name()),
-			),
-		)
-		defer span.End()
-
-		err := step.Reconcile(ctx, scope)
-		if err != nil && !IsControlError(err) {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		return err
-	}
-
-	return step.Reconcile(ctx, scope)
 }

@@ -1,83 +1,129 @@
-# Reconcile one resource
+# reconcilex
 
-Register a function with `WithReconciler`. The runner fetches the object, handles
-its finalizer, runs the normal callbacks in order and flushes pending changes.
-Keep the controller-runtime result at the public `Reconcile` boundary.
+`reconcilex` runs a controller-runtime reconciler as a table of phases. Each
+phase owns at most one condition. The rules come from
+[ADR 0017](../../../docs/adr/0017-reconcile-with-watches-cache-and-one-status-write.md).
 
-| Return from a callback | Effect |
+A maintainer reads two things to know what a controller does: its condition
+set and its phase table. Then they read one function per phase to know how.
+
+## Write a controller
+
+1. Declare the conditions. `Ready` is derived, never owned. List a condition
+   before the conditions that need it, because `Ready` copies the first one
+   that is not healthy.
+
+   ```go
+   var conditions = reconcilex.ConditionSet{
+       Ready:       "Ready",
+       ReadyReason: "Ready",
+       Types: []reconcilex.ConditionType{
+           {Name: "ImageResolved", CountsTowardReady: true},
+           {Name: "PodReady", CountsTowardReady: true},
+           // Outdated=True is unhealthy. It does not hold Ready back.
+           {Name: "Outdated", Polarity: reconcilex.FalseIsHealthy},
+       },
+   }
+   ```
+
+   Polarity (which status is healthy) and `CountsTowardReady` are separate.
+
+2. Write the phase table. A phase has an `Observe` step and an `Act` step.
+
+   ```go
+   Phases: []reconcilex.Phase[*pass]{
+       {Owns: "ImageResolved", Observe: observeImage},
+       {Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observePod, Act: startPod},
+       {Owns: "Outdated", Observe: observeOutdated},
+       {Name: "PruneHistory", Act: pruneHistory}, // housekeeping: owns nothing
+   },
+   ```
+
+   - `Observe` always runs. It reads only from the cache and returns
+     `reconcilex.Healthy`, `Unhealthy`, or `Unknown` with a reason and a
+     message. The runner turns that into a condition status by polarity.
+   - `Act` runs only when every condition in `Needs` is healthy. It makes the
+     writes. It may return a newer observation (for example "Created Pod
+     demo"), or the zero `Observation` to keep the observed one.
+   - When a need is not healthy, `Act` does not run. A healthy observation
+     stays healthy, so a running Pod is not reported as pending while another
+     phase waits. An unhealthy observation becomes `ReasonBlocked` with the
+     message `Waiting for <Need>: <its message>`. Set `Blocked` to report
+     something else.
+   - A need must be owned by an earlier phase, so the table reads top to
+     bottom and cannot have cycles.
+
+3. Build the reconciler once, at setup. `New` checks the table and fails when
+   a condition has no owner or two owners, a need names an unknown or later
+   condition, or a phase is malformed.
+
+   ```go
+   r, err := reconcilex.New("widget", kube, reconcilex.Controller[*Widget, *pass]{
+       Conditions:           conditions,
+       ConditionsOf:         func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+       ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
+       NewState:             newPass,
+       Phases:               phases,
+       Finalizer:            "example.com/cleanup",
+       Finalize:             cleanup,
+   }, reconcilex.WithClock(clk), reconcilex.WithEventRecorder(recorder))
+   ```
+
+   `NewState` builds the state that phases share in one pass. It usually
+   embeds the `*reconcilex.Pass` and holds what several phases observe:
+
+   ```go
+   type pass struct {
+       *reconcilex.Pass[*Widget]
+       pod *corev1.Pod // nil when there is no Pod
+   }
+   ```
+
+See [`example_test.go`](example_test.go) for the whole controller.
+
+## What one pass does
+
+1. Reads the object from the cache. If the cache returns a resourceVersion
+   that this controller already wrote past, the pass ends at once. The watch
+   event of that write starts the next pass.
+2. While the object is being deleted, runs `Finalize` instead of the phases,
+   and removes the finalizer once `Finalize` reports done.
+3. Adds the finalizer, builds the pass state, and runs the phases in order.
+4. Derives `Ready`. It is True only when every counted condition is healthy,
+   every counted condition observed the current generation, and every phase
+   ran. Otherwise it copies the first counted condition that is not healthy.
+5. Writes status once, with an optimistic lock, and only when it changed.
+   Then it emits the Events queued with `Pass.Eventf`.
+6. Returns the earliest `Pass.RequeueAt` deadline, or the error.
+
+A Ready object with nothing to do makes no writes and no requeue.
+
+## Rules for phases
+
+| Need | Use |
 | --- | --- |
-| `nil` | Continue with the next callback. |
-| `reconcilex.Stop()` | Stop this pass. Wait for a watch or an existing timer. |
-| `reconcilex.RequeueAfter(d)` | Stop and retry after d. A nonpositive delay requests the next loop. |
-| `reconcilex.RequeueUntil(c.Now(), deadline)` | Stop until the deadline. A zero deadline continues. A past deadline requests the next loop. |
-| `reconcilex.Reject(reason, message)` | Pass a permanent rejection to the configured condition handler. |
-| `err` | Propagate the failure to the work queue. Wrap with `%w` to add context. |
+| Read a child | `pass.Get[corev1.Pod](key)`. It returns nil when the child does not exist. It reads this controller's own writes: a child it created that the cache does not show yet is returned, and a child it deleted is returned as terminating. |
+| Read before an irreversible act | `pass.GetLive` or `pass.ListLive`, with a `NOTICE:` that names the act. |
+| Create, update, or delete a child | `pass.Create`, `pass.Apply`, `pass.Delete`. They set the controller owner, record expectations, and precondition deletes on the UID. Check `metav1.IsControlledBy` before you use or delete a child found by name. |
+| Report a status field | Set it on `pass.Object()`. The runner writes it at the end. |
+| Change metadata or spec of the object | `pass.PatchObject(func(obj T) { ... })`. Changing them in memory any other way is an error. |
+| Wait for a deadline | `pass.RequeueAt(deadline)`, with a `NOTICE:` that names the deadline or the system that cannot be watched. Wait for everything else with a watch. |
+| Fail with a reason | `return reconcilex.Observation{}, reconcilex.Fail("PodCreateFailed", err)`. The condition shows the reason and the error still backs off. |
+| Fail without a reason | Return the error. The pass ends, status is still written, and `Ready` is never True after it. |
+| Write a record before the end | `pass.WriteAhead("adopted Pod")`, only when the fact cannot be found again from the cluster and a crash would lose it. Add a `NOTICE:` that names the crash. |
 
-Use `c.RequeueAfter(d)` or `c.RequeueUntil(deadline)` and return `nil` when
-independent work can continue. The earliest pending timer wins. The runner
-retains a finalizer until its cleanup callback returns nil. A control signal
-from cleanup keeps the finalizer in place.
+A status write conflict ends the pass without an error and without a second
+patch. The watch event of the competing write starts the next pass.
 
-With `WithRunnerOptimisticLock`, a status patch conflict schedules a fresh
-reconcile after 250 ms. Return checkpoint errors to the runner. It skips
-the stale flush and the post-reconcile hook. A separate failure joined to
-the conflict still reaches the work queue. Direct `Scope.Checkpoint` and
-`Scope.Flush` callers can inspect the conflict with `apierrors.IsConflict`.
+## Migrating from Runner
 
-## Return observations directly
+`NewRunner`, `Scope`, `Context`, `ReconcilerFunc`, the control errors
+(`Stop`, `NextLoop`, `RequeueAfter`, `ConditionError`, and the rejections),
+`Session`, `PatchStatusOnConflict`, and the `Kube` read and ensure helpers are
+deprecated. Each one names its replacement in its `Deprecated:` comment.
+Controllers move to `New` later in the reconcile redesign, and
+a final cleanup deletes the old model. Until then, `.golangci.yml` silences staticcheck
+SA1019 for this package only.
 
-A helper can return an object and an error. Its caller propagates a non-nil
-error unchanged, including control signals. For example, after checking
-ownership, a controller that watches its Pod can wait for deletion.
-
-```go
-func waitForPod(c *reconcilex.Context[*corev1.Pod]) error {
-    if !c.Object().DeletionTimestamp.IsZero() {
-        return reconcilex.Stop()
-    }
-    return nil
-}
-```
-
-See [Workspace](../../../internal/controllers/workspaces/workspace_controller.go)
-for a parent passing observations to its children. Keep mutable objects local
-to the current pass. Join concurrent work before returning and let one caller
-apply the results to the object and its status.
-
-## Hooks and per-request values
-
-A hook calls its inner function once or short-circuits it. The first hook
-registered is the outermost. Forward the original error so the runner can
-classify it. Use `IsControlError` to keep normal waits out of failure metrics.
-An operational failure joined with a control signal still fails the pass.
-
-```go
-type base = reconcilex.Context[*corev1.Pod]
-type request struct {
-    *base
-    started time.Time
-}
-
-func logDuration(next reconcilex.ReconcilerFunc[*request]) reconcilex.ReconcilerFunc[*request] {
-    return func(c *request) error {
-        err := next(c)
-        slog.DebugContext(c, "Reconciled Pod", "elapsed", c.Now().Sub(c.started))
-        return err
-    }
-}
-
-func register(observe, apply reconcilex.ReconcilerFunc[*request]) reconcilex.RunnerOption[*corev1.Pod] {
-    run := reconcilex.Chain(observe, apply).WithHooks(logDuration).Adapt(func(c *base) *request {
-        return &request{
-            base: c,
-            started: c.Now(),
-        }
-    })
-    return reconcilex.WithReconciler(run)
-}
-```
-
-Adapt the whole chain to allocate shared state once per pass. Read `c.Object()`
-again after a checkpoint that may replace the current snapshot. Use
-`GetOne` and `ListMany` for live observations and their `Cached` variants
-when the informer view is sufficient.
+Other parts of the package stay: `Kube`, `FieldIndex`, `NewWatchHandler`,
+`Registration`, the admission helpers, and the clock helpers.

@@ -64,7 +64,8 @@ runs only when its needs are True. A phase's condition comes from what it
 observed: a healthy Workspace Pod keeps `RuntimeReady=True` even while another
 phase waits. When the needs are not True and the observation is not healthy,
 the condition reports that it is blocked on the named condition. A phase owns
-at most one condition. Housekeeping phases, such as history pruning, own none. A wait in one phase therefore does not stop phases that
+at most one condition. Housekeeping phases, such as history pruning, own none.
+A wait in one phase therefore does not stop phases that
 do not depend on it. The table is checked when the controller starts: every
 owned condition has one owner, and every need names a condition that exists.
 

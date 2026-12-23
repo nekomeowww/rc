@@ -640,6 +640,39 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 		require.NoError(t, fixture.client.Create(t.Context(), secret))
 	}
 
+	// ROOT CAUSE:
+	//
+	// Pod creation and replacement assumed every Windows runtime could mount
+	// the devices Secret. Hyper-V cannot project it, so a missing volume must
+	// never trigger replacement, even when the Secret lists attached devices.
+	// Reference: ADR 0015, PR #610.
+	t.Run("keeps a Hyper-V Pod when the devices Secret has entries", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
+			OS: corev1.Windows,
+			NodeSelector: map[string]string{
+				rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+			},
+		})
+		prepareLegacyPod(t, fixture)
+
+		fixture.reconcile(t)
+		assert.Zero(t, fixture.podDeletes.Load())
+		assert.Equal(t, workspaceobj.ReasonWorkspaceReady, fixture.readyReason(t))
+	})
+
+	t.Run("replaces a native Windows Pod missing the devices mount", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows})
+		prepareLegacyPod(t, fixture)
+
+		fixture.reconcile(t)
+		assert.Equal(t, int32(1), fixture.podDeletes.Load())
+		assert.Equal(t, workspaceobj.ReasonReplacing, fixture.readyReason(t))
+	})
+
 	t.Run("replaces idle Pod lacking rc-devices when devices Secret has entries", func(t *testing.T) {
 		t.Parallel()
 

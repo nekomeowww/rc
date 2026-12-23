@@ -315,10 +315,10 @@ type WorkspacePodIntent struct {
 	// Sidecars and guest-tmpfs bridge EmptyDirs. Each entry's PVCVolumeName
 	// must refer to a volume in AdditionalVolumes. Linux only.
 	AdditionalBlockMounts []podvolume.BlockMount
-	// DevicesSecretName, when non-empty on Linux or Windows, mounts the named
+	// DevicesSecretName requires SupportsDevicesMount. It mounts the named
 	// same-namespace Secret as an optional read-only Projected volume at
 	// DevicesMountPath() so kubelet hot-syncs attached Device manifests and
-	// scoped tokens without restarting the Workspace Pod. Unsupported on Darwin.
+	// scoped tokens without restarting the Workspace Pod.
 	DevicesSecretName string
 }
 

@@ -51,8 +51,10 @@ import (
 )
 
 const (
-	worktreeRequeueDelay      = 2 * time.Second
-	worktreeDeletionFinalizer = worktrees.DeletionFinalizer
+	worktreeRequeueDelay           = 2 * time.Second
+	worktreeDeletionFinalizer      = worktrees.DeletionFinalizer
+	worktreeBootstrapFailedReason  = "BootstrapFailed"
+	worktreeBootstrapJobTTLSeconds = int32(3 * 24 * 60 * 60)
 )
 
 // WorktreeReconciler reconciles an independent child volume and the Git
@@ -73,7 +75,7 @@ type WorktreeReconciler struct {
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=repositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktreeexecs,verbs=get;list;watch
@@ -373,30 +375,31 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		return err
 	}
 
-	if ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady); ready != nil &&
-		ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == worktree.Generation &&
-		worktree.Status.ObservedGeneration == worktree.Generation {
-		return nil
-	}
-
-	if worktrees.Deferred(worktree) {
-		legacyJob := new(batchv1.Job)
-
-		legacyKey := types.NamespacedName{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
-
-		err := r.Get(ctx, legacyKey, legacyJob)
-		if errors.IsNotFound(err) {
-			return r.reconcileWorkspaceBootstrap(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
-		} else if err != nil {
-			return fmt.Errorf("get legacy generated Worktree bootstrap Job: %w", err)
-		}
-	}
-
 	job := new(batchv1.Job)
 	jobKey := types.NamespacedName{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: worktree.Namespace}
 
-	err = r.Get(ctx, jobKey, job)
+	// Ready reconciles only inspect the cached Job unless its TTL still needs a write.
+	err = r.Get(ctx, jobKey, job, client.UnsafeDisableDeepCopy)
+	if err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("get Worktree bootstrap Job: %w", err)
+	}
+
+	// Ready is durable even after Job deletion. Retry only a missed TTL write.
+	if ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady); ready != nil &&
+		ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == worktree.Generation &&
+		worktree.Status.ObservedGeneration == worktree.Generation {
+		if errors.IsNotFound(err) || !metav1.IsControlledBy(job, worktree) || !repoobj.JobFinished(job) {
+			return nil
+		}
+
+		return r.enableBootstrapJobTTL(ctx, req.NamespacedName, job)
+	}
+
 	if errors.IsNotFound(err) {
+		if worktrees.Deferred(worktree) {
+			return r.reconcileWorkspaceBootstrap(ctx, worktree, claim.Name, sourceClaimName, worktreePath)
+		}
+
 		// A Worktree created by an older controller can have the legacy nested
 		// path in status before its bootstrap Job exists. A new Job always uses
 		// the cloned Repository root, so publish the matching path with it.
@@ -416,10 +419,6 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
 	}
 
-	if err != nil {
-		return fmt.Errorf("get Worktree bootstrap Job: %w", err)
-	}
-
 	if !metav1.IsControlledBy(job, worktree) {
 		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapJobConflict", "A bootstrap Job with the expected name is not owned by this Worktree", claim.Name, sourceClaimName, worktreePath)
 	}
@@ -428,20 +427,46 @@ func (r *WorktreeReconciler) reconcileWorktree(ctx context.Context, req ctrl.Req
 		worktreePath = initializedPath
 	}
 
-	if condition := repoobj.JobCondition(job, batchv1.JobFailed); condition != nil && condition.Status == corev1.ConditionTrue {
-		message := condition.Message
+	failed := repoobj.JobCondition(job, batchv1.JobFailed)
+	complete := repoobj.JobCondition(job, batchv1.JobComplete)
+
+	switch {
+	case failed != nil && failed.Status == corev1.ConditionTrue:
+		message := failed.Message
 		if message == "" {
 			message = "Worktree bootstrap Job failed"
 		}
 
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapFailed", message, claim.Name, sourceClaimName, worktreePath)
+		err = r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, worktreeBootstrapFailedReason, message, claim.Name, sourceClaimName, worktreePath)
+	case complete != nil && complete.Status == corev1.ConditionTrue:
+		err = r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Child volume and isolated Git checkout are ready", claim.Name, sourceClaimName, worktreePath)
+	default:
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
 	}
 
-	if condition := repoobj.JobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionTrue, "WorktreeReady", "Child volume and isolated Git checkout are ready", claim.Name, sourceClaimName, worktreePath)
+	if err != nil {
+		return err
 	}
 
-	return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "Initializing", "Worktree bootstrap Job is running", claim.Name, sourceClaimName, worktreePath)
+	return r.enableBootstrapJobTTL(ctx, req.NamespacedName, job)
+}
+
+func (r *WorktreeReconciler) enableBootstrapJobTTL(ctx context.Context, worktreeKey client.ObjectKey, job *batchv1.Job) error {
+	if job.Spec.TTLSecondsAfterFinished != nil || !job.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	job = job.DeepCopy()
+	job.Spec.TTLSecondsAfterFinished = new(worktreeBootstrapJobTTLSeconds)
+
+	err := r.Update(ctx, job)
+	if err != nil && !errors.IsNotFound(err) {
+		// Reconcile skips its usual usage update on error. Keep InUse current
+		// while returning the TTL error so the controller retries cleanup.
+		return stderrors.Join(fmt.Errorf("set Worktree bootstrap Job TTL: %w", err), r.publishUsage(ctx, worktreeKey))
+	}
+
+	return nil
 }
 
 func (r *WorktreeReconciler) waitForDeletion(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, wait *cleanupWait) error {
@@ -633,7 +658,7 @@ func (r *WorktreeReconciler) reconcileWorkspaceBootstrap(ctx context.Context, wo
 	}
 
 	if failedMessage != "" {
-		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, "BootstrapFailed", failedMessage, claimName, sourceClaimName, path)
+		return r.setWorktreeStatus(ctx, worktree, metav1.ConditionFalse, worktreeBootstrapFailedReason, failedMessage, claimName, sourceClaimName, path)
 	}
 
 	if initializing {

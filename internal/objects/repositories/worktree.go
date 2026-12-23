@@ -38,7 +38,6 @@ import (
 
 const (
 	worktreeBootstrapJobSuffix = "-bootstrap"
-	worktreeBootstrapJobTTL    = int32(3 * 24 * 60 * 60)
 	worktreeRepositoryLabel    = metadata.LabelWorktreeRepository
 	WorktreeUIDLabel           = metadata.LabelWorktreeUID
 	WorktreePathAnnotation     = metadata.AnnotationWorktreePath
@@ -214,7 +213,6 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 	noCheckout := strconv.FormatBool(worktree.Spec.NoCheckout)
 
 	backoffLimit := int32(0)
-	ttlSecondsAfterFinished := worktreeBootstrapJobTTL
 	allowPrivilegeEscalation := false
 
 	return &batchv1.Job{
@@ -229,8 +227,8 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 			WorktreeUIDLabel:        string(worktree.UID),
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit:            &backoffLimit,
-			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
+			// Keep the checkout result until the controller records it in Worktree status.
+			BackoffLimit: &backoffLimit,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{WorktreeUIDLabel: string(worktree.UID)}},
 				Spec: corev1.PodSpec{

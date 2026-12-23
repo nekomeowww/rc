@@ -48,6 +48,38 @@ func countStatusWrites(base client.WithWatch, writes *int) client.WithWatch {
 func TestWorkspaceStatus(t *testing.T) {
 	t.Parallel()
 
+	// ROOT CAUSE:
+	//
+	// A Pod watch could requeue a Workspace before the informer observed the
+	// previous Ready patch. Using that cached resourceVersion made the next
+	// status patch conflict with the controller's own successful write.
+	// Fetch the Workspace live so the second pass sees Ready already published.
+	t.Run("handles a Pod event before the Workspace cache catches up", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		stale := fixture.workspace.DeepCopy()
+		fixture.setPodReady(t, "ready-runtime")
+		fixture.reconcile(t)
+		require.NotEqual(t, stale.ResourceVersion, fixture.workspace.ResourceVersion)
+		require.True(t, meta.IsStatusConditionTrue(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
+
+		fixture.reconciler.Client = interceptor.NewClient(fixture.client, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if ws, ok := obj.(*workspacesv1alpha1.Workspace); ok && key == client.ObjectKeyFromObject(stale) {
+					stale.DeepCopyInto(ws)
+
+					return nil
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		version := fixture.workspace.ResourceVersion
+		fixture.reconcile(t)
+		assert.Equal(t, version, fixture.workspace.ResourceVersion, "Ready must remain unchanged")
+	})
+
 	t.Run("reports StorageReady as bound, lost, or conflicting", func(t *testing.T) {
 		t.Parallel()
 		fixture := newRuntimeRecoveryFixture(t)
@@ -435,7 +467,7 @@ func newTestWorkspaceContext(
 func TestWorkspaceCallBudget(t *testing.T) {
 	t.Parallel()
 
-	t.Run("steady-state running workspace emits zero writes, zero live reads, and zero requeue", func(t *testing.T) {
+	t.Run("steady-state running workspace emits zero writes, one live Workspace read, and zero requeue", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
@@ -452,7 +484,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		snap := cachedCounter.Snapshot()
 		assert.Zero(t, snap.ObjectWrites(), "steady-state running pass must not write objects")
 		assert.Zero(t, snap.StatusWrites(), "steady-state running pass must skip no-op status writes")
-		assert.Zero(t, liveCounter.Snapshot().Reads(), "steady-state running pass must not bypass informer cache with live reads")
+		assert.Equal(t, int64(1), liveCounter.Snapshot().Reads(), "only the Workspace fetch bypasses the cache")
 	})
 
 	t.Run("steady-state suspended workspace emits zero writes and zero requeue", func(t *testing.T) {
@@ -747,7 +779,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, res.RequeueAfter, "converging Ready=True must not requeue")
 
-		// Pass 3 (steady-state) must emit zero object writes, zero status writes, zero live reads, and zero requeue.
+		// Pass 3 (steady-state) must emit zero object writes, zero status writes, one live Workspace read, and zero requeue.
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
 		reconciler.Client = cachedCounter.Wrap(base)
@@ -760,7 +792,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		snap := cachedCounter.Snapshot()
 		assert.Zero(t, snap.ObjectWrites(), "steady-state pass with RBAC, DataPlane, and DRA must not write objects")
 		assert.Zero(t, snap.StatusWrites(), "steady-state pass must skip no-op status writes")
-		assert.Zero(t, liveCounter.Snapshot().Reads(), "steady-state pass with RBAC, DataPlane, and DRA must not issue live reads")
+		assert.Equal(t, int64(1), liveCounter.Snapshot().Reads(), "only the Workspace fetch bypasses the cache")
 	})
 
 	t.Run("startup to steady-state convergence emits no spurious requeues", func(t *testing.T) {
@@ -827,7 +859,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, res.RequeueAfter)
 
-		// Step 4: Steady-state -> zero writes, zero live reads, zero requeue.
+		// Step 4: Steady-state -> zero writes, one live Workspace read, zero requeue.
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
 		reconciler.Client = cachedCounter.Wrap(base)
@@ -838,7 +870,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		assert.Zero(t, res.RequeueAfter)
 		assert.Zero(t, cachedCounter.Snapshot().ObjectWrites())
 		assert.Zero(t, cachedCounter.Snapshot().StatusWrites())
-		assert.Zero(t, liveCounter.Snapshot().Reads())
+		assert.Equal(t, int64(1), liveCounter.Snapshot().Reads())
 	})
 
 	t.Run("falls back to live APIReader when stale cache is missing Home PVC and runtime Pod", func(t *testing.T) {
@@ -862,7 +894,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 		require.NoError(t, err)
 
-		assert.Positive(t, liveCounter.Snapshot().Reads(), "missing cached Home PVC and runtime Pod must verify via live APIReader")
+		assert.GreaterOrEqual(t, liveCounter.Snapshot().Reads(), int64(3), "missing cached Home PVC and runtime Pod must verify via live APIReader")
 		assert.Zero(t, cachedCounter.Snapshot().Creates, "live fallback must prevent duplicate PVC or Pod creation on stale cache")
 	})
 

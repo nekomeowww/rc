@@ -1,0 +1,38 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: zz-low-priority
+spec:
+  priority: 10
+  match:
+    namespaces:
+      - team-*
+  pod:
+    nodeSelector:
+      pool.example.com/tier: low
+      pool.example.com/low-only: "true"
+    tolerations:
+      - key: pool.example.com/low
+        operator: Exists
+        effect: NoSchedule
+  capabilities:
+    storage:
+      lxcfs:
+        supported: false
+---
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: aa-high-priority
+spec:
+  priority: 20
+  match:
+    namespaces:
+      - team-*
+  pod:
+    nodeSelector:
+      pool.example.com/tier: high
+    tolerations:
+      - key: pool.example.com/high
+        operator: Exists
+        effect: NoSchedule

@@ -1,0 +1,18 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: zone-pin
+spec:
+  match:
+    namespaces:
+      - team-a
+  pod:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: zone.example.com/name
+                  operator: In
+                  values:
+                    - definition-zone

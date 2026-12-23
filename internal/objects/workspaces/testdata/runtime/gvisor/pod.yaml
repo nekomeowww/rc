@@ -1,0 +1,116 @@
+metadata:
+  annotations:
+    workspaces.rc.ayaka.io/runtime-config-hash: 6b71e9c3e1037cad
+    workspaces.rc.ayaka.io/runtime-policy: platform-v3
+    workspaces.rc.ayaka.io/topology: 2d1ae0d0196230bb3a3f599a39e858fc1336467175b411524657b9dccaeb9142
+    workspaces.rc.ayaka.io/write-worktrees: '[]'
+  labels:
+    workspaces.rc.ayaka.io/workspace: golden
+  name: golden
+  namespace: team-a
+spec:
+  automountServiceAccountToken: true
+  containers:
+  - args:
+    - --socket
+    - /run/rc/rc-kube.sock
+    - --state-dir
+    - /home/agent/.rc/processes
+    - --health-listen
+    - :18080
+    - --transcript-scope
+    - workspace/00000000-0000-0000-0000-000000000001
+    command:
+    - /opt/rc/bin/rc-kube
+    - serve
+    image: registry.example.com/rc/runner:golden
+    name: rc-kube
+    readinessProbe:
+      httpGet:
+        path: /healthz
+        port: 18080
+        scheme: HTTP
+      periodSeconds: 1
+      timeoutSeconds: 1
+    resizePolicy:
+    - resourceName: cpu
+      restartPolicy: NotRequired
+    - resourceName: memory
+      restartPolicy: NotRequired
+    resources: {}
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: false
+    startupProbe:
+      failureThreshold: 60
+      httpGet:
+        path: /healthz
+        port: 18080
+        scheme: HTTP
+      periodSeconds: 1
+      timeoutSeconds: 1
+    volumeMounts:
+    - mountPath: /home/agent
+      name: home
+    - mountPath: /workspace
+      mountPropagation: HostToContainer
+      name: hot-worktrees
+    - mountPath: /mnt/rc/worktrees
+      mountPropagation: HostToContainer
+      name: hot-worktree-roots
+    - mountPath: /run/rc
+      name: rc-runtime
+    - mountPath: /opt/rc/bin
+      name: rc-kube-bin
+      readOnly: true
+      subPath: usr/local/bin
+    - mountPath: /run/rc/devices
+      name: rc-devices
+      readOnly: true
+  enableServiceLinks: false
+  nodeSelector:
+    kubernetes.io/os: linux
+  os:
+    name: linux
+  restartPolicy: Always
+  runtimeClassName: gvisor
+  securityContext:
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 1000
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: rc-workspace
+  volumes:
+  - name: home
+    persistentVolumeClaim:
+      claimName: workspace-golden-home
+  - hostPath:
+      path: /var/lib/rc/hot-mounts/team-a/00000000-0000-0000-0000-000000000001/visible
+      type: DirectoryOrCreate
+    name: hot-worktrees
+  - hostPath:
+      path: /var/lib/rc/hot-mounts/team-a/00000000-0000-0000-0000-000000000001/roots
+      type: DirectoryOrCreate
+    name: hot-worktree-roots
+  - emptyDir:
+      medium: Memory
+      sizeLimit: 64Mi
+    name: rc-runtime
+  - image:
+      pullPolicy: IfNotPresent
+      reference: registry.example.com/rc/rc-kube:golden
+    name: rc-kube-bin
+  - name: rc-devices
+    projected:
+      defaultMode: 288
+      sources:
+      - secret:
+          name: rc-workspace-golden-devices
+          optional: true
+status: {}

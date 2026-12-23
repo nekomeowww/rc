@@ -1,0 +1,10 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: broken-when
+spec:
+  match:
+    when: labels[
+  pod:
+    nodeSelector:
+      pool.example.com/name: never-applied

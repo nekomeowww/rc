@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.62.1](https://github.com/nekomeowww/rc/compare/v0.62.0...v0.62.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **runtimedef:** restrict gVisor and runsc home volumes to Filesystem ([#617](https://github.com/nekomeowww/rc/issues/617)) ([786e1a6](https://github.com/nekomeowww/rc/commit/786e1a671f9bbdb2090486b71e5c778f44ee9fb0))
+* **workspace:** cancel failed snapshot restores on suspend ([#618](https://github.com/nekomeowww/rc/issues/618)) ([666c7f6](https://github.com/nekomeowww/rc/commit/666c7f644efb1686fd405976e4834ddb2bf5ea75))
+* **workspace:** preserve CSI snapshot volume mode during restore planning ([#619](https://github.com/nekomeowww/rc/issues/619)) ([f0c012b](https://github.com/nekomeowww/rc/commit/f0c012b285007bc4bba0b8f4eb9b9cc716463d8f))
+
 ## [0.62.0](https://github.com/nekomeowww/rc/compare/v0.61.3...v0.62.0) (2026-12-22)
 
 

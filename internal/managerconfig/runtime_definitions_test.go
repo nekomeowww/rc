@@ -29,10 +29,14 @@ import (
 )
 
 const (
-	testSysboxRC    = "sysbox-runc"
-	testPoolKey     = "pool"
-	testGPUPool     = "gpu-pool"
-	testDeviceClass = "gpu.nvidia.com"
+	testTeamGlob       = "team-*"
+	testSysboxGlob     = "sysbox-*"
+	testInvalidCEL     = "this is not valid CEL !!!"
+	testOtherNamespace = "default"
+	testSysboxRC       = "sysbox-runc"
+	testPoolKey        = "pool"
+	testGPUPool        = "gpu-pool"
+	testDeviceClass    = "gpu.nvidia.com"
 )
 
 func TestResolveRuntimeDefinition(t *testing.T) {
@@ -194,6 +198,71 @@ func TestResolveRuntimeDefinition(t *testing.T) {
 		got := ResolveRuntimeDefinition(EvalContext{RuntimeClass: testSysboxRC}, defs)
 		assert.True(t, got.LXCFSSupported())
 		assert.Equal(t, runtimedef.DockerModeUnprivileged, got.DockerMode())
+	})
+}
+
+func TestCompileRuntimeMatch(t *testing.T) {
+	t.Parallel()
+
+	gpuMatch := &configsv1alpha1.RuntimeDefinitionMatch{
+		RuntimeClasses: []string{testSysboxGlob},
+		Namespaces:     []string{testTeamGlob},
+		Labels:         map[string]string{testPoolKey: testGPUPool},
+		When:           "hasGPU || hasResourceClaims",
+	}
+	selected := EvalContext{
+		Namespace:    "team-a",
+		RuntimeClass: testSysboxRC,
+		Labels:       map[string]string{testPoolKey: testGPUPool},
+		HasGPU:       true,
+	}
+
+	t.Run("selects a workload that every selector and the when expression match", func(t *testing.T) {
+		t.Parallel()
+
+		matcher, err := CompileRuntimeMatch(gpuMatch)
+		require.NoError(t, err)
+		assert.True(t, matcher.Matches(selected))
+	})
+
+	t.Run("rejects a workload that the when expression does not match", func(t *testing.T) {
+		t.Parallel()
+
+		matcher, err := CompileRuntimeMatch(gpuMatch)
+		require.NoError(t, err)
+
+		cpuOnly := selected
+		cpuOnly.HasGPU = false
+		assert.False(t, matcher.Matches(cpuOnly))
+	})
+
+	t.Run("rejects a workload in another namespace", func(t *testing.T) {
+		t.Parallel()
+
+		matcher, err := CompileRuntimeMatch(gpuMatch)
+		require.NoError(t, err)
+
+		other := selected
+		other.Namespace = testOtherNamespace
+		assert.False(t, matcher.Matches(other))
+	})
+
+	t.Run("returns the compile error of an invalid when expression", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := CompileRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{When: testInvalidCEL})
+		require.Error(t, err)
+	})
+
+	t.Run("static match ignores the when expression", func(t *testing.T) {
+		t.Parallel()
+
+		matcher := CompileStaticRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{
+			RuntimeClasses: []string{testSysboxGlob},
+			When:           testInvalidCEL,
+		})
+		assert.True(t, matcher.Matches(EvalContext{RuntimeClass: testSysboxRC}))
+		assert.False(t, matcher.Matches(EvalContext{RuntimeClass: "runc"}))
 	})
 }
 

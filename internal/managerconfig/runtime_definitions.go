@@ -66,3 +66,39 @@ func ResolveRuntimeDefinition(
 
 	return resolved
 }
+
+// RuntimeMatcher is a compiled RuntimeDefinition match. The zero value
+// matches every workload.
+type RuntimeMatcher struct {
+	rule RuleMatcher
+}
+
+// CompileRuntimeMatch compiles match, including its CEL when expression.
+func CompileRuntimeMatch(match *configsv1alpha1.RuntimeDefinitionMatch) (RuntimeMatcher, error) {
+	rule := projectRuntimeMatch(match)
+
+	prog, err := compileWhenExpression(rule.When)
+	if err != nil {
+		return RuntimeMatcher{}, err
+	}
+
+	rule.compiledWhen = prog
+
+	return RuntimeMatcher{rule: rule}, nil
+}
+
+// CompileStaticRuntimeMatch compiles only the namespace, RuntimeClass, label,
+// and annotation selectors of match and ignores its when expression. It
+// tells which workloads a definition with an invalid expression would have
+// selected.
+func CompileStaticRuntimeMatch(match *configsv1alpha1.RuntimeDefinitionMatch) RuntimeMatcher {
+	rule := projectRuntimeMatch(match)
+	rule.When = ""
+
+	return RuntimeMatcher{rule: rule}
+}
+
+// Matches reports whether the match selects the workload described by ctx.
+func (m RuntimeMatcher) Matches(ctx EvalContext) bool {
+	return m.rule.matches(ctx)
+}

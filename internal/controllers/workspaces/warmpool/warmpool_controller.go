@@ -285,9 +285,6 @@ func createWarmPod(
 	}
 
 	dockerEnabled := cfg.DockerEnabled().ToValue()
-	if dockerEnabled && !cfg.Docker.IsEnabled() && !rtPlan.AllowsDockerWithoutFlag() {
-		return fmt.Errorf("warm pool %s requested docker but cluster docker is disabled", pool.Name)
-	}
 
 	// NOTICE: 8 base32 chars (40 bits) keeps warm Pod names short while avoiding
 	// collisions at normal pool churn rates.

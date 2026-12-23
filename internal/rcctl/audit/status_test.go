@@ -95,11 +95,11 @@ func TestStorageNameIsNeverGuessedFromObjectName(t *testing.T) {
 func TestPublishedStorageAndRuntimeReasonsBecomeFindings(t *testing.T) {
 	t.Parallel()
 
-	lost := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("lost"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "lost-home", RuntimePodName: "lost-runtime", Conditions: []metav1.Condition{
+	lost := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("lost"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "lost-home", PodName: "lost-runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, "home PVC is missing", time.Minute),
 		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, "replacing runtime Pod", time.Minute),
 	}}}
-	terminal := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("terminal"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "terminal-home", RuntimePodName: "terminal-runtime", Conditions: []metav1.Condition{
+	terminal := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("terminal"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "terminal-home", PodName: "terminal-runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, "", time.Hour),
 		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "Evicted", time.Minute),
 		condition(workspacesv1alpha1.WorkspaceConditionDegraded, metav1.ConditionTrue, "RuntimeFailed", "Evicted", time.Minute),
@@ -138,7 +138,7 @@ func TestReadyStatusIsTrustedForOwnershipButNotExistence(t *testing.T) {
 	t.Parallel()
 
 	// The controller judges ownership; doctor only checks that what status names exists.
-	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "home", RuntimePodName: "runtime", Conditions: []metav1.Condition{
+	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "home", PodName: "runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, "", time.Hour),
 		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionTrue, "Ready", "", time.Hour),
 	}}}

@@ -22,7 +22,6 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 )
 
 func TestOptionsAddFlagsAndBuild(t *testing.T) {
@@ -44,7 +43,8 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 
 		dockerCfg, err := opts.Docker.Build()
 		require.NoError(t, err)
-		assert.False(t, dockerCfg.IsEnabled())
+		assert.Empty(t, dockerCfg.RuntimeClass)
+		assert.False(t, dockerCfg.AllowUnsafeDefaultRuntime)
 
 		assert.NotEmpty(t, opts.GPU.Resource)
 	})
@@ -59,19 +59,13 @@ func TestOptionsAddFlagsAndBuild(t *testing.T) {
 		opts.AddFlags(fs)
 		require.NoError(t, fs.Parse([]string{
 			"--docker-runtime-class=kata-clh-runtime-rs",
-			"--docker-node-selector=example.com/kvm=true",
-			`--docker-tolerations=[{"key":"example.com/kvm","operator":"Equal","value":"true","effect":"NoSchedule"}]`,
 			"--docker-storage-class=gp3",
 			"--docker-default-storage=30Gi",
 		}))
 
 		cfg, err := opts.Docker.Build()
 		require.NoError(t, err)
-		assert.True(t, cfg.IsEnabled())
 		assert.Equal(t, "kata-clh-runtime-rs", cfg.RuntimeClass)
-		assert.Equal(t, "true", cfg.NodeSelector["example.com/kvm"])
-		require.Len(t, cfg.Tolerations, 1)
-		assert.Equal(t, corev1.TaintEffectNoSchedule, cfg.Tolerations[0].Effect)
 		assert.Equal(t, "gp3", cfg.StorageClass)
 		assert.Equal(t, int64(30<<30), cfg.DefaultStorage.Value())
 	})

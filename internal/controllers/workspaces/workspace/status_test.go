@@ -301,7 +301,7 @@ func TestApplyWorkspaceStatus(t *testing.T) {
 				Namespace:  testNamespace,
 				Generation: 4,
 				Status: workspacesv1alpha1.WorkspaceStatus{
-					RuntimePodName:     testCase.initialPodName,
+					PodName:            testCase.initialPodName,
 					RuntimeImage:       testRuntimeImage,
 					AllocatedResources: allocation.DeepCopy(),
 					Conditions: []metav1.Condition{
@@ -332,7 +332,7 @@ func TestApplyWorkspaceStatus(t *testing.T) {
 
 			applyWorkspaceStatus(ws, ws.Generation, resolved, testCase.readyStatus, testCase.reason, "message", testCase.runtimePodName)
 
-			assert.Equal(t, testCase.wantPodName, ws.Status.RuntimePodName, "RuntimePodName")
+			assert.Equal(t, testCase.wantPodName, ws.Status.PodName, "RuntimePodName")
 			if testCase.wantAllocatedCleared {
 				assert.Nil(t, ws.Status.AllocatedResources, "AllocatedResources must be cleared")
 			} else {

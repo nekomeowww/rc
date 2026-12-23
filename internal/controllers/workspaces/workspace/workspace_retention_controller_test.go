@@ -653,7 +653,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		workspace := lifecycleWorkspace(now)
 		workspace.UID = "owner-uid"
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		workspace.Status.RuntimePodName = workspace.Name
+		workspace.Status.PodName = workspace.Name
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}}
 		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}
 		scheme := newTestScheme(t)
@@ -694,7 +694,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		workspace := lifecycleWorkspace(now)
 		workspace.UID = "owner-uid"
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		workspace.Status.RuntimePodName = workspace.Name
+		workspace.Status.PodName = workspace.Name
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}}
 		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}
 		scheme := newTestScheme(t)
@@ -1048,7 +1048,7 @@ func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Wo
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 		},
 		Status: workspacesv1alpha1.WorkspaceStatus{
-			RuntimePodName: name,
+			PodName: name,
 			Conditions: []metav1.Condition{
 				{
 					Type:               workspacesv1alpha1.WorkspaceConditionReady,

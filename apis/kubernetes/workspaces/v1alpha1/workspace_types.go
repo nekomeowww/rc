@@ -23,6 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // WorkspaceDesiredState controls whether a runtime Pod should exist.
@@ -761,9 +763,15 @@ type WorkspaceStatus struct {
 	// +optional
 	DockerVolumeClaimName string `json:"dockerVolumeClaimName,omitempty"`
 
-	// runtimePodName is the active runtime Pod when desiredState is Running.
+	// podName is the active Workspace Pod when desiredState is Running.
 	// +optional
-	RuntimePodName string `json:"runtimePodName,omitempty"`
+	PodName string `json:"podName,omitempty"`
+
+	// runtime is the Resolved Runtime the Workspace Pod was created from: the
+	// applied RuntimeDefinition, the Workspace Plan fingerprint, the enabled
+	// Features, and the RuntimeDefinitions that were skipped.
+	// +optional
+	Runtime *runtimedef.ResolvedRuntime `json:"runtime,omitempty"`
 
 	// allocatedResources are the CPU, memory, and extended resources currently
 	// allocated to the active runtime container by the kubelet.
@@ -798,7 +806,7 @@ type WorkspaceStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=".spec.desiredState"
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".status.runtimeImage"
-// +kubebuilder:printcolumn:name="Pod",type=string,JSONPath=".status.runtimePodName"
+// +kubebuilder:printcolumn:name="Pod",type=string,JSONPath=".status.podName"
 // +kubebuilder:printcolumn:name="Active",type=integer,JSONPath=".status.lifecycle.activeExecutions"
 // +kubebuilder:printcolumn:name="Suspend-At",type=date,JSONPath=".status.lifecycle.idleSuspendAt",priority=1
 // +kubebuilder:printcolumn:name="Delete-At",type=date,JSONPath=".status.lifecycle.deleteAt",priority=1

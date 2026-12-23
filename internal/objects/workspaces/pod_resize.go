@@ -28,6 +28,7 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // resourceQoSClass returns the QoS class implied by a container's resources,
@@ -46,9 +47,10 @@ func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass 
 
 // IsPodRebuildRequiredForResourcesChanges reports whether changing the pod's
 // resizable compute resources must rebuild the pod instead of patching
-// pods/resize in place.
-func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.ResourceRequirements) bool {
-	if !rcplatform.RuntimeClassRequiresPodRebuildForResize(pod.Spec.RuntimeClassName) {
+// pods/resize in place, because the Capabilities of def do not support
+// in-place resize.
+func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.ResourceRequirements, def *runtimedef.Definition) bool {
+	if def.SupportsInPlaceResize() {
 		return false
 	}
 
@@ -57,25 +59,19 @@ func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.Res
 	return found && plan.NeedsResize
 }
 
-// IsWorkspacePodRebuildRequiredForResourcesChanges prefers the resolved
-// RuntimeDefinition resize capability when planned for a Linux Workspace,
-// falling back to the RuntimeClass heuristic otherwise.
+// IsWorkspacePodRebuildRequiredForResourcesChanges applies the resize
+// Capability of the resolved RuntimeDefinition of a Linux Workspace. Other
+// platforms have no RuntimeDefinition and always resize in place.
 func IsWorkspacePodRebuildRequiredForResourcesChanges(
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
 	resolved *ResolvedWorkspace,
 ) bool {
-	if resolved != nil && resolved.RuntimeDef != nil && resolved.Runtime.OS() == corev1.Linux {
-		if resolved.RuntimeDef.Definition.SupportsInPlaceResize() {
-			return false
-		}
-
-		plan, found := PlanPodResourceResize(pod, desired)
-
-		return found && plan.NeedsResize
+	if resolved == nil || resolved.RuntimeDef == nil || resolved.Runtime.OS() != corev1.Linux {
+		return false
 	}
 
-	return IsPodRebuildRequiredForResourcesChanges(pod, desired)
+	return IsPodRebuildRequiredForResourcesChanges(pod, desired, &resolved.RuntimeDef.Definition)
 }
 
 type podResourceResizePlan struct {

@@ -60,7 +60,7 @@ func applyWorkspaceStatus(
 	readyStatus metav1.ConditionStatus,
 	reason string,
 	message string,
-	runtimePodName *string,
+	podName *string,
 ) {
 	generation := observedGeneration
 	if generation <= 0 {
@@ -92,19 +92,19 @@ func applyWorkspaceStatus(
 		current.Status.Environments = resolved.PinEnvironments(current)
 
 		switch {
-		case runtimePodName != nil:
-			current.Status.RuntimePodName = *runtimePodName
-			if *runtimePodName == "" {
+		case podName != nil:
+			current.Status.PodName = *podName
+			if *podName == "" {
 				clearRunningAllocation(current)
 			}
 		case reason == workspaceobj.ReasonSuspended || reason == workspacesv1alpha1.WorkspaceReasonRuntimeMissing:
-			current.Status.RuntimePodName = ""
+			current.Status.PodName = ""
 			clearRunningAllocation(current)
 		case reason == workspaceobj.ReasonReplacing:
 			clearRunningAllocation(current)
 		case readyStatus == metav1.ConditionTrue || slices.Contains([]string{workspaceobj.ReasonStarting, workspaceobj.ReasonNotReady, workspacesv1alpha1.WorkspaceReasonUnschedulable}, reason):
-			if current.Status.RuntimePodName == "" {
-				current.Status.RuntimePodName = current.Name
+			if current.Status.PodName == "" {
+				current.Status.PodName = current.Name
 			}
 		}
 
@@ -172,7 +172,7 @@ func commitWarmPoolClaimStatus(
 	resolved *workspaceobj.ResolvedWorkspace,
 ) func(podName, homeClaimName string, observedGeneration int64) error {
 	return func(podName, homeClaimName string, observedGeneration int64) error {
-		ws.Status.RuntimePodName = podName
+		ws.Status.PodName = podName
 		ws.Status.HomeVolumeClaimName = homeClaimName
 		if ws.Status.RuntimeImage == "" && resolved != nil {
 			ws.Status.RuntimeImage = resolved.Image

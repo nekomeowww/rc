@@ -29,6 +29,12 @@ homeVolume:
   requestedSource: Builtin
 placement:
   runtimeClassName: kata-qemu
+resolution:
+  action: Create
+  runtime:
+    definition:
+      name: kata-in-place-resize
+    fingerprint: 26a39ed629eea704498175e858fe2e91b9baeb6b76ba9b68bc1b83ba316dfc91
 resourcePlan:
   resources:
     limits:

@@ -93,13 +93,13 @@ func (r *KubernetesResolver) Resolve(ctx context.Context, namespace, name string
 		target.SSHAuthorizedKeys = keys
 	}
 
-	if ws.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended || ws.Status.RuntimePodName == "" {
+	if ws.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended || ws.Status.PodName == "" {
 		return target, nil
 	}
 
 	pod := &corev1.Pod{}
 
-	err = r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ws.Status.RuntimePodName}, pod)
+	err = r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ws.Status.PodName}, pod)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			target.State = "PodMissing"

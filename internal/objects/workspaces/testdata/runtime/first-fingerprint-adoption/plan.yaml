@@ -1,0 +1,40 @@
+definition:
+  capabilities:
+    docker:
+      unsafePrivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: true
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+dockerUnprivileged: false
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+lxcfsDir: /var/lib/lxcfs
+placement: {}
+resolution:
+  action: Adopt
+  runtime:
+    fingerprint: ebb1f4dd7a591f7d53d621dc79e594c78c26f9364a48e0eb4a630d8723c3cd4b
+resourcePlan:
+  resources: {}
+useBlockDocker: false
+useLxcfs: true

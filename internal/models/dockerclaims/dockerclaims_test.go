@@ -97,7 +97,7 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		Namespace: testNamespace,
 		UID:       "ws-docker-uid",
 		Status: workspacesv1alpha1.WorkspaceStatus{
-			RuntimePodName: "warm-pod-1",
+			PodName: "warm-pod-1",
 		},
 	}
 	ownerRef := *metav1.NewControllerRef(ws, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))

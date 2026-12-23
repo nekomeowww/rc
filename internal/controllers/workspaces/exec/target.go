@@ -194,11 +194,11 @@ func findReadyWorkspacePod(session reconcilex.Session, process *workspacesv1alph
 		return readyPod{}, err
 	}
 
-	if !meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) || workspace.Status.RuntimePodName == "" {
+	if !meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) || workspace.Status.PodName == "" {
 		return readyPod{}, errTargetNotReady("Target Workspace is not ready")
 	}
 
-	podKey := client.ObjectKey{Name: workspace.Status.RuntimePodName, Namespace: workspace.Namespace}
+	podKey := client.ObjectKey{Name: workspace.Status.PodName, Namespace: workspace.Namespace}
 
 	pod, err := session.Kube().RequireCached[*corev1.Pod](session, podKey, ReasonTargetNotReady, "Target Workspace runtime Pod does not exist", workspaceobj.DefaultDependencyRequeue)
 	if err != nil {

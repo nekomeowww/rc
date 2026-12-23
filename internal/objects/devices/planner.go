@@ -23,8 +23,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
@@ -43,6 +45,16 @@ const (
 // a Device or a DeviceWarmPool replica.
 type RuntimePlan struct {
 	*managerconfig.ResolvedDeviceConfig
+
+	// RuntimeDef holds the effective Capabilities and the merged Pod
+	// requirements of the resolved runtime.
+	RuntimeDef runtimedef.Definition
+	// Resolution is the resolver's decision, including the plan fingerprint.
+	//
+	// TODO: the Device controller does not record Resolution.Runtime() in
+	// status.runtime or act on its Action yet. Ticket T6 moves Devices onto
+	// the shared change-safety rules.
+	Resolution runtimedefinition.Decision
 
 	// Template names and ownership differ for otherwise compatible pool and Device Pods.
 	DesiredGPUTemplate *resourcev1.ResourceClaimTemplate
@@ -64,11 +76,18 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput)
 		return nil, reconcilex.PermanentRejection(reason, err.Error())
 	}
 
+	decision := resolveRuntimeDefinition(in, cfg)
+	if !decision.Resolved() {
+		return nil, reconcilex.PermanentRejection(decision.Rejection.Reason, decision.Rejection.String())
+	}
+
+	runtimeDef := decision.Plan.Definition
+
 	// Do not reject an already-provisioned PVC solely because DeviceDefinition
 	// defaults drifted; PVC VolumeMode is immutable after creation.
 	existing := in.Device != nil && in.Device.Status.StateVolumeClaimName != ""
 	mode := cfg.VolumeMode
-	if mode.IsSet() && (!existing || mode.Source() == managerconfig.DeviceRequest) && !cfg.RuntimeDef.SupportsVolumeMode(mode.ToValue()) {
+	if mode.IsSet() && (!existing || mode.Source() == managerconfig.DeviceRequest) && !runtimeDef.SupportsVolumeMode(mode.ToValue()) {
 		return nil, reconcilex.PermanentRejection(
 			ReasonUnsupportedVolumeMode,
 			fmt.Sprintf("volumeMode %q is not supported by resolved RuntimeDefinition", mode.ToValue()),
@@ -82,6 +101,8 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput)
 
 	plan := &RuntimePlan{
 		ResolvedDeviceConfig: cfg,
+		RuntimeDef:           runtimeDef,
+		Resolution:           decision,
 		DesiredGPUTemplate:   desiredGPUTemplate,
 		PodPlan:              podPlan,
 	}
@@ -92,6 +113,39 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput)
 	}
 
 	return plan, nil
+}
+
+// resolveRuntimeDefinition resolves the single RuntimeDefinition that
+// applies to a Device or DeviceWarmPool replica through the same resolver as
+// Workspaces.
+//
+// NOTICE: Devices request no Features yet, so their GPU requests are not
+// checked against the runtime's GPU Capability, as before ADR 0016. Ticket T6
+// decides which Features Devices request.
+func resolveRuntimeDefinition(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig) runtimedefinition.Decision {
+	ctx := cfg.RuntimeContext
+	kind := "Device"
+	if in.Device == nil {
+		kind = kindDeviceWarmPool
+	}
+
+	return runtimedefinition.Resolve(runtimedefinition.Input{
+		Workload: runtimedefinition.Workload{
+			Kind:              kind,
+			Namespace:         ctx.Namespace,
+			Name:              ctx.Name,
+			UID:               ctx.UID,
+			Labels:            ctx.Labels,
+			Annotations:       ctx.Annotations,
+			RuntimeClassName:  ctx.RuntimeClass,
+			HasGPU:            ctx.HasGPU,
+			HasResourceClaims: ctx.HasResourceClaims,
+			Scheduling:        cfg.Pod,
+			SchedulingPath:    field.NewPath("spec", "pod"),
+		},
+		Preset:      runtimedef.ResolveDefault(ctx.RuntimeClass),
+		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
+	})
 }
 
 // Pool keys are stored on Pods. Keep the serialized field order stable and

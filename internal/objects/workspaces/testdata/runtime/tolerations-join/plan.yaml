@@ -1,0 +1,64 @@
+definition:
+  capabilities:
+    docker:
+      unsafePrivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: true
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    tolerations:
+    - effect: NoSchedule
+      key: pool.example.com/shared
+      operator: Exists
+    - effect: NoSchedule
+      key: pool.example.com/definition
+      operator: Exists
+    - effect: NoSchedule
+      key: workspace.example.com/own
+      operator: Exists
+dockerUnprivileged: false
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+lxcfsDir: /var/lib/lxcfs
+placement:
+  tolerations:
+  - effect: NoSchedule
+    key: pool.example.com/shared
+    operator: Exists
+  - effect: NoSchedule
+    key: pool.example.com/definition
+    operator: Exists
+  - effect: NoSchedule
+    key: workspace.example.com/own
+    operator: Exists
+resolution:
+  action: Create
+  runtime:
+    definition:
+      generation: 3
+      name: shared-pool
+    fingerprint: af0fa6073cc33538a42a243dfeecbaf5e29071a7a2c53ca8024ccdb28dec6991
+resourcePlan:
+  resources: {}
+useBlockDocker: false
+useLxcfs: true

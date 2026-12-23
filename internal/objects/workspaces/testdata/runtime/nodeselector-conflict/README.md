@@ -1,7 +1,9 @@
 # nodeselector-conflict
 
-NOTICE: pins current behavior; ADR 0016 changes it.
+The Workspace and a matching RuntimeDefinition set the same `nodeSelector`
+key to different values. ADR 0016 joins `nodeSelector` keys and reports the
+same key with different values as a conflict: resolution fails with reason
+`RuntimeSchedulingConflict` at `spec.nodeSelector[pool.example.com/name]`, and
+the message shows both values. No Pod is rendered.
 
-The Workspace and a matching RuntimeDefinition set the same
-`nodeSelector` key. Today the RuntimeDefinition value overwrites the
-Workspace value, and other Workspace keys are kept.
+Before ADR 0016 the RuntimeDefinition value overwrote the Workspace value.

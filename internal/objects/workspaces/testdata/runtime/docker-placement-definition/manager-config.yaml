@@ -5,9 +5,3 @@ runtime:
   lxcfsDir: /var/lib/lxcfs
 docker:
   runtimeClass: sysbox-runc
-  nodeSelector:
-    docker.example.com/ready: "true"
-  tolerations:
-    - key: docker.example.com/dedicated
-      operator: Exists
-      effect: NoSchedule

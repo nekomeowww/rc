@@ -23,6 +23,9 @@ package environmenteditor
 import (
 	"time"
 
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"k8s.io/utils/ptr"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -65,7 +68,11 @@ func DetectChange(env *workspacesv1alpha1.WorkspaceEnvironment, editor *corev1.P
 		return RuntimeChanged, nil
 	case recorded == "" && env.Status.ObservedGeneration < env.Generation:
 		return RuntimeChanged, nil
-	case workspaceobj.IsPodRebuildRequiredForResourcesChanges(editor, env.Spec.Resources):
+	// TODO: editors use the built-in preset of their RuntimeClass, not
+	// the RuntimeDefinition that applies to them. Resolve Environment
+	// editors through the shared RuntimeDefinition resolver (ADR 0016)
+	// once Environments resolve a runtime the way Workspaces do.
+	case workspaceobj.IsPodRebuildRequiredForResourcesChanges(editor, env.Spec.Resources, new(runtimedef.ResolveDefault(ptr.Deref(editor.Spec.RuntimeClassName, "")))):
 		return ResourcesChanged, nil
 	default:
 		return Unchanged, nil

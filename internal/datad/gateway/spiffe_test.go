@@ -140,7 +140,7 @@ func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
 			DataPlane:    &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true},
 		},
-		Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: testWorkspaceName},
+		Status: workspacesv1alpha1.WorkspaceStatus{PodName: testWorkspaceName},
 	}
 	readOnly := true
 	pod := &corev1.Pod{

@@ -284,7 +284,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		fixture := newRuntimeRecoveryFixture(t)
 		adoptedPodName := "warm-pool-pod-abc12"
 
-		fixture.workspace.Status.RuntimePodName = adoptedPodName
+		fixture.workspace.Status.PodName = adoptedPodName
 
 		applyWorkspaceStatus(
 			fixture.workspace,
@@ -299,7 +299,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 			nil,
 		)
 
-		assert.Equal(t, adoptedPodName, fixture.workspace.Status.RuntimePodName)
+		assert.Equal(t, adoptedPodName, fixture.workspace.Status.PodName)
 	})
 
 	t.Run("does not stamp runtime pod name while waiting for warm-suspend hold pod to stop", func(t *testing.T) {
@@ -308,7 +308,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		fixture := newRuntimeRecoveryFixture(t)
 		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
 
-		fixture.workspace.Status.RuntimePodName = ""
+		fixture.workspace.Status.PodName = ""
 		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
 
 		holdPod := &corev1.Pod{
@@ -343,7 +343,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 
 		updated := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), updated))
-		assert.Empty(t, updated.Status.RuntimePodName, "RuntimePodName must stay empty until a runtime Pod exists")
+		assert.Empty(t, updated.Status.PodName, "RuntimePodName must stay empty until a runtime Pod exists")
 	})
 
 	// ROOT CAUSE:
@@ -402,7 +402,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		}
 		require.NoError(t, fixture.client.Create(fixture.ctx, adoptedPod))
 
-		fixture.workspace.Status.RuntimePodName = adoptedPodName
+		fixture.workspace.Status.PodName = adoptedPodName
 		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
 
 		req := reconcile.Request{
@@ -418,7 +418,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, "Replacing", ready.Reason)
-		assert.Equal(t, adoptedPodName, ws.Status.RuntimePodName, "must keep tracking the adopted Pod while it is terminating")
+		assert.Equal(t, adoptedPodName, ws.Status.PodName, "must keep tracking the adopted Pod while it is terminating")
 
 		// Second reconcile while the adopted Pod is still Terminating must report Stopping
 		// and must NOT create a second Pod named workspace.Name.
@@ -429,7 +429,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		ready = meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, "Stopping", ready.Reason)
-		assert.Equal(t, adoptedPodName, ws.Status.RuntimePodName)
+		assert.Equal(t, adoptedPodName, ws.Status.PodName)
 
 		err = fixture.client.Get(fixture.ctx, client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Name}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "must not create a replacement Pod while the adopted Pod is still terminating")
@@ -445,7 +445,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, ws))
-		assert.Equal(t, fixture.workspace.Name, ws.Status.RuntimePodName, "must stamp the new replacement Pod name once created")
+		assert.Equal(t, fixture.workspace.Name, ws.Status.PodName, "must stamp the new replacement Pod name once created")
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKey{Namespace: fixture.workspace.Namespace, Name: fixture.workspace.Name}, new(corev1.Pod)))
 	})
 }

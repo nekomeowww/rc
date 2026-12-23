@@ -18,11 +18,8 @@ package workspaces
 
 import (
 	"encoding/json"
-	"maps"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
@@ -91,11 +88,6 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig 
 		StorageClass:              cfg.StorageClass,
 		StorageVolumeMode:         cfg.StorageVolumeMode,
 		RegistryMirror:            cfg.RegistryMirror,
-		Tolerations:               slices.Clone(cfg.Tolerations),
-	}
-
-	if len(cfg.NodeSelector) > 0 {
-		out.NodeSelector = labels.Set(maps.Clone(cfg.NodeSelector))
 	}
 
 	if cfg.DefaultStorage != nil {

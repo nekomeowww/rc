@@ -84,7 +84,7 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 	kind, label := "Device", LabelDeviceName
 	if in.WarmPool != nil {
 		target = &in.WarmPool.ObjectMeta
-		kind, label = "DeviceWarmPool", LabelWarmPoolName
+		kind, label = kindDeviceWarmPool, LabelWarmPoolName
 	} else {
 		target = &in.Device.ObjectMeta
 	}

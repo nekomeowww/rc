@@ -1,0 +1,21 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: sysbox-pool
+  generation: 4
+spec:
+  match:
+    runtimeClasses:
+      - sysbox-*
+  pod:
+    nodeSelector:
+      pool.example.com/name: sysbox
+---
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: broken-when
+spec:
+  priority: 50
+  match:
+    when: "labels["

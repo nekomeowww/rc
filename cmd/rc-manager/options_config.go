@@ -108,8 +108,6 @@ func BuildExplicitOverlay(fs *pflag.FlagSet, opts Options) (managerconfig.Manage
 			RuntimeClass:              flag.value("docker-runtime-class", docker.RuntimeClass),
 			AllowUnsafeDefaultRuntime: flag.pointer("docker-allow-unsafe-default-runtime", docker.AllowUnsafeDefaultRuntime),
 			DinDImage:                 flag.value("docker-dind-image", docker.DinDImage),
-			NodeSelector:              flag.value("docker-node-selector", docker.NodeSelector),
-			Tolerations:               flag.value("docker-tolerations", docker.Tolerations),
 			StorageClass:              flag.value("docker-storage-class", docker.StorageClass),
 			StorageVolumeMode:         flag.value("docker-storage-volume-mode", docker.StorageVolumeMode),
 			DefaultStorage:            flag.pointer("docker-default-storage", docker.DefaultStorage.DeepCopy()),

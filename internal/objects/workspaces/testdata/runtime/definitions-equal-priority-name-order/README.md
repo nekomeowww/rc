@@ -1,7 +1,9 @@
 # definitions-equal-priority-name-order
 
-NOTICE: pins current behavior; ADR 0016 changes it.
+Two RuntimeDefinitions, `alpha` and `beta`, select the Workspace at the same
+highest priority. ADR 0016 applies exactly one definition, so a tie at the top
+fails resolution with reason `RuntimeDefinitionTie`, and the message names
+both definitions. No Pod is rendered.
 
-Two RuntimeDefinitions match at the same priority. Today they apply in
-ascending `metadata.name` order, so `beta` is applied after `alpha` and its
-`pool.example.com/owner` value wins.
+Before ADR 0016 both applied in ascending `metadata.name` order, so `beta`
+silently won.

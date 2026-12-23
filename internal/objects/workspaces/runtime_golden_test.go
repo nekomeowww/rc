@@ -36,6 +36,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/cfval"
@@ -90,9 +91,17 @@ type runtimeGoldenPlan struct {
 	Error *runtimeGoldenError `json:"error,omitempty"`
 }
 
+// runtimeGoldenResolution is the resolver's decision: what the controller does
+// with the Workspace Pod and the Resolved Runtime it records.
+type runtimeGoldenResolution struct {
+	Action  runtimedefinition.Action    `json:"action"`
+	Runtime *runtimedef.ResolvedRuntime `json:"runtime"`
+}
+
 // runtimeGoldenResolved is the stable projection of PlannedRuntimeDefinition
 // and the ResolvedWorkspace fields that runtime resolution decides.
 type runtimeGoldenResolved struct {
+	Resolution         runtimeGoldenResolution              `json:"resolution"`
 	RuntimeClassName   string                               `json:"runtimeClassName,omitempty"`
 	Definition         runtimedef.Definition                `json:"definition"`
 	Placement          runtimeGoldenPlacement               `json:"placement"`
@@ -126,7 +135,8 @@ var runtimeGoldenSources = map[cfval.Source]string{
 // Workspace before it creates the runtime Pod: PlanPlatform,
 // PlanBlankWorkspace, ResolveRuntime, the ApplyObservedHome volume mode,
 // PlanServiceAccount, the no-StorageClass branch of SyncDocker, and
-// BuildRuntimePod.
+// BuildRuntimePod. A case's workspace.yaml status (podName and runtime)
+// is what the resolver's change-safety rules read as the current state.
 func TestRuntimeResolutionGolden(t *testing.T) {
 	t.Parallel()
 
@@ -218,10 +228,6 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 	resolved.ServiceAccount, resolved.AutomountSAToken = PlanServiceAccount(ws, resolved.Runtime)
 
 	if cfg.DockerEnabled().ToValue() {
-		if reason := cfg.Docker.UnavailableReason(); reason != "" && !rtPlan.AllowsDockerWithoutFlag() {
-			return runtimeGoldenRejection(t, reconcilex.PermanentRejection(ReasonDockerUnavailable, "Docker is disabled on this controller: "+reason)), nil
-		}
-
 		defaultSize := cfg.Docker.DefaultStorage.DeepCopy()
 		resolved.Docker = &rcplatform.WorkspaceDockerPodConfig{
 			Image:            cfg.Docker.DinDImage,
@@ -236,6 +242,10 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 	require.NoError(t, err)
 
 	plan := &runtimeGoldenResolved{
+		Resolution: runtimeGoldenResolution{
+			Action:  rtPlan.Resolution.Action,
+			Runtime: rtPlan.Resolution.Runtime(),
+		},
 		RuntimeClassName: rtPlan.RuntimeClassName,
 		Definition:       rtPlan.Definition,
 		Placement: runtimeGoldenPlacement{

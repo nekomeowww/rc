@@ -1,0 +1,39 @@
+# Kind cluster for the lifecycle benchmark: a single node whose API server
+# writes an audit log of the rc controller-manager's requests.
+# Paths are relative to the repository root, where make runs kind.
+# Reference: https://kind.sigs.k8s.io/docs/user/auditing/
+# NOTICE: kind v0.32 generates kubeadm v1beta4 configuration, whose extraArgs
+# is a list of name/value pairs instead of a map.
+# Reference: https://kubernetes.io/docs/reference/config-api/kubeadm-config.v1beta4/#kubeadm-k8s-io-v1beta4-ControlPlaneComponent
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            - name: audit-log-path
+              value: /var/log/kubernetes/rc-bench-audit.log
+            - name: audit-policy-file
+              value: /etc/kubernetes/policies/audit-policy.yaml
+            - name: audit-log-maxsize
+              value: "2048"
+            - name: audit-log-maxbackup
+              value: "1"
+          extraVolumes:
+            - name: audit-policies
+              hostPath: /etc/kubernetes/policies
+              mountPath: /etc/kubernetes/policies
+              readOnly: true
+              pathType: DirectoryOrCreate
+            - name: audit-logs
+              hostPath: /var/log/kubernetes
+              mountPath: /var/log/kubernetes
+              readOnly: false
+              pathType: DirectoryOrCreate
+    extraMounts:
+      - hostPath: test/e2e/bench/audit-policy.yaml
+        containerPath: /etc/kubernetes/policies/audit-policy.yaml
+        readOnly: true

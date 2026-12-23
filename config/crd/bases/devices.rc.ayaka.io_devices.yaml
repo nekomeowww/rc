@@ -3447,6 +3447,89 @@ spec:
                   entered Running.
                 format: date-time
                 type: string
+              runtime:
+                description: |-
+                  Runtime is the Resolved Runtime the runtime Pod was created from: the
+                  applied RuntimeDefinition, the plan fingerprint, the enabled Features,
+                  and the RuntimeDefinitions that were skipped.
+                properties:
+                  definition:
+                    description: |-
+                      definition is the applied Runtime Definition. It is absent when no
+                      accepted definition selects the workload and only the built-in preset of
+                      its runtime build applies.
+                    properties:
+                      generation:
+                        description: generation is the RuntimeDefinition metadata.generation
+                          that applied.
+                        format: int64
+                        type: integer
+                      name:
+                        description: name is the RuntimeDefinition metadata.name.
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  featureGates:
+                    description: featureGates lists the Feature Gates the plan consulted.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  features:
+                    description: features lists each enabled Feature and its mode.
+                    items:
+                      description: EnabledFeature is a Feature the resolver turned
+                        on, with its mode.
+                      properties:
+                        mode:
+                          description: |-
+                            mode is the Capability mode the Feature runs in, for example
+                            "unprivileged" for docker.
+                          type: string
+                        name:
+                          description: name is the Feature.
+                          enum:
+                          - docker
+                          - gpu
+                          - dataPlane
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  fingerprint:
+                    description: |-
+                      fingerprint identifies the plan the current Pod was created from.
+                      Equal fingerprints mean equal plans.
+                    type: string
+                  skipped:
+                    description: |-
+                      skipped lists the Runtime Definitions that would select the workload but
+                      were not candidates, with the reason.
+                    items:
+                      description: |-
+                        SkippedDefinition is a RuntimeDefinition that would select the workload but
+                        is not a candidate.
+                      properties:
+                        name:
+                          description: name is the RuntimeDefinition metadata.name.
+                          type: string
+                        reason:
+                          description: reason explains why the definition is not a
+                            candidate.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                type: object
               runtimePodIP:
                 description: RuntimePodIP is the Pod IP of the active runtime Pod.
                 type: string

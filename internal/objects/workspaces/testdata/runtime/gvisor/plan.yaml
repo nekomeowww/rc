@@ -29,6 +29,10 @@ homeVolume:
   requestedSource: Builtin
 placement:
   runtimeClassName: gvisor
+resolution:
+  action: Create
+  runtime:
+    fingerprint: c9d05b4584809121174b3200826a949b6096c6a2758cda9c8c48e7d23eb4aabf
 resourcePlan:
   resources: {}
 runtimeClassName: gvisor

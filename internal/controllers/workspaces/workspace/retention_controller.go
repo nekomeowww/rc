@@ -239,7 +239,7 @@ func (r *WorkspaceRetentionReconciler) reconcileRetention(ctx *reconcilex.Contex
 	r.retentionOnce.Do(func() {
 		r.retention = workspaceobj.NewHistoryRetention(ctx.Kube().LiveReader(), r.History, ctx.Clock())
 	})
-	ctx.RequeueAfter(r.retention.Sync(ctx, ws, ws.Status.RuntimePodName, ws.Spec.ExecutionRetention))
+	ctx.RequeueAfter(r.retention.Sync(ctx, ws, ws.Status.PodName, ws.Spec.ExecutionRetention))
 
 	return nil
 }
@@ -369,11 +369,11 @@ func (r *WorkspaceRetentionReconciler) postponeForRuntimeActivity(
 	now time.Time,
 ) (time.Duration, error) {
 	ws := scope.Object()
-	if r.Activity == nil || ws.Status.RuntimePodName == "" || ws.Spec.IdleTimeout == nil {
+	if r.Activity == nil || ws.Status.PodName == "" || ws.Spec.IdleTimeout == nil {
 		return 0, nil
 	}
 
-	pod, err := scope.Kube().GetOne[*corev1.Pod](ctx, client.ObjectKey{Namespace: ws.Namespace, Name: ws.Status.RuntimePodName})
+	pod, err := scope.Kube().GetOne[*corev1.Pod](ctx, client.ObjectKey{Namespace: ws.Namespace, Name: ws.Status.PodName})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return 0, nil

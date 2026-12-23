@@ -21,6 +21,12 @@ spec:
     - jsonPath: .spec.priority
       name: Priority
       type: integer
+    - jsonPath: .spec.updatePolicy
+      name: Update Policy
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Accepted')].status
+      name: Accepted
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -29,7 +35,8 @@ spec:
       openAPIV3Schema:
         description: |-
           RuntimeDefinition declares cluster-wide RuntimeClass capabilities and Pod
-          scheduling overlays watched by rc controllers.
+          requirements. Exactly one RuntimeDefinition, the selecting one with the
+          highest priority, applies to a workload.
         properties:
           apiVersion:
             description: |-
@@ -56,7 +63,7 @@ spec:
                 description: |-
                   capabilities describes RuntimeClass capabilities using Protobuf
                   oneof-compatible unions and supported mode lists. Absent sub-fields
-                  inherit from built-in defaults or earlier matching RuntimeDefinitions.
+                  come only from the built-in preset of the runtime build.
                 properties:
                   docker:
                     description: |-
@@ -213,7 +220,7 @@ spec:
               match:
                 description: |-
                   match selects which Workspaces and WorkspaceWarmPools this
-                  RuntimeDefinition overlays.
+                  RuntimeDefinition is a candidate for.
                 properties:
                   annotations:
                     additionalProperties:
@@ -251,9 +258,13 @@ spec:
                 type: object
               pod:
                 description: |-
-                  pod describes Pod-level security and scheduling overlays using native
-                  Kubernetes corev1 field names and types (hostUsers, nodeSelector,
-                  affinity, tolerations).
+                  pod describes Pod-level security and scheduling requirements using
+                  native Kubernetes corev1 field names and types (hostUsers, nodeSelector,
+                  affinity, tolerations). They combine with the workload's own settings by
+                  one rule per field: nodeSelector keys join and the same key with
+                  different values is a conflict; tolerations join without duplicates;
+                  affinity and hostUsers belong to whichever side sets them, and setting
+                  them on both sides is a conflict.
                 properties:
                   affinity:
                     description: Affinity is a group of affinity scheduling rules.
@@ -1222,19 +1233,34 @@ spec:
                 type: object
               priority:
                 description: |-
-                  priority controls evaluation order when multiple RuntimeDefinitions match
-                  a workload. Lower values are applied first so higher-priority definitions
-                  can override earlier ones; ties are broken lexicographically by
-                  metadata.name.
+                  priority chooses between the RuntimeDefinitions that select a workload.
+                  Exactly one applies: the one with the highest priority. Two or more
+                  definitions at the highest priority fail resolution for that workload.
                 format: int32
                 type: integer
+              updatePolicy:
+                default: ReplaceWhenIdle
+                description: |-
+                  updatePolicy decides what a change to this definition does to a workload
+                  that already has a Pod. ReplaceWhenIdle replaces the Pod when the
+                  workload has no active processes; Pin keeps the Pod until it is
+                  recreated for another reason.
+                enum:
+                - ReplaceWhenIdle
+                - Pin
+                type: string
             type: object
           status:
             description: status defines the observed state of RuntimeDefinition.
             properties:
               conditions:
-                description: conditions represent the current state of the RuntimeDefinition
-                  resource.
+                description: |-
+                  conditions represent the current state of the RuntimeDefinition
+                  resource. Accepted=True means the definition is valid and is a candidate
+                  for the workloads it selects.
+
+                  controller exists, the resolver's callers compile match.when
+                  themselves and treat a compile failure as not accepted.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

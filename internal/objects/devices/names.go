@@ -95,3 +95,6 @@ func WarmReplicaPVCName(poolName, suffix string) string {
 func WarmReplicaTokenSecretName(poolName, suffix string) string {
 	return k8sutils.FormatDNS1123LabelWithHash("rc-dwp-"+poolName, "-"+suffix+"-internal-token")
 }
+
+// kindDeviceWarmPool is the Kind of DeviceWarmPool owners.
+const kindDeviceWarmPool = "DeviceWarmPool"

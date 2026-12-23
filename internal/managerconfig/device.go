@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -70,7 +71,12 @@ type ResolvedDeviceConfig struct {
 	Image            string
 	RCKubeImage      string
 	RuntimeClassName cfval.Resolution[DeviceSource, string]
-	RuntimeDef       runtimedef.Definition
+	// RuntimeContext is the view RuntimeDefinition matches read: the target's
+	// metadata, RuntimeClass, and GPU requests, never the generated Pod's labels.
+	RuntimeContext EvalContext
+	// Pod holds the target's own Pod requirements:
+	// DeviceDefinition.spec.defaults.pod overridden by Device.spec.pod.
+	Pod              runtimedef.PodRequirements
 	StorageSize      cfval.Resolution[DeviceSource, resource.Quantity]
 	StorageClassName cfval.Resolution[DeviceSource, string]
 	VolumeMode       cfval.Resolution[DeviceSource, corev1.PersistentVolumeMode]
@@ -169,13 +175,10 @@ func (c ResolvedConfig) ForDevice(in DeviceInput) (*ResolvedDeviceConfig, error)
 	ctx.RuntimeClass = cfg.RuntimeClassName.ToValue()
 	ctx.HasGPU = cfg.GPU.ToValue().Count > 0
 	ctx.HasResourceClaims = len(cfg.Claims) > 0
-	cfg.RuntimeDef = ResolveRuntimeDefinition(ctx, in.RuntimeDefinitions)
-	// Layer PodRequirements: RuntimeDefinition.Pod -> DeviceDefinition.spec.defaults.pod -> Device.spec.pod.
-	for _, pod := range []*runtimedef.PodRequirements{base.Pod, spec.Pod} {
-		if pod != nil {
-			cfg.RuntimeDef = cfg.RuntimeDef.ApplyOverride(runtimedef.Definition{Pod: pod})
-		}
-	}
+	cfg.RuntimeContext = ctx
+
+	own := runtimedef.Definition{Pod: base.Pod}
+	cfg.Pod = ptr.Deref(own.ApplyOverride(runtimedef.Definition{Pod: spec.Pod}).Pod, runtimedef.PodRequirements{})
 
 	return cfg, nil
 }

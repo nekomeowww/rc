@@ -80,16 +80,16 @@ func inventoryFixture(t *testing.T, history podHistory) *ProcessInventory {
 	objects := []client.Object{
 		&workspacesv1alpha1.Workspace{
 			Name: testInventoryWorkspace, Namespace: testInventoryNamespace,
-			Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "coding-pod"},
+			Status: workspacesv1alpha1.WorkspaceStatus{PodName: "coding-pod"},
 		},
 		&workspacesv1alpha1.Workspace{
 			Name: "broken", Namespace: testInventoryNamespace,
-			Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "broken-pod"},
+			Status: workspacesv1alpha1.WorkspaceStatus{PodName: "broken-pod"},
 		},
 		&workspacesv1alpha1.Workspace{Name: "suspended", Namespace: testInventoryNamespace},
 		&workspacesv1alpha1.Workspace{
 			Name: "starting", Namespace: testInventoryNamespace,
-			Status: workspacesv1alpha1.WorkspaceStatus{RuntimePodName: "pending-pod"},
+			Status: workspacesv1alpha1.WorkspaceStatus{PodName: "pending-pod"},
 		},
 		&workspacesv1alpha1.WorkspaceEnvironment{
 			Name: "base", Namespace: testInventoryNamespace,

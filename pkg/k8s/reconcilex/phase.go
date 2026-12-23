@@ -92,6 +92,12 @@ type Controller[T client.Object, S any] struct {
 	// deleted. It returns done once cleanup has finished; until then the
 	// pass waits for a watch event or a deadline set with RequeueAt.
 	Finalize func(*Pass[T]) (done bool, err error)
+	// ObserveDeletion runs instead of the phases while the object is being
+	// deleted and this controller holds no finalizer on it, for kinds that
+	// others keep, for example foreground garbage collection. It reports why
+	// the object still exists by changing status in memory; the runner
+	// writes it once. It must not write. Leave it nil to skip such objects.
+	ObserveDeletion func(*Pass[T]) error
 }
 
 // Validate checks the phase table against the condition set: every declared

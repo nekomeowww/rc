@@ -565,4 +565,25 @@ func TestReconcilerFinalizer(t *testing.T) {
 		err = h.client.Get(context.Background(), client.ObjectKeyFromObject(w), &Widget{})
 		assert.True(t, apierrors.IsNotFound(err))
 	})
+
+	t.Run("reports deletion without holding a finalizer", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWidget("w", "busybox")
+		w.Finalizers = []string{"example.com/foreign"}
+		h := newHarness(t, interceptor.Funcs{}, w)
+		c := widgetController()
+		c.ObserveDeletion = func(p *reconcilex.Pass[*Widget]) error {
+			p.Object().Status.PodName = "deleting"
+			return nil
+		}
+		r := h.reconciler(c)
+
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, "deleting", h.widget().Status.PodName)
+		assert.Equal(t, []string{"example.com/foreign"}, h.widget().Finalizers, "the runner adds no finalizer while deleting")
+	})
 }

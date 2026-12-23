@@ -65,7 +65,8 @@ func WithEventRecorder(recorder events.EventRecorder) Option {
 //  1. Reads the object from the cache. A resourceVersion this controller
 //     already wrote past ends the pass at once.
 //  2. While the object is being deleted, runs Finalize and removes the
-//     finalizer once it reports done.
+//     finalizer once it reports done. Without a finalizer to hold, it runs
+//     ObserveDeletion when the controller sets it.
 //  3. Otherwise adds the finalizer, builds the pass state, and runs the
 //     phases in order. A phase error ends the pass.
 //  4. Derives Ready, and sets status.observedGeneration after a complete
@@ -84,6 +85,7 @@ type Reconciler[T client.Object] struct {
 	observedGenerationOf func(T) *int64
 	finalizer            string
 	finalize             func(*Pass[T]) (bool, error)
+	observeDeletion      func(*Pass[T]) error
 	runPhases            func(*Pass[T]) error
 
 	exp   expectations
@@ -120,6 +122,7 @@ func New[T client.Object, S any](name string, kube *Kube, ctl Controller[T, S], 
 		observedGenerationOf: ctl.ObservedGenerationOf,
 		finalizer:            ctl.Finalizer,
 		finalize:             ctl.Finalize,
+		observeDeletion:      ctl.ObserveDeletion,
 	}
 	r.runPhases = func(p *Pass[T]) error {
 		return runTable(p, r.conditions, r.conditionsOf(p.obj), ctl)
@@ -206,7 +209,11 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 
 func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 	if r.finalizer == "" || !controllerutil.ContainsFinalizer(pass.obj, r.finalizer) {
-		return ctrl.Result{}, nil
+		if r.observeDeletion == nil {
+			return ctrl.Result{}, nil
+		}
+
+		return r.finish(pass, r.observeDeletion(pass))
 	}
 
 	done, err := r.finalize(pass)

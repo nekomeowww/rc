@@ -87,7 +87,9 @@ See [`example_test.go`](example_test.go) for the whole controller.
    that this controller already wrote past, the pass ends at once. The watch
    event of that write starts the next pass.
 2. While the object is being deleted, runs `Finalize` instead of the phases,
-   and removes the finalizer once `Finalize` reports done.
+   and removes the finalizer once `Finalize` reports done. A kind that holds
+   no finalizer, but is kept by others (for example by foreground garbage
+   collection), can set `ObserveDeletion` to report why it still exists.
 3. Adds the finalizer, builds the pass state, and runs the phases in order.
 4. Derives `Ready`. It is True only when every counted condition is healthy,
    every counted condition observed the current generation, and every phase

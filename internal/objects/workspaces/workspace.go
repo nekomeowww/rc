@@ -340,7 +340,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	resolved.ManagerConfig.AnnotateRollouts(podAnnotations)
 
 	devicesSecretName := ""
-	if platform.OS() != rcplatform.Darwin {
+	if platform.SupportsDevicesMount() {
 		devicesSecretName = deviceobj.WorkspaceDevicesSecretName(workspace.Name)
 	}
 

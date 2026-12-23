@@ -238,6 +238,12 @@ func (runtime Runtime) SecretMountPath(name string) string {
 	return runtime.join(runtime.layout.run, "secrets", name)
 }
 
+// SupportsDevicesMount reports whether the runtime can project the Workspace
+// devices Secret into the Pod.
+func (runtime Runtime) SupportsDevicesMount() bool {
+	return runtime.os != Darwin && !runtime.IsHyperVVM()
+}
+
 // DevicesMountPath returns the runtime-owned mount point for hot-synced
 // attached Device manifests and scoped bearer tokens.
 func (runtime Runtime) DevicesMountPath() string {

@@ -294,12 +294,12 @@ func (ws *Workspace) PodNeedsRebuild(expectedTopology string, desired corev1.Res
 	return topologyChanged, resourcesChanged
 }
 
-// PodNeedsDevicesMount reports whether a running Linux or Windows Pod
+// PodNeedsDevicesMount reports whether a Pod that supports device mounts
 // (for example one adopted from a WarmPool or started before upgrade)
 // lacks the rc-devices Projected Secret volume while at least one Device
 // is attached to the Workspace.
 func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, error) {
-	if ws.Plan.Runtime.OS() == rcplatform.Darwin {
+	if !ws.Plan.Runtime.SupportsDevicesMount() {
 		return false, nil
 	}
 

@@ -30,7 +30,6 @@ import (
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // finalizeWorkspace stops the Workspace's executions, mounts, runtime Pod,
@@ -41,14 +40,13 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 	r.ensureCollaborators()
 
 	ws := pass.Object()
-	session := reconcilex.NewSession(pass, pass.Kube())
 
 	mgrCfg, err := r.resolveManagerConfig(pass, ws)
 	if err != nil {
 		return false, err
 	}
 
-	waiting, err := stopExecutionsForDeletion(pass, session, ws)
+	waiting, err := stopExecutionsForDeletion(pass, ws)
 	if err != nil {
 		return false, err
 	}
@@ -57,7 +55,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForExecutions, "Waiting for WorkspaceExecs to stop and be removed: "+workspaceobj.NamedList(waiting))
 	}
 
-	removed, err := r.hotMounter.RemoveAll(session, ws, mgrCfg.HotMountImage)
+	removed, err := r.hotMounter.RemoveAll(pass, pass.Kube().Client(), pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
 	if err != nil {
 		return false, err
 	}
@@ -66,7 +64,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount helper Pods to stop")
 	}
 
-	pod, err := findRuntimePodForDeletion(pass, session, ws)
+	pod, err := findRuntimePodForDeletion(pass, ws)
 	if err != nil {
 		return false, err
 	}
@@ -84,7 +82,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, fmt.Sprintf("Waiting for runtime Pod %s to terminate", pod.Name))
 	}
 
-	gone, err := workspace.CheckHotMountsGone(session, ws)
+	gone, err := workspace.CheckHotMountsGone(pass, pass.Kube().LiveReader(), ws)
 	if err != nil {
 		return false, err
 	}
@@ -93,7 +91,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
 	}
 
-	released, err := workspace.ReleaseAllClaims(session, ws, r.hotMounter, mgrCfg.HotMountImage)
+	released, err := workspace.ReleaseAllClaims(pass, pass.Kube().Client(), pass.Kube().LiveReader(), ws, r.hotMounter, mgrCfg.HotMountImage)
 	if err != nil {
 		return false, err
 	}
@@ -102,7 +100,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
 	}
 
-	archiveDone, err := r.archiver().CleanupForDeletion(session, ws, mgrCfg.StorageArchive)
+	archiveDone, err := r.archiver().CleanupForDeletion(pass, pass.Kube().Client(), pass.Kube().LiveReader(), ws, mgrCfg.StorageArchive)
 	if err != nil {
 		return false, err
 	}
@@ -125,14 +123,15 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 
 // stopExecutionsForDeletion asks every WorkspaceExec to stop and deletes the
 // terminal ones. It returns the names it still waits for.
-func stopExecutionsForDeletion(pass *workspacePass, session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]string, error) {
-	processes, err := workspaceexecs.FindManyInWorkspace(session, ws)
+func stopExecutionsForDeletion(pass *workspacePass, ws *workspacesv1alpha1.Workspace) ([]string, error) {
+	kube := pass.Kube().Client()
+
+	processes, err := workspaceexecs.FindManyInWorkspace(pass, kube, ws)
 	if err != nil {
 		return nil, fmt.Errorf("list processes while finalizing Workspace: %w", err)
 	}
 
 	waiting := make([]string, 0, len(processes))
-	kube := pass.Kube().Client()
 
 	for index := range processes {
 		process := &processes[index]
@@ -166,7 +165,7 @@ func stopExecutionsForDeletion(pass *workspacePass, session reconcilex.Session, 
 // A Pod created or adopted just before the Workspace was deleted may be
 // missing from the cache and from status.podName, so the adopted warm
 // Pod is found by its claimed label as well.
-func findRuntimePodForDeletion(pass *workspacePass, session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
+func findRuntimePodForDeletion(pass *workspacePass, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
 	pod, err := pass.GetLive[corev1.Pod](runtimepods.KeyOf(ws))
 	if err != nil {
 		return nil, err
@@ -178,7 +177,7 @@ func findRuntimePodForDeletion(pass *workspacePass, session reconcilex.Session, 
 
 	// A terminating adopted Pod still holds the Home PVC and the mounts, so
 	// the finalizer waits for it too.
-	claimed, err := warmpods.FindManyClaimedLiveOf(session, ws)
+	claimed, err := warmpods.FindManyClaimedLiveOf(pass, pass.Kube().LiveReader(), ws)
 	if err != nil || len(claimed) == 0 {
 		return nil, err
 	}

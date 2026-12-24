@@ -210,7 +210,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		resolved := &workspaceobj.ResolvedWorkspace{
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
-		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(ctx, reconciler))
+		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(ctx, reconciler.kube().Client())
 		requirements.NoError(err)
 		requirements.Len(resolved.VolumeMounts, 2)
 		assertions.Equal(corev1.VolumeMount{Name: mountName, MountPath: "/workspace/source", SubPath: "worktree/explicit"}, resolved.VolumeMounts[0])
@@ -725,7 +725,7 @@ func resolveWorkspaceBase(
 		return resolved, err
 	}
 
-	err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveEnvironments(newTestSession(ctx, reconciler))
+	err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveEnvironments(ctx, reconciler.kube().Client())
 
 	return resolved, err
 }

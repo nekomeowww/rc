@@ -604,17 +604,16 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
 		domain = newTestDomainWorkspace(ws, resolved)
-		session := newTestSession(ctx, reconciler)
 
-		err := reconciler.archiver().SyncSuspended(session, domain)
-		blocker, ok := workspaceobj.AsBlockedError(err)
+		err := reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+		blocker, ok := conditions.AsBlockedError(err)
 		require.True(t, ok, "got %v", err)
 		assert.Equal(t, "ArchiveFailed", blocker.Reason)
 		require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(job), new(batchv1.Job)), "the failed Job must stay until LastError is recorded")
 
 		recordTestArchiveStatus(domain)
-		err = reconciler.archiver().SyncSuspended(session, domain)
-		blocker, ok = workspaceobj.AsBlockedError(err)
+		err = reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+		blocker, ok = conditions.AsBlockedError(err)
 		require.True(t, ok, "got %v", err)
 		assert.Equal(t, 30*time.Second, blocker.RetryAfter)
 		assert.True(t, sawRecordedFailureBeforeDelete, "ArchiveFailed status must be recorded before Delete(Job)")

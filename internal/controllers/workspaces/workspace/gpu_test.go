@@ -195,7 +195,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
 			},
-		}).SyncGPUClaims(newTestSession(context.Background(), reconciler)))
+		}).SyncGPUClaims(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader()))
 
 		var list resourcev1.ResourceClaimTemplateList
 		require.NoError(t, fakeClient.List(context.Background(), &list))
@@ -280,7 +280,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
 			},
-		}).SyncGPUClaims(newTestSession(context.Background(), reconciler)))
+		}).SyncGPUClaims(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader()))
 
 		var list resourcev1.ResourceClaimTemplateList
 		require.NoError(t, fakeClient.List(context.Background(), &list))
@@ -322,7 +322,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
 			},
-		}).SyncGPUClaims(newTestSession(context.Background(), reconciler))
+		}).SyncGPUClaims(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader())
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
@@ -361,7 +361,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
 			},
-		}).SyncGPUClaims(newTestSession(context.Background(), reconciler)))
+		}).SyncGPUClaims(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader()))
 
 		var stillThere resourcev1.ResourceClaimTemplate
 		require.NoError(t, fakeClient.Get(context.Background(), types.NamespacedName{
@@ -370,7 +370,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		}, &stillThere))
 	})
 
-	t.Run("returns retryable rejection when owned template is terminating", func(t *testing.T) {
+	t.Run("blocks while the owned template is terminating", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
@@ -407,10 +407,10 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			Plan: &workspaceobj.ResolvedWorkspace{
 				GPUPlan: gpuPlan,
 			},
-		}).SyncGPUClaims(newTestSession(context.Background(), reconciler))
+		}).SyncGPUClaims(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader())
 		rej, ok := asRejection(err)
 		require.True(t, ok)
-		assert.Positive(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RetryAfter, "the ResourceClaimTemplate watch wakes the Workspace")
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
 	})
 
@@ -430,7 +430,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		})
 		rej, ok := asRejection(err)
 		require.True(t, ok)
-		assert.Zero(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RetryAfter)
 		assert.Equal(t, workspaceobj.ReasonDRAPlanInvalid, rej.Reason)
 
 		wsCollide := &workspacesv1alpha1.Workspace{

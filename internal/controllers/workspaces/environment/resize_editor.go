@@ -43,11 +43,7 @@ func resizeEditor(pass *environmentPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	// TODO: SyncPodResources patches the Pod through the deprecated
-	// reconcilex.Session. Split it into a pure resize plan and a write in
-	// this phase when the Workspace controller moves off it (T3/T10 of the
-	// reconcile redesign).
-	allocated, condition, err := workspaceobj.SyncPodResources(reconcilex.NewSession(pass, pass.Kube()), editor, env.Spec.Resources)
+	allocated, condition, err := workspaceobj.SyncPodResources(pass, pass.Kube().Client(), editor, env.Spec.Resources)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}

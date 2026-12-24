@@ -125,15 +125,18 @@ patch. The watch event of the competing write starts the next pass. A conflict
 of `PatchObject` or `WriteAhead` ends the pass the same way, in the phases and
 in `Finalize`.
 
-## Migrating from Runner
+## Domain helpers
 
-`NewRunner`, `Scope`, `Context`, `ReconcilerFunc`, the control errors
-(`Stop`, `NextLoop`, `RequeueAfter`, `ConditionError`, and the rejections),
-`Session`, `PatchStatusOnConflict`, and the `Kube` read and ensure helpers are
-deprecated. Each one names its replacement in its `Deprecated:` comment.
-Controllers move to `New` later in the reconcile redesign, and
-a final cleanup deletes the old model. Until then, `.golangci.yml` silences staticcheck
-SA1019 for this package only.
+Domain and model packages never import `reconcilex` for its pass and never
+receive the `Pass`. A phase calls them with plain values and, when they read or
+write, with the controller-runtime clients from `pass.Kube()`: `Client()` for
+cached reads and writes, `LiveReader()` only right before an irreversible act.
+A helper that blocks on something reports it with a
+`*conditions.BlockedError` (`pkg/k8s/conditions`), and the phase maps it to an
+`Unhealthy` observation. Writes through these clients bypass the expectations
+of the Reconciler, so a helper that must read its own adoption back takes a
+small interface that the phase implements with the pass (for example the
+Workspace warm pool claim).
 
-Other parts of the package stay: `Kube`, `FieldIndex`, `NewWatchHandler`,
-`Registration`, the admission helpers, and the clock helpers.
+The package also holds `FieldIndex`, `NewWatchHandler`, `Registration`, the
+admission helpers, and the clock helpers.

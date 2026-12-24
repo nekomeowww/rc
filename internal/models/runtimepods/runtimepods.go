@@ -19,6 +19,7 @@ limitations under the License.
 package runtimepods
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,7 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // KeyOf returns the NamespacedName of ws's active runtime Pod, preferring
@@ -49,14 +49,15 @@ func KeyOf(ws *workspacesv1alpha1.Workspace) types.NamespacedName {
 // FindOneOf reads ws's runtime Pod from the informer cache. It returns
 // (nil, nil) when the Pod does not exist and does not filter by ownership so
 // callers can detect naming conflicts explicitly via IsOwnedBy.
-func FindOneOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
-	pod, err := s.Kube().GetCachedOne[*corev1.Pod](s, KeyOf(ws))
+func FindOneOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
+	pod := new(corev1.Pod)
+	err := kube.Get(ctx, KeyOf(ws), pod)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, fmt.Errorf("get Workspace runtime Pod %s: %w", KeyOf(ws).Name, err)
 	}
 
 	return pod, nil
@@ -65,20 +66,21 @@ func FindOneOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.
 // FindOneLiveOf reads ws's runtime Pod directly from the live APIReader (for
 // terminal recovery, claim release, suspension, replacement, and DRA GC). It
 // returns (nil, nil) when the Pod does not exist and does not filter by owner.
-func FindOneLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
-	return FindOneLiveByKey(s, KeyOf(ws))
+func FindOneLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
+	return FindOneLiveByKey(ctx, live, KeyOf(ws))
 }
 
 // FindOneLiveByKey reads a runtime Pod by key directly from the live APIReader.
 // It returns (nil, nil) when the Pod does not exist.
-func FindOneLiveByKey(s reconcilex.Session, key client.ObjectKey) (*corev1.Pod, error) {
-	pod, err := s.Kube().GetOne[*corev1.Pod](s, key)
+func FindOneLiveByKey(ctx context.Context, live client.Reader, key client.ObjectKey) (*corev1.Pod, error) {
+	pod := new(corev1.Pod)
+	err := live.Get(ctx, key, pod)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, fmt.Errorf("get Workspace runtime Pod %s: %w", key.Name, err)
 	}
 
 	return pod, nil
@@ -87,13 +89,13 @@ func FindOneLiveByKey(s reconcilex.Session, key client.ObjectKey) (*corev1.Pod, 
 // Create sets ws as the controller owner of pod and creates it. The raw Create
 // error is returned verbatim so callers can classify API admission rejections
 // and AlreadyExists without wrapping noise.
-func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
-	err := controllerutil.SetControllerReference(ws, pod, s.Kube().Scheme())
+func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
+	err := controllerutil.SetControllerReference(ws, pod, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set Workspace owner on runtime Pod: %w", err)
 	}
 
-	err = s.Kube().Client().Create(s, pod)
+	err = kube.Create(ctx, pod)
 	if err != nil {
 		return err //nolint:wrapcheck // Callers classify and report API admission rejections verbatim.
 	}
@@ -102,8 +104,8 @@ func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *corev1.
 }
 
 // Patch merges changes between before and pod onto the live Pod.
-func Patch(s reconcilex.Session, before, pod *corev1.Pod) error {
-	err := s.Kube().Client().Patch(s, pod, client.MergeFrom(before))
+func Patch(ctx context.Context, kube client.Client, before, pod *corev1.Pod) error {
+	err := kube.Patch(ctx, pod, client.MergeFrom(before))
 	if err != nil {
 		return fmt.Errorf("patch Workspace runtime Pod %s: %w", pod.Name, err)
 	}
@@ -113,8 +115,8 @@ func Patch(s reconcilex.Session, before, pod *corev1.Pod) error {
 
 // PatchWithOptimisticLock merges changes between before and pod while guarding
 // against concurrent modifications using resourceVersion.
-func PatchWithOptimisticLock(s reconcilex.Session, before, pod *corev1.Pod) error {
-	err := s.Kube().Client().Patch(s, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+func PatchWithOptimisticLock(ctx context.Context, kube client.Client, before, pod *corev1.Pod) error {
+	err := kube.Patch(ctx, pod, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		return fmt.Errorf("patch Workspace runtime Pod %s: %w", pod.Name, err)
 	}
@@ -124,12 +126,12 @@ func PatchWithOptimisticLock(s reconcilex.Session, before, pod *corev1.Pod) erro
 
 // Delete deletes pod with a UID precondition so a recreated Pod of the same
 // name is never deleted by mistake. NotFound errors are ignored.
-func Delete(s reconcilex.Session, pod *corev1.Pod) error {
+func Delete(ctx context.Context, kube client.Client, pod *corev1.Pod) error {
 	if pod == nil {
 		return nil
 	}
 
-	_, err := s.Kube().DeleteOne(s, pod, client.Preconditions{UID: &pod.UID})
+	err := client.IgnoreNotFound(kube.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
 	if err != nil {
 		return fmt.Errorf("delete Workspace runtime Pod %s: %w", pod.Name, err)
 	}

@@ -392,7 +392,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					resolved := &workspaceobj.ResolvedWorkspace{
 						WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
 					}
-					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(newTestSession(ctx, fixture.reconciler), pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], fixture.reconciler.hotMounter)
+					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], fixture.reconciler.hotMounter)
 				} else {
 					_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				}
@@ -499,7 +499,7 @@ func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *r
 
 	worktree := &repositoriesv1alpha1.Worktree{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}
 	require.NoError(t, fixture.client.Create(fixture.ctx, worktree))
-	err := workspace.AdmitWorktreeMounts(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
+	err := workspace.AdmitWorktreeMounts(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
 	require.NoError(t, err)
 
 	return worktree

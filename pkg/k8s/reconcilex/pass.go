@@ -18,6 +18,7 @@ package reconcilex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -778,4 +779,40 @@ func mergeStrings(dst, src map[string]string) map[string]string {
 	maps.Copy(out, src)
 
 	return out
+}
+
+// statusConflictError is a 409 on a write the pass made with an optimistic
+// lock. The pass ends quietly; the competing write's watch event starts the
+// next one.
+type statusConflictError struct{ error }
+
+func (e *statusConflictError) Unwrap() error { return e.error }
+
+// diffObjectAndStatus reports whether current differs from before outside
+// status, and inside status.
+func diffObjectAndStatus(before, current client.Object) (bool, bool, error) {
+	data, err := client.MergeFrom(before).Data(current)
+	if err != nil {
+		return false, false, fmt.Errorf("build merge patch diff: %w", err)
+	}
+
+	var top map[string]json.RawMessage
+
+	err = json.Unmarshal(data, &top)
+	if err != nil {
+		return false, false, fmt.Errorf("decode merge patch diff: %w", err)
+	}
+
+	var hasObjectChange, hasStatusChange bool
+
+	for key := range top {
+		if key == "status" {
+			hasStatusChange = true
+			continue
+		}
+
+		hasObjectChange = true
+	}
+
+	return hasObjectChange, hasStatusChange, nil
 }

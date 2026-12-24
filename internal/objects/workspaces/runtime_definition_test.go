@@ -20,6 +20,8 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -29,15 +31,14 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-func requireConditionError(t *testing.T, err error) *reconcilex.ConditionError {
+func requireConditionError(t *testing.T, err error) *conditions.BlockedError {
 	t.Helper()
 
-	condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
-	require.True(t, ok, "expected *reconcilex.ConditionError, got %T (%v)", err, err)
+	condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
+	require.True(t, ok, "expected *conditions.BlockedError, got %T (%v)", err, err)
 
 	return condErr
 }

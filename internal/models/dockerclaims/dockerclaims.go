@@ -30,7 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // PersistentName returns the persistent Docker PVC name for ws, preserving any
@@ -51,17 +50,18 @@ func EphemeralName(workspaceName string) string {
 
 // FindOneLive reads a Docker PVC directly from the live APIReader. It returns
 // (nil, nil) when the claim does not exist.
-func FindOneLive(s reconcilex.Session, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
-	claim, err := s.Kube().GetOne[*corev1.PersistentVolumeClaim](s, client.ObjectKey{
+func FindOneLive(ctx context.Context, live client.Reader, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
+	claim := new(corev1.PersistentVolumeClaim)
+	err := live.Get(ctx, client.ObjectKey{
 		Namespace: namespace,
 		Name:      name,
-	})
+	}, claim)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, fmt.Errorf("get Docker PersistentVolumeClaim %s: %w", name, err)
 	}
 
 	return claim, nil
@@ -71,13 +71,13 @@ func FindOneLive(s reconcilex.Session, namespace, name string) (*corev1.Persiste
 // from a WarmPool Pod (either via label or the legacy "<runtimePodName>-docker"
 // naming convention) through the live APIReader. It returns (nil, nil) when
 // none exists.
-func FindAdoptedWarmLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
-	return findAdoptedWarm(session, session.Kube().LiveReader(), ws)
+func FindAdoptedWarmLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
+	return findAdoptedWarm(ctx, live, ws)
 }
 
 // FindAdoptedWarmOf is FindAdoptedWarmLiveOf reading the informer cache.
-func FindAdoptedWarmOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
-	return findAdoptedWarm(session, session.Kube().Client(), ws)
+func FindAdoptedWarmOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
+	return findAdoptedWarm(ctx, kube, ws)
 }
 
 func findAdoptedWarm(ctx context.Context, reader client.Reader, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
@@ -122,13 +122,13 @@ func findAdoptedWarm(ctx context.Context, reader client.Reader, ws *workspacesv1
 }
 
 // Create sets ws as the controller owner of claim and creates it.
-func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, claim *corev1.PersistentVolumeClaim) error {
-	err := controllerutil.SetControllerReference(ws, claim, s.Kube().Scheme())
+func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, claim *corev1.PersistentVolumeClaim) error {
+	err := controllerutil.SetControllerReference(ws, claim, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set Workspace owner on Docker PVC %s: %w", claim.Name, err)
 	}
 
-	err = s.Kube().Client().Create(s, claim)
+	err = kube.Create(ctx, claim)
 	if err != nil {
 		return fmt.Errorf("create Workspace Docker PVC %s: %w", claim.Name, err)
 	}
@@ -139,11 +139,11 @@ func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, claim *corev
 // DeleteEphemeralOf deletes all Workspace-owned ephemeral Docker PVCs (both
 // labeled claims and legacy adopted warm-pod claims). NotFound errors are
 // ignored.
-func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) error {
+func DeleteEphemeralOf(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace) error {
 	deleted := map[string]struct{}{}
 	claims := new(corev1.PersistentVolumeClaimList)
 
-	err := session.Kube().LiveReader().List(session, claims, client.InNamespace(ws.Namespace), client.MatchingLabels{
+	err := live.List(ctx, claims, client.InNamespace(ws.Namespace), client.MatchingLabels{
 		workspacesv1alpha1.WorkspaceManagedByLabel:  ws.Name,
 		workspacesv1alpha1.WorkspaceVolumeRoleLabel: workspacesv1alpha1.WorkspaceVolumeRoleEphemeralDocker,
 	})
@@ -157,7 +157,7 @@ func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 			continue
 		}
 
-		err = session.Kube().Client().Delete(session, claim)
+		err = kube.Delete(ctx, claim)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete ephemeral Docker PVC %s: %w", claim.Name, err)
 		}
@@ -175,7 +175,7 @@ func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 			continue
 		}
 
-		claim, err := FindOneLive(session, ws.Namespace, claimName)
+		claim, err := FindOneLive(ctx, live, ws.Namespace, claimName)
 		if err != nil {
 			return fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
 		}
@@ -184,7 +184,7 @@ func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 			continue
 		}
 
-		err = session.Kube().Client().Delete(session, claim)
+		err = kube.Delete(ctx, claim)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete ephemeral Docker PVC %s: %w", claimName, err)
 		}

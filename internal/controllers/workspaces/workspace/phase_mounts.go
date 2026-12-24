@@ -45,7 +45,7 @@ func syncMounts(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	err := state.ws.SyncLinuxHotMounts(state.session, state.r.hotMounter, state.active())
+	err := state.ws.SyncLinuxHotMounts(state, state.Kube().Client(), state.Kube().LiveReader(), state.r.hotMounter, state.active())
 	if err != nil {
 		return state.blocked(err)
 	}

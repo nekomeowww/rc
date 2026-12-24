@@ -32,7 +32,6 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestFindAll(t *testing.T) {
@@ -55,42 +54,25 @@ func TestFindAll(t *testing.T) {
 				},
 			).
 			Build()
-		liveClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithObjects(&configsv1alpha1.RuntimeDefinition{
-				Name: "live-only",
-			}).
-			Build()
 
-		session := reconcilex.NewSession(
-			t.Context(),
-			reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)),
-		)
-
-		defs, err := runtimedefinitions.FindAll(session)
+		defs, err := runtimedefinitions.FindAll(t.Context(), cachedClient)
 		require.NoError(t, err)
 		require.Len(t, defs, 2)
 		assert.ElementsMatch(t, []string{"def-a", "def-b"}, []string{defs[0].Name, defs[1].Name})
 	})
 
-	t.Run("returns nil without error when session or client is nil or CRD is unregistered", func(t *testing.T) {
+	t.Run("returns nil without error when the client is nil or CRD is unregistered", func(t *testing.T) {
 		t.Parallel()
 
-		defs, err := runtimedefinitions.FindAll(nil)
-		require.NoError(t, err)
-		assert.Nil(t, defs)
-
-		nilClientSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(nil))
-		defs, err = runtimedefinitions.FindAll(nilClientSession)
+		defs, err := runtimedefinitions.FindAll(t.Context(), nil)
 		require.NoError(t, err)
 		assert.Nil(t, defs)
 
 		// Scheme without RuntimeDefinition triggers runtime.IsNotRegisteredError.
 		emptyScheme := runtime.NewScheme()
 		unregisteredClient := fake.NewClientBuilder().WithScheme(emptyScheme).Build()
-		unregisteredSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(unregisteredClient))
 
-		defs, err = runtimedefinitions.FindAll(unregisteredSession)
+		defs, err = runtimedefinitions.FindAll(t.Context(), unregisteredClient)
 		require.NoError(t, err)
 		assert.Nil(t, defs)
 
@@ -111,9 +93,8 @@ func TestFindAll(t *testing.T) {
 				},
 			}).
 			Build()
-		noMatchSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(noMatchClient))
 
-		defs, err = runtimedefinitions.FindAll(noMatchSession)
+		defs, err = runtimedefinitions.FindAll(t.Context(), noMatchClient)
 		require.NoError(t, err)
 		assert.Nil(t, defs)
 	})
@@ -133,9 +114,8 @@ func TestFindAll(t *testing.T) {
 				},
 			}).
 			Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(errClient))
 
-		defs, err := runtimedefinitions.FindAll(session)
+		defs, err := runtimedefinitions.FindAll(t.Context(), errClient)
 		assert.Nil(t, defs)
 		require.ErrorIs(t, err, boom)
 	})

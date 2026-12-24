@@ -32,7 +32,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestHotMountPods(t *testing.T) {
@@ -92,34 +91,33 @@ func TestHotMountPods(t *testing.T) {
 			},
 		}).
 		Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
-	cachedHelpers, err := hotmountpods.FindManyHelpersOf(session, ws)
+	cachedHelpers, err := hotmountpods.FindManyHelpersOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, cachedHelpers, 1)
 	assert.Equal(t, helper.Name, cachedHelpers[0].Name)
 
-	cachedCleanups, err := hotmountpods.FindManyCleanupsOf(session, ws)
+	cachedCleanups, err := hotmountpods.FindManyCleanupsOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, cachedCleanups, 1)
 	assert.Equal(t, cleanup.Name, cachedCleanups[0].Name)
 
-	helpers, err := hotmountpods.FindManyHelpersLiveOf(session, ws)
+	helpers, err := hotmountpods.FindManyHelpersLiveOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, helpers, 1)
 	assert.Equal(t, helper.Name, helpers[0].Name)
 
-	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(session, ws)
+	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, cleanups, 1)
 	assert.Equal(t, cleanup.Name, cleanups[0].Name)
 
-	gotCleanup, err := hotmountpods.FindOneCleanupLive(session, testNamespace, cleanup.Name)
+	gotCleanup, err := hotmountpods.FindOneCleanupLive(t.Context(), kubeClient, testNamespace, cleanup.Name)
 	require.NoError(t, err)
 	require.NotNil(t, gotCleanup)
 	assert.Equal(t, cleanup.UID, gotCleanup.UID)
 
-	missingCleanup, err := hotmountpods.FindOneCleanupLive(session, testNamespace, "missing-clean")
+	missingCleanup, err := hotmountpods.FindOneCleanupLive(t.Context(), kubeClient, testNamespace, "missing-clean")
 	require.NoError(t, err)
 	assert.Nil(t, missingCleanup)
 
@@ -131,10 +129,10 @@ func TestHotMountPods(t *testing.T) {
 			hotmountpods.HelperLabel:                   hotmountpods.LabelValue,
 		},
 	}
-	require.NoError(t, hotmountpods.Create(session, ws, created))
+	require.NoError(t, hotmountpods.Create(t.Context(), kubeClient, ws, created))
 	assert.True(t, metav1.IsControlledBy(created, ws))
 
-	require.NoError(t, hotmountpods.Delete(session, helper))
+	require.NoError(t, hotmountpods.Delete(t.Context(), kubeClient, helper))
 	assert.Equal(t, helper.UID, seenUID)
-	require.NoError(t, hotmountpods.Delete(session, helper))
+	require.NoError(t, hotmountpods.Delete(t.Context(), kubeClient, helper))
 }

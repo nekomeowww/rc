@@ -21,7 +21,8 @@ import (
 	stderrors "errors"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,6 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -61,11 +61,10 @@ func TestValidateExternal(t *testing.T) {
 	t.Run("requeues when secret is nil", func(t *testing.T) {
 		t.Parallel()
 
-		err := dataplanesecrets.ValidateExternal(nil, testSecretName, "", 2*time.Second)
-		ce, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		err := dataplanesecrets.ValidateExternal(nil, testSecretName, "")
+		ce, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, ce.Reason)
-		assert.Equal(t, 2*time.Second, ce.RequeueAfter)
 	})
 
 	t.Run("requeues when key is missing or token is too short", func(t *testing.T) {
@@ -76,14 +75,14 @@ func TestValidateExternal(t *testing.T) {
 			Namespace: testNamespace,
 			Data:      map[string][]byte{"other": []byte("value")},
 		}
-		err := dataplanesecrets.ValidateExternal(secret, testSecretName, "", 2*time.Second)
-		ce, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		err := dataplanesecrets.ValidateExternal(secret, testSecretName, "")
+		ce, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, ce.Reason)
 
 		secret.Data[dataplanesecrets.DefaultTokenKey] = []byte("short")
-		err = dataplanesecrets.ValidateExternal(secret, testSecretName, "", 2*time.Second)
-		ce, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		err = dataplanesecrets.ValidateExternal(secret, testSecretName, "")
+		ce, ok = stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonInvalidAccessToken, ce.Reason)
 	})
@@ -98,7 +97,7 @@ func TestValidateExternal(t *testing.T) {
 				"bearer": []byte(strings.Repeat("a", dataplanesecrets.MinTokenSize)),
 			},
 		}
-		require.NoError(t, dataplanesecrets.ValidateExternal(secret, testSecretName, "bearer", 2*time.Second))
+		require.NoError(t, dataplanesecrets.ValidateExternal(secret, testSecretName, "bearer"))
 	})
 }
 
@@ -130,14 +129,13 @@ func TestUpsertGenerated(t *testing.T) {
 				return c.Update(ctx, obj, opts...)
 			},
 		})
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		name, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
+		name, err := dataplanesecrets.UpsertGenerated(context.Background(), cl, cl, ws, testConsumer)
 		require.NoError(t, err)
 		assert.Equal(t, dataplanesecrets.Name(ws.Name), name)
 		assert.Equal(t, 1, writes)
 
-		stored, err := dataplanesecrets.FindOne(s, testNamespace, name)
+		stored, err := dataplanesecrets.FindOne(context.Background(), cl, testNamespace, name)
 		require.NoError(t, err)
 		require.NotNil(t, stored)
 		assert.True(t, metav1.IsControlledBy(stored, ws))
@@ -146,12 +144,12 @@ func TestUpsertGenerated(t *testing.T) {
 		assert.GreaterOrEqual(t, len(firstToken), dataplanesecrets.MinTokenSize)
 
 		writes = 0
-		name2, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
+		name2, err := dataplanesecrets.UpsertGenerated(context.Background(), cl, cl, ws, testConsumer)
 		require.NoError(t, err)
 		assert.Equal(t, name, name2)
 		assert.Zero(t, writes, "steady-state UpsertGenerated must emit zero writes")
 
-		stored2, err := dataplanesecrets.FindOne(s, testNamespace, name)
+		stored2, err := dataplanesecrets.FindOne(context.Background(), cl, testNamespace, name)
 		require.NoError(t, err)
 		assert.Equal(t, firstToken, string(stored2.Data[dataplanesecrets.DefaultTokenKey]))
 	})
@@ -167,12 +165,11 @@ func TestUpsertGenerated(t *testing.T) {
 			Data:      map[string][]byte{dataplanesecrets.DefaultTokenKey: []byte("tiny")},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, existing).Build()
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		name, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
+		name, err := dataplanesecrets.UpsertGenerated(context.Background(), cl, cl, ws, testConsumer)
 		require.NoError(t, err)
 
-		stored, err := dataplanesecrets.FindOne(s, testNamespace, name)
+		stored, err := dataplanesecrets.FindOne(context.Background(), cl, testNamespace, name)
 		require.NoError(t, err)
 		require.NotNil(t, stored)
 		assert.GreaterOrEqual(t, len(stored.Data[dataplanesecrets.DefaultTokenKey]), dataplanesecrets.MinTokenSize)
@@ -205,9 +202,8 @@ func TestUpsertGenerated(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 		})
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cached, reconcilex.WithLiveReader(live), reconcilex.WithScheme(scheme)))
 
-		_, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
+		_, err := dataplanesecrets.UpsertGenerated(context.Background(), cached, live, ws, testConsumer)
 		require.NoError(t, err)
 
 		stored := new(corev1.Secret)

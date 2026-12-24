@@ -42,7 +42,6 @@ import (
 	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -170,17 +169,16 @@ var _ = Describe("Workspace lifecycle API", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
-		session := reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient)))
-		Expect(workspacesmodel.AdmitExecution(session, workspace, process)).To(Succeed())
+		Expect(workspacesmodel.AdmitExecution(ctx, k8sClient, k8sClient, workspace, process)).To(Succeed())
 		// A successful no-op admission need not change resourceVersion. Closing
 		// must still find the committed execution in its authoritative scan.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
-		Expect(workspacesmodel.CloseAdmission(session, workspace)).To(Succeed())
+		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 
-		summary, stateErr := workspaceexecs.SummarizeLiveForWorkspace(session, workspace)
+		summary, stateErr := workspaceexecs.SummarizeLiveForWorkspace(ctx, k8sClient, workspace)
 		Expect(stateErr).NotTo(HaveOccurred())
 		Expect(summary.Active).To(BeNumerically(">", 0))
-		Expect(workspacesmodel.ReopenAdmission(session, workspace)).To(Succeed())
+		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 
 		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(clientErr).NotTo(HaveOccurred())
@@ -189,19 +187,19 @@ var _ = Describe("Workspace lifecycle API", func() {
 			SubResourceUpdate: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, opts ...client.SubResourceUpdateOption) error {
 				current := new(workspacesv1alpha1.Workspace)
 				Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
-				Expect(workspacesmodel.CloseAdmission(reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient))), current)).To(Succeed())
+				Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, current)).To(Succeed())
 
 				return kubeClient.SubResource(subResource).Update(ctx, object, opts...)
 			},
 		})
 		// A no-op status write must still enforce the supplied resourceVersion.
-		err := workspacesmodel.AdmitExecution(reconcilex.NewSession(ctx, reconcilex.NewKube(intercepted, reconcilex.WithLiveReader(intercepted))), workspace, process)
+		err := workspacesmodel.AdmitExecution(ctx, intercepted, intercepted, workspace, process)
 		Expect(apierrors.IsConflict(err)).To(BeTrue())
-		Expect(workspacesmodel.ReopenAdmission(session, workspace)).To(Succeed())
+		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 		closedSnapshot := workspace.DeepCopy()
-		Expect(workspacesmodel.CloseAdmission(session, closedSnapshot)).To(Succeed())
-		Expect(workspacesmodel.ReopenAdmission(session, workspace)).To(Succeed())
+		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, closedSnapshot)).To(Succeed())
+		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 
 		err = k8sClient.Delete(ctx, closedSnapshot, client.Preconditions{UID: &closedSnapshot.UID, ResourceVersion: &closedSnapshot.ResourceVersion})
 		Expect(apierrors.IsConflict(err)).To(BeTrue())
@@ -247,8 +245,6 @@ var _ = Describe("Workspace lifecycle API", func() {
 			Clock:     testingclock.NewFakeClock(now),
 		}, client.ObjectKeyFromObject(workspace))
 
-		session := reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient)))
-
 		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(clientErr).NotTo(HaveOccurred())
 
@@ -261,8 +257,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 						current := new(workspacesv1alpha1.Workspace)
 						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
 
-						leaseSession := reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient)))
-						admitted, acquireErr := workspacesmodel.AcquireExecutorLease(leaseSession, current, actor, now, now.Add(time.Hour))
+						admitted, acquireErr := workspacesmodel.AcquireExecutorLease(ctx, k8sClient, k8sClient, current, actor, now, now.Add(time.Hour))
 						Expect(acquireErr).NotTo(HaveOccurred())
 						Expect(admitted).To(BeTrue())
 					}
@@ -283,7 +278,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(err).NotTo(HaveOccurred(), "a conflict ends the pass without an error")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 		Expect(workspace.Spec.DesiredState).NotTo(Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended), "a concurrent lease invalidates the idle decision")
-		Expect(workspacesmodel.ReleaseExecutorLease(session, client.ObjectKeyFromObject(workspace), actor.UID)).To(Succeed())
+		Expect(workspacesmodel.ReleaseExecutorLease(ctx, k8sClient, k8sClient, client.ObjectKeyFromObject(workspace), actor.UID)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 
 		generation := workspace.Generation
@@ -293,7 +288,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(workspace.Generation).To(Equal(generation + 1))
 		Expect(workspacesmodel.CanWakeExecutor(workspace)).To(BeTrue())
 
-		admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
+		admitted, err := workspacesmodel.AcquireExecutorLease(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(admitted).To(BeTrue())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
@@ -302,7 +297,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
 		Expect(workspacesmodel.CanWakeExecutor(workspace)).To(BeFalse(), "owner spec edits invalidate automatic wake")
-		admitted, err = workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
+		admitted, err = workspacesmodel.AcquireExecutorLease(ctx, k8sClient, k8sClient, workspace, actor, now, now.Add(time.Hour))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(admitted).To(BeFalse())
 	})

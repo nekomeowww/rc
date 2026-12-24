@@ -17,7 +17,7 @@ limitations under the License.
 package workspace
 
 import (
-	stderrors "errors"
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
@@ -70,7 +71,7 @@ func NewHotMounter(clk clock.PassiveClock, admissionRetries *reconcilex.Admissio
 // every desired mount is Ready, or a *workspaces.BlockedError while converging or
 // backing off.
 func (m *HotMounter) Sync(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	runtimePod *corev1.Pod,
 	desired []workspaceobj.HotWorktreeMount,
@@ -79,20 +80,20 @@ func (m *HotMounter) Sync(
 ) error {
 	hotMountRetryKey := reconcilex.FormatAdmissionRetryKey(ws.UID, ws.Generation, admissionSubjectHotMount)
 	if retryAfter, pending := m.admissionRetries.Pending(hotMountRetryKey); pending {
-		return workspaceobj.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "Waiting to retry a rejected Worktree hot mount", retryAfter)
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "Waiting to retry a rejected Worktree hot mount", retryAfter)
 	}
 
-	listed, err := hotmountpods.FindManyHelpersOf(session, ws)
+	listed, err := hotmountpods.FindManyHelpersOf(ctx, kube, ws)
 	if err != nil {
 		return fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}
 
-	cleanupPods, err := hotmountpods.FindManyCleanupsOf(session, ws)
+	cleanupPods, err := hotmountpods.FindManyCleanupsOf(ctx, kube, ws)
 	if err != nil {
 		return fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
 
-	err = deleteOrphanCleanups(session, ws, listed, cleanupPods)
+	err = deleteOrphanCleanups(ctx, kube, ws, listed, cleanupPods)
 	if err != nil {
 		return err
 	}
@@ -107,27 +108,27 @@ func (m *HotMounter) Sync(
 	for index := range listed {
 		pod := &listed[index]
 		if !metav1.IsControlledBy(pod, ws) {
-			return workspaceobj.Block(workspaceobj.ReasonHotMountConflict, fmt.Sprintf("Hot mount Pod %s is not owned by this Workspace", pod.Name))
+			return conditions.Block(workspaceobj.ReasonHotMountConflict, fmt.Sprintf("Hot mount Pod %s is not owned by this Workspace", pod.Name))
 		}
 
 		mount, exists := wanted[pod.Name]
 		if conditions.IsPodTerminal(pod) {
-			err = ensureFailedHelperCleaned(session, ws, pod, runnerImage)
+			err = ensureFailedHelperCleaned(ctx, kube, live, ws, pod, runnerImage)
 			if err != nil {
 				return err
 			}
 
-			err = deletePodIfRunning(session, pod, "exited hot Worktree mount Pod")
+			err = deletePodIfRunning(ctx, kube, pod, "exited hot Worktree mount Pod")
 			if err != nil {
 				return err
 			}
 			if !exists {
-				return workspaceobj.Block(workspaceobj.ReasonUnmounting, "Hot Worktree mount is stopping")
+				return conditions.Block(workspaceobj.ReasonUnmounting, "Hot Worktree mount is stopping")
 			}
 
 			m.backoff.recordExit(hotMountBackoffKey(ws, mount))
 
-			return workspaceobj.Block(workspaceobj.ReasonHotMountFailed, fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.Name))
+			return conditions.Block(workspaceobj.ReasonHotMountFailed, fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.Name))
 		}
 
 		stale := !exists ||
@@ -136,45 +137,45 @@ func (m *HotMounter) Sync(
 			pod.Annotations[workspaceobj.HotMountRuntimeUIDAnnotation] != string(runtimePod.UID)
 		if stale {
 			if active {
-				return workspaceobj.Block(workspaceobj.ReasonHotUnmountBlocked, "Stop active Workspace processes before removing a Worktree mount")
+				return conditions.Block(workspaceobj.ReasonHotUnmountBlocked, "Stop active Workspace processes before removing a Worktree mount")
 			}
 
-			err = deletePodIfRunning(session, pod, "hot Worktree mount Pod")
+			err = deletePodIfRunning(ctx, kube, pod, "hot Worktree mount Pod")
 			if err != nil {
 				return err
 			}
 
-			return workspaceobj.Block(workspaceobj.ReasonUnmounting, "Hot Worktree mount is stopping")
+			return conditions.Block(workspaceobj.ReasonUnmounting, "Hot Worktree mount is stopping")
 		}
 
 		current[pod.Name] = pod
 	}
 
 	if runtimePod == nil || !conditions.IsPodReady(runtimePod) {
-		return workspaceobj.Block(workspaceobj.ReasonStarting, "Workspace runtime Pod is starting")
+		return conditions.Block(workspaceobj.ReasonStarting, "Workspace runtime Pod is starting")
 	}
 
-	return m.reconcileDesiredMounts(session, ws, runtimePod, desired, current, hotMountRetryKey, runnerImage)
+	return m.reconcileDesiredMounts(ctx, kube, ws, runtimePod, desired, current, hotMountRetryKey, runnerImage)
 }
 
 // RemoveAll tears down every hot-mount helper and cleanup Pod for ws using
 // live APIReader listings so Worktree write holders are never released while
 // any mount helper or cleanup Pod still exists. It returns (true, nil) only
 // when zero helpers and zero cleanups remain.
-func (m *HotMounter) RemoveAll(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, runnerImage string) (bool, error) {
-	listed, err := hotmountpods.FindManyHelpersLiveOf(session, ws)
+func (m *HotMounter) RemoveAll(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, runnerImage string) (bool, error) {
+	listed, err := hotmountpods.FindManyHelpersLiveOf(ctx, live, ws)
 	if err != nil {
 		return false, fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}
 
-	cleanupPods, err := hotmountpods.FindManyCleanupsLiveOf(session, ws)
+	cleanupPods, err := hotmountpods.FindManyCleanupsLiveOf(ctx, live, ws)
 	if err != nil {
 		return false, fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
 
-	err = deleteOrphanCleanups(session, ws, listed, cleanupPods)
+	err = deleteOrphanCleanups(ctx, kube, ws, listed, cleanupPods)
 	if err != nil {
-		return false, ignoreConditionError(err)
+		return false, ignoreBlocked(err)
 	}
 	if len(listed) == 0 {
 		return true, nil
@@ -185,19 +186,19 @@ func (m *HotMounter) RemoveAll(session reconcilex.Session, ws *workspacesv1alpha
 		return false, nil
 	}
 	if conditions.IsPodTerminal(pod) {
-		err = ensureFailedHelperCleaned(session, ws, pod, runnerImage)
+		err = ensureFailedHelperCleaned(ctx, kube, live, ws, pod, runnerImage)
 		if err != nil {
-			return false, ignoreConditionError(err)
+			return false, ignoreBlocked(err)
 		}
 	}
 
-	err = deletePodIfRunning(session, pod, "hot Worktree mount Pod")
+	err = deletePodIfRunning(ctx, kube, pod, "hot Worktree mount Pod")
 
 	return false, err
 }
 
 func (m *HotMounter) reconcileDesiredMounts(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	runtimePod *corev1.Pod,
 	desired []workspaceobj.HotWorktreeMount,
@@ -212,7 +213,7 @@ func (m *HotMounter) reconcileDesiredMounts(
 		pod, exists := current[name]
 		if !exists {
 			if retryAfter, pending := m.backoff.retries.Pending(backoffKey); pending {
-				return workspaceobj.BlockFor(workspaceobj.ReasonHotMountFailed, fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.Name), retryAfter)
+				return conditions.BlockFor(workspaceobj.ReasonHotMountFailed, fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.Name), retryAfter)
 			}
 
 			helper, err := workspaceobj.HotMountHelperPod(ws, runtimePod, mount, runnerImage)
@@ -220,23 +221,23 @@ func (m *HotMounter) reconcileDesiredMounts(
 				return err
 			}
 
-			err = hotmountpods.Create(session, ws, helper)
+			err = hotmountpods.Create(ctx, kube, ws, helper)
 			if err != nil {
 				if reconcilex.IsAdmissionRejected(err) {
 					delay := m.admissionRetries.Record(hotMountRetryKey)
 					message := reconcilex.FormatAdmissionRejection(fmt.Sprintf("Hot Worktree mount %s Pod", mount.Name), err)
 
-					return workspaceobj.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, delay)
+					return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, delay)
 				}
 
 				return fmt.Errorf("create hot Worktree mount Pod: %w", err)
 			}
 
-			return workspaceobj.Block(workspaceobj.ReasonMounting, fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name))
+			return conditions.Block(workspaceobj.ReasonMounting, fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name))
 		}
 
 		if !conditions.IsPodReady(pod) {
-			return workspaceobj.Block(workspaceobj.ReasonMounting, fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name))
+			return conditions.Block(workspaceobj.ReasonMounting, fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name))
 		}
 
 		m.backoff.clear(backoffKey)
@@ -281,24 +282,20 @@ func (b *hotMountBackoff) clear(key string) {
 	b.retries.Clear(key)
 }
 
-func ignoreConditionError(err error) error {
-	if _, isBlocker := workspaceobj.AsBlockedError(err); isBlocker {
-		return nil
-	}
-
-	if _, isCond := stderrors.AsType[*reconcilex.ConditionError](err); isCond {
+func ignoreBlocked(err error) error {
+	if _, isBlocker := conditions.AsBlockedError(err); isBlocker {
 		return nil
 	}
 
 	return err
 }
 
-func deletePodIfRunning(session reconcilex.Session, pod *corev1.Pod, desc string) error {
+func deletePodIfRunning(ctx context.Context, kube client.Client, pod *corev1.Pod, desc string) error {
 	if !pod.DeletionTimestamp.IsZero() {
 		return nil
 	}
 
-	err := hotmountpods.Delete(session, pod)
+	err := hotmountpods.Delete(ctx, kube, pod)
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", desc, err)
 	}
@@ -306,8 +303,8 @@ func deletePodIfRunning(session reconcilex.Session, pod *corev1.Pod, desc string
 	return nil
 }
 
-func ensureFailedHelperCleaned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, helper *corev1.Pod, runnerImage string) error {
-	cleaner, err := hotmountpods.FindOneCleanupLive(session, ws.Namespace, helper.Name+"-clean")
+func ensureFailedHelperCleaned(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, helper *corev1.Pod, runnerImage string) error {
+	cleaner, err := hotmountpods.FindOneCleanupLive(ctx, live, ws.Namespace, helper.Name+"-clean")
 	if err != nil {
 		return err
 	}
@@ -318,32 +315,32 @@ func ensureFailedHelperCleaned(session reconcilex.Session, ws *workspacesv1alpha
 			return err
 		}
 
-		err = hotmountpods.Create(session, ws, cleaner)
+		err = hotmountpods.Create(ctx, kube, ws, cleaner)
 		if err != nil {
 			return fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
 		}
 
-		return workspaceobj.Block(workspaceobj.ReasonHotMountCleanup, "Cleaning up failed hot Worktree mount")
+		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Cleaning up failed hot Worktree mount")
 	}
 
 	if !metav1.IsControlledBy(cleaner, ws) {
 		return fmt.Errorf("hot Worktree cleanup Pod %s is not owned by this Workspace", cleaner.Name)
 	}
 	if cleaner.Status.Phase == corev1.PodFailed {
-		return workspaceobj.Block(workspaceobj.ReasonHotMountCleanup, "Hot Worktree mount cleanup failed")
+		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Hot Worktree mount cleanup failed")
 	}
 	if cleaner.Status.Phase != corev1.PodSucceeded {
-		return workspaceobj.Block(workspaceobj.ReasonHotMountCleanup, "Cleaning up failed hot Worktree mount")
+		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Cleaning up failed hot Worktree mount")
 	}
 
 	return nil
 }
 
-func deleteOrphanCleanups(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, helpers, cleanupPods []corev1.Pod) error {
+func deleteOrphanCleanups(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, helpers, cleanupPods []corev1.Pod) error {
 	for index := range cleanupPods {
 		cleaner := &cleanupPods[index]
 		if !metav1.IsControlledBy(cleaner, ws) {
-			return workspaceobj.Block(workspaceobj.ReasonUnmounting, fmt.Sprintf("Hot mount cleanup Pod %s is not owned by this Workspace", cleaner.Name))
+			return conditions.Block(workspaceobj.ReasonUnmounting, fmt.Sprintf("Hot mount cleanup Pod %s is not owned by this Workspace", cleaner.Name))
 		}
 
 		helperName := strings.TrimSuffix(cleaner.Name, "-clean")
@@ -351,12 +348,12 @@ func deleteOrphanCleanups(session reconcilex.Session, ws *workspacesv1alpha1.Wor
 			continue
 		}
 
-		err := deletePodIfRunning(session, cleaner, "hot Worktree cleanup Pod")
+		err := deletePodIfRunning(ctx, kube, cleaner, "hot Worktree cleanup Pod")
 		if err != nil {
 			return err
 		}
 
-		return workspaceobj.Block(workspaceobj.ReasonUnmounting, "Hot Worktree cleanup Pod is stopping")
+		return conditions.Block(workspaceobj.ReasonUnmounting, "Hot Worktree cleanup Pod is stopping")
 	}
 
 	return nil

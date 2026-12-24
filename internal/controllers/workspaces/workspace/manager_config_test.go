@@ -621,7 +621,7 @@ func TestDockerDefaults(t *testing.T) {
 			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
-			}).SyncDocker(newTestSession(t.Context(), r)))
+			}).SyncDocker(t.Context(), r.kube().Client()))
 			assert.Nil(t, resolved.Docker)
 		})
 	})

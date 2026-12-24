@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -41,12 +43,9 @@ type workspacePass = reconcilex.Pass[*workspacesv1alpha1.Workspace]
 type workspaceState struct {
 	*workspacePass
 
-	r *WorkspaceReconciler
-	// session carries the pass to the domain package, which reads and writes
-	// through it but never sees the pass.
-	session reconcilex.Session
-	ws      *workspace.Workspace
-	cfg     workspaceobj.ReconciledManagerConfig
+	r   *WorkspaceReconciler
+	ws  *workspace.Workspace
+	cfg workspaceobj.ReconciledManagerConfig
 
 	// execs and processes are the Workspace's WorkspaceExecs from the cache.
 	execs     []workspacesv1alpha1.WorkspaceExec
@@ -74,7 +73,6 @@ type workspaceState struct {
 
 func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, error) {
 	raw := pass.Object()
-	session := reconcilex.NewSession(pass, pass.Kube())
 
 	cfg, err := r.resolveManagerConfig(pass, raw)
 	if err != nil {
@@ -89,12 +87,12 @@ func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, er
 		return nil, fmt.Errorf("get Workspace runtime Pod: %w", err)
 	}
 
-	execs, err := workspaceexecs.FindManyInWorkspace(session, raw)
+	execs, err := workspaceexecs.FindManyInWorkspace(pass, pass.Kube().Client(), raw)
 	if err != nil {
 		return nil, fmt.Errorf("list Workspace processes: %w", err)
 	}
 
-	processes, err := workspaceexecs.SummarizeForWorkspace(session, raw)
+	processes, err := workspaceexecs.SummarizeForWorkspace(pass, pass.Kube().Client(), raw)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +100,6 @@ func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, er
 	return &workspaceState{
 		workspacePass: pass,
 		r:             r,
-		session:       session,
 		ws:            ws,
 		cfg:           cfg,
 		execs:         execs,
@@ -134,22 +131,15 @@ func (s *workspaceState) podOwned() bool {
 }
 
 // blocked maps a domain error to the observation it reports. A
-// *workspaces.BlockedError or a *reconcilex.ConditionError from a shared model is
-// a reason to report; any other error fails the pass.
+// *conditions.BlockedError is a reason to report; any other error fails the
+// pass.
 func (s *workspaceState) blocked(err error) (reconcilex.Observation, error) {
-	if blocker, ok := workspaceobj.AsBlockedError(err); ok {
+	if blocker, ok := conditions.AsBlockedError(err); ok {
 		if blocker.RetryAfter > 0 {
 			s.RequeueAt(s.Now().Add(blocker.RetryAfter))
 		}
 
 		return reconcilex.Unhealthy(blocker.Reason, "%s", blocker.Message), nil
-	}
-
-	if condErr, ok := errors.AsType[*reconcilex.ConditionError](err); ok {
-		// NOTICE: shared models still return ConditionErrors with a
-		// RequeueAfter that was a poll. The watches in watches.go wake the
-		// Workspace instead, so the delay is dropped.
-		return reconcilex.Unhealthy(condErr.Reason, "%s", condErr.Message), nil
 	}
 
 	return reconcilex.Observation{}, err

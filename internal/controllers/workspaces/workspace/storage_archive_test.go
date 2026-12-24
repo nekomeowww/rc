@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1228,8 +1230,8 @@ rollouts:
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 			domain := newTestDomainWorkspace(ws, resolved)
-			err := reconciler.archiver().SyncSuspended(newTestSession(ctx, reconciler), domain)
-			blocker, ok := workspaceobj.AsBlockedError(err)
+			err := reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+			blocker, ok := conditions.AsBlockedError(err)
 			require.True(t, ok, "got %v", err)
 			assert.Equal(t, "ArchiveConfigInvalid", blocker.Reason)
 			assert.Zero(t, blocker.RetryAfter)
@@ -1310,18 +1312,17 @@ rollouts:
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 			}
 			domain := newTestDomainWorkspace(ws, resolved)
-			session := newTestSession(ctx, reconciler)
 
 			// Pass 1 records the failure; pass 2 sees it recorded and deletes
 			// the failed Job.
-			err := reconciler.archiver().SyncSuspended(session, domain)
-			blocker, ok := workspaceobj.AsBlockedError(err)
+			err := reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+			blocker, ok := conditions.AsBlockedError(err)
 			require.True(t, ok, "got %v", err)
 			assert.Equal(t, "ArchiveFailed", blocker.Reason)
 
 			recordTestArchiveStatus(domain)
-			err = reconciler.archiver().SyncSuspended(session, domain)
-			blocker, ok = workspaceobj.AsBlockedError(err)
+			err = reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+			blocker, ok = conditions.AsBlockedError(err)
 			require.True(t, ok, "got %v", err)
 			assert.Equal(t, 30*time.Second, blocker.RetryAfter)
 
@@ -3800,9 +3801,8 @@ func TestStorageArchiveConfig(t *testing.T) {
 
 			// 1. Hold Pod (warm suspend window)
 			ws.Status.StorageArchive = nil
-			session := newTestSession(ctx, reconciler)
-			err := reconciler.archiver().SyncSuspended(session, newTestDomainWorkspace(ws, resolved))
-			rej, ok := workspaceobj.AsBlockedError(err)
+			err := reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), newTestDomainWorkspace(ws, resolved))
+			rej, ok := conditions.AsBlockedError(err)
 			require.True(t, ok, "got %v", err)
 			assert.Equal(t, workspaceobj.ReasonSuspended, rej.Reason)
 
@@ -3818,8 +3818,8 @@ func TestStorageArchiveConfig(t *testing.T) {
 			ws.Status.StorageArchive = &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 				State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
 			}
-			err = reconciler.archiver().SyncSuspended(session, newTestDomainWorkspace(ws, resolved))
-			rej, ok = workspaceobj.AsBlockedError(err)
+			err = reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), newTestDomainWorkspace(ws, resolved))
+			rej, ok = conditions.AsBlockedError(err)
 			require.True(t, ok, "got %v", err)
 			assert.Equal(t, "Archiving", rej.Reason)
 			assert.Zero(t, rej.RetryAfter, "the Owns watch on the push Job wakes the Workspace")
@@ -3838,8 +3838,8 @@ func TestStorageArchiveConfig(t *testing.T) {
 				SnapshotID: "snap-placement",
 			}
 			resolved.ManagerConfig.StorageArchive.RestoreMode = auditTestRestoreModeJob
-			err = reconciler.archiver().PrepareWake(session, newTestDomainWorkspace(ws, resolved))
-			rej, ok = workspaceobj.AsBlockedError(err)
+			err = reconciler.archiver().PrepareWake(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), newTestDomainWorkspace(ws, resolved))
+			rej, ok = conditions.AsBlockedError(err)
 			require.True(t, ok, "got %v", err)
 			assert.Equal(t, "Restoring", rej.Reason)
 			assert.Zero(t, rej.RetryAfter, "the Owns watch on the restore Job wakes the Workspace")

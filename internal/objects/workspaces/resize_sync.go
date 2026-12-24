@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +28,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -35,7 +35,7 @@ import (
 // storage size, and reports the actual capacity and any active or rejected
 // expansion condition.
 func SyncPVCSize(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	claim *corev1.PersistentVolumeClaim,
 	desired resource.Quantity,
 ) (*resource.Quantity, *metav1.Condition, error) {
@@ -63,10 +63,10 @@ func SyncPVCSize(
 
 		claim.Spec.Resources.Requests[corev1.ResourceStorage] = desired.DeepCopy()
 
-		err := session.Kube().Client().Patch(session, claim, client.MergeFrom(before))
+		err := kube.Patch(ctx, claim, client.MergeFrom(before))
 		if err != nil {
 			if volumeclaim.IsResizeRejectedError(err) {
-				log.FromContext(session).Info("API server rejected PersistentVolumeClaim expansion", "pvc", claim.Name, "message", err.Error())
+				log.FromContext(ctx).Info("API server rejected PersistentVolumeClaim expansion", "pvc", claim.Name, "message", err.Error())
 
 				return capacity, &metav1.Condition{
 					Type:    workspacesv1alpha1.ConditionStorageResizing,
@@ -79,7 +79,7 @@ func SyncPVCSize(
 			return nil, nil, fmt.Errorf("expand PersistentVolumeClaim %s to %s: %w", claim.Name, desired.String(), err)
 		}
 
-		log.FromContext(session).Info("Expanded PersistentVolumeClaim", "pvc", claim.Name, "size", desired.String())
+		log.FromContext(ctx).Info("Expanded PersistentVolumeClaim", "pvc", claim.Name, "size", desired.String())
 	}
 
 	capacity = volumeclaim.ObservedCapacity(claim)
@@ -92,7 +92,7 @@ func SyncPVCSize(
 // pods/resize subresource, and returns the Pod's allocated resources and resize
 // condition for status publication.
 func SyncPodResources(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
 ) (*corev1.ResourceRequirements, *metav1.Condition, error) {
@@ -114,10 +114,10 @@ func SyncPodResources(
 			}
 		}
 
-		err := session.Kube().Client().SubResource("resize").Patch(session, pod, client.MergeFrom(before))
+		err := kube.SubResource("resize").Patch(ctx, pod, client.MergeFrom(before))
 		if err != nil {
 			if podresize.IsRejectedError(err) {
-				log.FromContext(session).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())
+				log.FromContext(ctx).Info("API server rejected in-place Pod resize", "pod", pod.Name, "message", err.Error())
 
 				return ObservedAllocatedResources(pod), &metav1.Condition{
 					Type:    workspacesv1alpha1.ConditionResourcesResizing,
@@ -130,7 +130,7 @@ func SyncPodResources(
 			return nil, nil, fmt.Errorf("patch Pod %s resize subresource: %w", pod.Name, err)
 		}
 
-		log.FromContext(session).Info("Patched Pod resources in place", "pod", pod.Name)
+		log.FromContext(ctx).Info("Patched Pod resources in place", "pod", pod.Name)
 	}
 
 	return ObservedAllocatedResources(pod), ObservedPodResizeCondition(pod), nil

@@ -20,10 +20,13 @@ limitations under the License.
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,7 +44,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -55,7 +57,7 @@ const (
 
 // Workspace is a request-scoped domain wrapper pairing a Workspace CR with its
 // resolved plan and observed Home PVC / runtime Pod. It never holds a
-// context.Context or reconcilex.Session and never mutates Raw.Status directly.
+// context.Context or a Kubernetes client and never mutates Raw.Status directly.
 type Workspace struct {
 	Raw  *workspacesv1alpha1.Workspace
 	Plan *workspaceobj.ResolvedWorkspace
@@ -129,8 +131,8 @@ func (ws *Workspace) HomeNode() string {
 }
 
 // LoadPodLive loads the runtime Pod directly from the live APIReader into ws.Pod.
-func (ws *Workspace) LoadPodLive(session reconcilex.Session) error {
-	pod, err := runtimepods.FindOneLiveOf(session, ws.Raw)
+func (ws *Workspace) LoadPodLive(ctx context.Context, live client.Reader) error {
+	pod, err := runtimepods.FindOneLiveOf(ctx, live, ws.Raw)
 	if err != nil {
 		return fmt.Errorf("get Workspace runtime Pod: %w", err)
 	}
@@ -142,18 +144,18 @@ func (ws *Workspace) LoadPodLive(session reconcilex.Session) error {
 
 // ResolveRuntime validates a new Home clone source (when applicable), fetches
 // RuntimeDefinitions, and resolves ws.Plan.RuntimeDef.
-func (ws *Workspace) ResolveRuntime(session reconcilex.Session) error {
+func (ws *Workspace) ResolveRuntime(ctx context.Context, kube client.Client, live client.Reader) error {
 	// Only a new clone needs its source; a recorded missing Home must reach
 	// lost-volume or archived-volume handling without requiring the original
 	// Environment PVC to still exist.
 	if ws.Home == nil && ws.Plan.SourceClaimName != "" &&
 		homeclaims.NeedsProvisioning(ws.Raw) && !homeclaims.RecoverableFromArchive(ws.Raw) {
-		sourceClaim, err := getCachedClaim(session, ws.Plan.SourceEnvironment.Namespace, ws.Plan.SourceClaimName)
+		sourceClaim, err := getCachedClaim(ctx, kube, ws.Plan.SourceEnvironment.Namespace, ws.Plan.SourceClaimName)
 		if err != nil {
 			return fmt.Errorf("get source PVC %s: %w", ws.Plan.SourceClaimName, err)
 		}
 
-		mode, err := environmentclaims.ValidateCloneSource(ws.Plan.SourceEnvironment, ws.Plan.SourceClaimName, sourceClaim, 0)
+		mode, err := environmentclaims.ValidateCloneSource(ws.Plan.SourceEnvironment, ws.Plan.SourceClaimName, sourceClaim)
 		if err != nil {
 			return err
 		}
@@ -162,13 +164,13 @@ func (ws *Workspace) ResolveRuntime(session reconcilex.Session) error {
 	}
 
 	if !ws.DesiredSuspended() && !ws.HomeBound() && homeclaims.RecoverableFromArchive(ws.Raw) {
-		mode, err := snapshotSourceMode(session, ws.Raw)
+		mode, err := snapshotSourceMode(ctx, live, ws.Raw)
 		if err != nil {
 			return err
 		}
 		if mode != "" {
 			if ws.Home != nil && homeclaims.IsBlockVolume(ws.Home) != (mode == corev1.PersistentVolumeBlock) {
-				return workspaceobj.Block(workspaceobj.ReasonIncompatibleRuntimeCapabilities,
+				return conditions.Block(workspaceobj.ReasonIncompatibleRuntimeCapabilities,
 					fmt.Sprintf("Pending home PVC conflicts with snapshot volumeMode=%s", mode))
 			}
 
@@ -176,7 +178,7 @@ func (ws *Workspace) ResolveRuntime(session reconcilex.Session) error {
 		}
 	}
 
-	runtimeDefs, err := runtimedefinitions.FindAll(session)
+	runtimeDefs, err := runtimedefinitions.FindAll(ctx, kube)
 	if err != nil {
 		return err
 	}
@@ -210,12 +212,12 @@ func (ws *Workspace) ApplyObservedHome() error {
 
 // SyncHomeSize expands the Home PVC online when desired exceeds its current
 // request and records observed capacity/resize status onto ws.Plan.
-func (ws *Workspace) SyncHomeSize(session reconcilex.Session) error {
+func (ws *Workspace) SyncHomeSize(ctx context.Context, kube client.Client) error {
 	if ws.Home == nil {
 		return nil
 	}
 
-	capacity, resizeCond, err := workspaceobj.SyncPVCSize(session, ws.Home, ws.Plan.Storage.Size)
+	capacity, resizeCond, err := workspaceobj.SyncPVCSize(ctx, kube, ws.Home, ws.Plan.Storage.Size)
 	if err != nil {
 		return err
 	}
@@ -229,12 +231,12 @@ func (ws *Workspace) SyncHomeSize(session reconcilex.Session) error {
 
 // SyncAccess reconciles the Workspace ServiceAccount and RBAC when the
 // Workspace automounts the default Workspace ServiceAccount token.
-func (ws *Workspace) SyncAccess(session reconcilex.Session) error {
+func (ws *Workspace) SyncAccess(ctx context.Context, kube client.Client) error {
 	if !ws.Plan.AutomountSAToken || ws.Plan.ServiceAccount != workspaceaccess.ServiceAccountName {
 		return nil
 	}
 
-	return workspaceaccess.Upsert(session, ws.Raw.Namespace)
+	return workspaceaccess.Upsert(ctx, kube, ws.Raw.Namespace)
 }
 
 // PodNeedsRebuild reports whether ws.Pod must be replaced due to a topology
@@ -254,7 +256,7 @@ func (ws *Workspace) PodNeedsRebuild(expectedTopology string, desired corev1.Res
 // (for example one adopted from a WarmPool or started before upgrade)
 // lacks the rc-devices Projected Secret volume while at least one Device
 // is attached to the Workspace.
-func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, error) {
+func (ws *Workspace) PodNeedsDevicesMount(ctx context.Context, kube client.Client) (bool, error) {
 	if !ws.Plan.Runtime.SupportsDevicesMount() {
 		return false, nil
 	}
@@ -270,7 +272,8 @@ func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, err
 		Name:      deviceobj.WorkspaceDevicesSecretName(ws.Raw.Name),
 	}
 
-	secret, err := session.Kube().GetCachedOne[*corev1.Secret](session, key)
+	secret := new(corev1.Secret)
+	err := kube.Get(ctx, key, secret)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -279,19 +282,19 @@ func (ws *Workspace) PodNeedsDevicesMount(session reconcilex.Session) (bool, err
 		return false, fmt.Errorf("get Workspace devices Secret %s: %w", key.Name, err)
 	}
 
-	return workspaceDevicesSecretHasEntries(session, secret), nil
+	return workspaceDevicesSecretHasEntries(ctx, secret), nil
 }
 
 // NOTICE: The manifest.json key and {"devices":[...]} shape must match
 // devices.WorkspaceManifest in internal/objects/devices/manifest.go.
-func workspaceDevicesSecretHasEntries(session reconcilex.Session, secret *corev1.Secret) bool {
+func workspaceDevicesSecretHasEntries(ctx context.Context, secret *corev1.Secret) bool {
 	var manifest struct {
 		Devices []json.RawMessage `json:"devices"`
 	}
 
 	err := json.Unmarshal(secret.Data[deviceobj.WorkspaceDevicesManifestKey], &manifest)
 	if err != nil {
-		logf.FromContext(session).V(1).Info("Failed to parse Workspace devices manifest", "secret", secret.Name, "error", err)
+		logf.FromContext(ctx).V(1).Info("Failed to parse Workspace devices manifest", "secret", secret.Name, "error", err)
 
 		return false
 	}
@@ -301,7 +304,7 @@ func workspaceDevicesSecretHasEntries(session reconcilex.Session, secret *corev1
 
 // StampAdoptedTopology stamps expectedTopology onto a newly claimed warm Pod
 // and clears its pending-topology annotation.
-func (ws *Workspace) StampAdoptedTopology(session reconcilex.Session, expectedTopology string) error {
+func (ws *Workspace) StampAdoptedTopology(ctx context.Context, kube client.Client, expectedTopology string) error {
 	if ws.Pod == nil || ws.Pod.Annotations[WarmPoolAdoptedTopologyPendingAnnotation] != WarmPoolTopologyPendingValue {
 		return nil
 	}
@@ -314,7 +317,7 @@ func (ws *Workspace) StampAdoptedTopology(session reconcilex.Session, expectedTo
 	ws.Pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
 	delete(ws.Pod.Annotations, WarmPoolAdoptedTopologyPendingAnnotation)
 
-	err := runtimepods.PatchWithOptimisticLock(session, before, ws.Pod)
+	err := runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
 	if err != nil {
 		return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
 	}
@@ -324,7 +327,7 @@ func (ws *Workspace) StampAdoptedTopology(session reconcilex.Session, expectedTo
 
 // SyncPodMetadata patches mutable Pod labels and annotations from
 // spec.podMetadata when they differ from the running Pod.
-func (ws *Workspace) SyncPodMetadata(session reconcilex.Session) error {
+func (ws *Workspace) SyncPodMetadata(ctx context.Context, kube client.Client) error {
 	if ws.Pod == nil {
 		return nil
 	}
@@ -334,20 +337,20 @@ func (ws *Workspace) SyncPodMetadata(session reconcilex.Session) error {
 		return nil
 	}
 
-	err := runtimepods.PatchWithOptimisticLock(session, before, ws.Pod)
+	err := runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
 	if err != nil {
 		return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
 	}
 
-	logf.FromContext(session).Info("Updated Workspace runtime Pod metadata", "name", ws.Pod.Name)
+	logf.FromContext(ctx).Info("Updated Workspace runtime Pod metadata", "name", ws.Pod.Name)
 
 	return nil
 }
 
 // SyncPodResources applies in-place CPU/memory resize updates and updates
 // resource/config-outdated observations onto ws.Plan.
-func (ws *Workspace) SyncPodResources(session reconcilex.Session) error {
-	allocated, resizeCond, err := workspaceobj.SyncPodResources(session, ws.Pod, ws.Plan.GPUPlan.Resources)
+func (ws *Workspace) SyncPodResources(ctx context.Context, kube client.Client) error {
+	allocated, resizeCond, err := workspaceobj.SyncPodResources(ctx, kube, ws.Pod, ws.Plan.GPUPlan.Resources)
 	if err != nil {
 		return err
 	}
@@ -361,22 +364,22 @@ func (ws *Workspace) SyncPodResources(session reconcilex.Session) error {
 }
 
 // DeletePod deletes ws.Pod with a UID precondition.
-func (ws *Workspace) DeletePod(session reconcilex.Session) error {
+func (ws *Workspace) DeletePod(ctx context.Context, kube client.Client) error {
 	if ws.Pod == nil {
 		return nil
 	}
 
-	return runtimepods.Delete(session, ws.Pod)
+	return runtimepods.Delete(ctx, kube, ws.Pod)
 }
 
 // getCachedClaim reads a PersistentVolumeClaim from the informer cache and
 // returns nil when it does not exist.
-func getCachedClaim(session reconcilex.Session, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
+func getCachedClaim(ctx context.Context, kube client.Client, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
 	if name == "" {
 		return nil, nil
 	}
 
-	return getCached[corev1.PersistentVolumeClaim](session, client.ObjectKey{Namespace: namespace, Name: name})
+	return getCached[corev1.PersistentVolumeClaim](ctx, kube, client.ObjectKey{Namespace: namespace, Name: name})
 }
 
 // getCached reads key from the informer cache and returns nil when it does
@@ -384,10 +387,10 @@ func getCachedClaim(session reconcilex.Session, namespace, name string) (*corev1
 func getCached[T any, P interface {
 	*T
 	client.Object
-}](session reconcilex.Session, key client.ObjectKey) (P, error) {
+}](ctx context.Context, kube client.Client, key client.ObjectKey) (P, error) {
 	obj := P(new(T))
 
-	err := session.Kube().Client().Get(session, key, obj)
+	err := kube.Get(ctx, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -405,13 +408,13 @@ func getCached[T any, P interface {
 func requireCached[T any, P interface {
 	*T
 	client.Object
-}](session reconcilex.Session, key client.ObjectKey, reason, message string) (P, error) {
-	obj, err := getCached[T, P](session, key)
+}](ctx context.Context, kube client.Client, key client.ObjectKey, reason, message string) (P, error) {
+	obj, err := getCached[T, P](ctx, kube, key)
 	if err != nil {
 		return nil, err
 	}
 	if obj == nil {
-		return nil, workspaceobj.Block(reason, message)
+		return nil, conditions.Block(reason, message)
 	}
 
 	return obj, nil

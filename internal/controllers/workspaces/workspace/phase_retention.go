@@ -367,14 +367,14 @@ func (s *workspaceState) deleteExpired() error {
 		return err
 	}
 
-	err = workspacesmodel.ConfirmAdmissionClosed(s.session, raw)
+	err = workspacesmodel.ConfirmAdmissionClosed(s, s.Kube().LiveReader(), raw)
 	if err != nil {
 		return err
 	}
 
 	// NOTICE: a live list, because deleting the Workspace cannot be undone and
 	// the cache may not show a WorkspaceExec admitted just before the fence.
-	summary, err := workspaceexecs.SummarizeLiveForWorkspace(s.session, raw)
+	summary, err := workspaceexecs.SummarizeLiveForWorkspace(s, s.Kube().LiveReader(), raw)
 	if err != nil {
 		return err
 	}

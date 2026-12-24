@@ -233,9 +233,9 @@ func TestRuntimeDecision(t *testing.T) {
 	// When a spec change altered the Workspace Plan fingerprint while
 	// processes were active, replaceRunningPod reported RuntimeReady=False
 	// TopologyChangeBlocked, although the Pod kept running and stayed healthy.
-	// Ready then went False for a pending replacement, against
-	// ADR 0016: a healthy Pod keeps RuntimeReady=True, and a pending change
-	// is reported on Outdated.
+	// Ready then went False for a pending replacement, against ADR 0016: a
+	// healthy Pod keeps RuntimeReady=True, and a pending change is reported on
+	// Outdated.
 	//
 	// The fix keeps the observed RuntimeReady and reports Outdated=True
 	// PlanChangePending until the idle Pod is replaced.

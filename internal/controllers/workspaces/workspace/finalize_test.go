@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -116,6 +117,43 @@ func TestFinalizeWorkspace(t *testing.T) {
 		_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
 		require.NoError(t, err)
 		assert.True(t, workspaceGone(t, fixture), "the finalizer is removed once the Pod is gone")
+	})
+
+	// ROOT CAUSE:
+	//
+	// finalizeWorkspace deleted the runtime Pod on every pass until it was
+	// gone. Each status update of a terminating Pod starts a pass, so a real
+	// Pod got several DELETE calls while it shut down.
+	//
+	// A terminating Pod is now only waited for.
+	t.Run("deletes a terminating runtime Pod once", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.pod.Finalizers = []string{testHoldFinalizer}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
+
+		podDeletes := 0
+
+		fixture.restart()
+		fixture.reconciler.Client = interceptor.NewClient(fixture.client, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					podDeletes++
+				}
+
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		for range 3 {
+			_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
+			require.NoError(t, err)
+			assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForPods, deletionBlocked(t, fixture).Reason)
+		}
+
+		assert.Equal(t, 1, podDeletes, "a terminating Pod is not deleted again")
 	})
 
 	// ROOT CAUSE:

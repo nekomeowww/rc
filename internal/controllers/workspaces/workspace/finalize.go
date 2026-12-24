@@ -72,9 +72,13 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 	}
 
 	if pod != nil {
-		err = pass.Delete(pod)
-		if err != nil {
-			return false, fmt.Errorf("delete runtime Pod while finalizing Workspace: %w", err)
+		// Each status update of a terminating Pod starts a pass; it is only
+		// waited for, not deleted again.
+		if pod.DeletionTimestamp.IsZero() {
+			err = pass.Delete(pod)
+			if err != nil {
+				return false, fmt.Errorf("delete runtime Pod while finalizing Workspace: %w", err)
+			}
 		}
 
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, fmt.Sprintf("Waiting for runtime Pod %s to terminate", pod.Name))

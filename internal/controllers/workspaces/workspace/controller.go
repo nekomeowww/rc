@@ -221,9 +221,12 @@ func (r *WorkspaceReconciler) workspaceController() *reconcilex.Controller[*work
 			// here.
 			{Name: "Retention", Act: r.syncRetention},
 			{Name: "HistoryPruning", Act: r.pruneHistory},
-			{Name: "RecordMetrics", Act: r.recordMetrics},
 		},
 		reconcilex.WithFinalizer(workspaceFinalizer, r.finalizeWorkspace),
+		// Lifecycle metrics follow written status only, so a pass whose
+		// write conflicts records nothing and the next pass records the
+		// transition once.
+		reconcilex.WithStatusWritten(r.recordTransition),
 		reconcilex.WithObservedGeneration(func(ws *workspacesv1alpha1.Workspace) *int64 { return &ws.Status.ObservedGeneration }),
 	)
 }

@@ -25,7 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/internal/rckube/install"
 	"github.com/nekomeowww/rc/pkg/blockdev"
 )
 
@@ -97,7 +97,7 @@ func runMountBlock(ctx context.Context, opts mountBlockOptions) error {
 				return fmt.Errorf("resolve rc-kube executable: %w", err)
 			}
 
-			return runtime.Install(executable, targetDir)
+			return install.Install(executable, targetDir)
 		},
 		mountFn: blockdev.PrepareExt4,
 		unmountFn: func(mountPath string) error {

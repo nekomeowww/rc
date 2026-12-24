@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/internal/rckube/install"
 )
 
 // ensureContainerInit gives adopted descendants to Tini when serve is PID 1.
@@ -26,24 +26,24 @@ func ensureContainerInit() error {
 	}
 	// An image with its own init system names it in RC_KUBE_INIT. The init
 	// system receives the path of this rc-kube and starts serve with it.
-	if hook := os.Getenv(runtime.InitVariable); hook != "" {
+	if hook := os.Getenv(install.InitVariable); hook != "" {
 		hookPath, err := exec.LookPath(hook)
 		if err != nil {
-			return fmt.Errorf("find the %s program %s: %w", runtime.InitVariable, hook, err)
+			return fmt.Errorf("find the %s program %s: %w", install.InitVariable, hook, err)
 		}
 
 		args := append([]string{hookPath, executable}, os.Args[1:]...)
 
 		err = syscall.Exec(hookPath, args, os.Environ())
 		if err != nil {
-			return fmt.Errorf("exec %s hook %s: %w", runtime.InitVariable, hookPath, err)
+			return fmt.Errorf("exec %s hook %s: %w", install.InitVariable, hookPath, err)
 		}
 
 		return nil
 	}
 	// An image built before rc-kube was injected can start serve through an
 	// rc-kube script on PATH. Keep its start sequence.
-	if wrapper := runtime.ImageServeWrapper(os.Getenv("PATH"), executable); wrapper != "" {
+	if wrapper := install.ImageServeWrapper(os.Getenv("PATH"), executable); wrapper != "" {
 		args := append([]string{wrapper}, os.Args[1:]...)
 
 		err = syscall.Exec(wrapper, args, os.Environ())
@@ -61,7 +61,7 @@ func ensureContainerInit() error {
 	// Tini: https://github.com/krallin/tini/blob/master/src/tini.c#L510
 	// Lifecycle: https://man7.org/linux/man-pages/man2/waitpid.2.html
 	// Replace this wrapper only when rc-kube coordinates waits for managed and adopted children.
-	initPath, err := runtime.FindTini(executable)
+	initPath, err := install.FindTini(executable)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func addExecutableDirectoryToPath() error {
 		return err
 	}
 
-	err = os.Setenv("PATH", runtime.WithDirectoryInPath(os.Getenv("PATH"), directory))
+	err = os.Setenv("PATH", install.WithDirectoryInPath(os.Getenv("PATH"), directory))
 	if err != nil {
 		return fmt.Errorf("update PATH with rc-kube directory: %w", err)
 	}

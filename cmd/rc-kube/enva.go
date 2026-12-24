@@ -33,8 +33,8 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/rckube/install"
 	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
 )
 
@@ -79,7 +79,7 @@ func NewEnvaCommand() *cobra.Command {
 	var options envaOptions
 
 	root := &cobra.Command{
-		Use:           runtime.EnvaName,
+		Use:           install.EnvaName,
 		Short:         "Enter or run commands in mounted Workspace environments",
 		Version:       version.Version,
 		SilenceErrors: true,

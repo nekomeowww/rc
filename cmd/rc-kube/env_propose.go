@@ -38,7 +38,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/internal/rckube/editsession"
 )
 
 const (
@@ -91,7 +91,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 
 			prefix := os.Getenv(processwire.PrefixVariable)
 
-			baseline, err := runtime.ReadRootSnapshot(baselineFile)
+			baseline, err := editsession.ReadRootSnapshot(baselineFile)
 			if errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube serve --%s",
 					baselineFile, processwire.EditSessionFlag)
@@ -101,9 +101,9 @@ func newEnvProposeCommand(root string) *cobra.Command {
 				return err
 			}
 
-			tracking := runtime.NewSessionTracking(underRoot(root, home),
-				runtime.WithTrackedPrefix(underRoot(root, prefix)),
-				runtime.WithIgnorePatterns(ignore...),
+			tracking := editsession.NewSessionTracking(underRoot(root, home),
+				editsession.WithTrackedPrefix(underRoot(root, prefix)),
+				editsession.WithIgnorePatterns(ignore...),
 			)
 
 			session, err := tracking.ComputeChanges(baseline)
@@ -154,7 +154,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 			})
 		},
 	}
-	command.Flags().StringVar(&baselineFile, "baseline", runtime.BaselineFile(), "Path to the snapshot taken when the edit session started")
+	command.Flags().StringVar(&baselineFile, "baseline", editsession.BaselineFile(), "Path to the snapshot taken when the edit session started")
 	command.Flags().StringVar(&currentFile, "current", "", "Path to the current EnvSpec as YAML or JSON, or - for standard input")
 	command.Flags().StringVar(&baseImage, "base-image", "", "Base image of the EnvSpec proposed without --current")
 	command.Flags().StringVar(&home, "home", "", "Home directory of the edit session (default the home directory)")

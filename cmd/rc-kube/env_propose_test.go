@@ -32,7 +32,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/internal/rckube/editsession"
 )
 
 // newBaseline snapshots home as an editor Pod's rc-kube does when the edit
@@ -40,7 +40,7 @@ import (
 func newBaseline(t *testing.T, home string, prefix string) string {
 	t.Helper()
 	baseline := filepath.Join(t.TempDir(), "baseline.gob")
-	require.NoError(t, runtime.PrepareSessionBaseline(baseline, runtime.NewSessionTracking(home, runtime.WithTrackedPrefix(prefix))))
+	require.NoError(t, editsession.PrepareSessionBaseline(baseline, editsession.NewSessionTracking(home, editsession.WithTrackedPrefix(prefix))))
 
 	return baseline
 }

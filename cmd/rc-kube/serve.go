@@ -31,6 +31,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
+	"github.com/nekomeowww/rc/internal/rckube/editsession"
 	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/opshttp"
@@ -100,12 +101,12 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	// An edit session starts from a snapshot of its files, which
 	// `env propose` compares with its end.
 	if opts.runtime.editSession {
-		tracking := runtime.NewSessionTracking(
+		tracking := editsession.NewSessionTracking(
 			podlayout.Current().Home,
-			runtime.WithTrackedPrefix(os.Getenv(processwire.PrefixVariable)),
+			editsession.WithTrackedPrefix(os.Getenv(processwire.PrefixVariable)),
 		)
 
-		err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking)
+		err := editsession.PrepareSessionBaseline(editsession.BaselineFile(), tracking)
 		if err != nil {
 			return err
 		}

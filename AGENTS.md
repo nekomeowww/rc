@@ -20,7 +20,7 @@ internal/models/*              Stateless role-based Kubernetes data access, gett
 internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
 internal/datad/*               Data plane: gateway (manager-side Data Plane Gateway); sandbox, envdserver, execdserver, sshserver, deviceserver (Pod-side servers in rc-kube)
 internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle, process)
-internal/rckube/*              In-Pod rc-kube daemon (actions, osprocess, shell)
+internal/rckube/*              In-Pod rc-kube daemon (actions, editsession, install, osprocess, shell)
 internal/runtime/*             In-pod daemon runtime (rckube)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
 internal/k8s/*                 Manager-side and rcctl Kubernetes rendering and clients that know the rc wire contract (podspec Pod rendering and OS placement, podspec/features/blockmount, podexec)

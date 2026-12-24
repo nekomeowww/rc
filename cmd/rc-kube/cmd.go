@@ -35,6 +35,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
+	"github.com/nekomeowww/rc/internal/rckube/install"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/filecopy"
@@ -148,7 +149,7 @@ func newInstallCommand() *cobra.Command {
 				return fmt.Errorf("resolve rc-kube executable: %w", err)
 			}
 
-			return runtime.Install(executable, arguments[0])
+			return install.Install(executable, arguments[0])
 		},
 	}
 }

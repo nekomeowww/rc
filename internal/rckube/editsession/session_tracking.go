@@ -14,7 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rckube
+// Package editsession tracks the files an environment edit session changes
+// under the tracked roots of a Workspace home, so rc-kube can propose them.
+package editsession
 
 import (
 	"encoding/gob"
@@ -39,6 +41,9 @@ import (
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 )
 
+// runtimeOSWindows is the runtime.GOOS value of Windows builds.
+const runtimeOSWindows = "windows"
+
 const (
 	// DefaultMaxSnapshotEntries bounds a RootSnapshot. A larger tree is not
 	// tracked: a commit could not tell what changed in it.
@@ -46,7 +51,7 @@ const (
 	// NOTICE: a snapshot walks every path under the roots when the session
 	// starts and again for a proposal, so the bound keeps both to about a
 	// second, measured on a home of 50,000 files. Measure on a node with
-	// `go test ./internal/rckube -run TestSessionTrackingOnALargeHome -v`.
+	// `go test ./internal/rckube/editsession -run TestSessionTrackingOnALargeHome -v`.
 	DefaultMaxSnapshotEntries = 250_000
 	// maxChanges bounds the changes ComputeChanges lists, so a proposal and
 	// its review stay readable; SessionChanges.Omitted counts the rest.

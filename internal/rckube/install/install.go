@@ -14,7 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rckube
+// Package install copies rc-kube, tini, and the enva entrypoint into a
+// runtime Pod and builds the PATH and wrapper that start them.
+package install
 
 import (
 	"bytes"
@@ -25,6 +27,9 @@ import (
 	"path/filepath"
 	"slices"
 )
+
+// runtimeOSWindows is the runtime.GOOS value of Windows builds.
+const runtimeOSWindows = "windows"
 
 const (
 	// TiniName is the file name of the tini that rc-kube keeps next to itself.

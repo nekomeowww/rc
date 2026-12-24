@@ -23,6 +23,7 @@ words:
   - coordinationv1
   - corev1
   - deviceserver
+  - editsession
   - envd
   - envdserver
   - execdserver

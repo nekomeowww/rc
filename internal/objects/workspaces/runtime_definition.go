@@ -84,6 +84,32 @@ type PlannedRuntimeDefinition struct {
 	DockerUnprivileged bool
 }
 
+// DecidedGPUMode returns the GPU Feature mode the resolver decided, or
+// GPUModeUnset when the plan enables no GPU Feature: the workload asks for no
+// GPU, runs outside Linux, or failed to resolve. A nil plan decides nothing.
+func (plan *PlannedRuntimeDefinition) DecidedGPUMode() runtimedef.GPUMode {
+	if plan == nil {
+		return runtimedef.GPUModeUnset
+	}
+
+	mode, _ := plan.Resolution.Plan.FeatureMode(runtimedef.FeatureGPU)
+
+	return runtimedef.GPUMode(mode)
+}
+
+// DecidedSPIFFEMode returns the Data Plane Feature mode the resolver decided,
+// or "" when the plan enables no Data Plane Feature. A nil plan decides
+// nothing.
+func (plan *PlannedRuntimeDefinition) DecidedSPIFFEMode() runtimedef.SPIFFEMode {
+	if plan == nil {
+		return ""
+	}
+
+	mode, _ := plan.Resolution.Plan.FeatureMode(runtimedef.FeatureDataPlane)
+
+	return runtimedef.SPIFFEMode(mode)
+}
+
 func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDefinition) error {
 	if resolved.Runtime.OS() == corev1.Linux {
 		merged, err := podspec.Resolve(podspec.Target{
@@ -358,7 +384,7 @@ func (resolved *ResolvedWorkspace) ResolveRuntime(
 		return err
 	}
 
-	gpuPlan, err := PlanGPU(workspace, mgrCfg.Effective.GPU)
+	gpuPlan, err := PlanGPU(workspace, rtPlan.DecidedGPUMode(), mgrCfg.Effective.GPU)
 	if err != nil {
 		return err
 	}

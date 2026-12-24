@@ -17,6 +17,10 @@ limitations under the License.
 package runtimedefinition
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
@@ -38,5 +42,33 @@ func GPUModes(cfg *managerconfig.GPUConfig) []string {
 	return []string{
 		string(runtimedef.GPUModeHostDevice),
 		string(runtimedef.GPUModeNVProxy),
+	}
+}
+
+// ReasonGPUModeUnserved is the condition reason of a GPU Feature mode that
+// the configured GPU path cannot serve.
+const ReasonGPUModeUnserved = "GPUModeUnserved"
+
+// CheckGPUModeServed returns an error when the GPU path that cfg configures
+// cannot serve mode, the GPU Feature mode the resolver decided. It reads the
+// same table as GPUModes, so what a workload requests and what its Pod
+// renders cannot disagree. GPUModeUnset (no GPU Feature in the plan) is
+// always served; Disabled and unknown modes never are.
+func CheckGPUModeServed(cfg *managerconfig.GPUConfig, mode runtimedef.GPUMode) error {
+	switch mode {
+	case runtimedef.GPUModeUnset:
+		return nil
+	case runtimedef.GPUModeHostDevice, runtimedef.GPUModeNVProxy, runtimedef.GPUModeVFIO:
+		served := GPUModes(cfg)
+		if len(served) == 0 || slices.Contains(served, string(mode)) {
+			return nil
+		}
+
+		return fmt.Errorf(
+			"the GPU Feature runs in mode %s, but manager gpu.mode %s with gpu.dra.driverType %s serves %s",
+			mode, cfg.Mode, cfg.ResolveDRA("").DriverType, strings.Join(served, " or "),
+		)
+	default:
+		return fmt.Errorf("the GPU Feature mode %q has no Pod rendering", mode)
 	}
 }

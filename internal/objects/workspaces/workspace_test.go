@@ -19,14 +19,21 @@ package workspaces
 import (
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 func TestBuildRuntimePodDevicesSecret(t *testing.T) {
@@ -124,4 +131,156 @@ func TestBuildRuntimePodDevicesSecret(t *testing.T) {
 			assert.True(t, devMount.ReadOnly)
 		})
 	}
+}
+
+// buildTestRuntimePod resolves workspace under the manager configuration
+// managerConfigYAML the way the Workspace controller does (manager config,
+// platform, Resolved Runtime, GPU plan) and renders its runtime Pod.
+func buildTestRuntimePod(t *testing.T, managerConfigYAML string, workspace *workspacesv1alpha1.Workspace) (*ResolvedWorkspace, *corev1.Pod) {
+	t.Helper()
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(managerConfigYAML), "test")
+	require.NoError(t, err)
+
+	target, err := store.ResolveForWorkspace(t.Context(), workspace, nil)
+	require.NoError(t, err)
+
+	resolved, err := PlanPlatform(workspace, ReconcileHomeConfig(target, archiveobj.Config{}))
+	require.NoError(t, err)
+	require.NoError(t, PlanBlankWorkspace(workspace, resolved))
+	require.NoError(t, resolved.ResolveRuntime(workspace, nil, nil, false))
+
+	resolved.HomeClaimName = volumeclaim.Name(volumeclaim.WorkspaceHome, workspace.Name, 0)
+	resolved.ServiceAccount, resolved.AutomountSAToken = PlanServiceAccount(workspace, resolved.Runtime)
+
+	pod, err := BuildRuntimePod(workspace, resolved)
+	require.NoError(t, err)
+
+	return resolved, pod
+}
+
+// TestBuildRuntimePodGPUFeature renders the two GPU paths of decision R8 and
+// checks that the GPU mode in status.runtime.features matches the Pod: gVisor
+// nvproxy (RuntimeClass runsc, the NVProxy preset) and HAMi vGPU (runc with
+// HAMi extended resources).
+func TestBuildRuntimePodGPUFeature(t *testing.T) {
+	t.Parallel()
+
+	const runtimeImages = `
+runtime:
+  runnerImage: registry.example.com/rc/runner:test
+  rcKubeImage: registry.example.com/rc/rc-kube:test
+`
+
+	newGPUWorkspace := func(runtimeClassName string, gpu workspacesv1alpha1.WorkspaceGPU) *workspacesv1alpha1.Workspace {
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "ws-gpu",
+			Namespace: "gpu-tenant",
+			UID:       "00000000-0000-0000-0000-000000000001",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+				GPU:     &gpu,
+			},
+		}
+		if runtimeClassName != "" {
+			ws.Spec.RuntimeClassName = &runtimeClassName
+		}
+
+		return ws
+	}
+
+	limitOf := func(limits corev1.ResourceList, name corev1.ResourceName) int64 {
+		quantity := limits[name]
+
+		return quantity.Value()
+	}
+
+	decidedGPUMode := func(t *testing.T, resolved *ResolvedWorkspace) string {
+		t.Helper()
+
+		features := resolved.RuntimeDef.Resolution.Runtime().Features
+		gpu, ok := lo.Find(features, func(f runtimedef.EnabledFeature) bool { return f.Name == runtimedef.FeatureGPU })
+		require.True(t, ok, "status.runtime.features has a GPU Feature: %v", features)
+
+		return gpu.Mode
+	}
+
+	t.Run("gVisor nvproxy requests the device-plugin GPU under runsc", func(t *testing.T) {
+		t.Parallel()
+
+		resolved, pod := buildTestRuntimePod(t, runtimeImages, newGPUWorkspace("runsc", workspacesv1alpha1.WorkspaceGPU{Count: 1}))
+
+		assert.Equal(t, string(runtimedef.GPUModeNVProxy), decidedGPUMode(t, resolved))
+		assert.Equal(t, "runsc", lo.FromPtr(pod.Spec.RuntimeClassName))
+		assert.Equal(t, int64(1), limitOf(pod.Spec.Containers[0].Resources.Limits, "nvidia.com/gpu"))
+		assert.Empty(t, pod.Spec.ResourceClaims, "the device-plugin path renders no DRA claim")
+	})
+
+	t.Run("gVisor nvproxy with DRA gets the host-device DRA claim", func(t *testing.T) {
+		t.Parallel()
+
+		resolved, pod := buildTestRuntimePod(t, runtimeImages+`
+gpu:
+  mode: DRA
+  dra:
+    deviceClassName: gpu.example.com
+`, newGPUWorkspace("runsc", workspacesv1alpha1.WorkspaceGPU{Count: 1}))
+
+		assert.Equal(t, string(runtimedef.GPUModeNVProxy), decidedGPUMode(t, resolved))
+		assert.Equal(t, "runsc", lo.FromPtr(pod.Spec.RuntimeClassName))
+		require.Len(t, pod.Spec.ResourceClaims, 1)
+		assert.Equal(t, WorkspaceGPUClaimName, pod.Spec.ResourceClaims[0].Name)
+		assert.Equal(t, []corev1.ResourceClaim{{Name: WorkspaceGPUClaimName}}, pod.Spec.Containers[0].Resources.Claims)
+		require.NotNil(t, resolved.GPUPlan.DesiredTemplate)
+		assert.Equal(t, "gpu.example.com", resolved.GPUPlan.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName)
+		assert.NotContains(t, pod.Spec.Containers[0].Resources.Limits, corev1.ResourceName("nvidia.com/gpu"))
+	})
+
+	t.Run("HAMi vGPU on runc requests the HAMi count, memory, and cores", func(t *testing.T) {
+		t.Parallel()
+
+		memory := resource.MustParse("3000Mi")
+		resolved, pod := buildTestRuntimePod(t, runtimeImages, newGPUWorkspace("", workspacesv1alpha1.WorkspaceGPU{
+			Count:  1,
+			Memory: &memory,
+			Cores:  new(int32(30)),
+		}))
+
+		assert.Equal(t, string(runtimedef.GPUModeHostDevice), decidedGPUMode(t, resolved))
+		assert.Nil(t, pod.Spec.RuntimeClassName)
+
+		limits := pod.Spec.Containers[0].Resources.Limits
+		assert.Equal(t, int64(1), limitOf(limits, "nvidia.com/gpu"))
+		assert.Equal(t, int64(3000), limitOf(limits, "nvidia.com/gpumem"), "HAMi counts device memory in MiB")
+		assert.Equal(t, int64(30), limitOf(limits, "nvidia.com/gpucores"))
+		assert.Empty(t, pod.Spec.ResourceClaims)
+	})
+
+	t.Run("resolves no GPU mode that the configured DRA driver cannot serve", func(t *testing.T) {
+		t.Parallel()
+
+		ws := newGPUWorkspace("kata-qemu", workspacesv1alpha1.WorkspaceGPU{Count: 1})
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(runtimeImages+`
+gpu:
+  mode: DRA
+  dra:
+    deviceClassName: gpu.example.com
+`), "test")
+		require.NoError(t, err)
+
+		target, err := store.ResolveForWorkspace(t.Context(), ws, nil)
+		require.NoError(t, err)
+
+		resolved, err := PlanPlatform(ws, ReconcileHomeConfig(target, archiveobj.Config{}))
+		require.NoError(t, err)
+		require.NoError(t, PlanBlankWorkspace(ws, resolved))
+
+		// Kata provides only VFIO, which the host-device DRA driver cannot
+		// serve, so the request and the rendering use one table and the
+		// resolver already refuses the Workspace.
+		err = resolved.ResolveRuntime(ws, nil, nil, false)
+		rej, ok := conditions.AsBlockedError(err)
+		require.True(t, ok, "expected a blocking condition, got %v", err)
+		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
+	})
 }

@@ -26,7 +26,9 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -34,8 +36,18 @@ const (
 	DeviceGPUClaimName   = "rc-gpu"
 )
 
-func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
+// planResources plans the Device Pod's resources and GPU claims. gpuMode is
+// the GPU Feature mode the resolver decided; manager config supplies the GPU
+// path and its settings, never the mode.
+func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig, gpuMode runtimedef.GPUMode) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
 	gpu := cfg.GPU.ToPtr()
+	if gpu != nil && gpu.Count > 0 && cfg.GPUConfig != nil {
+		err := runtimedefinition.CheckGPUModeServed(cfg.GPUConfig, gpuMode)
+		if err != nil {
+			return resourceclaim.PodPlan{}, nil, reject(runtimedefinition.ReasonGPUModeUnserved, err.Error())
+		}
+	}
+
 	input := resourceclaim.PodPlanInput{
 		BaseResources: cfg.Resources,
 		UserClaims:    cfg.Claims,

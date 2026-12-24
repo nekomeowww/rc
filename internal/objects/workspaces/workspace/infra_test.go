@@ -1,0 +1,121 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspace
+
+import (
+	"testing"
+
+	"github.com/samber/lo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
+)
+
+// TestSyncDataPlane checks that the Data Plane mode in status.runtime.features
+// is the identity the rendered Pod mounts, whatever PodCertificateSigner
+// would imply on its own.
+func TestSyncDataPlane(t *testing.T) {
+	t.Parallel()
+
+	const managerConfig = `
+runtime:
+  runnerImage: registry.example.com/rc/runner:test
+  rcKubeImage: registry.example.com/rc/rc-kube:test
+dataPlane:
+  gatewaySPIFFEID: spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway
+`
+
+	cases := []struct {
+		name     string
+		config   string
+		wantMode runtimedef.SPIFFEMode
+	}{
+		{
+			name:     "mounts the SPIFFE CSI volume without a signer",
+			config:   managerConfig,
+			wantMode: runtimedef.SPIFFEModeCSI,
+		},
+		{
+			name:     "projects a PodCertificate with a signer",
+			config:   managerConfig + "  podCertificateSigner: spiffe.io/spire\n",
+			wantMode: runtimedef.SPIFFEModePodCertificate,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			raw := &workspacesv1alpha1.Workspace{
+				Name:      "ws-data-plane",
+				Namespace: testObjNamespace,
+				UID:       "00000000-0000-0000-0000-000000000002",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Storage:   &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+					DataPlane: &workspacesv1alpha1.WorkspaceDataPlaneSpec{Enabled: true},
+				},
+			}
+
+			store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(testCase.config), "test")
+			require.NoError(t, err)
+
+			target, err := store.ResolveForWorkspace(t.Context(), raw, nil)
+			require.NoError(t, err)
+
+			resolved, err := workspaceobj.PlanPlatform(raw, workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{}))
+			require.NoError(t, err)
+			require.NoError(t, workspaceobj.PlanBlankWorkspace(raw, resolved))
+			require.NoError(t, resolved.ResolveRuntime(raw, nil, nil, false))
+
+			kube := k8stest.NewFakeClient(t, raw)
+			ws := New(raw)
+			ws.Plan = resolved
+			require.NoError(t, ws.SyncDataPlane(t.Context(), kube, kube))
+
+			resolved.HomeClaimName = volumeclaim.Name(volumeclaim.WorkspaceHome, raw.Name, 0)
+			pod, err := workspaceobj.BuildRuntimePod(raw, resolved)
+			require.NoError(t, err)
+
+			features := resolved.RuntimeDef.Resolution.Runtime().Features
+			dataPlane, ok := lo.Find(features, func(f runtimedef.EnabledFeature) bool { return f.Name == runtimedef.FeatureDataPlane })
+			require.True(t, ok, "status.runtime.features has a Data Plane Feature: %v", features)
+			assert.Equal(t, string(testCase.wantMode), dataPlane.Mode)
+
+			vol, ok := lo.Find(pod.Spec.Volumes, func(vol corev1.Volume) bool { return vol.Name == "spiffe-workload-api" })
+			require.True(t, ok, "the Pod mounts the Data Plane identity")
+
+			switch runtimedef.SPIFFEMode(dataPlane.Mode) {
+			case runtimedef.SPIFFEModeCSI:
+				assert.NotNil(t, vol.CSI, "a CSI Feature mounts the SPIFFE CSI driver")
+				assert.Nil(t, vol.Projected)
+			case runtimedef.SPIFFEModePodCertificate:
+				assert.Nil(t, vol.CSI)
+				require.NotNil(t, vol.Projected, "a PodCertificate Feature projects a PodCertificate")
+				assert.NotNil(t, vol.Projected.Sources[0].PodCertificate)
+			}
+		})
+	}
+}

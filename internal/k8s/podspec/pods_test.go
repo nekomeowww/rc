@@ -17,6 +17,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -444,6 +445,7 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	withDPIntent := baseIntent
 	withDPIntent.DataPlane = &WorkspaceDataPlanePodConfig{
 		GatewaySPIFFEID: gwID,
+		SPIFFEMode:      runtimedef.SPIFFEModeCSI,
 	}
 	withDP, err := rt.WorkspacePod(withDPIntent)
 	require.NoError(t, err)
@@ -483,6 +485,7 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 	withSSHIntent := withDPIntent
 	withSSHIntent.DataPlane = &WorkspaceDataPlanePodConfig{
 		GatewaySPIFFEID: gwID,
+		SPIFFEMode:      runtimedef.SPIFFEModeCSI,
 		EnableSSH:       true,
 	}
 	withSSH, err := rt.WorkspacePod(withSSHIntent)
@@ -512,6 +515,7 @@ func TestWorkspacePodDataPlanePodCertificateProjection(t *testing.T) {
 		DataPlane: &WorkspaceDataPlanePodConfig{
 			GatewaySPIFFEID:      gwID,
 			PodCertificateSigner: signer,
+			SPIFFEMode:           runtimedef.SPIFFEModePodCertificate,
 		},
 	}
 
@@ -569,9 +573,100 @@ func TestWorkspacePodDataPlanePodCertificateProjection(t *testing.T) {
 	invalidIntent.DataPlane = &WorkspaceDataPlanePodConfig{
 		GatewaySPIFFEID:      "not-a-spiffe-id",
 		PodCertificateSigner: signer,
+		SPIFFEMode:           runtimedef.SPIFFEModePodCertificate,
 	}
 	_, err = rt.WorkspacePod(invalidIntent)
 	require.Error(t, err)
+}
+
+// ROOT CAUSE:
+//
+// dataPlaneSPIFFEWiring chose the PodCertificate projection or the SPIFFE CSI
+// volume from PodCertificateSigner, a manager configuration value, and never
+// read the Data Plane mode the resolver decided (status.runtime.features).
+// The Workspace requested one mode built from the same value, so the two
+// agreed only by accident: a plan that decided CSI while a signer was
+// configured rendered a PodCertificate projection, and a PodCertificate plan
+// without a signer rendered the CSI volume.
+//
+// The renderer now switches on SPIFFEMode, the decided mode. The signer only
+// names the signer of the projection, and a mode it cannot render is an
+// error instead of the other mode.
+// Reference: docs/ai/references/workspaces/2026-12-25-pod-modules-design.md
+// (section 1 and slice M1).
+func TestWorkspacePodDataPlaneSPIFFEMode(t *testing.T) {
+	t.Parallel()
+
+	const (
+		gwID   = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
+		signer = "spiffe.io/spire"
+	)
+
+	rt, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	render := func(mode runtimedef.SPIFFEMode, podCertificateSigner string) (*corev1.Pod, error) {
+		return rt.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "spiffe-mode", Namespace: "spiffe-tenant"},
+			Image:       testDataPlaneRunnerImage,
+			HomeClaim:   "spiffe-mode-home",
+			RCKubeImage: testDataPlaneRCKubeImage,
+			DataPlane: &WorkspaceDataPlanePodConfig{
+				GatewaySPIFFEID:      gwID,
+				PodCertificateSigner: podCertificateSigner,
+				SPIFFEMode:           mode,
+			},
+		})
+	}
+
+	spiffeVolume := func(t *testing.T, pod *corev1.Pod) corev1.Volume {
+		t.Helper()
+
+		vol, ok := lo.Find(pod.Spec.Volumes, func(vol corev1.Volume) bool { return vol.Name == spiffeVolumeName })
+		require.True(t, ok, "expected the %s volume", spiffeVolumeName)
+
+		return vol
+	}
+
+	t.Run("renders the SPIFFE CSI volume for a CSI plan while a signer is configured", func(t *testing.T) {
+		t.Parallel()
+
+		pod, err := render(runtimedef.SPIFFEModeCSI, signer)
+		require.NoError(t, err)
+
+		vol := spiffeVolume(t, pod)
+		assert.NotNil(t, vol.CSI, "a CSI plan mounts the SPIFFE CSI driver")
+		assert.Nil(t, vol.Projected, "a CSI plan has no PodCertificate projection")
+		assert.Contains(t, pod.Spec.Containers[0].Args, "--spiffe-socket")
+		assert.NotContains(t, pod.Spec.Containers[0].Args, "--spiffe-credential-dir")
+	})
+
+	t.Run("renders the PodCertificate projection for a PodCertificate plan", func(t *testing.T) {
+		t.Parallel()
+
+		pod, err := render(runtimedef.SPIFFEModePodCertificate, signer)
+		require.NoError(t, err)
+
+		vol := spiffeVolume(t, pod)
+		assert.Nil(t, vol.CSI)
+		require.NotNil(t, vol.Projected)
+		assert.Equal(t, signer, vol.Projected.Sources[0].PodCertificate.SignerName)
+		assert.Contains(t, pod.Spec.Containers[0].Args, "--spiffe-credential-dir")
+	})
+
+	t.Run("rejects a PodCertificate plan without a signer", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := render(runtimedef.SPIFFEModePodCertificate, "")
+		require.ErrorContains(t, err, "PodCertificate")
+	})
+
+	t.Run("rejects a Data Plane without a decided mode", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := render("", signer)
+		require.Error(t, err)
+	})
 }
 
 func TestLinuxWorkspacePodSeedsHomeFromItsImage(t *testing.T) {

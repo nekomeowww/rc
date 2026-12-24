@@ -202,14 +202,10 @@ linters:
             - disableChecksOnVariables
         # An empty map or slice is built with make(...), not map[K]V{} or []T{}.
         # Literals with elements and `var x []T` nil slices are not reported.
-        # TODO: enable both once the existing empty literals in non-test code
-        # are converted; the conversion is a separate pass.
         - name: enforce-map-style
-          disabled: true
           arguments:
             - make
         - name: enforce-slice-style
-          disabled: true
           arguments:
             - make
     # No fmt for plain conversion. perfsprint reports single-verb calls

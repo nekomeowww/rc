@@ -99,7 +99,10 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput,
 
 	decision := resolveRuntimeDefinition(in, cfg, o.current)
 	if !decision.Resolved() {
-		return nil, reject(decision.Rejection.Reason, decision.Rejection.String())
+		rejection := reject(decision.Rejection.Reason, decision.Rejection.String())
+		rejection.Candidates = decision.Candidates
+
+		return nil, rejection
 	}
 
 	runtimeDef := decision.Plan.Definition
@@ -109,10 +112,13 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput,
 	existing := in.Device != nil && in.Device.Status.StateVolumeClaimName != ""
 	mode := cfg.VolumeMode
 	if mode.IsSet() && (!existing || mode.Source() == managerconfig.DeviceRequest) && !runtimeDef.SupportsVolumeMode(mode.ToValue()) {
-		return nil, reject(
+		rejection := reject(
 			ReasonUnsupportedVolumeMode,
 			fmt.Sprintf("volumeMode %q is not supported by resolved RuntimeDefinition", mode.ToValue()),
 		)
+		rejection.Candidates = decision.Candidates
+
+		return nil, rejection
 	}
 
 	podPlan, desiredGPUTemplate, err := planResources(in, cfg)

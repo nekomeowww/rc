@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
@@ -262,6 +263,43 @@ func TestScanRuntimeResolution(t *testing.T) {
 
 		finding := requireRuntimeFinding(t, report, CodeRuntimeDefinitionStacking, testDevice)
 		assert.Equal(t, []string{"high", "low"}, relatedNames(finding))
+	})
+
+	// ROOT CAUSE:
+	//
+	// checkDevice dropped every devices.PlanRuntime rejection whose reason
+	// was not a resolver reason, and with it the candidates. A Device whose
+	// volume mode only a lower-priority definition enabled failed planning
+	// with UnsupportedVolumeMode once only the winner applies, and doctor
+	// reported neither the rejection nor the stacking it relied on.
+	//
+	// PlanRuntime's rejection now carries the resolver's candidates, and
+	// doctor reports every Device planning rejection and the stacking.
+	t.Run("reports a Device rejection and the stacking it relied on", func(t *testing.T) {
+		t.Parallel()
+
+		objects := runtimeDevice(t)
+		device := objects[1].(*devicesv1alpha1.Device)
+		device.Spec.RuntimeClassName = ptr.To("sysbox-runc")
+		device.Spec.Storage = &devicesv1alpha1.DeviceStorageSpec{VolumeMode: ptr.To(corev1.PersistentVolumeBlock)}
+
+		block := runtimeDefinition("block", 10, accepted())
+		block.Spec.Capabilities = &runtimedef.Capabilities{
+			Storage: &runtimedef.StorageCapability{
+				Volume: runtimedef.NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem, corev1.PersistentVolumeBlock),
+			},
+		}
+
+		objects = append(objects, block, runtimeDefinition("placement", 20, accepted(), withNodeSelector(testPoolKey, "a")))
+
+		report := scanRuntime(t, runtimeClient(t, objects...))
+
+		rejected := requireRuntimeFinding(t, report, CodeRuntimeResolutionRejected, testDevice)
+		assert.Contains(t, rejected.Message, "UnsupportedVolumeMode")
+		assert.Equal(t, []string{"placement", "block"}, relatedNames(rejected))
+
+		stacking := requireRuntimeFinding(t, report, CodeRuntimeDefinitionStacking, testDevice)
+		assert.Equal(t, []string{"placement", "block"}, relatedNames(stacking))
 	})
 
 	t.Run("skips a Workspace that is being deleted", func(t *testing.T) {

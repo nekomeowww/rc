@@ -185,6 +185,56 @@ func TestReconcilerPass(t *testing.T) {
 		assert.Equal(t, time.Minute, res.RequeueAfter)
 	})
 
+	// ROOT CAUSE:
+	//
+	// RequeueAfter was the deadline minus the pass start time. Time the pass
+	// spent after setting the deadline was added on top, so the next pass ran
+	// that much after the deadline.
+	//
+	// RequeueAfter is now measured from the end of the pass.
+	t.Run("measures the requeue from the end of the pass", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Slow",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.RequeueAt(s.Now().Add(30 * time.Second))
+				h.clock.SetTime(s.Now().Add(25 * time.Second))
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Second, res.RequeueAfter)
+	})
+
+	t.Run("requeues at once for a deadline the pass outlasted", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Slower",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.RequeueAt(s.Now().Add(time.Second))
+				h.clock.SetTime(s.Now().Add(time.Minute))
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Positive(t, res.RequeueAfter, "a zero RequeueAfter would not requeue at all")
+		assert.LessOrEqual(t, res.RequeueAfter, time.Millisecond)
+	})
+
 	t.Run("rejects an in-memory metadata change that bypasses PatchObject", func(t *testing.T) {
 		t.Parallel()
 

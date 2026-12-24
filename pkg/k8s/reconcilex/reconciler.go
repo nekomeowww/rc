@@ -286,7 +286,14 @@ func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error
 		return ctrl.Result{}, nil
 	}
 
-	return ctrl.Result{RequeueAfter: pass.requeueAt.Sub(pass.now)}, nil
+	// Measure from the end of the pass, not from Pass.Now: the time the
+	// phases took after setting the deadline would otherwise push the next
+	// pass past it.
+	//
+	// Source: https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/internal/controller/controller.go#L498
+	// NOTICE: controller-runtime requeues only for a positive RequeueAfter,
+	// so a deadline the pass outlasted becomes the smallest positive one.
+	return ctrl.Result{RequeueAfter: max(pass.requeueAt.Sub(r.clock.Now()), time.Nanosecond)}, nil
 }
 
 // runTable builds the pass state and runs the phases in order.

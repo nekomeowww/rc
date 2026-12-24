@@ -52,6 +52,9 @@ type expectation struct {
 	// deleted is the UID this controller deleted, or empty.
 	deleted types.UID
 	at      time.Time
+	// seq tells this entry from a later one for the same key, so a read
+	// from the API server settles only the entry it was made for.
+	seq uint64
 }
 
 // expectations remember the children this controller created, adopted, or
@@ -64,6 +67,7 @@ type expectation struct {
 type expectations struct {
 	mu      sync.Mutex
 	entries map[expectationKey]expectation
+	seq     uint64
 }
 
 func (e *expectations) expectCreate(k expectationKey, obj client.Object, pass uint64, now time.Time) {
@@ -78,10 +82,11 @@ func (e *expectations) expectCreate(k expectationKey, obj client.Object, pass ui
 // unconfirmedCreate reports whether k holds a create, made by a pass other
 // than pass, that the cache did not show (cached is nil) and that has not
 // expired. Only an uncached read can tell such a child from one someone else
-// deleted before the cache saw it.
-func (e *expectations) unconfirmedCreate(k expectationKey, cached client.Object, pass uint64, now time.Time) bool {
+// deleted before the cache saw it. It also returns the entry's seq for
+// confirmCreate.
+func (e *expectations) unconfirmedCreate(k expectationKey, cached client.Object, pass uint64, now time.Time) (uint64, bool) {
 	if cached != nil {
-		return false
+		return 0, false
 	}
 
 	e.mu.Lock()
@@ -89,19 +94,32 @@ func (e *expectations) unconfirmedCreate(k expectationKey, cached client.Object,
 
 	exp, ok := e.entries[k]
 
-	return ok && exp.written != nil && exp.replaced == "" && exp.pass != pass && now.Sub(exp.at) <= expectationTimeout
+	return exp.seq, ok && exp.written != nil && exp.replaced == "" && exp.pass != pass && now.Sub(exp.at) <= expectationTimeout
+}
+
+// current returns the seq of the entry k holds now, or 0, for a
+// confirmCreate after an uncached read.
+func (e *expectations) current(k expectationKey) uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return e.entries[k].seq
 }
 
 // confirmCreate records that pass read the created or adopted child at k
 // from the API server, so the rest of pass trusts that copy while the cache
 // still lags. A nil live child is gone, and the expectation is dropped. A
 // delete expectation is kept as it is for a live child.
-func (e *expectations) confirmCreate(k expectationKey, live client.Object, pass uint64) {
+//
+// seq names the entry the read was made for. The read is network I/O
+// without the lock, so another pass may have replaced the entry meanwhile,
+// for example with a delete; such a newer entry is left alone.
+func (e *expectations) confirmCreate(k expectationKey, seq uint64, live client.Object, pass uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	exp, ok := e.entries[k]
-	if !ok {
+	if !ok || exp.seq != seq {
 		return
 	}
 
@@ -145,6 +163,8 @@ func (e *expectations) put(k expectationKey, exp expectation) {
 		e.entries = map[expectationKey]expectation{}
 	}
 
+	e.seq++
+	exp.seq = e.seq
 	e.entries[k] = exp
 }
 

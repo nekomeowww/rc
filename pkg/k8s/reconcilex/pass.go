@@ -175,8 +175,8 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, fmt.Errorf("get cached %T %s: %w", obj, key, err)
 	}
 
-	if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
-		return p.confirmCreate(expKey, key, obj)
+	if seq, unconfirmed := p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now); unconfirmed {
+		return p.confirmCreate(expKey, seq, key, obj)
 	}
 
 	seen, ok := p.exp.overlay(expKey, cached, p.now).(P)
@@ -189,20 +189,20 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 
 // confirmCreate reads a created child the cache does not show from the API
 // server into obj, and records what it found.
-func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, key client.ObjectKey, obj P) (P, error) {
+func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, seq uint64, key client.ObjectKey, obj P) (P, error) {
 	var zero P
 
 	err := p.kube.live.Get(p, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			p.exp.confirmCreate(expKey, nil, p.serial)
+			p.exp.confirmCreate(expKey, seq, nil, p.serial)
 			return zero, nil
 		}
 
 		return zero, fmt.Errorf("confirm created %T %s: %w", obj, key, err)
 	}
 
-	p.exp.confirmCreate(expKey, obj, p.serial)
+	p.exp.confirmCreate(expKey, seq, obj, p.serial)
 
 	return obj, nil
 }
@@ -210,7 +210,7 @@ func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, key clie
 // confirmListedCreate reads a created child that neither the list nor the
 // cache shows from the API server, and records what it found. It returns nil
 // when the child is gone.
-func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, error) {
+func (p *Pass[T]) confirmListedCreate(expKey expectationKey, seq uint64) (client.Object, error) {
 	created, err := p.kube.scheme.New(expKey.gvk)
 	if err != nil {
 		return nil, fmt.Errorf("new %s: %w", expKey.gvk, err)
@@ -221,7 +221,7 @@ func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, err
 		return nil, fmt.Errorf("%s is not a client.Object", expKey.gvk)
 	}
 
-	confirmed, err := p.confirmCreate(expKey, expKey.key, obj)
+	confirmed, err := p.confirmCreate(expKey, seq, expKey.key, obj)
 	if err != nil || confirmed == nil {
 		return nil, err
 	}
@@ -242,10 +242,12 @@ func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, err
 	}
 
+	seq := p.exp.current(expKey)
+
 	err = p.kube.live.Get(p, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			p.exp.forget(expKey)
+			p.exp.confirmCreate(expKey, seq, nil, p.serial)
 			return nil, nil
 		}
 
@@ -254,7 +256,7 @@ func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 
 	// The API server holds the child, but the cache may still lag it, so a
 	// created or adopted child stays expected, now as the server holds it.
-	p.exp.confirmCreate(expKey, obj, p.serial)
+	p.exp.confirmCreate(expKey, seq, obj, p.serial)
 
 	return obj, nil
 }
@@ -350,8 +352,8 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 		expKey := expectationKey{gvk: itemGVK, key: key}
 
 		var seen client.Object
-		if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
-			seen, err = p.confirmListedCreate(expKey)
+		if seq, unconfirmed := p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now); unconfirmed {
+			seen, err = p.confirmListedCreate(expKey, seq)
 			if err != nil {
 				return err
 			}

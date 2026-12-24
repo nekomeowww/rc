@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -669,5 +670,124 @@ func TestPassDeleteUnchanged(t *testing.T) {
 		_, err := reconcileWidget(t, r)
 		require.NoError(t, err)
 		assert.Equal(t, []bool{true, true, true}, results)
+	})
+}
+
+// gatedReader is an uncached reader whose first Get of key waits for open
+// before it reads, so a test can run another pass while that read is in
+// flight.
+type gatedReader struct {
+	client.Reader
+
+	key     client.ObjectKey
+	entered chan struct{}
+	open    chan struct{}
+	gated   atomic.Bool
+}
+
+func (g *gatedReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == g.key && g.gated.CompareAndSwap(false, true) {
+		close(g.entered)
+		<-g.open
+	}
+
+	return g.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestPassExpectationRaces(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// A pass that confirmed another pass's unseen create checked the
+	// expectation, read the child from the API server, and then dropped
+	// whatever expectation the key held when the read returned NotFound.
+	// When the parent's own pass deleted the child during that read, the
+	// confirmation dropped the newer delete expectation, and a stale cached
+	// copy made the parent delete the child a second time.
+	//
+	// A confirmation now settles only the expectation it read for.
+	t.Run("does not drop a delete recorded while another pass confirms the create", func(t *testing.T) {
+		t.Parallel()
+
+		childKey := client.ObjectKey{Namespace: testNamespace, Name: "x"}
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), newWidget("b", "busybox"))
+
+		created := false
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Child",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				if s.Object().Name == "b" {
+					// b lists every Pod of the namespace, x included.
+					_, err := s.List[corev1.PodList](client.InNamespace(testNamespace))
+					return reconcilex.Observation{}, err
+				}
+
+				child, err := s.Get[corev1.Pod](childKey)
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+
+				switch {
+				case child == nil && !created:
+					created = true
+
+					return reconcilex.Observation{}, s.Create(&corev1.Pod{
+						Namespace: testNamespace,
+						Name:      childKey.Name,
+						// The fake API server assigns no UID, and Delete
+						// expects only a child with one.
+						UID:  "x-uid",
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: replicaName, Image: "busybox"}}},
+					})
+				case child != nil && child.DeletionTimestamp == nil:
+					return reconcilex.Observation{}, s.Delete(child)
+				}
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+
+		live := &gatedReader{Reader: h.live, key: childKey, entered: make(chan struct{}), open: make(chan struct{})}
+		kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(h.scheme))
+		r, err := reconcilex.New("widget", kube, c, reconcilex.WithClock(h.clock))
+		require.NoError(t, err)
+
+		cache.freeze(t, h.client)
+
+		// w creates x; the cache does not show it.
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		var createdChild corev1.Pod
+		require.NoError(t, h.live.Get(context.Background(), childKey, &createdChild))
+
+		// b starts to confirm the create of x, and w deletes x meanwhile.
+		bDone := make(chan error, 1)
+
+		go func() {
+			_, err := r.Reconcile(context.Background(), reconcileRequest("b"))
+			bDone <- err
+		}()
+
+		<-live.entered
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 1, h.calls.get("delete"))
+
+		close(live.open)
+		require.NoError(t, <-bDone)
+
+		// The cache now shows the create of x, but not yet its delete.
+		cache.mu.Lock()
+		cache.pods[childKey] = createdChild.DeepCopy()
+		cache.mu.Unlock()
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, h.calls.get("delete"), "x is deleted once")
 	})
 }

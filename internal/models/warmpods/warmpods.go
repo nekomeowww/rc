@@ -21,6 +21,7 @@ package warmpods
 import (
 	"fmt"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -92,6 +93,23 @@ func FindManyAvailableByName(s reconcilex.Session, namespace, poolName string) (
 // FindOneClaimedLiveOf returns an active warm Pod already adopted by ws from
 // the live APIReader, or (nil, nil) if none exists.
 func FindOneClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
+	pods, err := FindManyClaimedLiveOf(s, ws)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range pods {
+		if pods[i].DeletionTimestamp.IsZero() {
+			return &pods[i], nil
+		}
+	}
+
+	return nil, nil
+}
+
+// FindManyClaimedLiveOf returns every warm Pod adopted by ws from the live
+// APIReader, terminating ones included.
+func FindManyClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
 	list, err := s.Kube().ListMany[*corev1.PodList](
 		s,
 		client.InNamespace(ws.Namespace),
@@ -104,14 +122,9 @@ func FindOneClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace
 		return nil, fmt.Errorf("list claimed warm Pods for Workspace %s: %w", ws.Name, err)
 	}
 
-	for i := range list.Items {
-		pod := &list.Items[i]
-		if pod.DeletionTimestamp.IsZero() && metav1.IsControlledBy(pod, ws) {
-			return pod, nil
-		}
-	}
-
-	return nil, nil
+	return lo.Filter(list.Items, func(pod corev1.Pod, _ int) bool {
+		return metav1.IsControlledBy(&pod, ws)
+	}), nil
 }
 
 // DeleteWithRV deletes an idle warm Pod with a ResourceVersion precondition so

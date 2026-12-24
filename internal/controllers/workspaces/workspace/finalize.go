@@ -172,12 +172,14 @@ func findRuntimePodForDeletion(pass *workspacePass, session reconcilex.Session, 
 		return pod, nil
 	}
 
-	claimed, err := warmpods.FindOneClaimedLiveOf(session, ws)
-	if err != nil {
+	// A terminating adopted Pod still holds the Home PVC and the mounts, so
+	// the finalizer waits for it too.
+	claimed, err := warmpods.FindManyClaimedLiveOf(session, ws)
+	if err != nil || len(claimed) == 0 {
 		return nil, err
 	}
 
-	return claimed, nil
+	return &claimed[0], nil
 }
 
 func blockDeletion(ws *workspacesv1alpha1.Workspace, reason, message string) (bool, error) {

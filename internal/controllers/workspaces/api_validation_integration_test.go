@@ -248,12 +248,12 @@ var _ = Describe("Workspace lifecycle API", func() {
 		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(clientErr).NotTo(HaveOccurred())
 
-		acquireLeaseOnUpdate := true
+		acquireLeaseOnPatch := true
 		intercepted := interceptor.NewClient(watchedClient, interceptor.Funcs{
-			Update: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
-				if acquireLeaseOnUpdate {
+			Patch: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if acquireLeaseOnPatch {
 					if _, ok := object.(*workspacesv1alpha1.Workspace); ok {
-						acquireLeaseOnUpdate = false
+						acquireLeaseOnPatch = false
 						current := new(workspacesv1alpha1.Workspace)
 						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
 
@@ -264,17 +264,21 @@ var _ = Describe("Workspace lifecycle API", func() {
 					}
 				}
 
-				return kubeClient.Update(ctx, object, opts...)
+				return kubeClient.Patch(ctx, object, patch, opts...)
 			},
 		})
 
-		owner := &workspacectrl.WorkspaceRetentionReconciler{
+		owner := &workspacectrl.WorkspaceReconciler{
 			Client:    intercepted,
 			APIReader: k8sClient,
-			Clock:     testingclock.NewFakePassiveClock(now.Add(2 * time.Minute)),
+			Scheme:    k8sClient.Scheme(),
+			Config:    mustTestManagerConfigStore(),
+			Clock:     testingclock.NewFakeClock(now.Add(2 * time.Minute)),
 		}
 		_, err := owner.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "a concurrent lease invalidates the idle decision")
+		Expect(err).NotTo(HaveOccurred(), "a conflict ends the pass without an error")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		Expect(workspace.Spec.DesiredState).NotTo(Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended), "a concurrent lease invalidates the idle decision")
 		Expect(workspacesmodel.ReleaseExecutorLease(session, client.ObjectKeyFromObject(workspace), actor.UID)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 

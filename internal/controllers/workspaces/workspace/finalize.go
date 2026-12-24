@@ -17,58 +17,40 @@ limitations under the License.
 package workspacectrl
 
 import (
-	"context"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/models/warmpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-func (r *WorkspaceReconciler) finalizeWorkspace(
-	ctx context.Context,
-	scope *reconcilex.Scope[*workspacesv1alpha1.Workspace],
-) error {
+// finalizeWorkspace stops the Workspace's executions, mounts, runtime Pod,
+// and archive helpers, then releases its mount reservations. Each wait is
+// reported in DeletionBlocked; the watch on the object it waits for starts
+// the next pass.
+func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, error) {
 	r.ensureCollaborators()
 
-	ws := scope.Object()
+	ws := pass.Object()
+	session := reconcilex.NewSession(pass, pass.Kube())
 
-	mgrCfg, err := r.resolveManagerConfig(ctx, ws)
+	mgrCfg, err := r.resolveManagerConfig(pass, ws)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	session := reconcilex.NewSession(ctx, scope.Kube())
-
-	processes, err := workspaceexecs.FindManyInWorkspace(session, ws)
+	waiting, err := stopExecutionsForDeletion(pass, session, ws)
 	if err != nil {
-		return fmt.Errorf("list processes while finalizing Workspace: %w", err)
-	}
-
-	var waiting []string
-
-	for index := range processes {
-		process := &processes[index]
-		waiting = append(waiting, process.Name)
-
-		if process.Status.Phase.Terminal() {
-			err = r.Delete(ctx, process)
-			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete terminal process while finalizing Workspace: %w", err)
-			}
-		} else if process.Spec.DesiredState != workspacesv1alpha1.WorkspaceExecDesiredStateStopped {
-			process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
-
-			err = r.Update(ctx, process)
-			if err != nil {
-				return fmt.Errorf("stop process while finalizing Workspace: %w", err)
-			}
-		}
+		return false, err
 	}
 
 	if len(waiting) > 0 {
@@ -77,20 +59,22 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 
 	removed, err := r.hotMounter.RemoveAll(session, ws, mgrCfg.HotMountImage)
 	if err != nil {
-		return err
+		return false, err
 	}
+
 	if !removed {
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount helper Pods to stop")
 	}
 
-	pod, err := runtimepods.FindOneLiveOf(session, ws)
+	pod, err := findRuntimePodForDeletion(pass, session, ws)
 	if err != nil {
-		return fmt.Errorf("get runtime Pod while finalizing Workspace: %w", err)
+		return false, err
 	}
-	if runtimepods.IsOwnedBy(pod, ws) {
-		err = runtimepods.Delete(session, pod)
+
+	if pod != nil {
+		err = pass.Delete(pod)
 		if err != nil {
-			return fmt.Errorf("delete runtime Pod while finalizing Workspace: %w", err)
+			return false, fmt.Errorf("delete runtime Pod while finalizing Workspace: %w", err)
 		}
 
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, fmt.Sprintf("Waiting for runtime Pod %s to terminate", pod.Name))
@@ -98,37 +82,112 @@ func (r *WorkspaceReconciler) finalizeWorkspace(
 
 	gone, err := workspace.CheckHotMountsGone(session, ws)
 	if err != nil {
-		return err
+		return false, err
 	}
+
 	if !gone {
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
 	}
 
 	released, err := workspace.ReleaseAllClaims(session, ws, r.hotMounter, mgrCfg.HotMountImage)
 	if err != nil {
-		return err
+		return false, err
 	}
+
 	if !released {
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
 	}
 
 	archiveDone, err := r.archiver().CleanupForDeletion(session, ws, mgrCfg.StorageArchive)
 	if err != nil {
-		return err
+		return false, err
 	}
+
 	if !archiveDone {
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, "Waiting for Workspace archive Pods and Jobs to finish")
 	}
 
-	// Another finalizer may keep the object after ours is gone; do not leave a
-	// stale blocker behind. Runner flushes this change before removing the finalizer.
-	setDeletionBlockedCondition(ws, "", "")
-	r.metricsTracker.delete(scope.Key())
+	// Another finalizer may keep the object after ours is gone, and removing
+	// ours writes no status, so a recorded blocker is cleared in one pass and
+	// the finalizer removed in the next, which the status write starts.
+	if len(ws.Finalizers) > 1 && meta.RemoveStatusCondition(&ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked) {
+		return false, nil
+	}
 
-	return nil
+	r.metricsTracker.delete(pass.Key())
+
+	return true, nil
 }
 
-func blockDeletion(ws *workspacesv1alpha1.Workspace, reason, message string) error {
-	setDeletionBlockedCondition(ws, reason, message)
-	return reconcilex.RequeueAfter(workspaceobj.DefaultDependencyRequeue)
+// stopExecutionsForDeletion asks every WorkspaceExec to stop and deletes the
+// terminal ones. It returns the names it still waits for.
+func stopExecutionsForDeletion(pass *workspacePass, session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]string, error) {
+	processes, err := workspaceexecs.FindManyInWorkspace(session, ws)
+	if err != nil {
+		return nil, fmt.Errorf("list processes while finalizing Workspace: %w", err)
+	}
+
+	waiting := make([]string, 0, len(processes))
+	kube := pass.Kube().Client()
+
+	for index := range processes {
+		process := &processes[index]
+		waiting = append(waiting, process.Name)
+
+		switch {
+		case process.Status.Phase.Terminal():
+			err = kube.Delete(pass, process)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return nil, fmt.Errorf("delete terminal process while finalizing Workspace: %w", err)
+			}
+
+		case process.Spec.DesiredState != workspacesv1alpha1.WorkspaceExecDesiredStateStopped:
+			process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
+
+			err = kube.Update(pass, process)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return nil, fmt.Errorf("stop process while finalizing Workspace: %w", err)
+			}
+		}
+	}
+
+	return waiting, nil
+}
+
+// findRuntimePodForDeletion returns the runtime Pod the Workspace controls,
+// or nil once it is gone.
+//
+// NOTICE: these reads are live because releasing the mount reservations
+// after a Pod that still runs would let another writer mount its Worktrees.
+// A Pod created or adopted just before the Workspace was deleted may be
+// missing from the cache and from status.podName, so the adopted warm
+// Pod is found by its claimed label as well.
+func findRuntimePodForDeletion(pass *workspacePass, session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
+	pod, err := pass.GetLive[corev1.Pod](runtimepods.KeyOf(ws))
+	if err != nil {
+		return nil, err
+	}
+
+	if pod != nil && metav1.IsControlledBy(pod, ws) {
+		return pod, nil
+	}
+
+	claimed, err := warmpods.FindOneClaimedLiveOf(session, ws)
+	if err != nil {
+		return nil, err
+	}
+
+	return claimed, nil
+}
+
+func blockDeletion(ws *workspacesv1alpha1.Workspace, reason, message string) (bool, error) {
+	meta.SetStatusCondition(&ws.Status.Conditions, metav1.Condition{
+		Type:               workspacesv1alpha1.WorkspaceConditionDeletionBlocked,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: ws.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+
+	return false, nil
 }

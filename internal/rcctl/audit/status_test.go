@@ -101,8 +101,7 @@ func TestPublishedStorageAndRuntimeReasonsBecomeFindings(t *testing.T) {
 	}}}
 	terminal := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("terminal"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "terminal-home", PodName: "terminal-runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, "", time.Hour),
-		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "Evicted", time.Minute),
-		condition(workspacesv1alpha1.WorkspaceConditionDegraded, metav1.ConditionTrue, "RuntimeFailed", "Evicted", time.Minute),
+		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "Pod terminal-runtime phase=Failed: Evicted", time.Minute),
 	}}}
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: fixtureMeta("env"), Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{CurrentVolumeClaimName: "env-current", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimConflict, "PVC is controlled by another object", time.Minute),
@@ -125,7 +124,7 @@ func TestPublishedStorageAndRuntimeReasonsBecomeFindings(t *testing.T) {
 
 	terminated := requireFinding(t, report, "TerminalRuntimePod")
 	assert.Equal(t, terminal.Name, terminated.Resource.Name)
-	assert.Contains(t, terminated.Message, "RuntimeFailed")
+	assert.Contains(t, terminated.Message, "phase=Failed")
 	require.Len(t, terminated.Related, 1)
 	assert.Equal(t, "terminal-runtime", terminated.Related[0].Name)
 

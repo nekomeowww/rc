@@ -1,0 +1,207 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspacectrl
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+type workspacePass = reconcilex.Pass[*workspacesv1alpha1.Workspace]
+
+// workspaceState is what the phases of one pass share. It is built from the
+// cache; phases add what they plan and observe, in table order.
+type workspaceState struct {
+	*workspacePass
+
+	r *WorkspaceReconciler
+	// session carries the pass to the domain package, which reads and writes
+	// through it but never sees the pass.
+	session reconcilex.Session
+	ws      *workspace.Workspace
+	cfg     workspaceobj.ReconciledManagerConfig
+
+	// execs and processes are the Workspace's WorkspaceExecs from the cache.
+	execs     []workspacesv1alpha1.WorkspaceExec
+	processes workspaceexecs.ProcessSummary
+
+	// planErr is why RuntimeResolved could not plan the Workspace. Phases
+	// that need the plan check planned instead.
+	planErr error
+	planned bool
+	// homeErr is the conflict found while resolving the Home PVC.
+	homeErr error
+	// warmClaim is the warm pool Pod adopted by this pass. Phases after the
+	// adoption wait for the cache to show it.
+	warmClaim *workspace.WarmClaim
+	// terminal is the diagnosis of a runtime Pod that finished or failed.
+	terminal *workspaceobj.TerminalRuntimePlan
+	// home is what StorageReady found about the Home PVC.
+	home homeState
+	// leaseExpiry is when the earliest executor lease expires, or zero.
+	leaseExpiry time.Time
+	// woken reports that ExecutorLeases set desiredState=Running in this
+	// pass, so Retention does not decide on the suspension it just undid.
+	woken bool
+}
+
+func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, error) {
+	raw := pass.Object()
+	session := reconcilex.NewSession(pass, pass.Kube())
+
+	cfg, err := r.resolveManagerConfig(pass, raw)
+	if err != nil {
+		return nil, err
+	}
+
+	ws := workspace.New(raw)
+	ws.Recorded = raw.Status.DeepCopy()
+
+	ws.Pod, err = pass.Get[corev1.Pod](runtimepods.KeyOf(raw))
+	if err != nil {
+		return nil, fmt.Errorf("get Workspace runtime Pod: %w", err)
+	}
+
+	execs, err := workspaceexecs.FindManyInWorkspace(session, raw)
+	if err != nil {
+		return nil, fmt.Errorf("list Workspace processes: %w", err)
+	}
+
+	processes, err := workspaceexecs.SummarizeForWorkspace(session, raw)
+	if err != nil {
+		return nil, err
+	}
+
+	return &workspaceState{
+		workspacePass: pass,
+		r:             r,
+		session:       session,
+		ws:            ws,
+		cfg:           cfg,
+		execs:         execs,
+		processes:     processes,
+	}, nil
+}
+
+// raw is the Workspace this pass reconciles. Its status is what the pass
+// writes at its end.
+func (s *workspaceState) raw() *workspacesv1alpha1.Workspace {
+	return s.ws.Raw
+}
+
+func (s *workspaceState) active() bool {
+	return s.processes.Active > 0
+}
+
+// recordedCondition returns the condition as it was persisted when the pass
+// started.
+func (s *workspaceState) recordedCondition(condType string) *metav1.Condition {
+	return meta.FindStatusCondition(s.ws.Recorded.Conditions, condType)
+}
+
+// podOwned reports whether the cached runtime Pod exists and is controlled by
+// the Workspace. A Pod found by name that the Workspace does not control is
+// never used or deleted.
+func (s *workspaceState) podOwned() bool {
+	return s.ws.PodOwned()
+}
+
+// blocked maps a domain error to the observation it reports. A
+// *workspaces.BlockedError or a *reconcilex.ConditionError from a shared model is
+// a reason to report; any other error fails the pass.
+func (s *workspaceState) blocked(err error) (reconcilex.Observation, error) {
+	if blocker, ok := workspaceobj.AsBlockedError(err); ok {
+		if blocker.RetryAfter > 0 {
+			s.RequeueAt(s.Now().Add(blocker.RetryAfter))
+		}
+
+		return reconcilex.Unhealthy(blocker.Reason, "%s", blocker.Message), nil
+	}
+
+	if condErr, ok := errors.AsType[*reconcilex.ConditionError](err); ok {
+		// NOTICE: shared models still return ConditionErrors with a
+		// RequeueAfter that was a poll. The watches in watches.go wake the
+		// Workspace instead, so the delay is dropped.
+		return reconcilex.Unhealthy(condErr.Reason, "%s", condErr.Message), nil
+	}
+
+	return reconcilex.Observation{}, err
+}
+
+// observationOf maps a condition computed by the domain package to an
+// observation. A nil condition is healthy with healthyReason.
+func observationOf(cond *metav1.Condition, healthy bool, healthyReason, healthyMessage string) reconcilex.Observation {
+	if cond == nil {
+		return reconcilex.Healthy(healthyReason, "%s", healthyMessage)
+	}
+
+	switch {
+	case cond.Status == metav1.ConditionUnknown:
+		return reconcilex.Unknown(cond.Reason, "%s", cond.Message)
+	case (cond.Status == metav1.ConditionTrue) == healthy:
+		return reconcilex.Healthy(cond.Reason, "%s", cond.Message)
+	default:
+		return reconcilex.Unhealthy(cond.Reason, "%s", cond.Message)
+	}
+}
+
+// apiStatusError returns the API server's error inside err, so an admission
+// message carries the server's words without the pass's wrapping.
+func apiStatusError(err error) error {
+	if statusErr, ok := errors.AsType[*apierrors.StatusError](err); ok {
+		return statusErr
+	}
+
+	return err
+}
+
+// requeueAtDeadline asks for a pass at deadline when it is set.
+func (s *workspaceState) requeueAtDeadline(deadline time.Time) {
+	if !deadline.IsZero() {
+		s.RequeueAt(deadline)
+	}
+}
+
+// deletePod deletes pod, with the UID precondition of Pass.Delete, and marks
+// the in-memory copy terminating, so the later phases of this pass see the
+// Pod stopping instead of acting on it.
+func (s *workspaceState) deletePod(pod *corev1.Pod) error {
+	err := s.Delete(pod)
+	if err != nil {
+		return err
+	}
+
+	if pod.DeletionTimestamp.IsZero() {
+		now := metav1.NewTime(s.Now())
+		pod.DeletionTimestamp = &now
+	}
+
+	return nil
+}

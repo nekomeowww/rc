@@ -19,6 +19,7 @@ package workspaces
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/samber/lo"
@@ -396,13 +397,18 @@ func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *Resol
 // PinEnvironments returns the pins of workspace's environments: an existing
 // pin is kept, the Home environment is pinned once its home exists, and
 // every Prefix environment once it is resolved. Pins of environments no
-// longer in spec.environments are dropped.
+// longer in spec.environments are dropped. The Home pin comes first and the
+// Prefix pins follow spec.environments, so a pin recorded in a later pass
+// does not reorder status.
 func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1.Workspace) []workspacesv1alpha1.PinnedEnvironment {
-	listed := lo.SliceToMap(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) (string, bool) {
-		return entry.Name, true
-	})
+	order := make(map[string]int, len(workspace.Spec.Environments))
+	for index, entry := range workspace.Spec.Environments {
+		order[entry.Name] = index
+	}
+
 	pins := lo.Filter(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment, _ int) bool {
-		return listed[pinned.Name]
+		_, listed := order[pinned.Name]
+		return listed
 	})
 
 	pinned := lo.SliceToMap(pins, func(pin workspacesv1alpha1.PinnedEnvironment) (string, bool) { return pin.Name, true })
@@ -421,6 +427,17 @@ func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1
 			pins = append(pins, prefix.Pinned)
 		}
 	}
+
+	rank := func(pin workspacesv1alpha1.PinnedEnvironment) int {
+		if pin.Name == resolved.Environment {
+			return -1
+		}
+
+		return order[pin.Name]
+	}
+	slices.SortStableFunc(pins, func(left, right workspacesv1alpha1.PinnedEnvironment) int {
+		return rank(left) - rank(right)
+	})
 
 	return pins
 }

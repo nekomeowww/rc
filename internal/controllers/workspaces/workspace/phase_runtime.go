@@ -1,0 +1,417 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspacectrl
+
+import (
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/storagearchive"
+	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+const (
+	reasonRuntimeRunning = "Running"
+
+	startingMessage = "Workspace runtime Pod is starting"
+)
+
+// observeRuntime reports the runtime Pod from the cache.
+func observeRuntime(state *workspaceState) (reconcilex.Observation, error) {
+	ws, raw := state.ws, state.raw()
+	pod := ws.Pod
+
+	switch {
+	case state.warmClaim != nil:
+		return reconcilex.Unhealthy(workspaceobj.ReasonStarting, "Adopted warm pool Pod %s", state.warmClaim.PodName), nil
+
+	case state.terminal != nil:
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "%s", state.terminal.Message), nil
+
+	case pod == nil && ws.DesiredSuspended():
+		return reconcilex.Unhealthy(workspaceobj.ReasonSuspended, suspendedMessage), nil
+
+	case pod == nil && state.runtimeWasReady():
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonRuntimeMissing,
+			"Workspace runtime Pod %s is missing; creating a replacement", raw.Status.PodName), nil
+
+	case pod == nil:
+		return reconcilex.Unhealthy(workspaceobj.ReasonStarting, startingMessage), nil
+
+	case !state.podOwned():
+		return reconcilex.Unhealthy(workspaceobj.ReasonRuntimePodConflict, "A Pod with the Workspace runtime name exists but is not owned by this Workspace"), nil
+	}
+
+	raw.Status.PodName = pod.Name
+
+	if !pod.DeletionTimestamp.IsZero() || ws.DesiredSuspended() {
+		return reconcilex.Unhealthy(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping"), nil
+	}
+
+	if reason, message := workspaceobj.WorkspaceInitializationFailure(pod); reason != "" {
+		return reconcilex.Unhealthy(reason, "%s", message), nil
+	}
+
+	if message, unschedulable := k8sconditions.PodUnschedulable(pod); unschedulable {
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonUnschedulable, "Workspace runtime Pod cannot be scheduled: %s", message), nil
+	}
+
+	if !k8sconditions.IsPodReady(pod) {
+		recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
+		if recorded != nil && (recorded.Status == metav1.ConditionTrue || recorded.Reason == workspaceobj.ReasonNotReady) {
+			return reconcilex.Unhealthy(workspaceobj.ReasonNotReady, "Workspace runtime Pod is not ready"), nil
+		}
+
+		return reconcilex.Unhealthy(workspaceobj.ReasonStarting, startingMessage), nil
+	}
+
+	return reconcilex.Healthy(reasonRuntimeRunning, "Workspace runtime is ready"), nil
+}
+
+// runtimeWasReady reports whether the persisted status shows a Ready runtime
+// Pod that the Workspace still records.
+func (s *workspaceState) runtimeWasReady() bool {
+	recorded := s.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
+
+	return recorded != nil && recorded.Status == metav1.ConditionTrue && s.raw().Status.PodName != ""
+}
+
+// blockedRuntime keeps the diagnosis of a terminal runtime Pod: its recovery
+// runs whatever the dependencies report, so Ready names the exit first.
+func blockedRuntime(state *workspaceState, need metav1.Condition) reconcilex.Observation {
+	if state.terminal != nil {
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "%s", state.terminal.Message)
+	}
+
+	return blockedByNeed(state, need)
+}
+
+// blockedByNeed reports the reason of the need that blocks a phase. Ready
+// copies only the conditions that count toward it, so a counted condition
+// carries the reason of an uncounted need such as RuntimeResolved, and Ready
+// names the real cause.
+func blockedByNeed(_ *workspaceState, need metav1.Condition) reconcilex.Observation {
+	if need.Reason == "" {
+		return reconcilex.Observation{}
+	}
+
+	if need.Status == metav1.ConditionUnknown {
+		return reconcilex.Unknown(need.Reason, "%s", need.Message)
+	}
+
+	return reconcilex.Unhealthy(need.Reason, "%s", need.Message)
+}
+
+// syncRuntime creates the runtime Pod or keeps the running one in line with
+// the plan.
+func syncRuntime(state *workspaceState) (reconcilex.Observation, error) {
+	ws := state.ws
+	if state.warmClaim != nil || state.terminal != nil {
+		return reconcilex.Observation{}, nil
+	}
+
+	err := ws.SyncInfra(state.session)
+	state.publishInfra()
+	if err != nil {
+		return state.blocked(err)
+	}
+
+	if ws.Pod == nil {
+		return state.createRuntimePod()
+	}
+
+	if !state.podOwned() || !ws.Pod.DeletionTimestamp.IsZero() {
+		return reconcilex.Observation{}, nil
+	}
+
+	return state.syncRunningPod()
+}
+
+func (s *workspaceState) publishInfra() {
+	raw, plan := s.raw(), s.ws.Plan
+
+	raw.Status.DataPlane = plan.DataPlaneStatus
+	workspaceobj.ApplyDockerStatus(raw, plan)
+}
+
+func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
+	ws, raw := s.ws, s.raw()
+	log := logf.FromContext(s)
+
+	// A Ready runtime vanished without this controller deleting it. Report it
+	// once before replacing it.
+	if s.runtimeWasReady() {
+		raw.Status.PodName = ""
+		raw.Status.AllocatedResources = nil
+
+		return reconcilex.Observation{}, nil
+	}
+
+	// NOTICE: confirm live that no runtime Pod exists before creating one, so
+	// a ReadWriteOnce Home volume is never mounted by two Pods. The cache may
+	// not show a Pod adopted or created by another writer yet.
+	live, err := s.GetLive[corev1.Pod](runtimepods.KeyOf(raw))
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if live != nil {
+		ws.Pod = live
+		return observeRuntime(s)
+	}
+
+	released, err := s.releaseClaims()
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if !released {
+		return reconcilex.Unhealthy(workspaceobj.ReasonUnmounting, "Previous Workspace Worktree mounts are stopping"), nil
+	}
+
+	retryKey := reconcilex.FormatAdmissionRetryKey(raw.UID, raw.Generation, admissionSubjectRuntime)
+	if retryAfter, pending := s.r.admissionRetries.Pending(retryKey); pending {
+		s.RequeueAt(s.Now().Add(retryAfter))
+
+		return s.recordedRuntimeObservation(), nil
+	}
+
+	for _, step := range []func(reconcilex.Session) error{
+		ws.CreateEnvironmentClaims,
+		ws.SyncEnvironmentConfigMap,
+		func(session reconcilex.Session) error { return s.r.archiver().PrepareWake(session, ws) },
+		ws.AdmitAllMountClaims,
+	} {
+		err = step(s.session)
+		s.publishArchive()
+
+		if err != nil {
+			return s.blocked(err)
+		}
+	}
+
+	pod, err := workspaceobj.BuildRuntimePod(raw, ws.Plan)
+	if err != nil {
+		return s.blocked(err)
+	}
+
+	storagearchive.InjectRestoreInitContainer(pod, ws.Plan.RestoreArchive)
+
+	err = s.Create(pod)
+
+	switch {
+	case apierrors.IsAlreadyExists(err):
+		return reconcilex.Unhealthy(workspaceobj.ReasonStarting, startingMessage), nil
+
+	case err != nil && reconcilex.IsAdmissionRejected(err):
+		log.Info("API server rejected Workspace runtime Pod", "name", pod.Name, "message", err.Error())
+		message := reconcilex.FormatAdmissionRejection("Workspace runtime Pod", apiStatusError(err))
+
+		// Release admitted holders so a rejected Workspace does not block others.
+		_, err = workspace.ReleaseAllClaims(s.session, raw, s.r.hotMounter, ws.RunnerImage())
+		if err != nil {
+			return reconcilex.Observation{}, err
+		}
+
+		s.RequeueAt(s.Now().Add(s.r.admissionRetries.Record(retryKey)))
+
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "%s", message), nil
+
+	case err != nil:
+		return reconcilex.Observation{}, fmt.Errorf("create Workspace runtime Pod: %w", err)
+	}
+
+	s.r.admissionRetries.Clear(retryKey)
+	log.Info("Created Workspace runtime Pod", "name", pod.Name)
+
+	// Later phases observe the Pod this pass created, so the next pass, which
+	// the Pod event starts, does not rewrite their conditions.
+	ws.Pod = pod
+	raw.Status.PodName = pod.Name
+	raw.Status.RuntimeImage = ws.Plan.Image
+
+	if decision := s.decision(); decision != nil {
+		s.recordRuntime(decision.Runtime())
+	}
+
+	return reconcilex.Unhealthy(workspaceobj.ReasonStarting, startingMessage), nil
+}
+
+// recordedRuntimeObservation repeats the persisted RuntimeReady condition,
+// for a pass that waits on a backoff without new information.
+func (s *workspaceState) recordedRuntimeObservation() reconcilex.Observation {
+	recorded := s.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
+	if recorded == nil {
+		return reconcilex.Observation{}
+	}
+
+	return observationOf(recorded, true, recorded.Reason, recorded.Message)
+}
+
+func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
+	ws := s.ws
+
+	expectedTopology, err := workspaceobj.ComputeTopologyHash(ws.Raw, ws.Plan)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	for _, step := range []func(reconcilex.Session) error{
+		func(session reconcilex.Session) error { return ws.StampAdoptedTopology(session, expectedTopology) },
+		func(session reconcilex.Session) error {
+			return ws.EnforceRunningWriteClaims(session, expectedTopology, s.r.hotMounter)
+		},
+		ws.SyncPodMetadata,
+	} {
+		err = step(s.session)
+		if err != nil {
+			return s.blocked(err)
+		}
+	}
+
+	replaced, obs, err := s.replaceOutdatedPod(expectedTopology)
+	if err != nil || replaced {
+		return obs, err
+	}
+
+	for _, step := range []func(reconcilex.Session) error{ws.SyncEnvironmentConfigMap, ws.SyncPodResources} {
+		err = step(s.session)
+		if err != nil {
+			return s.blocked(err)
+		}
+	}
+
+	archiver := s.r.archiver()
+
+	if ws.Pod.Spec.NodeName != "" || k8sconditions.IsPodReady(ws.Pod) {
+		err = archiver.ReleaseHoldOnScheduledPod(s.session, ws)
+		if err != nil {
+			return reconcilex.Observation{}, err
+		}
+	}
+
+	refreshAfter, err := archiver.EnsureRestoreCredsFresh(s.session, ws)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if refreshAfter > 0 {
+		// NOTICE: scoped restore credentials expire on a clock that no
+		// watch reports.
+		s.RequeueAt(s.Now().Add(refreshAfter))
+	}
+
+	if !k8sconditions.IsPodReady(ws.Pod) {
+		stuckAt, err := ws.CheckEnvironmentClaims(s.session, s.Now())
+		if err != nil {
+			return s.blocked(err)
+		}
+
+		// NOTICE: a Pending environment volume is reported as stuck after a
+		// timeout, which no watch reports.
+		s.requeueAtDeadline(stuckAt)
+
+		return reconcilex.Observation{}, nil
+	}
+
+	err = archiver.MarkActive(s.session, ws)
+	s.publishArchive()
+
+	return reconcilex.Observation{}, err
+}
+
+// replaceOutdatedPod acts on the runtime decision and replaces a running Pod
+// whose resources, topology, or devices mount no longer match the plan.
+func (s *workspaceState) replaceOutdatedPod(expectedTopology string) (bool, reconcilex.Observation, error) {
+	ws := s.ws
+	decision := s.decision()
+	outdated := decision != nil && decision.Outdated()
+
+	if decision != nil {
+		switch decision.Action {
+		case runtimedefinition.ActionAdopt, runtimedefinition.ActionKeep:
+			s.recordRuntime(decision.Runtime())
+		case runtimedefinition.ActionReplaceWhenIdle:
+			if !s.active() {
+				return s.replaceRunningPod("RuntimeDefinition plan")
+			}
+		case runtimedefinition.ActionPin, runtimedefinition.ActionCreate, runtimedefinition.ActionHold, runtimedefinition.ActionBlock:
+		}
+	}
+
+	topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources)
+	if resourcesChanged {
+		return s.replaceRunningPod("resources")
+	}
+
+	// NOTICE: the topology hash covers fields the RuntimeDefinition sets, such
+	// as hostUsers and the Docker mode. While the decision is Outdated, a
+	// topology difference may come from the definition alone, so its update
+	// policy decides when the Pod is replaced, and a spec change waits with it.
+	if topologyChanged && !outdated {
+		return s.replaceRunningPod("topology")
+	}
+
+	devicesMountNeeded, err := ws.PodNeedsDevicesMount(s.session)
+	if err != nil || !devicesMountNeeded {
+		return false, reconcilex.Observation{}, err
+	}
+
+	if s.active() {
+		logf.FromContext(s).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
+
+		return false, reconcilex.Observation{}, nil
+	}
+
+	return s.replaceRunningPod("devices mount")
+}
+
+func (s *workspaceState) replaceRunningPod(subject string) (bool, reconcilex.Observation, error) {
+	ws := s.ws
+
+	if s.active() {
+		return true, reconcilex.Unhealthy(workspaceobj.ReasonTopologyChangeBlocked, "Workspace %s changed while processes are active", subject), nil
+	}
+
+	removed, err := s.r.hotMounter.RemoveAll(s.session, ws.Raw, ws.RunnerImage())
+	if err != nil {
+		return true, reconcilex.Observation{}, err
+	}
+
+	if !removed {
+		return true, reconcilex.Unhealthy(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping"), nil
+	}
+
+	err = s.deletePod(ws.Pod)
+	if err != nil {
+		return true, reconcilex.Observation{}, fmt.Errorf("replace Workspace runtime Pod: %w", err)
+	}
+
+	ws.Raw.Status.AllocatedResources = nil
+
+	return true, reconcilex.Unhealthy(workspaceobj.ReasonReplacing, "Workspace runtime Pod %s changed", subject), nil
+}

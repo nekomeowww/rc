@@ -96,7 +96,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 	}
 	kube := k8stest.NewFakeClientBuilder(t, pool, ws).
 		WithStatusSubresource(pool).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 		Build()
 	poolController := warmpoolctrl.WorkspaceWarmPoolReconciler{
 		Client:    kube,
@@ -151,9 +151,27 @@ func tryClaimWarmPool(
 ) (bool, error) {
 	t.Helper()
 
-	wsCtx := newTestWorkspaceContext(t, ctx, r, ws)
+	claim, err := (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(newTestSession(ctx, r))
+	if err != nil || claim == nil {
+		return false, err
+	}
 
-	return (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(wsCtx, commitWarmPoolClaimStatus(wsCtx, ws, resolved))
+	// Stands in for the status write at the end of the pass, which publishes
+	// what the ClaimWarmPod phase recorded.
+	before := ws.DeepCopy()
+	ws.Status.PodName = claim.PodName
+	ws.Status.HomeVolumeClaimName = claim.HomeClaimName
+
+	if ws.Status.RuntimeImage == "" {
+		ws.Status.RuntimeImage = resolved.Image
+	}
+
+	err = r.Client.Status().Patch(ctx, ws, client.MergeFrom(before))
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 func TestWarmPoolClaim(t *testing.T) {
@@ -198,7 +216,7 @@ func TestWarmPoolClaim(t *testing.T) {
 					t.Helper()
 
 					pod := &f.pods[0]
-					pod.Finalizers = []string{"example.com/hold"}
+					pod.Finalizers = []string{testHoldFinalizer}
 					require.NoError(t, f.kube.Update(t.Context(), pod))
 					require.NoError(t, f.kube.Delete(t.Context(), pod))
 				},
@@ -220,7 +238,7 @@ func TestWarmPoolClaim(t *testing.T) {
 							Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"storage": "ssd"}},
 						},
 					}
-					plan, err := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
+					plan, err := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def}, false)
 					require.NoError(t, err)
 					require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])
 
@@ -792,7 +810,7 @@ func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platfo
 	}
 
 	res.HomeVolume.Requested = cfg.HomeVolumeMode()
-	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
+	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil, false)
 	require.NoError(t, err)
 
 	res.RuntimeDef = plan

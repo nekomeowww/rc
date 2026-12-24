@@ -178,12 +178,9 @@ func dependencyFindings(res Resource, graph graph, inventory Inventory) []Findin
 		case workspacesv1alpha1.WorkspaceReasonRuntimeMissing:
 			add(missingRuntimeCode, runtimeRelation, "Ready="+ready.Reason+": "+ready.Message)
 		case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
-			detail := ready.Reason
-			if degraded := meta.FindStatusCondition(res.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded); degraded != nil && degraded.Status == metav1.ConditionTrue {
-				detail = degraded.Reason
-			}
-
-			add("TerminalRuntimePod", runtimeRelation, "Ready="+ready.Reason+" ("+detail+"): "+ready.Message)
+			// The RuntimeReady message tells whether the runtime completed or
+			// failed, and why; Ready copies it.
+			add("TerminalRuntimePod", runtimeRelation, "Ready="+ready.Reason+": "+ready.Message)
 		}
 	}
 

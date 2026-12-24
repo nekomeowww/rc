@@ -18,7 +18,6 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"testing"
 	"time"
 
@@ -84,8 +83,8 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		resolved := newBaseResolved(t, r, ws)
 
-		err := resolved.ResolveRuntime(ws, nil, nil)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		err := resolved.ResolveRuntime(ws, nil, nil, false)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, runtimedefinition.ReasonFeatureGateRefused, rej.Reason)
 		assert.Equal(t, `spec.docker: Feature Gate docker.allowUnsafeDefaultRuntime does not allow docker mode UnsafePrivileged, the mode RuntimeClass "" provides`, rej.Message)
@@ -113,8 +112,8 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 
 		resolved := newBaseResolved(t, r, ws)
-		err := resolved.ResolveRuntime(ws, nil, nil)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		err := resolved.ResolveRuntime(ws, nil, nil, false)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 	})
@@ -146,12 +145,12 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 
 		resolved := newBaseResolved(t, r, ws)
-		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
+		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil, false))
 		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(newTestSession(context.Background(), r))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
 		assert.Empty(t, resolved.LXCFSDir, "skips LXCFS on Kata/KVM nodes")
@@ -164,7 +163,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		require.NoError(t, fakeClient.Status().Update(context.Background(), pvc))
 
 		resolved = newBaseResolved(t, r, ws)
-		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
+		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil, false))
 		require.NoError(t, (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
@@ -592,7 +591,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(session)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
 		assert.Zero(t, rej.RequeueAfter, "provisioning Docker PVC waits on Owned PVC watch without polling")
@@ -658,7 +657,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			fc := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, dockerPVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithObjects(ws, homePVC, dockerPVC).
 				Build()
 
@@ -717,8 +716,12 @@ func TestDockerVolumeClaim(t *testing.T) {
 			require.NoError(t, fc.Delete(context.Background(), holdPod))
 
 			r.Clock = testingclock.NewFakeClock(now.Add(2 * time.Hour))
-			_, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-			require.NoError(t, err)
+			// One pass records Archived; the pass its status write starts
+			// deletes the volumes.
+			for range 2 {
+				_, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+				require.NoError(t, err)
+			}
 
 			err = fc.Get(context.Background(), client.ObjectKeyFromObject(dockerPVC), new(corev1.PersistentVolumeClaim))
 			assert.True(t, apierrors.IsNotFound(err), "ephemeral docker PVC must be deleted when archiving completes")
@@ -762,7 +765,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			fc := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, dockerPVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithObjects(ws, homePVC, dockerPVC).
 				Build()
 

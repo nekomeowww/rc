@@ -87,10 +87,10 @@ func TestHotMount(t *testing.T) {
 		}
 		oldPod := &corev1.Pod{
 			Name: ws.Name, Namespace: ws.Namespace, Annotations: map[string]string{workspaceobj.WorkspaceTopologyAnnotation: "platform-v2"},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: "Workspace", Name: ws.Name, UID: ws.UID, Controller: new(true)}},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: testArchiveKind, Name: ws.Name, UID: ws.UID, Controller: new(true)}},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-			WithStatusSubresource(ws, home, oldPod).WithObjects(ws, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+			WithStatusSubresource(ws, home, oldPod).WithObjects(ws, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(ws)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -129,7 +129,7 @@ func TestHotMount(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(ws, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}, &repositoriesv1alpha1.Worktree{}).
-			WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+			WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(ws)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -246,12 +246,12 @@ func TestHotMount(t *testing.T) {
 				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(ws, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(ws, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		reconciler.ensureCollaborators()
 
 		err := reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountCleanup", rej.Reason)
 		assert.Equal(t, "Cleaning up failed hot Worktree mount", rej.Message)
@@ -268,7 +268,7 @@ func TestHotMount(t *testing.T) {
 		cleaner.Status.Phase = corev1.PodSucceeded
 		require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
 		err = reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
-		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok = asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountFailed", rej.Reason)
 		require.Error(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod)), "exited helper is deleted after cleanup succeeds")
@@ -301,7 +301,7 @@ func TestHotMount(t *testing.T) {
 				return true, "", ""
 			}
 
-			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			rej, ok := asRejection(err)
 			require.True(t, ok, "expected ConditionError, got %v", err)
 
 			return false, rej.Reason, rej.Message
@@ -390,7 +390,7 @@ func TestHotMount(t *testing.T) {
 				return true, nil
 			}
 
-			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			rej, ok := asRejection(err)
 			require.True(t, ok, "expected ConditionError, got %v", err)
 
 			return false, rej
@@ -420,7 +420,7 @@ func TestHotMount(t *testing.T) {
 
 		_, rej = syncHotMounts()
 		require.Equal(t, "Mounting", rej.Reason)
-		require.Equal(t, workspaceDependencyRequeue, rej.RequeueAfter)
+		require.Zero(t, rej.RequeueAfter, "the helper Pod watch starts the next pass")
 
 		// Fail a second consecutive time without becoming Ready -> enters backoff.
 		failHelperOnce()
@@ -437,7 +437,7 @@ func TestHotMount(t *testing.T) {
 
 		_, rej = syncHotMounts()
 		require.Equal(t, "Mounting", rej.Reason)
-		require.Equal(t, workspaceDependencyRequeue, rej.RequeueAfter)
+		require.Zero(t, rej.RequeueAfter, "the helper Pod watch starts the next pass")
 
 		setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
 
@@ -578,7 +578,7 @@ func TestHotMount(t *testing.T) {
 		}
 		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 		require.NoError(t, err)
-		assert.Positive(t, res.RequeueAfter)
+		assert.Zero(t, res.RequeueAfter, "the cleanup Pod watch starts the next pass")
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, persisted))
@@ -597,8 +597,9 @@ func TestHotMount(t *testing.T) {
 	// yet suspendWorkspace fell straight through to archiver.SyncSuspended and
 	// created a hold Pod or push Job while mounts were still stopping.
 	//
-	// Checking if !released in suspendWorkspace returns ReasonUnmounting and
-	// requeues before SyncSuspended can create any archive hold Pod or push Job.
+	// Checking if !released in syncSuspended returns ReasonUnmounting before
+	// SyncSuspended can create any archive hold Pod or push Job; the cleanup
+	// Pod's watch event starts the next pass.
 	t.Run("holds off suspend archive when ReleaseAllClaims reports hot mounts still stopping", func(t *testing.T) {
 		t.Parallel()
 
@@ -632,7 +633,9 @@ func TestHotMount(t *testing.T) {
 			},
 			Status: workspacesv1alpha1.WorkspaceStatus{
 				HomeVolumeClaimName: "workspace-suspend-unreleased-ws-home",
-				SuspendedAt:         &metav1.Time{Time: now},
+				// The runtime Pod is gone, but its mounts are not released yet.
+				PodName:     "suspend-unreleased-ws",
+				SuspendedAt: &metav1.Time{Time: now},
 			},
 		}
 
@@ -685,20 +688,16 @@ func TestHotMount(t *testing.T) {
 		baseClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 			WithObjects(sc, wsObj, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
-		// Simulate a hot-mount cleanup Pod appearing right before
-		// suspendWorkspace's ReleaseAllClaims check (after Stage 1's
-		// ReleaseAllClaims [PodList 1-2] and suspendWorkspace's initial
-		// RemoveAll [PodList 3-4]), so ReleaseAllClaims returns released=false.
-		podListCalls := 0
+		// Simulate a hot-mount cleanup Pod appearing at the first live Pod
+		// list of ReleaseAllClaims, so it returns released=false.
 		cleanupInjected := false
 		wrapped := interceptor.NewClient(baseClient, interceptor.Funcs{
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 				if _, isPodList := list.(*corev1.PodList); isPodList {
-					podListCalls++
-					if !cleanupInjected && podListCalls == 5 {
+					if !cleanupInjected {
 						cleanupInjected = true
 
 						require.NoError(t, c.Create(ctx, cleanupPod.DeepCopy()))
@@ -729,13 +728,13 @@ func TestHotMount(t *testing.T) {
 		res, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
 		assert.True(t, cleanupInjected, "expected interceptor to inject cleanup Pod before ReleaseAllClaims")
-		assert.Positive(t, res.RequeueAfter)
+		assert.Zero(t, res.RequeueAfter, "the cleanup Pod watch starts the next pass")
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, baseClient.Get(ctx, req.NamespacedName, persisted))
 		ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
 		require.NotNil(t, ready)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, metav1.ConditionUnknown, ready.Status, "the suspension is in progress")
 		assert.Equal(t, workspaceobj.ReasonUnmounting, ready.Reason)
 		assert.Nil(t, persisted.Status.StorageArchive, "SyncSuspended must not advance archive state before claims are released")
 

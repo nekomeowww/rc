@@ -3,13 +3,13 @@ package workspacectrl
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,6 +56,9 @@ func TestWorktreeAdmission(t *testing.T) {
 						Storage:      &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")},
 						Mounts:       []workspacesv1alpha1.WorkspaceMount{{Name: "parent-mount", Path: "parent", RepositoryRef: &workspacesv1alpha1.LocalReference{Name: parent.Name}}},
 					},
+					// The Workspace records the runtime Pod its reservation was
+					// admitted for.
+					Status: workspacesv1alpha1.WorkspaceStatus{PodName: "dependency-blocked"},
 				}
 				if wantReason == missingEnvironmentReason {
 					workspace.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing-environment"}}
@@ -66,7 +69,7 @@ func TestWorktreeAdmission(t *testing.T) {
 				home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 				require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 				pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
-				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 				gate := repositoryaccess.Gate{Client: c, Reader: c}
 				admission, err := gate.Acquire(ctx, parent, repositoryaccess.Holder(repositoryaccess.KindWorkspace, workspace, repositoryaccess.Mount), true)
 				require.NoError(t, err)
@@ -86,7 +89,11 @@ func TestWorktreeAdmission(t *testing.T) {
 				_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				require.NoError(t, err)
 				require.NoError(t, c.Get(ctx, key, workspace))
-				require.Equal(t, wantReason, meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).Reason)
+				// Ready names the suspension; the condition of the missing
+				// dependency names the dependency.
+				require.True(t, slices.ContainsFunc(workspace.Status.Conditions, func(condition metav1.Condition) bool {
+					return condition.Status == metav1.ConditionFalse && condition.Reason == wantReason
+				}), "report %s on a condition", wantReason)
 
 				busy, err = gate.Busy(ctx, parent, "sync")
 				require.NoError(t, err)
@@ -147,7 +154,7 @@ func TestWorktreeAdmission(t *testing.T) {
 
 				return c.Patch(ctx, obj, patch, opts...)
 			},
-		}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 		r := WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 		_, err := r.Reconcile(ctx, req)
@@ -233,7 +240,7 @@ func TestWorktreeAdmission(t *testing.T) {
 		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 		require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
-		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 		gate := worktrees.MountAccess{Client: kube, Reader: kube}
 		admitted, err := gate.Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Read))
 		require.NoError(t, err)

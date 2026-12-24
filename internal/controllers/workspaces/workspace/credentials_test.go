@@ -17,7 +17,6 @@ limitations under the License.
 package workspacectrl
 
 import (
-	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +28,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestResolveWorkspaceCredentials(t *testing.T) {
@@ -296,7 +294,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			ws.Spec.CredentialRefs,
 			newResolved(t).Runtime,
 		)
-		rejection, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rejection, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "CredentialNotFound", rejection.Reason)
 		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)

@@ -103,7 +103,7 @@ func plannedWarmWorkspace(
 
 	resolved.HomeVolume.Requested = cfg.HomeVolumeMode()
 
-	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, resolved, nil)
+	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, resolved, nil, false)
 	require.NoError(tb, err)
 	require.NotNil(tb, plan)
 
@@ -1367,7 +1367,7 @@ rollouts:
 			})
 			res.ManagerConfig = cfg
 
-			plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
+			plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil, false)
 			require.NoError(t, err)
 			require.NotNil(t, plan)
 

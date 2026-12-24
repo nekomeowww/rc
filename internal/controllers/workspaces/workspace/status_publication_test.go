@@ -31,7 +31,6 @@ import (
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // countStatusWrites wraps base and counts status subresource writes.
@@ -162,8 +161,11 @@ func TestWorkspaceStatus(t *testing.T) {
 		assert.Equal(t, 1, writes, "a changed blocker is one status patch")
 		assert.Contains(t, blocked.Message, fixture.pod.Name)
 
+		// One pass clears the blocker; the pass its status write starts
+		// removes the finalizer.
 		fixture.reconcile(t)
 		assert.Nil(t, meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked), "clear the blocker when the finalizer is done")
+		fixture.reconcile(t)
 		assert.Equal(t, []string{foreignFinalizer}, fixture.workspace.Finalizers)
 	})
 
@@ -180,7 +182,7 @@ func TestWorkspaceStatus(t *testing.T) {
 		ws.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
 		scheme := newTestScheme(t)
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			WithObjects(ws).Build()
 		reads := 0
 		kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -227,7 +229,7 @@ func TestEnvironmentStatus(t *testing.T) {
 			Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid",
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
 		}
-		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
 		reconciler := &environmentctrl.WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(environment)
 		reconcileEnvironment := func() *metav1.Condition {
@@ -277,30 +279,6 @@ func TestEnvironmentStatus(t *testing.T) {
 // creating the runtime Pod.
 func TestSetWorkspaceStatus(t *testing.T) {
 	t.Parallel()
-
-	t.Run("preserves adopted warm pool runtime pod name while starting", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newRuntimeRecoveryFixture(t)
-		adoptedPodName := "warm-pool-pod-abc12"
-
-		fixture.workspace.Status.PodName = adoptedPodName
-
-		applyWorkspaceStatus(
-			fixture.workspace,
-			fixture.workspace.Generation,
-			&workspaceobj.ResolvedWorkspace{
-				Image:         testRuntimeImage,
-				HomeClaimName: fixture.workspace.Status.HomeVolumeClaimName,
-			},
-			metav1.ConditionFalse,
-			workspaceobj.ReasonStarting,
-			"Workspace runtime Pod is starting",
-			nil,
-		)
-
-		assert.Equal(t, adoptedPodName, fixture.workspace.Status.PodName)
-	})
 
 	t.Run("does not stamp runtime pod name while waiting for warm-suspend hold pod to stop", func(t *testing.T) {
 		t.Parallel()
@@ -450,30 +428,16 @@ func TestSetWorkspaceStatus(t *testing.T) {
 	})
 }
 
-func newTestWorkspaceContext(
-	t *testing.T,
-	ctx context.Context,
-	r *WorkspaceReconciler,
-	ws *workspacesv1alpha1.Workspace,
-) *workspaceContext {
-	t.Helper()
-
-	scope, err := reconcilex.NewScope(ws, r.kube(), reconcilex.WithScopeOptimisticLock[*workspacesv1alpha1.Workspace]())
-	require.NoError(t, err)
-
-	return &workspaceContext{
-		Context: ctx,
-		Scope:   scope,
-	}
-}
-
 func TestWorkspaceCallBudget(t *testing.T) {
 	t.Parallel()
 
-	t.Run("steady-state running workspace emits zero writes, one live Workspace read, and zero requeue", func(t *testing.T) {
+	t.Run("steady-state running workspace emits zero writes, zero live reads, and zero requeue", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
+		fixture.setPodReady(t, "steady-runtime")
+		fixture.reconcile(t)
+
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
 		fixture.reconciler.Client = cachedCounter.Wrap(fixture.client)
@@ -487,7 +451,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		snap := cachedCounter.Snapshot()
 		assert.Zero(t, snap.ObjectWrites(), "steady-state running pass must not write objects")
 		assert.Zero(t, snap.StatusWrites(), "steady-state running pass must skip no-op status writes")
-		assert.Equal(t, int64(1), liveCounter.Snapshot().Reads(), "only the Workspace fetch bypasses the cache")
+		assert.Zero(t, liveCounter.Snapshot().Reads(), "a steady-state pass reads only the cache")
 	})
 
 	t.Run("steady-state suspended workspace emits zero writes and zero requeue", func(t *testing.T) {
@@ -555,9 +519,10 @@ func TestWorkspaceCallBudget(t *testing.T) {
 	// between Delete(Job) and status write lost LastError and skipped the 30s
 	// retry backoff on the next pass.
 	//
-	// Checkpoint ArchiveFailed and LastError through reconcilex.Scope before
-	// deleting the failed push Job.
-	t.Run("failArchiveJob checkpoints LastError before deleting failed push Job", func(t *testing.T) {
+	// The archiver now records ArchiveFailed and LastError in the status of one
+	// pass and deletes the failed push Job only in a later pass that sees them
+	// recorded.
+	t.Run("records LastError before deleting a failed push Job", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
@@ -587,20 +552,18 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithObjects(ws, job).
 			Build()
 
-		var sawPersistedFailureBeforeDelete bool
+		var (
+			domain                         *workspace.Workspace
+			sawRecordedFailureBeforeDelete bool
+		)
 
 		intercepted := interceptor.NewClient(base, interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if deletedJob, ok := obj.(*batchv1.Job); ok && deletedJob.Name == job.Name {
-					persisted := new(workspacesv1alpha1.Workspace)
-					require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(ws), persisted))
-					ready := meta.FindStatusCondition(persisted.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-					require.NotNil(t, ready)
-					assert.Equal(t, "ArchiveFailed", ready.Reason)
-					require.NotNil(t, persisted.Status.StorageArchive)
-					assert.NotEmpty(t, persisted.Status.StorageArchive.LastError)
+					require.NotNil(t, domain.Recorded.StorageArchive)
+					assert.NotEmpty(t, domain.Recorded.StorageArchive.LastError)
 
-					sawPersistedFailureBeforeDelete = true
+					sawRecordedFailureBeforeDelete = true
 				}
 
 				return c.Delete(ctx, obj, opts...)
@@ -635,21 +598,28 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			StorageArchive: archiveCfg,
 		}
 
-		wsCtx := newTestWorkspaceContext(t, ctx, reconciler, ws)
 		resolved := &workspaceobj.ResolvedWorkspace{
 			Runtime:       testRCPlatform(t),
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
-		checkpoint := func(reason, message string) error {
-			applyWorkspaceStatus(wsCtx.Object(), wsCtx.Generation(), resolved, metav1.ConditionFalse, reason, message, nil)
-			return wsCtx.Checkpoint()
-		}
-		err := reconciler.archiver().SyncSuspended(wsCtx, &workspace.Workspace{Raw: ws, Plan: resolved}, checkpoint)
-		require.Equal(t, reconcilex.RequeueAfter(30*time.Second), err)
-		assert.True(t, sawPersistedFailureBeforeDelete, "ArchiveFailed status must be checkpointed before Delete(Job)")
+		domain = newTestDomainWorkspace(ws, resolved)
+		session := newTestSession(ctx, reconciler)
+
+		err := reconciler.archiver().SyncSuspended(session, domain)
+		blocker, ok := workspaceobj.AsBlockedError(err)
+		require.True(t, ok, "got %v", err)
+		assert.Equal(t, "ArchiveFailed", blocker.Reason)
+		require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(job), new(batchv1.Job)), "the failed Job must stay until LastError is recorded")
+
+		recordTestArchiveStatus(domain)
+		err = reconciler.archiver().SyncSuspended(session, domain)
+		blocker, ok = workspaceobj.AsBlockedError(err)
+		require.True(t, ok, "got %v", err)
+		assert.Equal(t, 30*time.Second, blocker.RetryAfter)
+		assert.True(t, sawRecordedFailureBeforeDelete, "ArchiveFailed status must be recorded before Delete(Job)")
 	})
 
-	t.Run("home provisioning checkpoints once and waits on watch without polling", func(t *testing.T) {
+	t.Run("home provisioning writes status once and waits on watch without polling", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := newArchiveTestScheme(t)
@@ -669,7 +639,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
 			WithObjects(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		counter := k8stest.NewCallCounter()
@@ -747,7 +717,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, home, &corev1.Pod{}).
 			WithObjects(ws, home).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		cfgStore := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
@@ -795,7 +765,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		snap := cachedCounter.Snapshot()
 		assert.Zero(t, snap.ObjectWrites(), "steady-state pass with RBAC, DataPlane, and DRA must not write objects")
 		assert.Zero(t, snap.StatusWrites(), "steady-state pass must skip no-op status writes")
-		assert.Equal(t, int64(1), liveCounter.Snapshot().Reads(), "only the Workspace fetch bypasses the cache")
+		assert.Zero(t, liveCounter.Snapshot().Reads(), "a steady-state pass reads only the cache")
 	})
 
 	t.Run("startup to steady-state convergence emits no spurious requeues", func(t *testing.T) {
@@ -821,7 +791,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -862,7 +832,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, res.RequeueAfter)
 
-		// Step 4: Steady-state -> zero writes, one live Workspace read, zero requeue.
+		// Step 4: Steady-state -> zero writes, zero live reads, zero requeue.
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
 		reconciler.Client = cachedCounter.Wrap(base)
@@ -873,10 +843,10 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		assert.Zero(t, res.RequeueAfter)
 		assert.Zero(t, cachedCounter.Snapshot().ObjectWrites())
 		assert.Zero(t, cachedCounter.Snapshot().StatusWrites())
-		assert.Equal(t, int64(1), liveCounter.Snapshot().Reads())
+		assert.Zero(t, liveCounter.Snapshot().Reads())
 	})
 
-	t.Run("falls back to live APIReader when stale cache is missing Home PVC and runtime Pod", func(t *testing.T) {
+	t.Run("creates no Home PVC or runtime Pod from a stale cache", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
@@ -885,7 +855,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(fixture.reconciler.Scheme).
 			WithStatusSubresource(fixture.workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(fixture.workspace.DeepCopy()).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		cachedCounter := k8stest.NewCallCounter()
@@ -897,15 +867,16 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 		require.NoError(t, err)
 
-		assert.GreaterOrEqual(t, liveCounter.Snapshot().Reads(), int64(3), "missing cached Home PVC and runtime Pod must verify via live APIReader")
-		assert.Zero(t, cachedCounter.Snapshot().Creates, "live fallback must prevent duplicate PVC or Pod creation on stale cache")
+		// The recorded Home name means the PVC is not created again; the
+		// runtime Pod waits for StorageReady, which the PVC event restores.
+		assert.Zero(t, cachedCounter.Snapshot().Creates, "a stale cache must not create a duplicate PVC or Pod")
 	})
 
 	t.Run("terminating runtime pod waits on Owned Pod watch without polling", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
-		fixture.pod.Finalizers = []string{"example.com/hold"}
+		fixture.pod.Finalizers = []string{testHoldFinalizer}
 		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
 		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
 
@@ -921,7 +892,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		assert.Equal(t, "Stopping", ready.Reason)
 	})
 
-	t.Run("steady-state running Linux workspace with Worktree and Repository mounts reads Worktrees live", func(t *testing.T) {
+	t.Run("steady-state running Linux workspace with Worktree and Repository mounts reads only the cache", func(t *testing.T) {
 		t.Parallel()
 
 		const (
@@ -1013,7 +984,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, home, &corev1.Pod{}, &repositoriesv1alpha1.Worktree{}, &repositoriesv1alpha1.Repository{}).
 			WithObjects(ws, home, readyWorktree(appWorktree), readyWorktree(libWorktree), repository).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 		reconciler := &WorkspaceReconciler{
 			Client:    base,
@@ -1072,26 +1043,12 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, res.RequeueAfter)
 
-		// NOTICE: these counts pin today's steady-state pass so a refactor can
-		// measure its change. The refactor target is 0 live reads for mounts:
-		// only the single live Workspace fetch of the Runner stays, as in the
-		// mount-free budget above. Today each writable Worktree mount costs 4
-		// live Worktree GETs (captureWorktreeMount uses GetOne, and
-		// worktreeMountAccess reads through the live reader), and the pass makes
-		// 4 live Workspace GETs beyond the Runner fetch. The read-only
-		// Repository mount reads only the cache.
 		cached := cachedCounter.Snapshot()
 		assert.Zero(t, cached.ObjectWrites(), "steady-state pass with mounts must not write objects")
 		assert.Zero(t, cached.StatusWrites(), "steady-state pass with mounts must skip no-op status writes")
-		assert.Equal(t, int64(9), cached.Gets, "cached GETs per steady-state pass")
-		assert.Equal(t, int64(4), cached.Lists, "cached LISTs per steady-state pass")
 
 		live := liveCounter.Snapshot()
-		assert.Equal(t, int64(13), live.Gets, "live GETs per steady-state pass")
-		assert.Zero(t, live.Lists, "live LISTs per steady-state pass")
-		assert.Equal(t, map[string]int{
-			testArchiveKind: 5,
-			"Worktree":      8,
-		}, liveGetsByKind, "live GETs by kind per steady-state pass")
+		assert.Zero(t, live.Reads(), "steady-state pass with mounts reads only the cache")
+		assert.Empty(t, liveGetsByKind, "live GETs by kind per steady-state pass")
 	})
 }

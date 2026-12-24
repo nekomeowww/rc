@@ -112,7 +112,7 @@ func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspac
 	objects = append(objects, workspace)
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 		WithStatusSubresource(objects...).
 		WithStatusSubresource(&corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 		WithObjects(objects...).
@@ -197,6 +197,8 @@ func (f *environmentsFixture) start() *corev1.Pod {
 	home := f.claim(f.workspace().Status.HomeVolumeClaimName)
 	home.Status.Phase = corev1.ClaimBound
 	require.NoError(f.t, f.client.Status().Update(context.Background(), home))
+	f.reconcile()
+	// The Pod's create event starts the pass that observes it in the cache.
 	f.reconcile()
 
 	pod := new(corev1.Pod)
@@ -478,7 +480,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 				Annotations:       map[string]string{workspaceobj.WorkspaceRevisionAnnotation: "3"},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       "Workspace",
+					Kind:       testArchiveKind,
 					Name:       workspace.Name,
 					UID:        workspace.UID,
 					Controller: &controller,
@@ -889,7 +891,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			require.NoError(t, fixture.client.Delete(context.Background(), claim))
 
 			result := fixture.reconcileResult()
-			assert.Equal(t, workspaceDependencyRequeue, result.RequeueAfter)
+			assert.Zero(t, result.RequeueAfter, "the PVC watch starts the next pass")
 
 			recreated := fixture.claim(claimName)
 			require.NotNil(t, recreated.Spec.DataSource)
@@ -1100,8 +1102,10 @@ func TestMaterializedHome(t *testing.T) {
 
 	// Once the destination has been recorded, losing it must not trigger
 	// another attempt to clone a possibly different Environment revision.
+	t.Logf("DBG home=%q ready=%+v", home, fixture.ready())
 	require.NoError(t, fixture.client.Delete(t.Context(), fixture.claim(home)))
 	fixture.reconcile()
+	t.Logf("DBG2 %q %+v", fixture.workspace().Status.HomeVolumeClaimName, fixture.workspace().Status.Conditions)
 	assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, fixture.ready().Reason)
 }
 

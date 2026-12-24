@@ -217,7 +217,7 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 
 	require.NoError(t, PlanBlankWorkspace(ws, resolved))
 
-	err = resolved.ResolveRuntime(ws, observed.HomeClaim, defs)
+	err = resolved.ResolveRuntime(ws, observed.HomeClaim, defs, ws.Status.PodName != "")
 	if err != nil {
 		return runtimeGoldenRejection(t, err), nil
 	}
@@ -281,6 +281,15 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 
 func runtimeGoldenRejection(t *testing.T, err error) *runtimeGoldenPlan {
 	t.Helper()
+
+	if blocker, ok := AsBlockedError(err); ok {
+		return &runtimeGoldenPlan{
+			Error: &runtimeGoldenError{
+				Reason:  blocker.Reason,
+				Message: blocker.Message,
+			},
+		}
+	}
 
 	condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
 	require.True(t, ok, "planning failed with a non-condition error: %v", err)

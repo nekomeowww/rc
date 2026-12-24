@@ -13,13 +13,11 @@ import (
 	"golang.org/x/sync/errgroup"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/yaml"
 )
 
 // Config selects what the benchmark runs. Every count has a default, and
@@ -33,6 +31,8 @@ type Config struct {
 	Cycles int `json:"cycles"`
 	// Concurrency is the number of Workspaces of the concurrent variant.
 	Concurrency int `json:"concurrency"`
+	// RaceRounds is the number of rounds of each race scenario.
+	RaceRounds int `json:"raceRounds"`
 	// SteadyCount Ready Workspaces sit idle for SteadyWindow.
 	SteadyCount  int           `json:"steadyCount"`
 	SteadyWindow time.Duration `json:"steadyWindow"`
@@ -57,6 +57,7 @@ func ConfigFromEnv(environment, namespace string) (Config, error) {
 		Namespace:         namespace,
 		Cycles:            5,
 		Concurrency:       5,
+		RaceRounds:        3,
 		SteadyCount:       3,
 		SteadyWindow:      60 * time.Second,
 		OpTimeout:         3 * time.Minute,
@@ -70,6 +71,7 @@ func ConfigFromEnv(environment, namespace string) (Config, error) {
 	for name, target := range map[string]*int{
 		"BENCH_CYCLES":       &cfg.Cycles,
 		"BENCH_CONCURRENCY":  &cfg.Concurrency,
+		"BENCH_RACE_ROUNDS":  &cfg.RaceRounds,
 		"BENCH_STEADY_COUNT": &cfg.SteadyCount,
 	} {
 		value := os.Getenv(name)
@@ -110,8 +112,11 @@ type Bench struct {
 	core    kubernetes.Interface
 	audit   *AuditLog
 	tracker *Tracker
+	pods    *PodWatch
 	report  Report
 	mu      sync.Mutex
+	// violations collects invariant failures of the variant that runs.
+	violations []string
 }
 
 // New connects to the cluster of restConfig and starts the Workspace tracker.
@@ -132,11 +137,17 @@ func New(ctx context.Context, restConfig *rest.Config, cfg Config) (*Bench, erro
 		return nil, err
 	}
 
+	pods, err := StartPodWatch(ctx, core, cfg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+
 	bench := &Bench{
 		cfg:     cfg,
 		dynamic: dynamicClient,
 		core:    core,
 		tracker: tracker,
+		pods:    pods,
 		report: Report{
 			Environment: cfg.Environment,
 			StartedAt:   time.Now().UTC(),
@@ -300,8 +311,15 @@ const (
 )
 
 // operation changes one Workspace and returns how long it took until the
-// tracker observed the resulting state.
-type operation func(ctx context.Context, name string) (time.Duration, error)
+// tracker observed the resulting state, with the controller segments of it.
+type operation func(ctx context.Context, name string) (opResult, error)
+
+// opResult is the outcome of one operation.
+type opResult struct {
+	elapsed time.Duration
+	// segments are named parts of elapsed, in seconds; see settle.
+	segments map[string]float64
+}
 
 // RunLifecycle runs cfg.Cycles loops of create, suspend, wake, and delete over
 // count Workspaces named "<prefix>-c<cycle>-<index>". All Workspaces move
@@ -310,6 +328,7 @@ type operation func(ctx context.Context, name string) (time.Duration, error)
 // earlier cycle cannot slow a later create.
 func (b *Bench) RunLifecycle(ctx context.Context, variant, prefix string, count int, workload Workload, beforeCreate Hook) (VariantResult, error) {
 	result := VariantResult{Name: variant, Workspaces: count, Cycles: b.cfg.Cycles}
+	checks := b.startChecks()
 
 	for cycle := range b.cfg.Cycles {
 		names := make([]string, count)
@@ -328,10 +347,10 @@ func (b *Bench) RunLifecycle(ctx context.Context, variant, prefix string, count 
 			name string
 			op   operation
 		}{
-			{PhaseCreate, b.createOp(workload)},
-			{PhaseSuspend, b.desiredStateOp("Suspended", SuspendedAt)},
-			{PhaseWake, b.desiredStateOp("Running", ReadyAt)},
-			{PhaseDelete, b.deleteOp},
+			{PhaseCreate, b.stepOp(ActionCreate, workload)},
+			{PhaseSuspend, b.stepOp(ActionSuspend, workload)},
+			{PhaseWake, b.stepOp(ActionWake, workload)},
+			{PhaseDelete, b.stepOp(ActionDelete, workload)},
 		}
 
 		for _, phase := range phases {
@@ -345,6 +364,7 @@ func (b *Bench) RunLifecycle(ctx context.Context, variant, prefix string, count 
 	}
 
 	result.Summarize()
+	result.Violations = b.finishChecks(ctx, checks, result)
 	b.record(result)
 
 	return result, nil
@@ -354,6 +374,7 @@ func (b *Bench) RunLifecycle(ctx context.Context, variant, prefix string, count 
 // which nothing changes, and deletes them afterwards outside the window.
 func (b *Bench) RunSteadyState(ctx context.Context, variant, prefix string, count int, workload Workload, beforeCreate Hook) (VariantResult, error) {
 	result := VariantResult{Name: variant, Workspaces: count, Cycles: 1}
+	checks := b.startChecks()
 
 	names := make([]string, count)
 	for index := range names {
@@ -367,7 +388,7 @@ func (b *Bench) RunSteadyState(ctx context.Context, variant, prefix string, coun
 		}
 	}
 
-	_, err := b.runPhase(ctx, PhaseCreate, 0, names, b.createOp(workload))
+	_, err := b.runPhase(ctx, PhaseCreate, 0, names, b.stepOp(ActionCreate, workload))
 	if err != nil {
 		return result, fmt.Errorf("create: %w", err)
 	}
@@ -400,12 +421,13 @@ func (b *Bench) RunSteadyState(ctx context.Context, variant, prefix string, coun
 		Metrics:     window,
 	})
 
-	_, err = b.runPhase(ctx, PhaseDelete, 0, names, b.deleteOp)
+	_, err = b.runPhase(ctx, PhaseDelete, 0, names, b.stepOp(ActionDelete, workload))
 	if err != nil {
 		return result, fmt.Errorf("delete: %w", err)
 	}
 
 	result.Summarize()
+	result.Violations = b.finishChecks(ctx, checks, result)
 	b.record(result)
 
 	return result, nil
@@ -425,16 +447,18 @@ func (b *Bench) runPhase(ctx context.Context, phase string, cycle int, names []s
 	}
 
 	latencies := make([]float64, len(names))
+	results := make([]opResult, len(names))
 	group, groupCtx := errgroup.WithContext(ctx)
 
 	for index, name := range names {
 		group.Go(func() error {
-			elapsed, err := op(groupCtx, name)
+			result, err := op(groupCtx, name)
 			if err != nil {
 				return err
 			}
 
-			latencies[index] = elapsed.Seconds()
+			latencies[index] = result.elapsed.Seconds()
+			results[index] = result
 
 			return nil
 		})
@@ -461,57 +485,25 @@ func (b *Bench) runPhase(ctx context.Context, phase string, cycle int, names []s
 		Ops:         len(names),
 		WallSeconds: window.Seconds,
 		Latencies:   latencies,
+		Segments:    collectSegments(results),
 		Metrics:     window,
 	}, nil
 }
 
+func collectSegments(results []opResult) map[string][]float64 {
+	segments := map[string][]float64{}
+
+	for _, result := range results {
+		for name, value := range result.segments {
+			segments[name] = append(segments[name], value)
+		}
+	}
+
+	return segments
+}
+
 func (b *Bench) workspaces() dynamic.ResourceInterface {
 	return b.dynamic.Resource(WorkspaceResource).Namespace(b.cfg.Namespace)
-}
-
-func (b *Bench) createOp(workload Workload) operation {
-	return func(ctx context.Context, name string) (time.Duration, error) {
-		obj := new(unstructured.Unstructured)
-
-		err := yaml.Unmarshal([]byte(workload(name)), &obj.Object)
-		if err != nil {
-			return 0, fmt.Errorf("decode Workspace manifest %s: %w", name, err)
-		}
-
-		started := time.Now()
-
-		created, err := b.workspaces().Create(ctx, obj, metav1.CreateOptions{})
-		if err != nil {
-			return 0, fmt.Errorf("create Workspace %s: %w", name, err)
-		}
-
-		return b.waitSince(ctx, started, name, ReadyAt(created.GetGeneration()))
-	}
-}
-
-func (b *Bench) desiredStateOp(state string, reached func(int64) Predicate) operation {
-	return func(ctx context.Context, name string) (time.Duration, error) {
-		patch := fmt.Appendf(nil, `{"spec":{"desiredState":%q}}`, state)
-		started := time.Now()
-
-		patched, err := b.workspaces().Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
-		if err != nil {
-			return 0, fmt.Errorf("set Workspace %s desiredState %s: %w", name, state, err)
-		}
-
-		return b.waitSince(ctx, started, name, reached(patched.GetGeneration()))
-	}
-}
-
-func (b *Bench) deleteOp(ctx context.Context, name string) (time.Duration, error) {
-	started := time.Now()
-
-	err := b.workspaces().Delete(ctx, name, metav1.DeleteOptions{})
-	if err != nil {
-		return 0, fmt.Errorf("delete Workspace %s: %w", name, err)
-	}
-
-	return b.waitSince(ctx, started, name, Gone)
 }
 
 func (b *Bench) waitSince(ctx context.Context, started time.Time, name string, predicate Predicate) (time.Duration, error) {

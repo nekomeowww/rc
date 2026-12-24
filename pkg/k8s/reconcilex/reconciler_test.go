@@ -37,6 +37,9 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
+// widgetsResource is the GroupResource that test API errors name.
+var widgetsResource = schema.GroupResource{Group: "example.com", Resource: "widgets"}
+
 // runningPod is the running Pod of the Widget "w".
 func runningPod(image string) *corev1.Pod {
 	return &corev1.Pod{
@@ -388,7 +391,7 @@ func TestReconcilerErrors(t *testing.T) {
 
 		h := newHarness(t, interceptor.Funcs{
 			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
-				return apierrors.NewConflict(schema.GroupResource{Resource: "widgets"}, "w", errors.New("stale"))
+				return apierrors.NewConflict(widgetsResource, "w", errors.New("stale"))
 			},
 		}, newWidget("w", "busybox"))
 		recorder := events.NewFakeRecorder(4)
@@ -623,6 +626,34 @@ func TestReconcilerFinalizer(t *testing.T) {
 		assert.Equal(t, "w", w.Status.PodName)
 	})
 
+	// ROOT CAUSE:
+	//
+	// reconcileLive treated a NotFound from the finalizer patch as a pass
+	// error. An object deleted right after it was created, before the cache
+	// showed the deletion, ended its first pass in a reconcile error and a
+	// backoff retry, and the status write reported "metadata or spec changed
+	// in memory" because the finalizer was already added to the in-memory copy.
+	//
+	// A NotFound there now ends the pass: the object is gone, so there is
+	// nothing to finalize or report.
+	t.Run("ends the pass without an error when the object is gone before the finalizer is added", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				return apierrors.NewNotFound(widgetsResource, obj.GetName())
+			},
+		}, newWidget("w", "busybox"))
+		done := false
+		r := h.reconciler(withFinalizer(&done))
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, res)
+		assert.Zero(t, h.calls.get("create"), "the phases do not run for a deleted object")
+		assert.Zero(t, h.calls.get("status"), "a deleted object gets no status write")
+	})
+
 	t.Run("keeps the finalizer until Finalize reports done", func(t *testing.T) {
 		t.Parallel()
 
@@ -667,7 +698,7 @@ func TestReconcilerFinalizer(t *testing.T) {
 		h := newHarness(t, interceptor.Funcs{
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if obj.GetLabels()["fence"] == "closed" {
-					return apierrors.NewConflict(schema.GroupResource{Resource: "widgets"}, obj.GetName(), errors.New("stale"))
+					return apierrors.NewConflict(widgetsResource, obj.GetName(), errors.New("stale"))
 				}
 
 				return c.Patch(ctx, obj, patch, opts...)

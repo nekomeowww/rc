@@ -269,7 +269,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Scheme:    scheme,
 			}
 
-			require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws))
+			require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), ws))
 
 			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
 			assert.True(t, apierrors.IsNotFound(err), "adopted warm docker PVC must be deleted even after RuntimePodName is cleared")
@@ -596,7 +596,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 
 		claimName := workspaceobj.WorkspaceDockerClaimName(ws.Name)
 
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws))
+		require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), ws))
 
 		claim := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{

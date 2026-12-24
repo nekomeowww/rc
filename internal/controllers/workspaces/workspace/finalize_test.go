@@ -32,6 +32,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 )
 
 // podCacheLagClient simulates an informer that has not observed any Pod yet.
@@ -216,4 +217,58 @@ func TestFinalizeWorkspace(t *testing.T) {
 
 func requestFor(ws *workspacesv1alpha1.Workspace) reconcile.Request {
 	return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
+}
+
+func TestFinalizeCallBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads nothing live while the runtime Pod terminates", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.pod.Finalizers = []string{testHoldFinalizer}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
+
+		// The first pass deletes the runtime Pod.
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
+		require.NoError(t, err)
+
+		live := k8stest.NewCallCounter()
+		fixture.reconciler = withClients(fixture.reconciler, fixture.client, live.Wrap(fixture.client))
+
+		// Each status update of the terminating Pod starts a pass like these.
+		for range 2 {
+			_, err = fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
+			require.NoError(t, err)
+		}
+
+		current := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), current))
+		blocked := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDeletionBlocked)
+		require.NotNil(t, blocked)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonWaitingForPods, blocked.Reason)
+		assert.Zero(t, live.Snapshot().Reads(), "the cache shows the terminating Pod, so waiting for it reads nothing live")
+	})
+
+	t.Run("confirms the runtime Pod and hot mounts live once before it releases", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
+
+		live := k8stest.NewCallCounter()
+		fixture.reconciler = withClients(fixture.reconciler, fixture.client, live.Wrap(fixture.client))
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
+		require.NoError(t, err)
+
+		err = fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), new(workspacesv1alpha1.Workspace))
+		require.True(t, apierrors.IsNotFound(err), "the finalizer is removed")
+
+		snap := live.Snapshot()
+		assert.Equal(t, int64(1), snap.Gets, "one live read of the runtime Pod")
+		assert.Equal(t, int64(4), snap.Lists, "one live list each of claimed warm Pods, hot-mount helpers, hot-mount cleanups, and Repositories")
+	})
 }

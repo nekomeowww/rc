@@ -121,7 +121,7 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		assert.Equal(t, "warm-pod-1-docker", found.Name)
 		assert.True(t, dockerclaims.IsBlockVolume(found))
 
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(context.Background(), cl, cl, ws))
+		require.NoError(t, dockerclaims.DeleteEphemeralOf(context.Background(), cl, ws))
 
 		gotAdopted, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, adopted.Name)
 		require.NoError(t, err)

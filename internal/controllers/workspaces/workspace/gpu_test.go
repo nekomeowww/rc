@@ -20,6 +20,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 )
 
 // testGPUResources stands in for a HAMi install configured with its own
@@ -146,6 +147,30 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 	extendedCfg.Mode = managerconfig.GPUModeExtended
 
 	scheme := newTestScheme(t)
+
+	// ROOT CAUSE:
+	//
+	// SyncGPUClaims read the runtime Pod live whenever the cache showed none,
+	// to make sure no Pod used a superseded template before it deleted one. It
+	// did so also when there was no superseded template to delete, so every
+	// Workspace start, GPU or not, cost one uncached Pod GET.
+	//
+	// The superseded templates are now looked up in the cache first; without
+	// one there is nothing to delete and no live read.
+	t.Run("reads nothing live without a superseded template", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{Namespace: testDRANamespace, Name: "ws-no-gpu", UID: types.UID("uid-no-gpu")}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
+		live := k8stest.NewCallCounter()
+		reconciler := &WorkspaceReconciler{Client: fakeClient, APIReader: live.Wrap(fakeClient), Scheme: scheme}
+
+		require.NoError(t, (&workspace.Workspace{
+			Raw:  ws,
+			Plan: &workspaceobj.ResolvedWorkspace{},
+		}).SyncGPUClaims(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader()))
+		assert.Zero(t, live.Snapshot().Reads())
+	})
 
 	t.Run("creates template, fans claims to runtime and docker containers, and GCs owned stale templates only", func(t *testing.T) {
 		t.Parallel()

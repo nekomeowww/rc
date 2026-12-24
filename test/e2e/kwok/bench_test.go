@@ -36,7 +36,7 @@ const benchNamespace = "rc-bench"
 
 // The lifecycle benchmark runs only with RC_BENCH=1 and the "bench" label,
 // as "make bench-e2e-kwok" does, so the ordinary kwok suite is unaffected.
-var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, func() {
+var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, ContinueOnFailure, func() {
 	var (
 		runner *bench.Bench
 		cancel context.CancelFunc
@@ -93,23 +93,37 @@ var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, func(
 	})
 
 	It("measures one Workspace through sequential lifecycles", func(ctx SpecContext) {
-		_, err := runner.RunLifecycle(ctx, "sequential", "seq", 1, benchWorkload, recycleVolumes)
+		result, err := runner.RunLifecycle(ctx, "sequential", "seq", 1, benchWorkload, recycleVolumes)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Violations).To(BeEmpty())
 	})
 
 	It("measures concurrent Workspaces through lifecycles", func(ctx SpecContext) {
 		cfg, err := bench.ConfigFromEnv("kwok", benchNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = runner.RunLifecycle(ctx, "concurrent", "con", cfg.Concurrency, benchWorkload, recycleVolumes)
+		result, err := runner.RunLifecycle(ctx, "concurrent", "con", cfg.Concurrency, benchWorkload, recycleVolumes)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Violations).To(BeEmpty())
 	})
 
 	It("measures Ready Workspaces in steady state", func(ctx SpecContext) {
 		cfg, err := bench.ConfigFromEnv("kwok", benchNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = runner.RunSteadyState(ctx, "steady", "steady", cfg.SteadyCount, benchWorkload, recycleVolumes)
+		result, err := runner.RunSteadyState(ctx, "steady", "steady", cfg.SteadyCount, benchWorkload, recycleVolumes)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Violations).To(BeEmpty())
 	})
+
+	for index, scenario := range bench.RaceScenarios() {
+		It("keeps its invariants when Workspaces "+scenario.Name, func(ctx SpecContext) {
+			cfg, err := bench.ConfigFromEnv("kwok", benchNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			result, err := runner.RunScenario(ctx, "race: "+scenario.Name, fmt.Sprintf("race%d", index),
+				cfg.Concurrency, cfg.RaceRounds, scenario, benchWorkload, recycleVolumes)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Violations).To(BeEmpty())
+		})
+	}
 
 	// NOTICE: there is no Worktree-mount variant on kwok. A Repository sync
 	// Job runs git in a real container on the Kind Node, and a Worktree is a

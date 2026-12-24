@@ -275,7 +275,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		if raw.Status.StorageArchive != nil {
 			err = cleanupSuspended(ctx, kube, live, ws, false)
 		} else {
-			err = dockerclaims.DeleteEphemeralOf(ctx, kube, live, raw)
+			err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
 		}
 		if err != nil {
 			return err
@@ -1091,7 +1091,7 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 		return err
 	}
 
-	err = dockerclaims.DeleteEphemeralOf(ctx, kube, live, raw)
+	err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err
 	}
@@ -1551,7 +1551,7 @@ func cleanupSuspended(ctx context.Context, kube client.Client, live client.Reade
 		}
 	}
 
-	return dockerclaims.DeleteEphemeralOf(ctx, kube, live, ws.Raw)
+	return dockerclaims.DeleteEphemeralOf(ctx, kube, ws.Raw)
 }
 
 func deletePushAndRestoreJobs(ctx context.Context, kube client.Client, live client.Reader, raw *workspacesv1alpha1.Workspace, job *batchv1.Job) error {
@@ -1672,7 +1672,7 @@ func (a *Archiver) completePushJob(
 		return err
 	}
 
-	err = dockerclaims.DeleteEphemeralOf(ctx, kube, live, raw)
+	err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err
 	}

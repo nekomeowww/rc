@@ -457,6 +457,61 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		assert.Zero(t, liveCounter.Snapshot().Reads(), "a steady-state pass reads only the cache")
 	})
 
+	// ROOT CAUSE:
+	//
+	// A start wrote status once more than it changed state. The pass that
+	// created the runtime Pod kept the ResourcesResizing message "Workspace has
+	// no runtime Pod", so the next pass, which saw the Pod in the cache, wrote
+	// only the message "resources match the spec". And when the kubelet
+	// reported the runtime container with empty resources, status took
+	// allocatedResources {} in a write of its own.
+	//
+	// The creating pass now reports the fresh Pod's resources as matching the
+	// spec, and empty allocated resources are not published.
+	t.Run("starts a Workspace with one status write per state change", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+
+		// As after a first pass that waited for the Home PVC: no Pod yet.
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
+		meta.SetStatusCondition(&fixture.workspace.Status.Conditions, metav1.Condition{
+			Type:               workspacesv1alpha1.WorkspaceConditionResourcesResizing,
+			Status:             metav1.ConditionFalse,
+			Reason:             reasonNotResizing,
+			Message:            "Workspace has no runtime Pod",
+			ObservedGeneration: fixture.workspace.Generation,
+		})
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
+
+		// This pass creates the runtime Pod.
+		fixture.restart()
+		fixture.reconcile(t)
+
+		counter := k8stest.NewCallCounter()
+		wrapped := counter.Wrap(fixture.client)
+		fixture.reconciler = withClients(fixture.reconciler, wrapped, wrapped)
+
+		// The cache now shows the Pending Pod.
+		fixture.reconcile(t)
+		assert.Zero(t, counter.Snapshot().StatusWrites(), "a Pending Pod in the cache changes no state")
+
+		pod := new(corev1.Pod)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
+		pod.Status = corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:      workspaceobj.RuntimeContainerName,
+				Resources: &corev1.ResourceRequirements{},
+			}},
+		}
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
+
+		fixture.reconcile(t)
+		assert.Zero(t, counter.Snapshot().StatusWrites(), "a container without resources changes no state")
+		assert.Nil(t, fixture.workspace.Status.AllocatedResources)
+	})
+
 	t.Run("steady-state suspended workspace emits zero writes and zero requeue", func(t *testing.T) {
 		t.Parallel()
 

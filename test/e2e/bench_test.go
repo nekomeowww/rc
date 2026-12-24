@@ -36,7 +36,7 @@ const benchNamespace = "rc-bench"
 
 // The lifecycle benchmark runs only with RC_BENCH=1 and the "bench" label,
 // as "make bench-e2e-kind" does, so the ordinary e2e suite is unaffected.
-var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, func() {
+var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, ContinueOnFailure, func() {
 	var (
 		runner *bench.Bench
 		cancel context.CancelFunc
@@ -93,23 +93,37 @@ var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, func(
 	})
 
 	It("measures one Workspace through sequential lifecycles", func(ctx SpecContext) {
-		_, err := runner.RunLifecycle(ctx, "sequential", "seq", 1, benchWorkload, nil)
+		result, err := runner.RunLifecycle(ctx, "sequential", "seq", 1, benchWorkload, nil)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Violations).To(BeEmpty())
 	})
 
 	It("measures concurrent Workspaces through lifecycles", func(ctx SpecContext) {
 		cfg, err := bench.ConfigFromEnv("kind", benchNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = runner.RunLifecycle(ctx, "concurrent", "con", cfg.Concurrency, benchWorkload, nil)
+		result, err := runner.RunLifecycle(ctx, "concurrent", "con", cfg.Concurrency, benchWorkload, nil)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Violations).To(BeEmpty())
 	})
 
 	It("measures Ready Workspaces in steady state", func(ctx SpecContext) {
 		cfg, err := bench.ConfigFromEnv("kind", benchNamespace)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = runner.RunSteadyState(ctx, "steady", "steady", cfg.SteadyCount, benchWorkload, nil)
+		result, err := runner.RunSteadyState(ctx, "steady", "steady", cfg.SteadyCount, benchWorkload, nil)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Violations).To(BeEmpty())
 	})
+
+	for index, scenario := range bench.RaceScenarios() {
+		It("keeps its invariants when Workspaces "+scenario.Name, func(ctx SpecContext) {
+			cfg, err := bench.ConfigFromEnv("kind", benchNamespace)
+			Expect(err).NotTo(HaveOccurred())
+			result, err := runner.RunScenario(ctx, "race: "+scenario.Name, fmt.Sprintf("race%d", index),
+				cfg.Concurrency, cfg.RaceRounds, scenario, benchWorkload, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Violations).To(BeEmpty())
+		})
+	}
 
 	// TODO(bench-worktree-mounts): add a variant whose Workspaces mount a
 	// Worktree. The e2e runner image has no git, so a Repository checkout Job

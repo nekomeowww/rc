@@ -255,25 +255,6 @@ func HasHotMountPods(ctx context.Context, kube client.Client, ws *workspacesv1al
 	return len(helpers) > 0 || len(cleanups) > 0, nil
 }
 
-// CheckHotMountsGone verifies outside the informer cache that no hot-mount
-// helper or cleanup Pods remain for ws.
-func CheckHotMountsGone(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers, err := hotmountpods.FindManyHelpersLiveOf(ctx, live, ws)
-	if err != nil {
-		return false, fmt.Errorf("list: %w", err)
-	}
-	if len(helpers) > 0 {
-		return false, nil
-	}
-
-	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(ctx, live, ws)
-	if err != nil {
-		return false, fmt.Errorf("list: %w", err)
-	}
-
-	return len(cleanups) == 0, nil
-}
-
 // WorktreeHolderIndex indexes Worktrees by the UIDs of the Workspaces in
 // their hold set, so a Workspace finds the Worktrees it holds from the cache
 // instead of listing every Worktree in its namespace.

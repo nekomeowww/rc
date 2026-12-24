@@ -24,6 +24,7 @@ import (
 
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
+	"github.com/samber/lo"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -118,10 +119,10 @@ func Upsert(
 	return CheckOwnership(existing, ws)
 }
 
-// DeleteSupersededOf deletes Workspace-owned ResourceClaimTemplates whose name
-// does not match activeName. Clusters without DRA support (unregistered or
-// NoMatch) are treated as a no-op.
-func DeleteSupersededOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, activeName string) error {
+// FindSupersededOf lists, from the cache, the ResourceClaimTemplates ws
+// controls whose name is not activeName. It returns none when the
+// resource.k8s.io/v1 API is not registered.
+func FindSupersededOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, activeName string) ([]resourcev1.ResourceClaimTemplate, error) {
 	var list resourcev1.ResourceClaimTemplateList
 
 	err := kube.List(ctx, &list, client.InNamespace(ws.Namespace), client.MatchingLabels{
@@ -129,17 +130,28 @@ func DeleteSupersededOf(ctx context.Context, kube client.Client, ws *workspacesv
 	})
 	if err != nil {
 		if runtime.IsNotRegisteredError(err) || meta.IsNoMatchError(err) {
-			return nil
+			return nil, nil
 		}
 
-		return fmt.Errorf("list ResourceClaimTemplates: %w", err)
+		return nil, fmt.Errorf("list ResourceClaimTemplates: %w", err)
 	}
 
-	for i := range list.Items {
-		item := &list.Items[i]
-		if item.Name == activeName || !metav1.IsControlledBy(item, ws) {
-			continue
-		}
+	return lo.Filter(list.Items, func(item resourcev1.ResourceClaimTemplate, _ int) bool {
+		return item.Name != activeName && metav1.IsControlledBy(&item, ws)
+	}), nil
+}
+
+// DeleteSupersededOf deletes Workspace-owned ResourceClaimTemplates whose name
+// does not match activeName. Clusters without DRA support (unregistered or
+// NoMatch) are treated as a no-op.
+func DeleteSupersededOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, activeName string) error {
+	superseded, err := FindSupersededOf(ctx, kube, ws, activeName)
+	if err != nil {
+		return err
+	}
+
+	for i := range superseded {
+		item := &superseded[i]
 
 		err = kube.Delete(ctx, item)
 		if err != nil && !apierrors.IsNotFound(err) {

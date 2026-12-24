@@ -72,6 +72,8 @@ type AuditEvent struct {
 		Resource    string `json:"resource"`
 		Subresource string `json:"subresource"`
 		APIGroup    string `json:"apiGroup"`
+		Namespace   string `json:"namespace"`
+		Name        string `json:"name"`
 	} `json:"objectRef"`
 	ResponseStatus *struct {
 		Code int `json:"code"`
@@ -120,6 +122,9 @@ type AuditCounts struct {
 	ByRequest map[string]float64 `json:"byRequest"`
 	// ByUserAgent counts requests by the client's user agent.
 	ByUserAgent map[string]float64 `json:"byUserAgent"`
+	// Deletes counts delete requests by "resource/name", so a report can show
+	// an object that the manager deleted more than once.
+	Deletes map[string]float64 `json:"deletes,omitempty"`
 }
 
 // Add returns c plus other.
@@ -132,6 +137,7 @@ func (c AuditCounts) Add(other AuditCounts) AuditCounts {
 		Leases:      c.Leases + other.Leases,
 		ByRequest:   addMaps(c.ByRequest, other.ByRequest),
 		ByUserAgent: addMaps(c.ByUserAgent, other.ByUserAgent),
+		Deletes:     addMaps(c.Deletes, other.Deletes),
 	}
 }
 
@@ -144,6 +150,7 @@ func CountAuditEvents(events []AuditEvent) AuditCounts {
 	counts := AuditCounts{
 		ByRequest:   map[string]float64{},
 		ByUserAgent: map[string]float64{},
+		Deletes:     map[string]float64{},
 	}
 
 	for _, event := range events {
@@ -168,6 +175,12 @@ func CountAuditEvents(events []AuditEvent) AuditCounts {
 			counts.Reads++
 		case "watch":
 			counts.Watches++
+		case "delete":
+			counts.Writes++
+
+			if event.ObjectRef != nil && event.ObjectRef.Name != "" {
+				counts.Deletes[resource+"/"+event.ObjectRef.Name]++
+			}
 		default:
 			counts.Writes++
 		}

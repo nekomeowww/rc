@@ -222,6 +222,13 @@ func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live
 		activeTemplateName = tmpl.Name
 	}
 
+	// Without a superseded template there is nothing to collect, so the
+	// runtime Pod is not read live.
+	superseded, err := gpuclaimtemplates.FindSupersededOf(ctx, kube, raw, activeTemplateName)
+	if err != nil || len(superseded) == 0 {
+		return err
+	}
+
 	// Skip live Pod check while the runtime Pod is present in the informer
 	// cache; superseded templates are only GC'd once no Pod references them.
 	cachedPod, err := runtimepods.FindOneOf(ctx, kube, raw)

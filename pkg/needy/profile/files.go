@@ -84,7 +84,7 @@ func (f *Files) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("invalid files: expected file mappings by name: %w", err)
 	}
 
-	files := Files{Mappings: map[string]FileMapping{}}
+	files := Files{Mappings: make(map[string]FileMapping)}
 
 	for name, raw := range object {
 		if name == ignoreFileKey {
@@ -270,7 +270,7 @@ func (o *OnConflict) UnmarshalJSON(data []byte) error {
 		)
 	}
 
-	rules := OnConflict{}
+	rules := make(OnConflict, 0)
 
 	for decoder.More() {
 		keyToken, err := decoder.Token()

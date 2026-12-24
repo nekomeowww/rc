@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -505,10 +506,10 @@ type namedPresence struct {
 }
 
 func validateOneOf(fldPath *field.Path, branches ...namedPresence) field.ErrorList {
-	set := lo.FilterMap(branches, func(branch namedPresence, _ int) (string, bool) {
+	present := lo.FilterMap(branches, func(branch namedPresence, _ int) (string, bool) {
 		return branch.name, branch.present
 	})
-	if len(set) <= 1 {
+	if len(present) <= 1 {
 		return nil
 	}
 
@@ -519,7 +520,7 @@ func validateOneOf(fldPath *field.Path, branches ...namedPresence) field.ErrorLi
 	return field.ErrorList{
 		field.Invalid(
 			fldPath,
-			strings.Join(set, ", "),
+			strings.Join(present, ", "),
 			"at most one of "+strings.Join(all, ", ")+" may be set",
 		),
 	}
@@ -531,7 +532,7 @@ func validateUniqueModes[T ~string](fldPath *field.Path, modes []T, allowed ...T
 	allowedStrs := lo.Map(allowed, func(item T, _ int) string {
 		return string(item)
 	})
-	seen := make(map[T]struct{}, len(modes))
+	seen := make(set.Set[T], len(modes))
 
 	for i, mode := range modes {
 		modePath := fldPath.Index(i)
@@ -539,11 +540,11 @@ func validateUniqueModes[T ~string](fldPath *field.Path, modes []T, allowed ...T
 			errs = append(errs, field.NotSupported(modePath, string(mode), allowedStrs))
 		}
 
-		if _, exists := seen[mode]; exists {
+		if seen.Contains(mode) {
 			errs = append(errs, field.Duplicate(modePath, string(mode)))
 		}
 
-		seen[mode] = struct{}{}
+		seen.Insert(mode)
 	}
 
 	return errs

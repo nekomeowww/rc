@@ -246,7 +246,7 @@ func readCredentialDir(dir string) (credentialSnapshot, error) {
 	}
 
 	if len(trustBundles) == 0 {
-		return credentialSnapshot{}, fmt.Errorf("no *%s trust bundle files found", TrustBundleFileSuffix)
+		return credentialSnapshot{}, errors.New("no *" + TrustBundleFileSuffix + " trust bundle files found")
 	}
 
 	var digest [sha256.Size]byte

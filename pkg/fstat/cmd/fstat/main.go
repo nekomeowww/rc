@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -98,7 +99,7 @@ type graph map[string]links
 // Collect declarations first so calls across files and selected packages share
 // the same identities. Instantiated generic methods refer to their origin.
 func analyze(pkgs []*packages.Package, structs bool) graph {
-	names := map[types.Object]string{}
+	names := make(map[types.Object]string)
 
 	type declaration struct {
 		info   *types.Info
@@ -108,7 +109,7 @@ func analyze(pkgs []*packages.Package, structs bool) graph {
 
 	var declarations []declaration
 
-	result := graph{}
+	result := make(graph)
 	for _, pkg := range pkgs {
 		prefix := ""
 		if len(pkgs) > 1 {
@@ -117,7 +118,7 @@ func analyze(pkgs []*packages.Package, structs bool) graph {
 
 		record := func(obj types.Object, name string, body ast.Node) {
 			names[obj] = prefix + name
-			result[prefix+name] = map[edge]bool{}
+			result[prefix+name] = make(map[edge]bool)
 
 			declarations = append(declarations, declaration{info: pkg.TypesInfo, object: obj, body: body})
 		}
@@ -193,7 +194,7 @@ func (out links) inspect(info *types.Info, body ast.Node, names map[types.Object
 		recv = fn.Recv
 	}
 
-	direct := map[*ast.Ident]bool{}
+	direct := make(set.Set[*ast.Ident])
 	ast.Inspect(body, func(n ast.Node) bool {
 		if n == recv {
 			return false
@@ -204,11 +205,12 @@ func (out links) inspect(info *types.Info, body ast.Node, names map[types.Object
 			if fn := typeutil.StaticCallee(info, v); fn != nil {
 				if target, ok := names[fn]; ok {
 					out[edge{target, call}] = true
-					direct[calleeName(v.Fun)] = true
+
+					direct.Insert(calleeName(v.Fun))
 				}
 			}
 		case *ast.Ident:
-			if direct[v] {
+			if direct.Contains(v) {
 				return true
 			}
 
@@ -309,17 +311,17 @@ func (g graph) mermaid(paths []string) string {
 	var buf strings.Builder
 	buf.WriteString("flowchart LR\n")
 
-	ids := map[string]int{}
+	ids := make(map[string]int)
 	names := slices.Sorted(maps.Keys(g))
 
-	used := map[int]bool{}
+	used := make(set.Set[int])
 	for i, name := range names {
 		ids[name] = i
 		for j, path := range paths {
 			if suffix, ok := strings.CutPrefix(name, path+"."); ok {
-				if !used[j] {
+				if !used.Contains(j) {
 					fmt.Fprintf(&buf, "%%%% p%d = %s\n", j+1, path)
-					used[j] = true
+					used.Insert(j)
 				}
 
 				name = fmt.Sprintf("p%d.%s", j+1, suffix)
@@ -358,7 +360,7 @@ func (g graph) markdown(paths []string) string {
 	}
 
 	section := 0
-	part := graph{}
+	part := make(graph)
 	count := 0
 	size := 0
 	flush := func() {
@@ -371,7 +373,7 @@ func (g graph) markdown(paths []string) string {
 		doc.WriteString(part.mermaid(paths))
 		doc.WriteString("```\n")
 
-		part = graph{}
+		part = make(graph)
 		count = 0
 		size = 0
 	}
@@ -400,7 +402,7 @@ func (g graph) markdown(paths []string) string {
 				flush()
 			}
 			if part[name] == nil {
-				part[name] = links{}
+				part[name] = make(links)
 			}
 
 			part[name][target] = true

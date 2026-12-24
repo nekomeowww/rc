@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/exp/collection/set"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -189,33 +190,33 @@ func (daemon *grpcDaemon) CheckPlacement(ctx context.Context, profileYAML string
 		problems = append(problems, "the actor is not placed on its actor runner")
 	}
 
-	var endpointExecutors map[string]struct{}
+	var endpointExecutors set.Set[string]
 
 	decoded, decodeErr := profile.Decode([]byte(profileYAML))
 	if decodeErr == nil {
 		for name, executor := range decoded.Executors {
 			if executor.Endpoint != nil && *executor.Endpoint != "" {
 				if endpointExecutors == nil {
-					endpointExecutors = make(map[string]struct{})
+					endpointExecutors = make(set.Set[string])
 				}
 
-				endpointExecutors[name] = struct{}{}
+				endpointExecutors.Insert(name)
 			}
 		}
 	}
 
 	for name, placement := range response.GetExecutors() {
 		if placement.GetRunner() == "" {
-			if _, isEndpoint := endpointExecutors[name]; isEndpoint {
+			if endpointExecutors.Contains(name) {
 				continue
 			}
 
-			problems = append(problems, fmt.Sprintf("executor %s would run on the daemon", name))
+			problems = append(problems, "executor "+name+" would run on the daemon")
 		}
 	}
 
 	if len(problems) > 0 {
-		return fmt.Errorf("profile cannot be placed: %s", strings.Join(problems, "; "))
+		return errors.New("profile cannot be placed: " + strings.Join(problems, "; "))
 	}
 
 	if len(warming) > 0 {

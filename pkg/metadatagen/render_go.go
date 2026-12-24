@@ -76,7 +76,7 @@ func renderGo(catalog *Catalog, packagePath, packageName string) ([]byte, error)
 
 func renderConstDefs(defs *jen.Group, items []Item) {
 	for _, item := range items {
-		comment := fmt.Sprintf("%s: %s", item.Const, item.Description)
+		comment := item.Const + ": " + item.Description
 		if item.Deprecated && !strings.Contains(strings.ToLower(item.Description), "deprecated") {
 			comment += " (deprecated)"
 		}

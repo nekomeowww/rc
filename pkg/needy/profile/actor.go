@@ -50,7 +50,7 @@ func (a *Actor) checkComplete() error {
 	if a.Network != nil {
 		for _, name := range slices.Sorted(maps.Keys(a.Network.Services)) {
 			if a.Network.Services[name].URL == nil {
-				return fmt.Errorf("network.services.%s: missing field `url`", name)
+				return errors.New("network.services." + name + ": missing field `url`")
 			}
 		}
 	}

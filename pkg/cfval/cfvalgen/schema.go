@@ -17,10 +17,13 @@ limitations under the License.
 package cfvalgen
 
 import (
+	"errors"
 	"fmt"
 	"go/types"
 	"reflect"
 	"strings"
+
+	"golang.org/x/exp/collection/set"
 )
 
 // Sections are collected once in dependency order, including sections reused
@@ -28,8 +31,8 @@ import (
 type schema struct {
 	pkg       *types.Package
 	config    Config
-	visiting  map[string]bool
-	generated map[string]bool
+	visiting  set.Set[string]
+	generated set.Set[string]
 	sections  []section
 }
 
@@ -48,22 +51,23 @@ type field struct {
 
 func (g *schema) collect(named *types.Named) error {
 	name := named.Obj().Name()
-	if g.generated[name] {
+	if g.generated.Contains(name) {
 		return nil
 	}
-	if g.visiting[name] {
-		return fmt.Errorf("recursive section %s requires a custom resolver", name)
+	if g.visiting.Contains(name) {
+		return errors.New("recursive section " + name + " requires a custom resolver")
 	}
 
-	g.visiting[name] = true
+	g.visiting.Insert(name)
+
 	st, ok := named.Underlying().(*types.Struct)
 	if !ok || named.TypeParams().Len() > 0 {
-		return fmt.Errorf("%s must be a non-generic struct", name)
+		return errors.New(name + " must be a non-generic struct")
 	}
 
 	section := section{name: name}
 
-	keys := map[string]bool{}
+	keys := make(set.Set[string], st.NumFields())
 	for i := range st.NumFields() {
 		member := st.Field(i)
 		tag := reflect.StructTag(st.Tag(i))
@@ -71,11 +75,12 @@ func (g *schema) collect(named *types.Named) error {
 		if key == "-" {
 			continue
 		}
-		if !member.Exported() || member.Embedded() || key == "" || keys[key] {
+		if !member.Exported() || member.Embedded() || key == "" || keys.Contains(key) {
 			return fmt.Errorf("%s.%s needs a unique JSON name or json exclusion", name, member.Name())
 		}
 
-		keys[key] = true
+		keys.Insert(key)
+
 		valueType := member.Type()
 		ptr, optional := valueType.(*types.Pointer)
 		if optional {
@@ -96,11 +101,11 @@ func (g *schema) collect(named *types.Named) error {
 		})
 	}
 	if len(section.fields) == 0 {
-		return fmt.Errorf("empty section %s", name)
+		return errors.New("empty section " + name)
 	}
 
 	g.sections = append(g.sections, section)
-	g.generated[name] = true
+	g.generated.Insert(name)
 
 	return nil
 }

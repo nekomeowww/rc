@@ -129,7 +129,7 @@ func ObserveResize(pvc *corev1.PersistentVolumeClaim, desired resource.Quantity)
 
 	if hasFSPending {
 		if fsPendingMsg == "" {
-			fsPendingMsg = fmt.Sprintf("PersistentVolumeClaim %s is waiting for online filesystem expansion to %s", pvc.Name, desired.String())
+			fsPendingMsg = "PersistentVolumeClaim " + pvc.Name + " is waiting for online filesystem expansion to " + desired.String()
 		}
 
 		return ResizeResult{
@@ -141,7 +141,7 @@ func ObserveResize(pvc *corev1.PersistentVolumeClaim, desired resource.Quantity)
 
 	if hasResizing {
 		if resizingMessage == "" {
-			resizingMessage = fmt.Sprintf("PersistentVolumeClaim %s is expanding to %s", pvc.Name, desired.String())
+			resizingMessage = "PersistentVolumeClaim " + pvc.Name + " is expanding to " + desired.String()
 		}
 
 		return ResizeResult{

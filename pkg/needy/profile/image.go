@@ -370,7 +370,7 @@ func (o *FeatureOption) UnmarshalJSON(data []byte) error {
 
 		n, err := strconv.ParseInt(literal, 10, 64)
 		if err != nil {
-			return fmt.Errorf("feature option integer %s is out of range", literal)
+			return errors.New("feature option integer " + literal + " is out of range")
 		}
 
 		*o = FeatureOption{Int: &n}

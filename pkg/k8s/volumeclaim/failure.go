@@ -55,7 +55,7 @@ func FailureReason(ctx context.Context, reader client.Reader, claim *corev1.Pers
 		return "", "", nil
 	}
 
-	return ReasonProvisioningFailed, fmt.Sprintf("PersistentVolumeClaim provisioning failed: %s: %s", latest.Reason, latest.Message), nil
+	return ReasonProvisioningFailed, "PersistentVolumeClaim provisioning failed: " + latest.Reason + ": " + latest.Message, nil
 }
 
 // storageClassCreated returns when the StorageClass claim names was created,

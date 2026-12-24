@@ -126,7 +126,7 @@ func NewS3ArchiveClient(ctx context.Context, opts ...S3ArchiveClientOption) (*S3
 		region = "us-east-1"
 	}
 
-	loadOpts := []func(*awsconfig.LoadOptions) error{}
+	loadOpts := make([]func(*awsconfig.LoadOptions) error, 0)
 	if region != "" {
 		loadOpts = append(loadOpts, awsconfig.WithRegion(region))
 	}
@@ -142,7 +142,7 @@ func NewS3ArchiveClient(ctx context.Context, opts ...S3ArchiveClientOption) (*S3
 		return nil, fmt.Errorf("load AWS config for storage archive: %w", err)
 	}
 
-	s3Opts := []func(*s3.Options){}
+	s3Opts := make([]func(*s3.Options), 0)
 
 	if cfgOpts.endpoint != "" {
 		endpointURL := cfgOpts.endpoint
@@ -243,7 +243,7 @@ func (c *S3ArchiveClient) MintScopedCredentials(ctx context.Context, bucket, pre
 // non-empty, requests target that region instead of the client default.
 func (c *S3ArchiveClient) DeletePrefix(ctx context.Context, bucket, region, prefix string) error {
 	cleanPrefix := strings.Trim(prefix, "/") + "/"
-	reqOpts := []func(*s3.Options){}
+	reqOpts := make([]func(*s3.Options), 0)
 
 	if region != "" && region != c.defaultRegion {
 		reqOpts = append(reqOpts, func(o *s3.Options) {
@@ -309,7 +309,7 @@ func buildPrefixSessionPolicy(bucket, cleanPrefix string) ([]byte, error) {
 					"s3:PutObject",
 					"s3:DeleteObject",
 				},
-				"Resource": fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, cleanPrefix),
+				"Resource": "arn:aws:s3:::" + bucket + "/" + cleanPrefix + "/*",
 			},
 		},
 	}

@@ -23,6 +23,7 @@ import (
 
 	prettytable "github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
+	"github.com/samber/lo"
 	"golang.org/x/term"
 )
 
@@ -50,10 +51,7 @@ type Field struct {
 }
 
 func writeDetails(writer io.Writer, fields []Field) error {
-	rows := make([][]any, 0, len(fields))
-	for _, field := range fields {
-		rows = append(rows, []any{field.Name + ":", field.Value})
-	}
+	rows := lo.Map(fields, func(field Field, _ int) []any { return []any{field.Name + ":", field.Value} })
 
 	return writeTable(writer, Table{
 		Columns:  []Column{{Name: "FIELD"}, {Name: "VALUE"}},

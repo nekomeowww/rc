@@ -137,7 +137,7 @@ func (e *Error) WithCause(err error) *Error {
 
 	e.Cause = err
 	if e.Message != "" {
-		e.Message = fmt.Sprintf("%s: %s", e.Message, err.Error())
+		e.Message = e.Message + ": " + err.Error()
 	} else {
 		e.Message = err.Error()
 	}

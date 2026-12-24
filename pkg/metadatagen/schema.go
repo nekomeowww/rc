@@ -135,7 +135,7 @@ func LoadDir(dir string, domain string) (*Catalog, error) {
 
 		group := strings.TrimSpace(doc.Group)
 		if group == "" {
-			return nil, fmt.Errorf("%s: group must not be empty", filename)
+			return nil, errors.New(filename + ": group must not be empty")
 		}
 
 		if prev, exists := seenGroups[group]; exists {
@@ -146,7 +146,7 @@ func LoadDir(dir string, domain string) (*Catalog, error) {
 		catalog.Groups = append(catalog.Groups, group)
 
 		if len(doc.Labels) == 0 && len(doc.Annotations) == 0 {
-			return nil, fmt.Errorf("%s: document must define at least one label or annotation", filename)
+			return nil, errors.New(filename + ": document must define at least one label or annotation")
 		}
 
 		for _, entry := range doc.Labels {
@@ -281,7 +281,7 @@ func ValidateKey(key string, domain string, prefix bool) error {
 	}
 
 	if errs := validation.IsQualifiedName(candidate); len(errs) > 0 {
-		return fmt.Errorf("invalid Kubernetes qualified name: %s", strings.Join(errs, "; "))
+		return errors.New("invalid Kubernetes qualified name: " + strings.Join(errs, "; "))
 	}
 
 	return nil

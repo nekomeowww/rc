@@ -196,7 +196,7 @@ func (f Fault) Check() error {
 		return errors.New("a fault names one domain: `exec`, `file`, `net` or `sensor`")
 	case 1:
 	default:
-		return fmt.Errorf("a fault names one domain, not %s", strings.Join(domains, " and "))
+		return errors.New("a fault names one domain, not " + strings.Join(domains, " and "))
 	}
 
 	domain := f.Domain()
@@ -327,7 +327,7 @@ func (f Fault) checkExec() error {
 	}
 
 	if ends == 0 && f.Delay == nil {
-		return fmt.Errorf("an exec fault needs an effect; %s", faultOffers[domainExec])
+		return errors.New("an exec fault needs an effect; " + faultOffers[domainExec])
 	}
 
 	if f.Exit != nil && (*f.Exit < 0 || *f.Exit > 255) {
@@ -358,7 +358,7 @@ func (f Fault) checkFile() error {
 	}
 
 	if f.Errno == nil && f.Delay == nil {
-		return fmt.Errorf("a file fault needs an effect; %s", faultOffers[domainFile])
+		return errors.New("a file fault needs an effect; " + faultOffers[domainFile])
 	}
 
 	if f.Errno != nil && !slices.Contains(FileErrnos, *f.Errno) {
@@ -393,7 +393,7 @@ func (f Fault) checkNet() error {
 	}
 
 	if ends == 0 && f.Delay == nil {
-		return fmt.Errorf("a net fault needs an effect; %s", faultOffers[domainNet])
+		return errors.New("a net fault needs an effect; " + faultOffers[domainNet])
 	}
 
 	if f.Status != nil {

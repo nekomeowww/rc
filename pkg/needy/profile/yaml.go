@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/exp/collection/set"
 )
 
 // The ordered bridge between YAML text and the JSON that the typed structs
@@ -199,7 +200,7 @@ func convertMapping(node *yaml.Node, depth int) (*tree, error) {
 	}
 
 	target := &tree{mapping: true}
-	seen := map[string]bool{}
+	seen := make(set.Set[string])
 
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
@@ -221,11 +222,11 @@ func convertMapping(node *yaml.Node, depth int) (*tree, error) {
 			return nil, fmt.Errorf("line %d: mapping key %s must be a string", keyNode.Line, keyNode.Value)
 		}
 
-		if seen[key] {
+		if seen.Contains(key) {
 			return nil, fmt.Errorf("line %d: duplicate entry with key %q", keyNode.Line, key)
 		}
 
-		seen[key] = true
+		seen.Insert(key)
 
 		value, err := convert(node.Content[i+1], depth+1)
 		if err != nil {
@@ -523,7 +524,7 @@ func collectNulls(t *tree, path Path, nulls *[]Path) {
 	switch {
 	case t.mapping:
 		for i, key := range t.keys {
-			child := append(append(Path{}, path...), key)
+			child := append(append(make(Path, 0, len(path)+1), path...), key)
 			if t.values[i].isNull() {
 				*nulls = append(*nulls, child)
 				continue
@@ -533,7 +534,7 @@ func collectNulls(t *tree, path Path, nulls *[]Path) {
 		}
 	case t.isSeq:
 		for i, item := range t.items {
-			collectNulls(item, append(append(Path{}, path...), i), nulls)
+			collectNulls(item, append(append(make(Path, 0, len(path)+1), path...), i), nulls)
 		}
 	}
 }

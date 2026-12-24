@@ -49,6 +49,14 @@ func newWarmPool(t *testing.T, h *harness) *corev1.Pod {
 func newWarmPoolReplicas(t *testing.T, h *harness, replicas int32) []*corev1.Pod {
 	t.Helper()
 
+	return newWarmPoolWith(t, h, replicas, func(*devicesv1alpha1.DeviceWarmPool) {})
+}
+
+// newWarmPoolWith is newWarmPoolReplicas with mutate applied to the pool
+// before it is created.
+func newWarmPoolWith(t *testing.T, h *harness, replicas int32, mutate func(*devicesv1alpha1.DeviceWarmPool)) []*corev1.Pod {
+	t.Helper()
+
 	pool := &devicesv1alpha1.DeviceWarmPool{
 		Name:       testWarmPoolName,
 		Namespace:  testNamespace,
@@ -62,6 +70,7 @@ func newWarmPoolReplicas(t *testing.T, h *harness, replicas int32) []*corev1.Pod
 			PauseWhenReady: ptr.To(true),
 		},
 	}
+	mutate(pool)
 	require.NoError(t, h.base.Create(h.ctx, pool))
 
 	poolReconciler := &devicewarmpoolctrl.DeviceWarmPoolReconciler{

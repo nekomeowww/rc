@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -144,6 +146,8 @@ func newExecFixture(t *testing.T, wrap func(client.WithWatch) client.WithWatch, 
 		},
 		clock: clocktesting.NewFakeClock(now),
 	}
+	f.pod.OwnerReferences = controlledByWorkspace(f.workspace)
+
 	for _, opt := range opts {
 		opt(f)
 	}
@@ -498,5 +502,269 @@ func TestWorkspaceExecWatches(t *testing.T) {
 		notReady := f.workspace.DeepCopy()
 		notReady.Status.Conditions[0].Status = metav1.ConditionFalse
 		assert.Empty(t, f.reconciler.executionsForWorkspace(f.ctx, notReady), "a Workspace that is not ready wakes nothing")
+	})
+}
+
+func TestWorkspaceExecEnvSecret(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// ReleaseEnvSecret ran in the same pass as the start, after
+	// applyRuntimeState set the phase to Running in memory. It deleted the
+	// environment Secret before the pass wrote that phase. When the final
+	// status write failed (a conflict or a crash), the persisted execution
+	// stayed Starting, and the retry could not rebuild the start request
+	// because its Secret was gone.
+	//
+	// The Secret is now released only after a pass observes the Running or
+	// terminal phase that an earlier pass persisted.
+	t.Run("keeps the Secret until the started phase is persisted", func(t *testing.T) {
+		t.Parallel()
+
+		armed := true
+		crashAfterStart := interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				process, ok := obj.(*workspacesv1alpha1.WorkspaceExec)
+				if armed && ok && process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhaseRunning {
+					armed = false
+					return errInjectedCrash
+				}
+
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		}
+		f := newExecFixture(t, withInterceptor(crashAfterStart), func(f *execFixture) {
+			f.process.Spec.EnvSecretRef = &workspacesv1alpha1.LocalReference{Name: testProcessEnvSecret}
+			f.process.Spec.Env = []workspacesv1alpha1.ProcessEnvironmentVariable{
+				{
+					Name: "TOKEN",
+				},
+			}
+		})
+		secret := &corev1.Secret{
+			Name:      testProcessEnvSecret,
+			Namespace: testNamespace,
+			Data:      map[string][]byte{"TOKEN": []byte("value")},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(f.process, secret, f.base.Scheme()))
+		require.NoError(t, f.base.Create(f.ctx, secret))
+
+		_, err := f.reconciler.Reconcile(f.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.process)})
+		require.ErrorIs(t, err, errInjectedCrash)
+		require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseStarting, f.get(t).Status.Phase)
+		require.NoError(t, f.base.Get(f.ctx, client.ObjectKeyFromObject(secret), new(corev1.Secret)), "the Secret outlives a start whose outcome is not persisted")
+
+		f.reconcile(t)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseRunning, f.get(t).Status.Phase, "the retry rebuilds the start request")
+
+		f.reconcile(t)
+		err = f.base.Get(f.ctx, client.ObjectKeyFromObject(secret), new(corev1.Secret))
+		assert.True(t, apierrors.IsNotFound(err), "the persisted Running phase releases the Secret: %v", err)
+	})
+}
+
+func TestWorkspaceExecTargetOwnership(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// observeWorkspaceTarget accepted any Pod named by the Workspace's
+	// status.podName. When the runtime Pod was gone and an unrelated Pod with
+	// the same name appeared before the Workspace status caught up, the
+	// execution claimed that Pod's UID, and the live UID check before Start
+	// confirmed the unrelated Pod itself. The command and its credentials
+	// went to a Pod the Workspace does not own.
+	//
+	// The target Pod must now be controlled by the target Workspace, as the
+	// Environment editor Pod already must be by its Environment.
+	t.Run("does not start in a Pod the Workspace does not control", func(t *testing.T) {
+		t.Parallel()
+
+		f := newExecFixture(t, nil)
+		require.NoError(t, f.base.Delete(f.ctx, f.pod))
+		unrelated := &corev1.Pod{
+			Name:      f.pod.Name,
+			Namespace: f.pod.Namespace,
+			UID:       "unrelated-pod-uid",
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+			},
+		}
+		require.NoError(t, f.base.Create(f.ctx, unrelated))
+
+		f.reconcile(t)
+
+		got := f.get(t)
+		assert.Zero(t, f.runtime.starts, "never start in a Pod the Workspace does not control")
+		assert.Empty(t, got.Status.RuntimePodUID)
+		requireCondition(t, got, ConditionTargetReady, metav1.ConditionFalse, ReasonTargetNotReady)
+	})
+}
+
+const (
+	testEnvironmentName = "edit"
+	testEditorPodName   = "edit-editor"
+)
+
+func TestWorkspaceExecTargetWakeups(t *testing.T) {
+	t.Parallel()
+
+	readyEnvironment := func() *workspacesv1alpha1.WorkspaceEnvironment {
+		return &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       testEnvironmentName,
+			Namespace:  testNamespace,
+			UID:        "environment-uid",
+			Generation: 2,
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				ObservedGeneration: 2,
+				EditorPodName:      testEditorPodName,
+				Conditions: []metav1.Condition{
+					{
+						Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady,
+						Status:             metav1.ConditionTrue,
+						ObservedGeneration: 2,
+						Reason:             "DraftReady",
+					},
+				},
+			},
+		}
+	}
+	environmentExec := func(name string, status workspacesv1alpha1.WorkspaceExecStatus) *workspacesv1alpha1.WorkspaceExec {
+		return &workspacesv1alpha1.WorkspaceExec{
+			Name:      name,
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: testEnvironmentName,
+				},
+				Command: []string{"true"},
+			},
+			Status: status,
+		}
+	}
+	newReconciler := func(t *testing.T, objects ...client.Object) *WorkspaceExecReconciler {
+		t.Helper()
+
+		kube := fake.NewClientBuilder().
+			WithScheme(workspacetest.NewScheme(t)).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.PodIndex, workspaceexecs.ExtractPodNames).
+			WithObjects(objects...).
+			Build()
+
+		return &WorkspaceExecReconciler{
+			Client:    kube,
+			APIReader: kube,
+		}
+	}
+
+	// ROOT CAUSE:
+	//
+	// A pending execution whose target reported ready, but whose runtime Pod
+	// the cache showed as not ready or missing, waited without a requeue for
+	// the Pod event. The Pod mapper found executions only through
+	// status.runtimePodName, which stays empty until the claim, so the Pod
+	// becoming ready woke nothing, and the target's status did not change.
+	//
+	// The Pod mapper now also wakes the executions that still have to start
+	// on the target the Pod's labels name.
+	t.Run("a target runtime Pod wakes the executions waiting to start on it", func(t *testing.T) {
+		t.Parallel()
+
+		pending := environmentExec("pending", workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhasePending})
+		finished := environmentExec("finished", workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded})
+		reconciler := newReconciler(t, readyEnvironment(), pending, finished)
+		editor := &corev1.Pod{
+			Name:      testEditorPodName,
+			Namespace: testNamespace,
+			Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: testEnvironmentName},
+		}
+
+		assert.Equal(t, []reconcile.Request{
+			{
+				NamespacedName: client.ObjectKeyFromObject(pending),
+			},
+		}, reconciler.executionsForRuntimePod(t.Context(), editor))
+	})
+
+	// ROOT CAUSE:
+	//
+	// The Environment mapper woke only executions without runtimePodUID. An
+	// execution that had persisted its Starting claim and then waited for
+	// current-generation readiness was skipped when the Environment became
+	// ready again with the same editor Pod, which made no Pod event.
+	//
+	// The Environment mapper now wakes every execution that still has to
+	// start, as the Workspace mapper does.
+	t.Run("a ready Environment wakes a claimed execution that has not started", func(t *testing.T) {
+		t.Parallel()
+
+		starting := environmentExec("starting", workspacesv1alpha1.WorkspaceExecStatus{
+			Phase:          workspacesv1alpha1.WorkspaceExecPhaseStarting,
+			RuntimePodName: testEditorPodName,
+			RuntimePodUID:  "editor-uid",
+		})
+		environment := readyEnvironment()
+		reconciler := newReconciler(t, environment, starting)
+
+		assert.Equal(t, []reconcile.Request{
+			{
+				NamespacedName: client.ObjectKeyFromObject(starting),
+			},
+		}, reconciler.executionsForEnvironment(t.Context(), environment))
+	})
+
+	// ROOT CAUSE:
+	//
+	// A deleting, finished execution waits for its target to record its
+	// completion time; a target that is deleting releases it at once
+	// (finalize.go). Both target mappers woke such an execution only once
+	// the completion time was recorded, so a target that began deletion
+	// first never woke it, and its finalizer stayed.
+	//
+	// The target mappers now also wake the executions that wait on a
+	// deleting target.
+	t.Run("a deleting target wakes the deleting executions that wait for it", func(t *testing.T) {
+		t.Parallel()
+
+		deletedAt := metav1.NewTime(time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC))
+		waiting := func() *workspacesv1alpha1.WorkspaceExec {
+			process := environmentExec("waiting", workspacesv1alpha1.WorkspaceExecStatus{
+				Phase:       workspacesv1alpha1.WorkspaceExecPhaseSucceeded,
+				CompletedAt: &deletedAt,
+			})
+			process.DeletionTimestamp = &deletedAt
+			process.Finalizers = []string{Finalizer}
+
+			return process
+		}
+
+		environment := readyEnvironment()
+		environment.DeletionTimestamp = &deletedAt
+		environment.Finalizers = []string{"example.com/keep"}
+		process := waiting()
+		reconciler := newReconciler(t, process)
+		assert.Equal(t, []reconcile.Request{
+			{
+				NamespacedName: client.ObjectKeyFromObject(process),
+			},
+		}, reconciler.executionsForEnvironment(t.Context(), environment), "WorkspaceEnvironment")
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:              testEnvironmentName,
+			Namespace:         testNamespace,
+			DeletionTimestamp: &deletedAt,
+			Finalizers:        []string{"example.com/keep"},
+		}
+		process = waiting()
+		process.Spec.TargetRef.Kind = workspacesv1alpha1.WorkspaceExecTargetWorkspace
+		reconciler = newReconciler(t, process)
+		assert.Equal(t, []reconcile.Request{
+			{
+				NamespacedName: client.ObjectKeyFromObject(process),
+			},
+		}, reconciler.executionsForWorkspace(t.Context(), workspace), "Workspace")
 	})
 }

@@ -62,7 +62,9 @@ func observeStorage(state *workspaceState) (reconcilex.Observation, error) {
 		return homeConflict(state), nil
 	}
 
-	if !state.planned {
+	// ADR 0016 Hold: a RuntimeResolved failure after the Home was loaded
+	// still reports the Home this pass observed.
+	if !state.homeObserved {
 		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
 	}
 

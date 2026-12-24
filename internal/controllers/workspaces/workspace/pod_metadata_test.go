@@ -275,7 +275,7 @@ func TestWorkspacePodMetadata(t *testing.T) {
 		blocked := new(corev1.Pod)
 		requirements.NoError(fixture.client.Get(ctx, fixture.key, blocked), "keep a runtime Pod with active executions")
 		assertions.Zero(fixture.podDeletes.Load(), "never restart a runtime Pod with active executions")
-		assertions.Equal("TopologyChangeBlocked", fixture.readyReason(t), "report the waiting priority change")
+		assertions.Equal(workspacesv1alpha1.WorkspaceReasonPlanChangePending, fixture.outdatedReason(t), "report the waiting priority change")
 		assertions.Empty(blocked.Spec.PriorityClassName)
 		assertions.Equal(testTenantA, blocked.Labels[testTenantLabel], "metadata still updates while the roll waits")
 
@@ -380,6 +380,17 @@ func (fixture podMetadataFixture) updateSpec(t *testing.T, mutate func(*workspac
 
 	current.Generation++
 	require.NoError(t, fixture.client.Update(context.Background(), current))
+}
+
+func (fixture podMetadataFixture) outdatedReason(t *testing.T) string {
+	t.Helper()
+
+	current := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, fixture.client.Get(context.Background(), fixture.key, current))
+	outdated := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
+	require.NotNil(t, outdated)
+
+	return outdated.Reason
 }
 
 func (fixture podMetadataFixture) readyReason(t *testing.T) string {

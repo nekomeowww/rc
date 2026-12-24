@@ -32,6 +32,10 @@ import (
 // rc-kube owns the process or the execution is terminal. Secrets not
 // controlled by the WorkspaceExec belong to a direct API client and stay.
 //
+// It decides from the phase the pass read, not the phase this pass set: until
+// a Running or terminal outcome is persisted, a retry may still need the
+// Secret to rebuild the start request.
+//
 // NOTICE: rcctl labels the Secret with metadata.LabelSecretConsumer, so it
 // stays visible to a label-filtered Secret cache. A Secret without the label
 // may be invisible here and is then left to its creator.
@@ -41,7 +45,7 @@ func releaseEnvSecret(pass *execPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	if !process.Status.Phase.Terminal() && process.Status.Phase != workspacesv1alpha1.WorkspaceExecPhaseRunning {
+	if !pass.storedPhase.Terminal() && pass.storedPhase != workspacesv1alpha1.WorkspaceExecPhaseRunning {
 		return reconcilex.Observation{}, nil
 	}
 

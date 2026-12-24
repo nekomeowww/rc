@@ -55,6 +55,10 @@ type workspaceState struct {
 	// that need the plan check planned instead.
 	planErr error
 	planned bool
+	// homeObserved reports that RuntimeResolved planned the platform and
+	// loaded the Home PVC, even when it failed later (for example on Hold),
+	// so StorageReady and MountsReady report what they observed.
+	homeObserved bool
 	// homeErr is the conflict found while resolving the Home PVC.
 	homeErr error
 	// warmClaim is the warm pool Pod adopted by this pass. Phases after the
@@ -62,6 +66,9 @@ type workspaceState struct {
 	warmClaim *workspace.WarmClaim
 	// terminal is the diagnosis of a runtime Pod that finished or failed.
 	terminal *workspaceobj.TerminalRuntimePlan
+	// pendingReplacement names what changed when RuntimeReady keeps a busy
+	// Pod that must be replaced once idle; Outdated reports it.
+	pendingReplacement string
 	// home is what StorageReady found about the Home PVC.
 	home homeState
 	// leaseExpiry is when the earliest executor lease expires, or zero.

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -36,13 +38,45 @@ const (
 // FailureReason inspects Warning Events targeting claim in its namespace and
 // returns ReasonProvisioningFailed with the latest matching event's details.
 // Events are compared by timestamp rather than relying on EventList ordering.
+// A Warning recorded before the claim's named StorageClass was created is
+// ignored: it cannot be about provisioning on that class, and Events stay
+// listed for their TTL after the class appears.
 func FailureReason(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (string, string, error) {
 	latest, err := latestWarningEvent(ctx, reader, claim)
 	if err != nil || latest == nil {
 		return "", "", err
 	}
 
+	classCreated, err := storageClassCreated(ctx, reader, claim)
+	if err != nil {
+		return "", "", err
+	}
+	if !classCreated.IsZero() && eventTimestamp(latest).Before(classCreated) {
+		return "", "", nil
+	}
+
 	return ReasonProvisioningFailed, fmt.Sprintf("PersistentVolumeClaim provisioning failed: %s: %s", latest.Reason, latest.Message), nil
+}
+
+// storageClassCreated returns when the StorageClass claim names was created,
+// or zero when the claim names none or the class does not exist.
+func storageClassCreated(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (time.Time, error) {
+	if claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" {
+		return time.Time{}, nil
+	}
+
+	class := new(storagev1.StorageClass)
+
+	err := reader.Get(ctx, client.ObjectKey{Name: *claim.Spec.StorageClassName}, class)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return time.Time{}, nil
+		}
+
+		return time.Time{}, fmt.Errorf("get StorageClass %s: %w", *claim.Spec.StorageClassName, err)
+	}
+
+	return class.CreationTimestamp.Time, nil
 }
 
 // HasLatestWarningReason reports whether claim's most recent Warning Event has

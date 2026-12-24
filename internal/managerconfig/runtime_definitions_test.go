@@ -33,6 +33,7 @@ const (
 	testPoolKey     = "pool"
 	testGPUPool     = "gpu-pool"
 	testDeviceClass = "gpu.nvidia.com"
+	testSandboxKey  = "sandbox"
 )
 
 func TestCompileRuntimeMatch(t *testing.T) {
@@ -68,6 +69,26 @@ func TestCompileRuntimeMatch(t *testing.T) {
 		cpuOnly := selected
 		cpuOnly.HasGPU = false
 		assert.False(t, matcher.Matches(cpuOnly))
+	})
+
+	// ROOT CAUSE:
+	//
+	// RuleMatcher.matches compared ctx.Labels[k] (and ctx.Annotations[k]) with
+	// the wanted value without checking that the key exists. Go returns "" for
+	// an absent key, so a selector that wants an empty value matched every
+	// workload without that label or annotation.
+	//
+	// The matcher now requires each listed key to be present.
+	t.Run("rejects a workload without a label or annotation that the selector wants empty", func(t *testing.T) {
+		t.Parallel()
+
+		labels := CompileStaticRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{Labels: map[string]string{testSandboxKey: ""}})
+		assert.False(t, labels.Matches(EvalContext{}), "absent label")
+		assert.True(t, labels.Matches(EvalContext{Labels: map[string]string{testSandboxKey: ""}}), "empty label")
+
+		annotations := CompileStaticRuntimeMatch(&configsv1alpha1.RuntimeDefinitionMatch{Annotations: map[string]string{testSandboxKey: ""}})
+		assert.False(t, annotations.Matches(EvalContext{}), "absent annotation")
+		assert.True(t, annotations.Matches(EvalContext{Annotations: map[string]string{testSandboxKey: ""}}), "empty annotation")
 	})
 
 	t.Run("rejects a workload in another namespace", func(t *testing.T) {

@@ -67,6 +67,8 @@ type pass struct {
 	// serviceRead tells a missing Service from one not read yet.
 	service     *corev1.Service
 	serviceRead bool
+	// runtimeObserved is what observeRuntime reported (runtime_ready.go).
+	runtimeObserved reconcilex.Observation
 	// guest is the last guest status the lifecycle service reported in this
 	// pass (runtime_ready.go), nil when the pass did not ask.
 	guest *devicev1alpha1.GetStatusResponse

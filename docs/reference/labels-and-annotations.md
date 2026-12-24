@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **57** (**27** labels, **30** annotations) across **6** domains.
+Total registered keys: **58** (**27** labels, **31** annotations) across **6** domains.
 
 ## Configs
 
@@ -54,6 +54,7 @@ Total registered keys: **57** (**27** labels, **30** annotations) across **6** d
 | `workspaces.rc.ayaka.io/executor-idle-generation` | `Workspace` | Yes | Alpha | — | Records the Workspace generation suspended by idle policy so needy Actors may automatically wake it unless the owner edits the spec. |
 | `workspaces.rc.ayaka.io/executor-use-*` (prefix) | `Workspace` | Yes | Alpha | — | Key prefix (workspaces.rc.ayaka.io/executor-use-<actor-uid>) for per-Actor JSON executor lease annotations on a Workspace. |
 | `workspaces.rc.ayaka.io/needy-credential-revoked` | `Actor` | Yes | Alpha | `true` | Records on an Actor that its needy runner credential has been revoked after its runner Pod ended. |
+| `workspaces.rc.ayaka.io/needy-desired-hash` | `Deployment`, `Service`, `Secret`, `NetworkPolicy` | Yes | Alpha | — | Records the digest of the fields rc last set on a namespace needy object, so a field removed from the desired state is patched even when the stored object still holds the old value. |
 
 ## Repositories & Worktrees
 

@@ -105,8 +105,8 @@ test: ## Run ordinary tests without Kubernetes binaries or a cluster.
 	cd enva && go test ./... -coverprofile cover.out
 
 .PHONY: test-integration-run
-test-integration-run: setup-envtest ## Run controller integration tests with envtest without re-running codegen/vet.
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -tags=integration ./internal/controllers/... -coverprofile cover-integration.out
+test-integration-run: setup-envtest ## Run controller and reconcilex integration tests with envtest without re-running codegen/vet.
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -tags=integration ./internal/controllers/... ./pkg/k8s/reconcilex/... -coverprofile cover-integration.out
 
 .PHONY: test-integration
 test-integration: manifests generate fmt vet test-integration-run ## Run controller integration tests with envtest.

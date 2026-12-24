@@ -203,6 +203,15 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		assert.Equal(t, testVolSnapClass, snapClass)
 		assert.Equal(t, "workspace-ws-snap-home", sourcePVC)
 
+		// ROOT CAUSE:
+		// A VolumeSnapshot that was not ready yet requeued the pass every
+		// 30 seconds with a live snapshot list, although the owned
+		// VolumeSnapshot watch starts the pass when its status changes
+		// (ADR 0017: no dependency polls). The wait now returns no requeue.
+		res, err = reconciler.Reconcile(ctx, req)
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter, "the VolumeSnapshot watch starts the pass once the snapshot is ready")
+
 		// Pass 4: Mark VolumeSnapshot readyToUse=true -> transitions to Archived and deletes Home PVC.
 		require.NoError(t, unstructured.SetNestedField(snap.Object, true, "status", "readyToUse"))
 		require.NoError(t, cli.Update(ctx, &snap))

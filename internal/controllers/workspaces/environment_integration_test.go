@@ -295,7 +295,8 @@ func (fixture *environmentFixture) commit(env *workspacesv1alpha1.WorkspaceEnvir
 func (fixture *environmentFixture) writePendingCommit(env *workspacesv1alpha1.WorkspaceEnvironment, envSpec string, activation workspacesv1alpha1.EnvironmentActivation) {
 	data, err := json.Marshal(activation)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+
+	pending := &corev1.ConfigMap{
 		Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
 		Namespace: fixture.namespace,
 		Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: env.Name},
@@ -303,7 +304,10 @@ func (fixture *environmentFixture) writePendingCommit(env *workspacesv1alpha1.Wo
 			workspacesv1alpha1.EnvironmentEnvSpecKey:    envSpec,
 			workspacesv1alpha1.EnvironmentActivationKey: string(data),
 		},
-	})).To(Succeed())
+	}
+	// rcctl sets a non-controller owner reference.
+	Expect(controllerutil.SetOwnerReference(fixture.get(env), pending, k8sClient.Scheme())).To(Succeed())
+	Expect(k8sClient.Create(ctx, pending)).To(Succeed())
 }
 
 func (fixture *environmentFixture) configMap(name string) (*corev1.ConfigMap, error) {
@@ -499,7 +503,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			ShellHooks:  []workspacesv1alpha1.EnvironmentActivationShellHook{{Name: "aliases", Script: testHookScript}},
 		}), "the derived activation, then the spec's, with the hook body recorded")
 		Expect(committed.Status.Activation).To(Equal(entry.Activation))
-		Expect(workspaceobj.FindEnvironmentRevision(committed.Status, 1)).To(BeNil(), "the blank revision it was drafted from holds nothing, and nothing pins it")
+		// The pass after the promotion is persisted collects the revision it
+		// replaced.
+		Expect(workspaceobj.FindEnvironmentRevision(fixture.reconcile(environment).Status, 1)).To(BeNil(), "the blank revision it was drafted from holds nothing, and nothing pins it")
 
 		revision, err := fixture.configMap("py-rev-2")
 		Expect(err).NotTo(HaveOccurred())
@@ -917,10 +923,13 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			return fixture.reconcile(environment).Status.Build.EnvSpecDigest
 		}).ShouldNot(Equal(failedDigest), "the changed EnvSpec starts a new build")
 		fixture.finishBuild(environment, builder.ApplyResult{Steps: []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}}})
+		Expect(fixture.reconcile(environment).Status.CurrentRevision).To(Equal(int64(2)))
+		// The pass after the promotion is persisted collects the revision it
+		// replaced.
 		built := fixture.reconcile(environment)
 
 		Expect(built.Status.CurrentRevision).To(Equal(int64(2)))
-		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "nothing pins the blank revision, so it is collected at once")
+		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "nothing pins the blank revision, so it is collected once the promotion is persisted")
 
 		claim := new(corev1.PersistentVolumeClaim)
 		err := k8sClient.Get(ctx, types.NamespacedName{Name: blankClaim, Namespace: fixture.namespace}, claim)
@@ -1389,6 +1398,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			fixture.reconcile(environment)
 		}
 
+		// The pass after the last promotion is persisted collects.
+		fixture.reconcile(environment)
 		Expect(revisionNumbers(fixture.get(environment).Status.Revisions)).To(Equal([]int64{5, 4, 3, 1}), "the newest three and the pinned one stay")
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: first, Namespace: fixture.namespace}, new(corev1.PersistentVolumeClaim))).To(Succeed(), "a pinned revision keeps its volume")
 		claim := new(corev1.PersistentVolumeClaim)

@@ -469,6 +469,65 @@ func TestWarmPoolClaim(t *testing.T) {
 		}
 	})
 
+	// ROOT CAUSE:
+	//
+	// finalizeWarmPodClaim checked the pool owner only for the Home PVC it
+	// had read before adopting the Pod. PVCs it read itself (the Docker PVC,
+	// and the Home PVC on a retry after an interrupted claim) were adopted
+	// whatever controlled them: AdoptClaim cleared their owner references,
+	// so deleting the Workspace would later garbage-collect another
+	// workload's storage.
+	//
+	// The fix adopts a PVC only when the Workspace or the Pod's warm pool
+	// controls it, and fails the claim otherwise.
+	t.Run("does not adopt a foreign PVC on an interrupted claim", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		check := require.New(t)
+		verify := assert.New(t)
+		f := newWarmClaimFixture(t, 1)
+		failure := errors.New("injected write failure")
+		writer := interceptor.NewClient(f.kube, interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return failure
+				}
+
+				return c.Update(ctx, obj, opts...)
+			},
+		})
+		_, err := tryClaimWarmPool(t, ctx, f.reconciler(writer), f.ws, f.resolved)
+		check.ErrorIs(err, failure)
+
+		// Between the passes, the Home name is taken by another workload's PVC.
+		homeKey := client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(&f.pods[0])}
+		home := new(corev1.PersistentVolumeClaim)
+		check.NoError(f.kube.Get(ctx, homeKey, home))
+		check.NoError(f.kube.Delete(ctx, home))
+
+		foreignOwner := metav1.OwnerReference{
+			APIVersion: testForeignOwnerAPIVersion,
+			Kind:       "StatefulSet",
+			Name:       testForeignOwnerName,
+			UID:        "other-app-uid",
+			Controller: new(true),
+		}
+		foreign := &corev1.PersistentVolumeClaim{
+			Name:            homeKey.Name,
+			Namespace:       testNamespace,
+			OwnerReferences: []metav1.OwnerReference{foreignOwner},
+			Spec:            *home.Spec.DeepCopy(),
+		}
+		check.NoError(f.kube.Create(ctx, foreign))
+
+		claimed, err := tryClaimWarmPool(t, ctx, f.reconciler(f.kube), f.ws, f.resolved)
+		check.Error(err)
+		verify.False(claimed)
+
+		check.NoError(f.kube.Get(ctx, homeKey, foreign))
+		verify.Equal([]metav1.OwnerReference{foreignOwner}, foreign.OwnerReferences, "a foreign PVC must keep its owner")
+	})
+
 	t.Run("handles a claim conflict", func(t *testing.T) {
 		t.Parallel()
 

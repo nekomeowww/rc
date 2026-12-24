@@ -345,6 +345,12 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 		assertions.Equal(int64(1), persisted.Status.CommittedRequest, "acknowledge commit request")
 		assertions.Empty(persisted.Status.DraftVolumeClaimName, "clear promoted draft")
 		assertions.Empty(persisted.Status.EditorPodName, "clear stopped editor")
+
+		// The watch event of the promotion's status write starts the pass
+		// that collects the revision it replaced.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		requirements.NoError(err, "collect the replaced revision")
+		requirements.NoError(kubeClient.Get(ctx, key, persisted), "get collected Environment")
 		requirements.Len(persisted.Status.Revisions, 1, "the blank revision it was drafted from holds nothing, and nothing pins it")
 		assertions.Equal(int64(2), persisted.Status.Revisions[0].Revision)
 		assertions.Equal(draft.Name, persisted.Status.Revisions[0].VolumeClaimName)
@@ -393,6 +399,8 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 				workspacesv1alpha1.EnvironmentEnvSpecKey: testValidEnvSpec,
 			},
 		}
+		// rcctl sets a non-controller owner reference.
+		require.NoError(t, controllerutil.SetOwnerReference(env, pending, scheme))
 		foreignCM := &corev1.ConfigMap{
 			Name:      workspacesv1alpha1.EnvironmentEnvSpecName(env.Name),
 			Namespace: testNamespace,
@@ -1130,6 +1138,9 @@ func TestCommitRecoveryAndBuildPromotion(t *testing.T) {
 			},
 		}
 
+		// The controller creates revision ConfigMaps and controls them.
+		require.NoError(t, controllerutil.SetControllerReference(env, rev1CM, scheme))
+
 		draftPVC := &corev1.PersistentVolumeClaim{
 			Name:      "capture-env-draft",
 			Namespace: testNamespace,
@@ -1731,6 +1742,8 @@ func TestEnvironmentBlockVolumePods(t *testing.T) {
 				workspacesv1alpha1.EnvironmentEnvSpecKey: pendingSpec,
 			},
 		}
+		// rcctl sets a non-controller owner reference.
+		require.NoError(t, controllerutil.SetOwnerReference(env, pending, scheme))
 
 		kube := fake.NewClientBuilder().
 			WithScheme(scheme).

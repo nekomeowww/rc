@@ -347,3 +347,68 @@ func TestNeedyManagerConfig(t *testing.T) {
 	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, testNeedyImage, deployment.Spec.Template.Spec.Containers[0].Image)
 }
+
+func TestNeedyRemovesWhatConfigurationNoLongerAsks(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// apply skipped the patch when equality.Semantic.DeepDerivative held.
+	// DeepDerivative treats a shorter slice that is a prefix of a longer one
+	// as equal, and a []byte is a slice. Removing the last executor
+	// Workspace shortened the sorted runners file to a prefix of the old
+	// one, so the files Secret was never patched and the removed executor's
+	// credential hash stayed authorized in the daemon.
+	//
+	// apply now records a digest of the desired fields on the object
+	// (workspaces.rc.ayaka.io/needy-desired-hash) and patches whenever the
+	// digest changes, so a shorter or removed desired value is written.
+	t.Run("drops a removed executor from the runners file", func(t *testing.T) {
+		t.Parallel()
+
+		alpha := executorWorkspace()
+		alpha.Name = "alpha"
+		alpha.UID = "alpha-uid"
+		beta := executorWorkspace()
+		beta.Name = "beta"
+		beta.UID = "beta-uid"
+		harness := newNeedyHarness(t, needyTestConfig(), alpha, beta)
+		harness.reconcile()
+
+		var files corev1.Secret
+		require.NoError(t, harness.get(needypod.FilesSecretName, &files))
+		require.Contains(t, string(files.Data[needypod.RunnersFileKey]), "ws-beta")
+
+		require.NoError(t, harness.client.Delete(context.Background(), beta))
+		harness.reconcile()
+
+		require.NoError(t, harness.get(needypod.FilesSecretName, &files))
+		assert.NotContains(t, string(files.Data[needypod.RunnersFileKey]), "ws-beta")
+		assert.Contains(t, string(files.Data[needypod.RunnersFileKey]), "ws-alpha")
+	})
+
+	// ROOT CAUSE:
+	//
+	// DeepDerivative ignores a desired field that is empty, so removing the
+	// KVM node selector from the configuration left the old selector on the
+	// daemon Deployment, and replacement daemon Pods stayed constrained.
+	//
+	// The desired digest changes when the selector is removed, so apply
+	// patches the Deployment and the merge patch clears the selector.
+	t.Run("drops a removed daemon node selector", func(t *testing.T) {
+		t.Parallel()
+
+		config := needyTestConfig()
+		config.DaemonKVM = true
+		harness := newNeedyHarness(t, config, executorWorkspace())
+		harness.reconcile()
+
+		config.KVMNodeSelector = nil
+		harness.reconciler.Config = config
+		harness.reconcile()
+
+		var deployment appsv1.Deployment
+		require.NoError(t, harness.get(needypod.DaemonName, &deployment))
+		assert.Empty(t, deployment.Spec.Template.Spec.NodeSelector)
+	})
+}

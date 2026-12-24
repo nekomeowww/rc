@@ -19,6 +19,7 @@ package devices
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -26,6 +27,11 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 )
+
+// ErrAliasInUse reports an attach under an alias another Device of the same
+// Workspace already holds. Tokens are keyed by alias, so the two Devices
+// would share one token key.
+var ErrAliasInUse = errors.New("alias is used by another Device of the Workspace")
 
 // WorkspaceManifest is the JSON document a Workspace devices Secret holds
 // under WorkspaceDevicesManifestKey. The Workspace Pod mounts it at
@@ -67,11 +73,18 @@ func NewWorkspaceManifestEntry(dev *devicesv1alpha1.Device, alias string) Worksp
 // data with entry and its token added, or replacing the entry of the same
 // Device. changed is false when data already holds both, so the caller writes
 // nothing. A manifest that does not parse is an error: overwriting it would
-// drop the entries of other Devices.
+// drop the entries of other Devices. An alias another Device holds is
+// ErrAliasInUse.
 func AttachToWorkspaceManifest(data map[string][]byte, entry WorkspaceManifestEntry, token string) (map[string][]byte, bool, error) {
 	manifest, err := parseWorkspaceManifest(data)
 	if err != nil {
 		return nil, false, err
+	}
+
+	if j := slices.IndexFunc(manifest.Devices, func(e WorkspaceManifestEntry) bool {
+		return e.Alias == entry.Alias && e.Name != entry.Name
+	}); j >= 0 {
+		return nil, false, fmt.Errorf("attach Device %s as %q: %w: %s", entry.Name, entry.Alias, ErrAliasInUse, manifest.Devices[j].Name)
 	}
 
 	next := maps.Clone(data)

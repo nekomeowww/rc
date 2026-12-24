@@ -86,8 +86,9 @@ func (s *pass) storageObservation() reconcilex.Observation {
 	return reconcilex.Healthy(reasonReady, "State PVC %q ready", name)
 }
 
-// claimStorage gives a Device without storage its state PVC: a matching warm
-// replica's PVC, claimed together with its Pod, or a new PVC of its own. For
+// claimStorage gives a Device without storage its state PVC when it is not
+// suspended: a matching warm replica's PVC, claimed together with its Pod,
+// or a new PVC of its own. For
 // a claimed warm Pod, it moves the companion PVC and token Secret to the
 // Device.
 func claimStorage(run *pass) (reconcilex.Observation, error) {
@@ -96,6 +97,13 @@ func claimStorage(run *pass) (reconcilex.Observation, error) {
 	}
 
 	if run.pod == nil && run.pvc == nil {
+		// A suspended Device takes no storage: a warm replica it claimed
+		// would lose its Pod at once, and a PVC of its own would keep it
+		// from claiming a replica when it resumes.
+		if desiredState(run.Object()) == devicesv1alpha1.DeviceDesiredStateSuspended {
+			return reconcilex.Unhealthy(reasonSuspended, "State PVC is provisioned when the Device resumes"), nil
+		}
+
 		claimed, err := run.claimWarmPod()
 		if err != nil {
 			return reconcilex.Observation{}, err
@@ -183,7 +191,10 @@ func (s *pass) claimWarmPod() (bool, error) {
 
 	for i := range candidates {
 		candidate := &candidates[i]
-		if !candidate.DeletionTimestamp.IsZero() ||
+		// Pass.Adopt replaces the owner references, so only a replica the
+		// requested pool controls may be claimed; labels alone are not proof.
+		if !deviceobj.IsControlledByWarmPool(candidate, dev.Spec.WarmPoolName) ||
+			!candidate.DeletionTimestamp.IsZero() ||
 			conditions.IsPodTerminal(candidate) ||
 			!conditions.IsPodReady(candidate) ||
 			candidate.Annotations[deviceobj.AnnotationPoolKeyDigest] != s.plan.PoolKeyDigest ||

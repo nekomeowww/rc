@@ -118,6 +118,12 @@ const (
 	// updatePolicy ReplaceWhenIdle the controller replaces the Pod when no
 	// process is active; under Pin it keeps the Pod.
 	WorkspaceReasonRuntimeDefinitionAdvanced = "RuntimeDefinitionAdvanced"
+	// WorkspaceReasonPlanChangePending means a spec change altered the
+	// Workspace Plan in a way the running Workspace Pod cannot take in place,
+	// such as a new priority class or non-resizable resources. The controller
+	// keeps the Pod while processes are active and replaces it when the
+	// Workspace is idle.
+	WorkspaceReasonPlanChangePending = "PlanChangePending"
 )
 
 // Reasons recorded in status.lifecycle.lastAutomaticSuspendReason.

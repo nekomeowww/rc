@@ -17,6 +17,9 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"github.com/samber/lo"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -28,6 +31,17 @@ const reasonMounted = "Mounted"
 // ready.
 func observeMounts(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.planned {
+		// ADR 0016 Hold: without a plan, a Workspace whose spec mounts no
+		// Worktree on Linux still has no hot mounts to report.
+		//
+		// TODO: a held Workspace with hot Worktree mounts reports Blocked,
+		// because only syncMounts, which needs RuntimeResolved, checks the
+		// helper Pods. Unlock with an observe-only hot-mount check from the
+		// cache.
+		if state.homeObserved && !hasLinuxWorktreeMounts(state) {
+			return reconcilex.Healthy(reasonMounted, "Workspace has no hot Worktree mounts"), nil
+		}
+
 		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
 	}
 
@@ -51,4 +65,12 @@ func syncMounts(state *workspaceState) (reconcilex.Observation, error) {
 	}
 
 	return reconcilex.Healthy(reasonMounted, "Worktree mounts are ready"), nil
+}
+
+// hasLinuxWorktreeMounts reports whether the spec mounts a Worktree on a
+// Linux runtime, where Worktree mounts may be hot.
+func hasLinuxWorktreeMounts(state *workspaceState) bool {
+	return state.ws.IsLinux() && lo.ContainsBy(state.raw().Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount) bool {
+		return mount.WorktreeRef != nil
+	})
 }

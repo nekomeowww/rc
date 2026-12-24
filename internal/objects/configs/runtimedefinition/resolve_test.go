@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
@@ -66,6 +67,10 @@ func withWhen(expr string) defOption {
 
 func withPolicy(policy configsv1alpha1.RuntimeDefinitionUpdatePolicy) defOption {
 	return func(d *configsv1alpha1.RuntimeDefinition) { d.Spec.UpdatePolicy = policy }
+}
+
+func withUID(uid types.UID) defOption {
+	return func(d *configsv1alpha1.RuntimeDefinition) { d.UID = uid }
 }
 
 func withGeneration(generation int64) defOption {
@@ -243,6 +248,35 @@ func TestResolveSelection(t *testing.T) {
 
 		require.False(t, decision.Resolved())
 		assert.Equal(t, []string{"alpha", "beta"}, decision.Candidates)
+	})
+
+	// ROOT CAUSE:
+	//
+	// NewDefinitions gave every unaccepted definition the static matcher,
+	// which ignores match.when, even when the expression compiles and another
+	// field (for example a capability union) made the definition invalid. A
+	// CPU-only workload then listed a `when: hasGPU` definition as skipped and
+	// got a Warning Event, although ADR 0016 limits skipped to the workloads
+	// the definition would have matched.
+	//
+	// An unaccepted definition now uses its when expression when it compiles,
+	// and falls back to the static selectors only when it does not.
+	t.Run("does not list an unaccepted definition whose valid when expression excludes the workload", func(t *testing.T) {
+		t.Parallel()
+
+		invalid := newUnvalidatedDef("gpu", withWhen("hasGPU"))
+		k8stest.RejectRuntimeDefinition(&invalid, "spec.capabilities: Invalid value: more than one union member is set")
+
+		cpuOnly := resolve(workspace(""), invalid)
+		require.True(t, cpuOnly.Resolved(), cpuOnly.Rejection)
+		assert.Empty(t, cpuOnly.Skipped)
+
+		gpu := workspace("")
+		gpu.HasGPU = true
+
+		withGPU := resolve(gpu, invalid)
+		require.Len(t, withGPU.Skipped, 1)
+		assert.Equal(t, "gpu", withGPU.Skipped[0].Name)
 	})
 
 	t.Run("does not list an unaccepted definition whose selectors miss the workload", func(t *testing.T) {
@@ -645,6 +679,32 @@ func TestResolveChangeSafety(t *testing.T) {
 
 		stopped := resolveWith(runtimedefinition.Current{Recorded: recorded}, next)
 		assert.Equal(t, runtimedefinition.ActionBlock, stopped.Action)
+	})
+
+	// ROOT CAUSE:
+	//
+	// checkNoFallback found the recorded applied definition by name only, and
+	// status.runtime recorded no UID. A definition deleted and created again
+	// under the same name (with weaker capabilities or other placement) was
+	// taken for the original, so a running Pod became Outdated and was
+	// replaced instead of held (ADR 0016: a deleted applied definition never
+	// changes a running Pod).
+	//
+	// The applied definition now records its UID, and a definition with the
+	// same name but another UID counts as deleted.
+	t.Run("does not fall back when the applied definition is deleted and created again under the same name", func(t *testing.T) {
+		t.Parallel()
+
+		recorded := record(t, newDef("sandbox", withUID("uid-original"), withGeneration(3), placement("a")))
+		require.Equal(t, types.UID("uid-original"), recorded.Definition.UID)
+
+		recreated := newDef("sandbox", withUID("uid-recreated"), placement("b"))
+
+		running := resolveWith(runtimedefinition.Current{HasPod: true, Recorded: recorded}, recreated)
+		assert.Equal(t, runtimedefinition.ActionHold, running.Action)
+		require.NotNil(t, running.Rejection)
+		assert.Equal(t, runtimedefinition.ReasonAppliedDefinitionUnavailable, running.Rejection.Reason)
+		assert.Contains(t, running.Rejection.Message, `"sandbox" was deleted`)
 	})
 
 	t.Run("does not fall back when the applied definition is no longer accepted", func(t *testing.T) {

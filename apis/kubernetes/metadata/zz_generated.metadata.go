@@ -125,6 +125,10 @@ const (
 	// AnnotationNeedyCredentialRevoked: Records on an Actor that its needy runner
 	// credential has been revoked after its runner Pod ended.
 	AnnotationNeedyCredentialRevoked = "workspaces.rc.ayaka.io/needy-credential-revoked"
+	// AnnotationNeedyDesiredHash: Records the digest of the fields rc last set on
+	// a namespace needy object, so a field removed from the desired state is
+	// patched even when the stored object still holds the old value.
+	AnnotationNeedyDesiredHash = "workspaces.rc.ayaka.io/needy-desired-hash"
 	// AnnotationRepositoryAccess: Stores the JSON hold set coordinating exclusive
 	// write, shared mount, and shared clone access on a Repository access Lease.
 	AnnotationRepositoryAccess = "repositories.rc.ayaka.io/access"
@@ -510,6 +514,15 @@ var allAnnotations = []Instance{
 		Resources:    []string{"Actor"},
 		Stage:        StageAlpha,
 		Values:       []string{"true"},
+	},
+	{
+		Description:  "Records the digest of the fields rc last set on a namespace needy object, so a field removed from the desired state is patched even when the stored object still holds the old value.",
+		Group:        "needy",
+		InternalOnly: true,
+		Kind:         KindAnnotation,
+		Name:         AnnotationNeedyDesiredHash,
+		Resources:    []string{"Deployment", "Service", "Secret", "NetworkPolicy"},
+		Stage:        StageAlpha,
 	},
 	{
 		Description:  "Stores the JSON hold set coordinating exclusive write, shared mount, and shared clone access on a Repository access Lease.",

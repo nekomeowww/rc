@@ -33,6 +33,16 @@ func HasWarmPoolProvenance(pod *corev1.Pod) bool {
 		pod.Annotations[AnnotationWarmPoolInternalTokenSecret] != ""
 }
 
+// IsControlledByWarmPool reports whether the DeviceWarmPool named poolName
+// is the controller owner of obj.
+func IsControlledByWarmPool(obj metav1.Object, poolName string) bool {
+	owner := metav1.GetControllerOf(obj)
+
+	return owner != nil &&
+		owner.Kind == kindDeviceWarmPool &&
+		owner.Name == poolName
+}
+
 func VerifyWarmPoolCompanionOwner(pod *corev1.Pod, obj metav1.Object, kind string) error {
 	owner := metav1.GetControllerOf(obj)
 	if owner == nil || owner.Kind != kindDeviceWarmPool {

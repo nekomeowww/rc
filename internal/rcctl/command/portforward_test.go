@@ -208,6 +208,14 @@ func TestStartEphemeralPortForwardWith(t *testing.T) {
 		require.ErrorIs(t, err, expectedErr)
 	})
 
+	// ROOT CAUSE:
+	//
+	// Cancelling ctx closes stopCh, so the forwarder returns before the
+	// readiness select runs. The select then picked errCh or readyCtx.Done at
+	// random and sometimes reported "port-forwarder exited before becoming
+	// ready" instead of the cancellation (about 2 in 300 runs).
+	//
+	// The errCh branch now checks readyCtx.Err first.
 	t.Run("aborts immediately on context cancellation without waiting for readyTimeout", func(t *testing.T) {
 		t.Parallel()
 

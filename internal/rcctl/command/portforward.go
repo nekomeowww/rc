@@ -277,6 +277,13 @@ func startEphemeralPortForwardWith(
 	case err := <-errCh:
 		closeStop()
 
+		// Cancelling ctx closes stopCh, so the forwarder can exit before this
+		// select sees readyCtx.Done. Report the cancellation, not the exit.
+		ctxErr := readyCtx.Err()
+		if ctxErr != nil {
+			return 0, nil, fmt.Errorf("wait for port-forward readiness: %w", ctxErr)
+		}
+
 		if err == nil {
 			return 0, nil, errors.New("port-forwarder exited before becoming ready")
 		}

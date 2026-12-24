@@ -19,12 +19,18 @@ package workspacectrl
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -61,5 +67,95 @@ func TestWorkspacesForRepositoryLease(t *testing.T) {
 		}
 
 		assert.Empty(t, workspacesForRepositoryLease(t.Context(), lease))
+	})
+}
+
+func TestRepositoryLeaseHandler(t *testing.T) {
+	t.Parallel()
+
+	repository := &repositoriesv1alpha1.Repository{Name: "repo", Namespace: testNamespace, UID: "repo-uid"}
+	waiting := &workspacesv1alpha1.Workspace{
+		Name:      "waiting",
+		Namespace: testNamespace,
+		UID:       "waiting-uid",
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Mounts: []workspacesv1alpha1.WorkspaceMount{
+				{
+					Name:          "repo",
+					Path:          "/workspace/repo",
+					RepositoryRef: &workspacesv1alpha1.LocalReference{Name: repository.Name},
+				},
+			},
+		},
+	}
+	unrelated := &workspacesv1alpha1.Workspace{Name: "unrelated", Namespace: testNamespace, UID: "unrelated-uid"}
+	kube := fake.NewClientBuilder().
+		WithScheme(newTestScheme(t)).
+		WithObjects(waiting, unrelated).
+		WithIndex(&workspacesv1alpha1.Workspace{}, workspaceMountIndex.Field, func(obj client.Object) []string {
+			return mountedNames(obj.(*workspacesv1alpha1.Workspace))
+		}).
+		Build()
+	r := &WorkspaceReconciler{Client: kube}
+
+	newLease := func(t *testing.T, holders ...holdset.Holder) *coordinationv1.Lease {
+		t.Helper()
+
+		lease := &coordinationv1.Lease{
+			Name:      repositoryaccess.LeaseKey(repository).Name,
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: repositoriesv1alpha1.SchemeGroupVersion.String(),
+					Kind:       "Repository",
+					Name:       repository.Name,
+					UID:        repository.UID,
+				},
+			},
+		}
+		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: holders}))
+
+		return lease
+	}
+	sync := holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: repositoryaccess.Write}
+
+	update := func(old, current *coordinationv1.Lease) []reconcile.Request {
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		defer queue.ShutDown()
+
+		r.repositoryLeaseHandler().Update(t.Context(), event.UpdateEvent{ObjectOld: old, ObjectNew: current}, queue)
+
+		var requests []reconcile.Request
+		for queue.Len() > 0 {
+			item, _ := queue.Get()
+			requests = append(requests, item)
+			queue.Done(item)
+		}
+
+		return requests
+	}
+
+	// ROOT CAUSE:
+	//
+	// A Workspace whose admission found the access Lease busy is not in its
+	// hold set, and the Lease watch woke only the Workspaces the hold set
+	// names. A conflicting reservation released before the Repository
+	// controller mirrored it into Repository status made no Repository
+	// event, so the waiting Workspace was never woken.
+	//
+	// The fix wakes the Workspaces that mount the Lease's Repository when a
+	// holder leaves the hold set.
+	t.Run("wakes the Workspaces that mount the Repository when a holder is released", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []reconcile.Request{
+			{NamespacedName: client.ObjectKeyFromObject(waiting)},
+		}, update(newLease(t, sync), newLease(t)))
+	})
+
+	t.Run("does not wake mounters when a holder is only added", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, update(newLease(t), newLease(t, sync)))
 	})
 }

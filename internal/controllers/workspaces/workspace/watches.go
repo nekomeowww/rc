@@ -158,8 +158,9 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// NOTICE: the manager caches only Repository access Leases
 		// (repositoryaccess.LeaseCacheSelector), so this watch sees no other
 		// Lease. It wakes the Workspaces a hold set names, so a hold the cache
-		// delivers after a release pass is released on the next one.
-		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(workspacesForRepositoryLease)).
+		// delivers after a release pass is released on the next one, and the
+		// Workspaces that mount the Repository when a holder is released.
+		Watches(&coordinationv1.Lease{}, r.repositoryLeaseHandler()).
 		Watches(&corev1.ConfigMap{}, byIndex(workspaceObjectRefIndex, objectRefKey("ConfigMap")),
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		// NOTICE: the manager caches only Secrets labeled
@@ -301,6 +302,66 @@ func (r *WorkspaceReconciler) workspacesForWorktree(ctx context.Context, obj cli
 	}
 
 	return lo.Uniq(requests)
+}
+
+// repositoryLeaseHandler wakes Workspaces on Repository access Lease events:
+// the Workspaces a hold set names, and, when an update releases a holder,
+// the Workspaces that mount the Lease's Repository. A Workspace whose
+// admission found the Lease busy is not in the hold set, and a reservation
+// released before the Repository controller mirrors it changes no
+// Repository status, so only the release can wake it.
+func (r *WorkspaceReconciler) repositoryLeaseHandler() handler.EventHandler {
+	return reconcilex.NewWatchHandler[*coordinationv1.Lease](r.workspacesForRepositoryLease)
+}
+
+func (r *WorkspaceReconciler) workspacesForRepositoryLease(ctx context.Context, leases ...*coordinationv1.Lease) []reconcile.Request {
+	var requests []reconcile.Request
+
+	for _, lease := range leases {
+		requests = append(requests, workspacesForRepositoryLease(ctx, lease)...)
+	}
+
+	if len(leases) == 2 && releasesHolder(leases[0], leases[1]) {
+		if repository := leaseRepositoryName(leases[1]); repository != "" {
+			requests = append(requests, workspaceMountIndex.EnqueueMapper(
+				r.Client,
+				func() client.ObjectList { return new(workspacesv1alpha1.WorkspaceList) },
+				func(client.Object) string { return "Repository/" + repository },
+			)(ctx, leases[1])...)
+		}
+	}
+
+	return lo.Uniq(requests)
+}
+
+// releasesHolder reports whether a holder of old is missing from current. An
+// unreadable hold set counts as a release, so waiting Workspaces look again.
+func releasesHolder(old, current *coordinationv1.Lease) bool {
+	before, err := repositoryaccess.Decode(old)
+	if err != nil {
+		return false
+	}
+
+	after, err := repositoryaccess.Decode(current)
+	if err != nil {
+		return true
+	}
+
+	return lo.SomeBy(before.Holders, func(holder holdset.Holder) bool {
+		return !lo.ContainsBy(after.Holders, func(kept holdset.Holder) bool { return kept.Key() == holder.Key() })
+	})
+}
+
+// leaseRepositoryName returns the Repository that owns an access Lease.
+func leaseRepositoryName(lease *coordinationv1.Lease) string {
+	owner, found := lo.Find(lease.OwnerReferences, func(ref metav1.OwnerReference) bool {
+		return ref.Kind == "Repository" && ref.APIVersion == repositoriesv1alpha1.SchemeGroupVersion.String()
+	})
+	if !found {
+		return ""
+	}
+
+	return owner.Name
 }
 
 // workspacesForRepositoryLease wakes the Workspaces a Repository access

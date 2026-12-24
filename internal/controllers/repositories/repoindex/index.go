@@ -36,13 +36,13 @@ import (
 // Index field names. Spec references are indexed instead of labels or status
 // because they exist before an object's first reconcile.
 const (
-	RepositoryRefField  = "spec.repositoryRef.name"
-	WorktreeRefField    = "spec.worktreeRef.name"
-	JobNameField        = "status.jobName"
-	VolumeClaimField    = "status.volumeClaimName"
+	RepositoryRefField = "spec.repositoryRef.name"
+	WorktreeRefField   = "spec.worktreeRef.name"
+	JobNameField       = "status.jobName"
+	VolumeClaimField   = "status.volumeClaimName"
 	// BootstrapJobField is the deterministic name of an object's bootstrap
 	// Job, so a Job of another owner that holds the name maps back to it.
-	BootstrapJobField = "bootstrapJobName"
+	BootstrapJobField   = "bootstrapJobName"
 	repositoryNameField = "metadata.name"
 )
 
@@ -90,8 +90,10 @@ var (
 		Extract: func(w *repositoriesv1alpha1.Worktree) []string { return []string{repoobj.WorktreeBootstrapJobName(w)} },
 	}
 	RepositoryBootstrapJob = reconcilex.FieldIndex[*repositoriesv1alpha1.Repository]{
-		Field:   BootstrapJobField,
-		Extract: func(r *repositoriesv1alpha1.Repository) []string { return []string{repoobj.RepositoryBootstrapJobName(r)} },
+		Field: BootstrapJobField,
+		Extract: func(r *repositoriesv1alpha1.Repository) []string {
+			return []string{repoobj.RepositoryBootstrapJobName(r)}
+		},
 	}
 	WorkspaceWorktree = reconcilex.FieldIndex[*workspacesv1alpha1.Workspace]{
 		Field:   worktrees.WorkspaceWorktreeIndex,

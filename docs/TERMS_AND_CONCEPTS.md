@@ -382,6 +382,42 @@ name.
 
 *Avoid*: Feature.
 
+### Pod Manifest
+
+**Proposed.** The document the manager renders from a Workspace Plan to tell
+`rc-kube` which Modules run in each container of a Pod, and in which mode.
+It holds no secrets and only values that the WarmPool claim match covers.
+
+*Avoid*: Pod config, runtime manifest.
+
+### Module
+
+**Proposed.** One part of `rc-kube` inside a Pod that can be checked,
+started, and reported, such as the Docker daemon proxy or an SSH Data Plane
+listener. A Feature can need several Modules. Core Modules belong to no
+Feature and always run.
+
+*Avoid*: plugin, unit, service, Feature.
+
+### Probe
+
+**Proposed.** A read-only check a Module runs before it starts. It verifies
+that the host provides what the Runtime Definition claims for the decided
+mode, and reports the facts it observed.
+
+*Avoid*: health check, condition.
+
+### Module State
+
+**Proposed.** Where a Module is in its life in one container run:
+`Disabled` (not in the Pod Manifest), `Unavailable` (cannot run here),
+`Starting`, `Running`, or `Failed`. Each state except `Starting` and
+`Running` has a reason from a closed set.
+
+*Avoid*: status, phase.
+
+Module terms are defined in the [Pod Modules design](ai/references/workspaces/2026-12-25-pod-modules-design.md).
+
 ## Reconciliation
 
 See [ADR 0017](adr/0017-reconcile-with-watches-cache-and-one-status-write.md)

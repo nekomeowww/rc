@@ -142,7 +142,7 @@ func (runtime *KubeRuntime) List(ctx context.Context, target processwire.Target)
 		return nil, fmt.Errorf("exec rc-kube bridge: %w", err)
 	}
 
-	entries := []processwire.HistoryEntry{}
+	entries := make([]processwire.HistoryEntry, 0)
 
 	err = json.NewDecoder(stdout).Decode(&entries)
 	if err != nil {

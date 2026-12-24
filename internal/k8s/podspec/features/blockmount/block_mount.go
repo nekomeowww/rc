@@ -131,7 +131,7 @@ func (m BlockMount) ParentDir() string {
 // ReadyFilePath returns the readiness marker file written inside ParentDir
 // once MountPath is mounted.
 func (m BlockMount) ReadyFilePath() string {
-	return path.Join(m.ParentDir(), fmt.Sprintf(".rc-mount-%s-ready", m.Name))
+	return path.Join(m.ParentDir(), ".rc-mount-"+m.Name+"-ready")
 }
 
 // Sidecar builds the Native Sidecar and guest-tmpfs bridge EmptyDir that

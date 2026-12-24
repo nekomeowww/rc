@@ -25,6 +25,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
+	"github.com/samber/lo"
 
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
@@ -123,13 +124,10 @@ func NewCORS(allowedOrigins []string, opts ...*CORSOptions) echo.MiddlewareFunc 
 		}
 	}
 
-	cleaned := make([]string, 0, len(allowedOrigins))
-
-	for _, origin := range allowedOrigins {
-		if trimmed := strings.TrimSpace(origin); trimmed != "" {
-			cleaned = append(cleaned, trimmed)
-		}
-	}
+	cleaned := lo.FilterMap(allowedOrigins, func(origin string, _ int) (string, bool) {
+		trimmed := strings.TrimSpace(origin)
+		return trimmed, trimmed != ""
+	})
 
 	return middleware.CORSWithConfig(middleware.CORSConfig{
 		Skipper:       cfg.skipper,

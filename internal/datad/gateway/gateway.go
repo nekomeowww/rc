@@ -35,6 +35,7 @@ import (
 
 	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
+	"github.com/samber/lo"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -124,13 +125,10 @@ func WithHTTPAuthenticator(auth HTTPAuthenticator) ServerOption {
 // Gateway for the given origins (for example "https://app.example.com" or "*").
 func WithCORSAllowedOrigins(origins []string) ServerOption {
 	return func(s *Server) {
-		cleaned := make([]string, 0, len(origins))
-
-		for _, origin := range origins {
-			if trimmed := strings.TrimSpace(origin); trimmed != "" {
-				cleaned = append(cleaned, trimmed)
-			}
-		}
+		cleaned := lo.FilterMap(origins, func(origin string, _ int) (string, bool) {
+			trimmed := strings.TrimSpace(origin)
+			return trimmed, trimmed != ""
+		})
 
 		s.corsAllowedOrigins = cleaned
 	}
@@ -526,10 +524,10 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 	target, err := s.resolver.Resolve(r.Context(), namespace, name)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, apierrors.NotFound(fmt.Sprintf("workspace %s/%s not found or data plane is disabled", namespace, name))
+			return nil, apierrors.NotFound("workspace " + namespace + "/" + name + " not found or data plane is disabled")
 		}
 
-		return nil, apierrors.BadGateway(fmt.Sprintf("resolve workspace %s/%s", namespace, name)).WithCause(err)
+		return nil, apierrors.BadGateway("resolve workspace " + namespace + "/" + name).WithCause(err)
 	}
 
 	if !preAuthenticated && !isHealthProbe(protocol, r.Method, upstreamRemainder) {
@@ -674,7 +672,7 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dt, ok := ctx.Value(spiffeDialTargetKey{}).(spiffeDialTarget)
 			if !ok || dt.addr == "" || dt.spiffeID.IsZero() {
-				return nil, fmt.Errorf("missing SPIFFE dial target for %s", addr)
+				return nil, errors.New("missing SPIFFE dial target for " + addr)
 			}
 
 			rawConn, err := dialer.DialContext(ctx, network, dt.addr)

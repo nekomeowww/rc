@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/samber/lo"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -549,7 +550,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 	for _, initializer := range intent.Initializers {
 		if initializer.Image == "" {
-			return nil, fmt.Errorf("workspace initializer %s has no runtime image", initializer.Name)
+			return nil, errors.New("workspace initializer " + initializer.Name + " has no runtime image")
 		}
 
 		encoded, err := lifecycle.Encode([]lifecycle.Action{initializer.Action})
@@ -959,10 +960,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	}}}
 	mounts := []corev1.VolumeMount{{Name: homeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)}}
 
-	actions := make([]lifecycle.Action, 0, len(intent.Initializers))
-	for _, initializer := range intent.Initializers {
-		actions = append(actions, initializer.Action)
-	}
+	actions := lo.Map(intent.Initializers, func(initializer Initializer, _ int) lifecycle.Action { return initializer.Action })
 
 	encoded, err := lifecycle.Encode(actions)
 	if err != nil {
@@ -975,7 +973,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	quotedEndpoint := shellescape.Quote(runtime.layout.endpoint)
 	quotedStateDir := shellescape.Quote(stateDirectory)
 
-	startup := fmt.Sprintf("set -eu\nmkdir -p %s %s\n", shellescape.Quote(runtime.layout.run), quotedStateDir)
+	startup := "set -eu\nmkdir -p " + shellescape.Quote(runtime.layout.run) + " " + quotedStateDir + "\n"
 	if len(actions) > 0 {
 		startup += fmt.Sprintf("%s %s %s %s\n", quotedExec, lifecycleCommand, actionsArgument, shellescape.Quote(encoded))
 	}

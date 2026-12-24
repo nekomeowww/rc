@@ -253,7 +253,7 @@ func DialGRPCDataPlaneAuthenticator(
 
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(caPEM) {
-			return nil, nil, fmt.Errorf("parse gRPC auth CA %s: no certificates found", caFile)
+			return nil, nil, errors.New("parse gRPC auth CA " + caFile + ": no certificates found")
 		}
 
 		creds = credentials.NewTLS(&tls.Config{

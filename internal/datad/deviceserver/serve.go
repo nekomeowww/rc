@@ -72,7 +72,7 @@ func ReadTokenFile(path string, allowUnauthenticated bool) (string, error) {
 
 	token := strings.TrimSpace(string(data))
 	if token == "" && !allowUnauthenticated {
-		return "", fmt.Errorf("token file %s is empty", trimmedPath)
+		return "", errors.New("token file " + trimmedPath + " is empty")
 	}
 
 	return token, nil

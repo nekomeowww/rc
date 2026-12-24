@@ -27,6 +27,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/exp/collection/set"
 )
 
 const (
@@ -113,7 +115,7 @@ type DisplayStreamProxy struct {
 
 	mu        sync.Mutex
 	closed    bool
-	conns     map[*proxiedConn]struct{}
+	conns     set.Set[*proxiedConn]
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 }
@@ -174,7 +176,7 @@ func NewDisplayStreamProxy(
 		now:          nowFn,
 		ctx:          ctx,
 		cancel:       cancel,
-		conns:        make(map[*proxiedConn]struct{}),
+		conns:        make(set.Set[*proxiedConn]),
 	}
 
 	proxy.wg.Go(proxy.acceptLoop)
@@ -297,7 +299,7 @@ func (p *DisplayStreamProxy) registerConn(pair *proxiedConn) (time.Time, bool) {
 		return time.Time{}, false
 	}
 
-	p.conns[pair] = struct{}{}
+	p.conns.Insert(pair)
 
 	now := p.now()
 	if p.tracker != nil {
@@ -311,11 +313,11 @@ func (p *DisplayStreamProxy) unregisterConn(pair *proxiedConn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if _, exists := p.conns[pair]; !exists {
+	if !p.conns.Contains(pair) {
 		return
 	}
 
-	delete(p.conns, pair)
+	p.conns.Delete(pair)
 
 	if p.tracker != nil {
 		now := p.now()

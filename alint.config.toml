@@ -28,6 +28,10 @@ safety = "./.alint/safety"
 "design/typed-enums" = "warn"
 "design/api-shape" = "warn"
 "design/idiomatic-go-taste" = "warn"
+"design/go-sets" = "warn"
+"design/go-lo-collections" = "warn"
+"design/go-strconv-over-fmt" = "warn"
+"design/go-no-constructor-nil-checks" = "warn"
 "design/external-knowledge-provenance" = "warn"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
@@ -66,7 +70,11 @@ k8s = "./.alint/k8s"
 [config.group.rules]
 "k8s/convergent-reconcile" = "warn"
 
-# Tests: tests that can fail, and private data.
+# Tests: tests that can fail, and private data. The design/go-* rules stay
+# off: tests build expected values with literals and `fmt` freely, a nil
+# check in a test is an assertion, and on test files go-sets and
+# go-lo-collections were below 50% precision in the first repository scan
+# (table-driven `t.Run` loops and maps of expected data).
 [[config.group]]
 files = ["**/*_test.go"]
 

@@ -13,7 +13,6 @@ Report a finding when the reviewed file contains one of these defects:
 - Premature micro-helper fragmentation or dead boolean flags: scattering trivial 2-6 line single-use private helpers (such as tiny literal builders or thin single-step shims) that force readers to jump around a file without naming a non-obvious domain invariant or removing duplication; or unexported helpers taking constant/dead positional boolean flags.
 - Context business smuggling: storing business configuration, domain objects, resolved snapshots, mutable state, or service/client handles in `context.Context` via `context.WithValue`, or reading them via `ctx.Value(...)`, instead of passing explicit typed parameters or struct fields.
 - Imperative option closures or deferred errors: an option, setter, or configuration closure performs fallible or outside-world I/O work, or stores a deferred error on the value for later methods to check, instead of doing the work and returning the error directly in the constructor or action.
-- Trivial hand-written collection loops: a verbose loop that only maps, filters, groups, or collects keys or values (with no early returns, error handling, or subtle ordering) where a standard collection helper (such as `samber/lo` or stdlib `slices`/`maps`) states the intent plainly.
 
 Anchor the finding on the offending declaration, call, or branch. State which pattern it violates and the idiomatic Go replacement, without writing full code.
 
@@ -24,6 +23,6 @@ Do not report:
 - Structs with serialization tags (JSON/YAML/etc.), plain exported config/option structs, or structs that own methods representing a domain concept.
 - Exported wrappers carrying a `// Deprecated:` notice, interface-adaptation methods, exported domain naming/key/label builders that encapsulate package-owned suffix, prefix, or format constants, or helpers that wrap errors with context, enforce a domain invariant, or are reused across callers.
 - Standard observability, transport, or request-identity metadata in `context.Context` (loggers, OpenTelemetry spans/baggage, request/trace IDs, auth principals, HTTP/gRPC metadata).
-- Loops with early returns, error handling, side effects, or ordering semantics that are clearer than a collection helper.
+- Hand-written collection loops and `lo` replacements: a separate rule owns them.
 - Generated code and tests.
 """

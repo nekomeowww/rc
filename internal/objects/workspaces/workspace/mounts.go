@@ -21,17 +21,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/samber/lo"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
@@ -294,19 +293,45 @@ func FindHeldWorktrees(ctx context.Context, kube client.Client, ws *workspacesv1
 // ReleaseWorktreeMounts retains only the Worktree holders in keep (or releases
 // every holder owned by ws when keep is nil). The candidates come from the
 // cache through WorktreeHolderIndex; each change is a compare-and-swap on the
-// live Worktree. A hold the cache does not show yet is released on the pass
-// its Worktree event starts.
+// live Worktree. A cached hold that keep already allows is skipped without a
+// read. A hold the cache does not show yet is released on the pass its
+// Worktree event starts: only ws adds or upgrades its own hold, and the
+// Worktree watch maps every holder back to its Workspace.
 func ReleaseWorktreeMounts(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	keep map[string]holdset.Mode,
 ) error {
-	candidates, err := FindHeldWorktrees(ctx, kube, ws)
+	held, err := FindHeldWorktrees(ctx, kube, ws)
 	if err != nil {
 		return err
 	}
 
+	key := worktrees.WorkspaceHolder(ws, worktrees.Read).Key()
+	candidates := lo.Filter(held, func(worktree repositoriesv1alpha1.Worktree, _ int) bool {
+		return holdNeedsRelease(&worktree, key, keep)
+	})
+
 	return worktreeMountAccess(kube, live).Retain(ctx, ws, candidates, keep)
+}
+
+// holdNeedsRelease reports whether the cached worktree shows the holder key
+// in a mode keep no longer allows. An unreadable hold set reports true, so
+// the live compare-and-swap decides.
+func holdNeedsRelease(worktree *repositoriesv1alpha1.Worktree, key string, keep map[string]holdset.Mode) bool {
+	state, err := worktrees.Decode(worktree)
+	if err != nil {
+		return true
+	}
+
+	existing, found := state.Find(key)
+	if !found {
+		return false
+	}
+
+	mode, kept := keep[worktree.Name]
+
+	return !kept || (mode == worktrees.Read && existing.Mode == worktrees.Write)
 }
 
 // SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
@@ -326,50 +351,67 @@ func (ws *Workspace) SyncLinuxHotMounts(ctx context.Context, kube client.Client,
 }
 
 // ReleaseOldWorktreeMounts releases unmounted Worktrees and downgrades writers
-// that became read-only, checkpointing the reconciled mount generation on
-// ws.Pod so steady-state Ready passes skip live Worktree scans.
+// that became read-only. It acts on the holds the cache shows, so a
+// steady-state pass reads nothing live; a hold the cache has not delivered
+// yet is released by the pass its Worktree event starts.
 func (ws *Workspace) ReleaseOldWorktreeMounts(ctx context.Context, kube client.Client, live client.Reader) error {
-	const annotation = metadata.AnnotationWorkspaceWorktreeMountGeneration
+	return ReleaseWorktreeMounts(ctx, kube, live, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
+}
 
-	generation := strconv.FormatInt(ws.Raw.Generation, 10)
-	if ws.Pod.Annotations[annotation] == generation {
+// RepositoryHolderIndex indexes Repository access Leases by the UIDs of the
+// Workspaces in their hold set, so a Workspace finds the Repositories it
+// holds from the cache instead of listing every Repository in its namespace.
+const RepositoryHolderIndex = "rc.workspace.repositoryHolders"
+
+// RepositoryHolderIndexValues extracts RepositoryHolderIndex values. An
+// unreadable hold set indexes nothing; the Repository controller's sweep
+// fails closed on it.
+func RepositoryHolderIndexValues(object client.Object) []string {
+	lease, ok := object.(*coordinationv1.Lease)
+	if !ok {
 		return nil
 	}
 
-	err := ReleaseWorktreeMounts(ctx, kube, live, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
+	state, err := repositoryaccess.Decode(lease)
 	if err != nil {
-		return err
+		return nil
 	}
 
-	before := ws.Pod.DeepCopy()
-	if ws.Pod.Annotations == nil {
-		ws.Pod.Annotations = make(map[string]string)
-	}
+	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (string, bool) {
+		return string(holder.UID), holder.Kind == repositoryaccess.KindWorkspace && holder.UID != ""
+	}))
+}
 
-	ws.Pod.Annotations[annotation] = generation
+// FindHeldRepositoryLeases lists, from the cache, the Repository access
+// Leases whose hold set names ws.
+func FindHeldRepositoryLeases(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]coordinationv1.Lease, error) {
+	held := new(coordinationv1.LeaseList)
 
-	err = runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
+	err := kube.List(ctx, held, client.InNamespace(ws.Namespace), client.MatchingFields{RepositoryHolderIndex: string(ws.UID)})
 	if err != nil {
-		return fmt.Errorf("patch: %w", err)
+		return nil, fmt.Errorf("list Repository access Leases held by Workspace %s: %w", ws.Name, err)
 	}
 
-	return nil
+	return held.Items, nil
 }
 
 // ReleaseRepositoryMounts drops ws's mount reservations from every Repository
-// in its namespace. Call only after the runtime and hot-mount helpers are gone.
+// whose access Lease the cache shows ws holding; each release is a
+// compare-and-swap on the live Lease. Call only after the runtime and
+// hot-mount helpers are gone. A hold the cache does not show yet is released
+// by the pass its Lease event starts, or, once ws is gone, by the Repository
+// controller's sweep.
 func ReleaseRepositoryMounts(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace) error {
-	repositories := new(repositoriesv1alpha1.RepositoryList)
-	err := live.List(ctx, repositories, client.InNamespace(ws.Namespace))
+	leases, err := FindHeldRepositoryLeases(ctx, kube, ws)
 	if err != nil {
-		return fmt.Errorf("list Repositories to release Workspace mounts: %w", err)
+		return err
 	}
 
 	gate := repositoryGate(kube, live)
 	key := repositoryaccess.Holder(repositoryaccess.KindWorkspace, ws, repositoryaccess.Mount).Key()
 
-	for index := range repositories.Items {
-		err = gate.Release(ctx, &repositories.Items[index], key)
+	for index := range leases {
+		err = gate.ReleaseLease(ctx, client.ObjectKeyFromObject(&leases[index]), key)
 		if err != nil {
 			return err
 		}

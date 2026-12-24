@@ -129,7 +129,7 @@ func TestStorageReadyHomeConflict(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(primarySC, fallbackSC, ws, failedPVC, failEvent).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{

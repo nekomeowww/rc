@@ -112,7 +112,7 @@ func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspac
 	objects = append(objects, workspace)
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		WithStatusSubresource(objects...).
 		WithStatusSubresource(&corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 		WithObjects(objects...).

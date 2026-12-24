@@ -215,6 +215,15 @@ func (g Gate) Release(ctx context.Context, repository *repositoriesv1alpha1.Repo
 	return holdset.Release(ctx, g.Store(repository), key)
 }
 
+// ReleaseLease removes this holder from the access Lease named lease, for
+// callers that found the Lease rather than its Repository. Consumers must be
+// stopped first. An absent Lease holds nothing and is not created.
+func (g Gate) ReleaseLease(ctx context.Context, lease client.ObjectKey, key string) error {
+	store := holdset.LeaseStore{Client: g.Client, Reader: g.Reader, Key: lease, Annotation: StateAnnotation}
+
+	return holdset.Release(ctx, store, key)
+}
+
 // ReleaseNamed releases key from the current incarnation of a Repository named
 // by an owner's spec. Earlier incarnations' Leases are garbage collected with them.
 func (g Gate) ReleaseNamed(ctx context.Context, repository client.ObjectKey, key string) error {

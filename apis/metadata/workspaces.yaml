@@ -286,15 +286,6 @@ annotations:
       Records the warm pool template digest on a WorkspaceWarmPool Pod to
       detect template drift and match adoption candidates.
 
-  - name: workspaces.rc.ayaka.io/worktree-mount-generation
-    const: AnnotationWorkspaceWorktreeMountGeneration
-    resources:
-      - Pod
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Checkpoints the Workspace generation whose Worktree mount holders have
-      been reconciled on a runtime Pod.
 
   - name: workspaces.rc.ayaka.io/write-worktrees
     const: AnnotationWorkspaceWriteWorktrees

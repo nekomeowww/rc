@@ -2,7 +2,6 @@ package workspacectrl
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
@@ -69,7 +68,7 @@ func TestWorktreeAdmission(t *testing.T) {
 				home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
 				require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 				pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
-				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 				gate := repositoryaccess.Gate{Client: c, Reader: c}
 				admission, err := gate.Acquire(ctx, parent, repositoryaccess.Holder(repositoryaccess.KindWorkspace, workspace, repositoryaccess.Mount), true)
 				require.NoError(t, err)
@@ -126,11 +125,19 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 
 		lists, patches, reads := 0, 0, 0
-		failCheckpoint := false
-		checkpointError := errors.New("injected Pod checkpoint failure")
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &corev1.Pod{}).WithObjects(workspace, worktree, home).WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if _, ok := list.(*repositoriesv1alpha1.WorktreeList); ok {
+				// The holder index lookup reads only the Worktrees ws holds
+				// from the cache; count enumerations of the namespace.
+				var listOpts client.ListOptions
+				listOpts.ApplyOptions(opts)
+
+				scoped := false
+				if listOpts.FieldSelector != nil {
+					_, scoped = listOpts.FieldSelector.RequiresExactMatch(worktreeHolderIndexName)
+				}
+
+				if _, ok := list.(*repositoriesv1alpha1.WorktreeList); ok && !scoped {
 					lists++
 				}
 
@@ -144,17 +151,13 @@ func TestWorktreeAdmission(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-				if _, ok := obj.(*corev1.Pod); ok && failCheckpoint {
-					return checkpointError
-				}
-
 				if _, ok := obj.(*repositoriesv1alpha1.Worktree); ok {
 					patches++
 				}
 
 				return c.Patch(ctx, obj, patch, opts...)
 			},
-		}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+		}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		r := WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 		_, err := r.Reconcile(ctx, req)
@@ -208,12 +211,6 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(helper), helper))
 		helper.Finalizers = nil
 		require.NoError(t, kube.Update(ctx, helper))
-		// A failed checkpoint must keep the topology transition retryable.
-		failCheckpoint = true
-		_, err = r.Reconcile(ctx, req)
-		require.ErrorIs(t, err, checkpointError)
-
-		failCheckpoint = false
 		r = WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)
@@ -225,6 +222,57 @@ func TestWorktreeAdmission(t *testing.T) {
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)
 		assert.Zero(t, lists, "cleanup does not recur after topology converges")
+	})
+
+	// ROOT CAUSE:
+	//
+	// The suspended path skipped the release when the Workspace recorded no
+	// runtime Pod and the cache showed no Worktree it held. A Repository mount
+	// hold admitted for a Pod that was never created (a crash between the
+	// admission and the create, or a suspend in that window) stayed held, and
+	// blocked the Repository's writers, until the Workspace next stopped a Pod
+	// or was deleted.
+	//
+	// Repository holds are now found in the cache through
+	// RepositoryHolderIndex, and the suspended path releases them too.
+	t.Run("releases a Repository hold of a suspended Workspace that records no Pod", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+
+		scheme := newTestScheme(t)
+
+		parent := &repositoriesv1alpha1.Repository{
+			Name: "orphan-parent", Namespace: testNamespace, UID: "orphan-parent-uid", Generation: 1,
+			Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: "orphan-parent", Conditions: []metav1.Condition{{
+				Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1,
+			}}},
+		}
+		workspace := &workspacesv1alpha1.Workspace{
+			Name: "orphan-hold", Namespace: testNamespace, UID: "orphan-hold-uid",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Storage:      &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")},
+				Mounts:       []workspacesv1alpha1.WorkspaceMount{{Name: "parent-mount", Path: "parent", RepositoryRef: &workspacesv1alpha1.LocalReference{Name: parent.Name}}},
+			},
+		}
+		home := &corev1.PersistentVolumeClaim{Name: workspace.Name, Namespace: workspace.Namespace, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
+
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
+		gate := repositoryaccess.Gate{Client: c, Reader: c}
+		admission, err := gate.Acquire(ctx, parent, repositoryaccess.Holder(repositoryaccess.KindWorkspace, workspace, repositoryaccess.Mount), true)
+		require.NoError(t, err)
+		require.Equal(t, repositoryaccess.Admitted, admission)
+
+		r := WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, Config: newTestManagerConfigStore(t)}
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		require.NoError(t, err)
+
+		busy, err := gate.Busy(ctx, parent, "sync")
+		require.NoError(t, err)
+		assert.False(t, busy, "a suspended Workspace without a Pod must release its Repository hold")
 	})
 
 	t.Run("releases a closed mount while suspending", func(t *testing.T) {
@@ -240,7 +288,7 @@ func TestWorktreeAdmission(t *testing.T) {
 		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 		require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
-		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		gate := worktrees.MountAccess{Client: kube, Reader: kube}
 		admitted, err := gate.Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Read))
 		require.NoError(t, err)

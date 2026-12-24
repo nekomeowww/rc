@@ -257,7 +257,8 @@ var _ = Describe("Workspace lifecycle API", func() {
 		})
 
 		owner := &workspacectrl.WorkspaceReconciler{
-			Client:    intercepted,
+			// The phase table lists by manager cache indexes on every pass.
+			Client:    withCacheIndexes(intercepted),
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
 			Config:    mustTestManagerConfigStore(withTestNeedyImage),

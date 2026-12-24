@@ -37,6 +37,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/internal/testutil/nettest"
 )
 
 // WORKAROUND: Run TestServeDeviceAutoStart subtests serially (no t.Parallel).
@@ -65,12 +66,13 @@ func TestServeDeviceAutoStart(t *testing.T) { //nolint:paralleltest // serial: t
 			"exit 0\n"
 		require.NoError(t, os.WriteFile(fakeBin, []byte(script), 0o700))
 
-		internalAddr := reserveFreeTCPAddress(t)
+		listeners := nettest.New(t)
+		internalAddr := listeners.Bind(t)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		cmd := newServeDeviceCommand()
+		cmd := newServeDeviceCommandFor(&serveDeviceOptions{listen: listeners.Listen})
 		cmd.SetArgs([]string{
 			flagInternalListen, internalAddr,
 			flagInternalTokenFile, internalTokenPath,
@@ -145,15 +147,19 @@ func TestServeDeviceAutoStart(t *testing.T) { //nolint:paralleltest // serial: t
 			"esac\n"
 		require.NoError(t, os.WriteFile(fakeBin, []byte(script), 0o700))
 
-		internalAddr := reserveFreeTCPAddress(t)
-		displayAddr := reserveFreeTCPAddress(t)
-		_, displayPortStr, err := net.SplitHostPort(displayAddr)
+		listeners := nettest.New(t)
+		internalAddr := listeners.Bind(t)
+		// The display proxy binds 0.0.0.0:<port>; the lease is keyed by it.
+		displaySocket := listeners.Bind(t)
+		_, displayPortStr, err := net.SplitHostPort(displaySocket)
 		require.NoError(t, err)
+		listeners.Alias(net.JoinHostPort("0.0.0.0", displayPortStr), displaySocket)
+		upstreamSocket := listeners.BindEphemeral(t)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		cmd := newServeDeviceCommand()
+		cmd := newServeDeviceCommandFor(&serveDeviceOptions{listen: listeners.Listen})
 		cmd.SetArgs([]string{
 			flagInternalListen,
 			internalAddr,
@@ -205,7 +211,9 @@ func TestServeDeviceAutoStart(t *testing.T) { //nolint:paralleltest // serial: t
 
 		assert.True(t, strings.HasPrefix(upstreamAddr, "127.0.0.1:"))
 
-		upstreamLn, err := net.Listen("tcp", upstreamAddr)
+		require.Equal(t, upstreamSocket, upstreamAddr, "x86sim serve gets the loopback port the driver allocated")
+
+		upstreamLn, err := listeners.Listen(ctx, "tcp", upstreamAddr)
 		require.NoError(t, err)
 
 		var upstreamWG sync.WaitGroup

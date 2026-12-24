@@ -80,7 +80,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(ws, worktree, &corev1.PersistentVolumeClaim{}).
-			WithObjects(ws, worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+			WithObjects(ws, worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(ws)
 
@@ -137,7 +137,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(ws, worktree, home, &corev1.Pod{}).
-			WithObjects(ws, worktree, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+			WithObjects(ws, worktree, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(ws)
 
@@ -198,7 +198,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		ws := &workspacesv1alpha1.Workspace{
 			Name: "explicit-worktree", Namespace: testNamespace,
@@ -251,7 +251,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: environment.Name}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithStatusSubresource(ws, environment, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(environment, ws, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName)).
 			Build()
@@ -324,7 +324,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: first.Name}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithStatusSubresource(ws, first, second, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(first, second, ws, revisionPVC(t, scheme, first, first.Status.CurrentVolumeClaimName)).
 			Build()
@@ -421,7 +421,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithStatusSubresource(ws, environment, worktree, &workspacesv1alpha1.WorkspaceExec{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(environment, prefix, worktree, ws, revisionPVC(t, scheme, environment, environment.Status.CurrentVolumeClaimName), revisionPVC(t, scheme, prefix, testPrefixEarlier)).
 			Build()
@@ -655,7 +655,7 @@ func TestReconcileWorkspace(t *testing.T) {
 				}
 				foreignPod := &corev1.Pod{
 					Name: ws.Name, Namespace: ws.Namespace, UID: types.UID("foreign-pod-uid")}
-				kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 					WithStatusSubresource(ws, home, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
 					WithObjects(ws, home, foreignPod).
 					Build()
@@ -689,7 +689,7 @@ func TestReconcileWorkspace(t *testing.T) {
 			Finalizers: []string{workspaceFinalizer}}
 		foreignPod := &corev1.Pod{
 			Name: ws.Name, Namespace: ws.Namespace, UID: types.UID("foreign-pod-uid")}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithStatusSubresource(ws, foreignPod, &workspacesv1alpha1.WorkspaceExec{}).
 			WithObjects(ws, foreignPod).
 			Build()

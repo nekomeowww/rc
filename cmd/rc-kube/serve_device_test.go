@@ -32,21 +32,8 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/internal/testutil/nettest"
 )
-
-func reserveFreeTCPAddress(t *testing.T) string {
-	t.Helper()
-
-	const ephemeralLoopback = "127.0.0.1:0"
-
-	lis, err := net.Listen("tcp", ephemeralLoopback)
-	require.NoError(t, err)
-
-	addr := lis.Addr().String()
-	require.NoError(t, lis.Close())
-
-	return addr
-}
 
 const (
 	flagInternalListen    = "--internal-listen"
@@ -123,14 +110,15 @@ func TestServeDeviceCommand(t *testing.T) {
 		internalTokenPath := filepath.Join(t.TempDir(), "internal-token")
 		require.NoError(t, os.WriteFile(internalTokenPath, []byte("internal-secret\n"), 0o600))
 
-		internalAddr := reserveFreeTCPAddress(t)
+		listeners := nettest.New(t)
+		internalAddr := listeners.Bind(t)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
 		var errBuf bytes.Buffer
 
-		cmd := newServeDeviceCommand()
+		cmd := newServeDeviceCommandFor(&serveDeviceOptions{listen: listeners.Listen})
 		cmd.SetErr(&errBuf)
 		cmd.SetArgs([]string{
 			flagInternalListen, internalAddr,
@@ -205,8 +193,9 @@ func TestServeDeviceCommand(t *testing.T) {
 		require.NoError(t, os.WriteFile(internalTokenPath, []byte("internal-secret\n"), 0o600))
 		require.NoError(t, os.WriteFile(hardwareTokenPath, []byte("hardware-secret\n"), 0o600))
 
-		internalAddr := reserveFreeTCPAddress(t)
-		hardwareAddr := reserveFreeTCPAddress(t)
+		listeners := nettest.New(t)
+		internalAddr := listeners.Bind(t)
+		hardwareAddr := listeners.Bind(t)
 
 		hwBindEntered := make(chan struct{})
 		releaseHWBind := make(chan struct{})
@@ -223,7 +212,7 @@ func TestServeDeviceCommand(t *testing.T) {
 					<-releaseHWBind
 				}
 
-				return (&net.ListenConfig{}).Listen(ctx, network, address)
+				return listeners.Listen(ctx, network, address)
 			},
 		}
 
@@ -292,6 +281,18 @@ func TestServeDeviceCommand(t *testing.T) {
 		}
 	})
 
+	// ROOT CAUSE:
+	//
+	// These tests reserved a port by listening on 127.0.0.1:0, closing it,
+	// and passing the address to serve-device, which bound it again; this
+	// subtest also bound the address a third time to prove it was closed.
+	// Another test package running at the same time could take the port in
+	// either gap, so serve-device or the check failed with "bind: address
+	// already in use" (2 of 3 full `make test` runs).
+	//
+	// The tests now pass serve-device a listen hook (nettest.Listeners) that
+	// leases sockets bound for the whole test, and check the release through
+	// the lease instead of binding again.
 	t.Run("closes lifecycle listener cleanly when hardware listener fails to bind", func(t *testing.T) {
 		t.Parallel()
 
@@ -307,9 +308,10 @@ func TestServeDeviceCommand(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = occupied.Close() })
 
-		internalAddr := reserveFreeTCPAddress(t)
+		listeners := nettest.New(t)
+		internalAddr := listeners.Bind(t)
 
-		cmd := newServeDeviceCommand()
+		cmd := newServeDeviceCommandFor(&serveDeviceOptions{listen: listeners.Listen})
 		cmd.SetArgs([]string{
 			flagInternalListen, internalAddr,
 			flagInternalTokenFile, internalTokenPath,
@@ -321,11 +323,7 @@ func TestServeDeviceCommand(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "listen hardware gRPC")
 
-		// Internal lifecycle address must have been closed cleanly on error.
-		rebound, reboundErr := net.Listen("tcp", internalAddr)
-		require.NoError(t, reboundErr, "lifecycle listener must be closed when hardware bind fails")
-
-		_ = rebound.Close()
+		assert.True(t, listeners.Released(internalAddr), "lifecycle listener must be closed when hardware bind fails")
 	})
 }
 
@@ -342,13 +340,14 @@ func TestServeDeviceEnvFallbacks(t *testing.T) {
 		t.Setenv("RC_DEVICE_INTERNAL_TOKEN_FILE", internalTokenPath)
 		t.Setenv("RC_DEVICE_TOKEN_FILE", hardwareTokenPath)
 
-		internalAddr := reserveFreeTCPAddress(t)
-		hardwareAddr := reserveFreeTCPAddress(t)
+		listeners := nettest.New(t)
+		internalAddr := listeners.Bind(t)
+		hardwareAddr := listeners.Bind(t)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		cmd := newServeDeviceCommand()
+		cmd := newServeDeviceCommandFor(&serveDeviceOptions{listen: listeners.Listen})
 		cmd.SetArgs([]string{
 			flagInternalListen, internalAddr,
 			flagHardwareListen, hardwareAddr,

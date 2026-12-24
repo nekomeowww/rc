@@ -162,12 +162,10 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 // releaseClaims releases the Worktree and Repository mount reservations once
 // the runtime Pod is gone, and clears status.podName. It does nothing, and
 // makes no live read, when the Workspace has no Pod recorded and the cache
-// shows no Worktree it holds.
-//
-// NOTICE: a crash after admitting the mounts of a new Pod but before creating
-// it leaves Repository mount reservations that nothing records. Worktree
-// holds are found through WorktreeHolderIndex; the Repository ones are
-// released when the Workspace next stops a Pod or is deleted.
+// shows no Worktree or Repository it holds. Holds are found through
+// WorktreeHolderIndex and RepositoryHolderIndex, so a hold admitted for a
+// Pod that was never created is released too, on the pass its Worktree or
+// Lease event starts.
 func (s *workspaceState) releaseClaims() (bool, error) {
 	raw := s.raw()
 
@@ -176,7 +174,12 @@ func (s *workspaceState) releaseClaims() (bool, error) {
 		return false, err
 	}
 
-	if raw.Status.PodName == "" && len(held) == 0 {
+	leases, err := workspace.FindHeldRepositoryLeases(s, s.Kube().Client(), raw)
+	if err != nil {
+		return false, err
+	}
+
+	if raw.Status.PodName == "" && len(held) == 0 && len(leases) == 0 {
 		return true, nil
 	}
 

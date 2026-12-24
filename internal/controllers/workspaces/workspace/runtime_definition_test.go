@@ -90,7 +90,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				},
 			}
 
-			kube := k8stest.NewFakeClientBuilder(t, ws).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			kube := k8stest.NewFakeClientBuilder(t, ws).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				WithStatusSubresource(ws).
 				Build()
 
@@ -160,7 +160,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
 				WithStatusSubresource(ws, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -241,7 +241,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
 				WithStatusSubresource(ws, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -318,7 +318,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, rd, ws, homePVC).
 				WithStatusSubresource(ws, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -396,7 +396,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws).
 				WithStatusSubresource(ws).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -457,7 +457,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, rd, ws).
 				WithStatusSubresource(ws).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -497,7 +497,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				},
 			}
 
-			kube := k8stest.NewFakeClientBuilder(t, ws).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			kube := k8stest.NewFakeClientBuilder(t, ws).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				WithStatusSubresource(ws).
 				Build()
 
@@ -545,7 +545,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws).
 				WithStatusSubresource(ws).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -584,7 +584,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				},
 			}
 
-			kube := k8stest.NewFakeClientBuilder(t, pool).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			kube := k8stest.NewFakeClientBuilder(t, pool).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				WithStatusSubresource(pool).
 				Build()
 

@@ -24,6 +24,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/stretchr/testify/require"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -202,6 +203,14 @@ const (
 )
 
 func newWorktreeIndexObject() client.Object { return new(repositoriesv1alpha1.Worktree) }
+
+const repositoryHolderIndexName = workspace.RepositoryHolderIndex
+
+func newLeaseIndexObject() client.Object { return new(coordinationv1.Lease) }
+
+func repositoryHolderNames(obj client.Object) []string {
+	return workspace.RepositoryHolderIndexValues(obj)
+}
 
 func worktreeHolderNames(obj client.Object) []string {
 	worktree, ok := obj.(*repositoriesv1alpha1.Worktree)

@@ -37,6 +37,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/internal/testutil/nettest"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
@@ -109,6 +110,19 @@ esac
 // into the forked child briefly before O_CLOEXEC runs, causing ETXTBSY on exec.
 // Reference: https://github.com/golang/go/issues/22315
 // Remove when: TestX86SimDriver stops writing executable scripts to disk during tests.
+// boundPort returns the port of a loopback address from nettest.
+func boundPort(t *testing.T, addr string) int32 {
+	t.Helper()
+
+	_, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+
+	parsed, err := strconv.ParseInt(port, 10, 32)
+	require.NoError(t, err)
+
+	return int32(parsed)
+}
+
 func TestX86SimDriver(t *testing.T) {
 	// ROOT CAUSE:
 	//
@@ -780,16 +794,12 @@ case "$1" in
 esac
 `)
 
-		// Reserve a free loopback port for the driver's external display proxy.
-		probeLn, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-
-		displayTCPAddr, ok := probeLn.Addr().(*net.TCPAddr)
-		require.True(t, ok)
-
-		displayPort := int32(displayTCPAddr.Port)
-
-		require.NoError(t, probeLn.Close())
+		// The display proxy port and the loopback ports for x86sim serve
+		// (one for Start, one for Reboot) stay bound for the whole test.
+		listeners := nettest.New(t)
+		displayPort := boundPort(t, listeners.Bind(t))
+		listeners.BindEphemeral(t)
+		listeners.BindEphemeral(t)
 
 		tracker := NewActivityTracker()
 		drv := NewX86SimDriver(X86SimDriverConfig{
@@ -797,6 +807,7 @@ esac
 			DisplayPort:       displayPort,
 			DisplayListenHost: "127.0.0.1",
 			ActivityTracker:   tracker,
+			Listen:            listeners.Listen,
 		})
 		t.Cleanup(func() {
 			_, _ = drv.Stop(context.Background(), WithForce())
@@ -825,7 +836,7 @@ esac
 
 		// Stand up a real echo listener on the loopback address handed to x86sim serve.
 		startEchoOn := func(addr string) func() {
-			ln, listenErr := net.Listen("tcp", addr)
+			ln, listenErr := listeners.Listen(t.Context(), "tcp", addr)
 			require.NoError(t, listenErr)
 
 			var wg sync.WaitGroup
@@ -945,9 +956,7 @@ esac
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
 
-		rebound, err := net.Listen("tcp", displayAddr)
-		require.NoError(t, err, "DisplayPort must be released after Stop")
-		require.NoError(t, rebound.Close())
+		assert.True(t, listeners.Released(displayAddr), "DisplayPort must be released after Stop")
 	})
 
 	t.Run("closes display stream proxy when display server crashes unexpectedly", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
@@ -971,27 +980,22 @@ case "$1" in
 esac
 `)
 
-		probeLn, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-
-		displayTCPAddr, ok := probeLn.Addr().(*net.TCPAddr)
-		require.True(t, ok)
-
-		displayPort := int32(displayTCPAddr.Port)
-
-		require.NoError(t, probeLn.Close())
+		listeners := nettest.New(t)
+		displayPort := boundPort(t, listeners.Bind(t))
+		listeners.BindEphemeral(t)
 
 		drv := NewX86SimDriver(X86SimDriverConfig{
 			BinaryPath:        bin,
 			DisplayPort:       displayPort,
 			DisplayListenHost: "127.0.0.1",
 			ActivityTracker:   NewActivityTracker(),
+			Listen:            listeners.Listen,
 		})
 		t.Cleanup(func() {
 			_, _ = drv.Stop(context.Background(), WithForce())
 		})
 
-		_, err = drv.Start(context.Background())
+		_, err := drv.Start(context.Background())
 		require.NoError(t, err)
 
 		require.Eventually(t, func() bool {
@@ -1002,14 +1006,7 @@ esac
 
 		displayAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(displayPort)))
 		require.Eventually(t, func() bool {
-			rebound, listenErr := net.Listen("tcp", displayAddr)
-			if listenErr != nil {
-				return false
-			}
-
-			_ = rebound.Close()
-
-			return true
+			return listeners.Released(displayAddr)
 		}, 2*time.Second, 20*time.Millisecond, "DisplayPort must be released after unexpected display server exit")
 	})
 

@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **57** (**26** labels, **31** annotations) across **6** domains.
+Total registered keys: **56** (**26** labels, **30** annotations) across **6** domains.
 
 ## Configs
 
@@ -124,5 +124,4 @@ Total registered keys: **57** (**26** labels, **31** annotations) across **6** d
 | `workspaces.rc.ayaka.io/source-environment` | `PersistentVolumeClaim` | No | Alpha | — | Records the source Home WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim. |
 | `workspaces.rc.ayaka.io/source-revision` | `PersistentVolumeClaim` | No | Alpha | — | Records the source WorkspaceEnvironment revision number on a Workspace home or prefix PersistentVolumeClaim. |
 | `workspaces.rc.ayaka.io/warm-pool-template-hash` | `Pod` | Yes | Alpha | — | Records the warm pool template digest on a WorkspaceWarmPool Pod to detect template drift and match adoption candidates. |
-| `workspaces.rc.ayaka.io/worktree-mount-generation` | `Pod` | Yes | Alpha | — | Checkpoints the Workspace generation whose Worktree mount holders have been reconciled on a runtime Pod. |
 | `workspaces.rc.ayaka.io/write-worktrees` | `Pod` | Yes | Alpha | — | Records the JSON list of Worktree names mounted read-write by a Workspace runtime Pod. |

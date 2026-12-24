@@ -185,7 +185,7 @@ func TestHotMounterReadConsistencySeparation(t *testing.T) {
 //
 // Switching it to runtimepods.PatchWithOptimisticLock causes
 // stale snapshots to fail with a Conflict error so the controller requeues with
-// a fresh Pod state, matching SyncPodMetadata and ReleaseOldWorktreeMounts.
+// a fresh Pod state, matching SyncPodMetadata.
 func TestAdoptPlanFingerprint(t *testing.T) {
 	t.Parallel()
 

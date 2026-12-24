@@ -98,7 +98,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 	}
 	kube := k8stest.NewFakeClientBuilder(t, pool, ws).
 		WithStatusSubresource(pool).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		Build()
 	poolController := warmpoolctrl.WorkspaceWarmPoolReconciler{
 		Client:    kube,

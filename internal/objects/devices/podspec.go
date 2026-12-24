@@ -44,7 +44,7 @@ const (
 	stateVolumeName            = "device-state"
 	stateVolumeMountPath       = "/var/lib/rc-device"
 	internalTokenVolumeName    = "internal-lifecycle-token"
-	internalTokenMountPath     = "/run/rc-internal"
+	internalTokenMountPath     = podmanifest.InternalTokenDirectory
 	InternalTokenSecretKey     = "token"
 	accessTokenVolumeName      = "device-access-token"
 	accessTokenMountPath       = "/run/rc-access"
@@ -52,7 +52,7 @@ const (
 	RcKubeVolumeName           = "rc-kube-bin"
 	RcKubeMountPath            = "/var/lib/rc-kube/bin"
 	rcKubeBinSubPath           = "usr/local/bin"
-	DefaultHardwarePort        = 44775
+	DefaultHardwarePort        = podmanifest.DefaultHardwarePort
 	defaultX86SimDisplayPort   = x86sim.DefaultDisplayPort
 )
 

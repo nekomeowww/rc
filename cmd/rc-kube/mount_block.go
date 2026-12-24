@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/rckube/install"
 	"github.com/nekomeowww/rc/pkg/blockdev"
 )
@@ -62,7 +63,7 @@ func newMountBlockCommand() *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		Use:   "mount-block",
+		Use:   podmanifest.MountBlockSubcommand,
 		Short: "Format, mount, and hold a Block-mode PVC until shutdown",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

@@ -29,12 +29,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
 const (
-	rcKubeImageExecutable = "/usr/local/bin/rc-kube"
-	mountBlockSubcommand  = "mount-block"
+	rcKubeImageExecutable = podmanifest.RCKubeImageExecutable
+	mountBlockSubcommand  = podmanifest.MountBlockSubcommand
 	bridgeSizeBytes       = 4 << 20
 )
 

@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
@@ -50,7 +51,7 @@ const (
 	runtimeVolumeSizeLimit = "64Mi"
 	// rcKubeImageExecutable is rc-kube in the rc-kube image. The image keeps
 	// tini and the enva symlink in the same directory.
-	rcKubeImageExecutable = "/usr/local/bin/rc-kube"
+	rcKubeImageExecutable = podmanifest.RCKubeImageExecutable
 	// rcKubeImageBinSubPath is the directory inside the rc-kube image mounted
 	// at RCKubeDirectory via Kubernetes ImageVolume (KEP-4639).
 	rcKubeImageBinSubPath = "usr/local/bin"

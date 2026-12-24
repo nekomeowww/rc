@@ -33,6 +33,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	"github.com/nekomeowww/rc/internal/rckube/install"
@@ -225,7 +226,7 @@ func newLifecycleCommand() *cobra.Command {
 }
 
 func newProcessCommand() *cobra.Command {
-	command := &cobra.Command{Use: "process", Short: "Bridge one request to the local supervisor"}
+	command := &cobra.Command{Use: podmanifest.ProcessCommandGroup, Short: "Bridge one request to the local supervisor"}
 	command.AddCommand(newStartCommand(), newStateCommand("inspect"), newStateCommand("stop"), newListCommand(), newPruneHistoryCommand(), newTouchCommand(), newActivityCommand(), newAttachCommand(), newLogsCommand(), newResizeCommand())
 
 	return command
@@ -254,7 +255,7 @@ func newStartCommand() *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(state)
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 
 	return command
 }
@@ -275,7 +276,7 @@ func newListCommand() *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(entries)
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 
 	return command
 }
@@ -299,7 +300,7 @@ func newPruneHistoryCommand() *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.State{})
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 	command.Flags().DurationVar(&policy.TTLAfterFinished, "ttl-after-finished", 0, "Remove a finished record after this age; zero disables")
 	command.Flags().IntVar(&policy.MaxEntries, "max-entries", 0, "Keep at most this many finished records; zero disables")
 	command.Flags().DurationVar(&policy.TranscriptTTL, "transcript-ttl", 0, "Remove a finished transcript after this age; zero disables")
@@ -325,7 +326,7 @@ func newTouchCommand() *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.State{})
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 
 	return command
 }
@@ -351,7 +352,7 @@ func newActivityCommand() *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(activity)
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 
 	return command
 }
@@ -383,7 +384,7 @@ func newStateCommand(action string) *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(state)
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 
 	return command
 }
@@ -403,8 +404,8 @@ func newAttachCommand() *cobra.Command {
 			return rcsupervisor.NewClient(socketPath).Attach(command.Context(), arguments[0], clientID, command.InOrStdin(), command.OutOrStdout(), options)
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
-	command.Flags().StringVar(&clientID, "client-id", "", "Stable identity for foreground terminal arbitration")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&clientID, podmanifest.ClientIDFlag, "", "Stable identity for foreground terminal arbitration")
 	command.Flags().Uint16Var(&options.Rows, "rows", 0, "Initial terminal rows")
 	command.Flags().Uint16Var(&options.Columns, "columns", 0, "Initial terminal columns")
 	command.Flags().BoolVar(&options.Lossless, "lossless", false, "Make the process wait for this client instead of dropping it when it falls behind")
@@ -424,7 +425,7 @@ func newLogsCommand() *cobra.Command {
 			return rcsupervisor.NewClient(socketPath).Logs(command.Context(), arguments[0], command.OutOrStdout())
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 
 	return command
 }
@@ -445,10 +446,10 @@ func newResizeCommand() *cobra.Command {
 			return rcsupervisor.NewClient(socketPath).Resize(command.Context(), arguments[0], clientID, rows, columns)
 		},
 	}
-	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
+	command.Flags().StringVar(&socketPath, podmanifest.SocketFlag, defaultEndpoint(), "Local Unix socket or Windows named pipe")
 	command.Flags().Uint16Var(&rows, "rows", 0, "Terminal rows")
 	command.Flags().Uint16Var(&columns, "columns", 0, "Terminal columns")
-	command.Flags().StringVar(&clientID, "client-id", "", "Attach client controlling the shared viewport")
+	command.Flags().StringVar(&clientID, podmanifest.ClientIDFlag, "", "Attach client controlling the shared viewport")
 	_ = command.MarkFlagRequired("rows")
 	_ = command.MarkFlagRequired("columns")
 

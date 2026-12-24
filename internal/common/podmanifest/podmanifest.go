@@ -23,3 +23,44 @@ package podmanifest
 // gRPC port served by rc-kube inside Device Pods. It is never advertised in
 // Device.status.endpoints or exposed via the Workspace-facing Service.
 const DefaultInternalLifecyclePort = 44774
+
+// DefaultHardwarePort is the gRPC port of the DeviceHardwareService that
+// rc-kube serve-device listens on inside Device Pods and that rcctl reaches
+// through a port-forward.
+const DefaultHardwarePort = 44775
+
+const (
+	// InternalTokenDirectory is where the manager mounts the Device lifecycle
+	// token Secret in Device Pods.
+	InternalTokenDirectory = "/run/rc-internal"
+	// InternalTokenFile is the lifecycle bearer token file rc-kube
+	// serve-device reads by default: the "token" key of the Secret mounted at
+	// InternalTokenDirectory.
+	InternalTokenFile = InternalTokenDirectory + "/token"
+)
+
+// RCKubeImageExecutable is the path of rc-kube inside the rc-kube image,
+// which keeps tini and the enva symlink in the same directory. The manager
+// runs it directly in init and sidecar containers that use the rc-kube image.
+const RCKubeImageExecutable = "/usr/local/bin/rc-kube"
+
+// MountBlockSubcommand is the rc-kube subcommand the manager runs in the
+// Native Sidecar that formats, mounts, and holds a Block-mode PVC.
+const MountBlockSubcommand = "mount-block"
+
+// The rc-kube process bridge: the manager and rcctl reach the in-Pod
+// Supervisor by running "BridgeCommand ProcessCommandGroup <action> ...
+// --SocketFlag <endpoint>" through Pod exec.
+const (
+	// BridgeCommand is the rc-kube executable name the Pod exec bridge runs
+	// when the target names no executable.
+	BridgeCommand = "rc-kube"
+	// ProcessCommandGroup is the rc-kube command group that bridges one
+	// request to the local Supervisor.
+	ProcessCommandGroup = "process"
+	// SocketFlag names the Supervisor endpoint flag of the process commands.
+	SocketFlag = "socket"
+	// ClientIDFlag names the attach client identity flag of the process
+	// attach and resize commands.
+	ClientIDFlag = "client-id"
+)

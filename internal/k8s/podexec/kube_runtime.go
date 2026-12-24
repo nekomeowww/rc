@@ -34,16 +34,17 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/streaming/pkg/httpstream"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const DefaultSocketPath = "/run/rc/rc-kube.sock"
 
 const (
-	runtimeBridgeCommand = "rc-kube"
-	runtimeProcessGroup  = "process"
-	runtimeSocketFlag    = "--socket"
-	runtimeClientIDFlag  = "--client-id"
+	runtimeBridgeCommand = podmanifest.BridgeCommand
+	runtimeProcessGroup  = podmanifest.ProcessCommandGroup
+	runtimeSocketFlag    = "--" + podmanifest.SocketFlag
+	runtimeClientIDFlag  = "--" + podmanifest.ClientIDFlag
 )
 
 // PodExecutor is the Kubernetes Pod exec system boundary.

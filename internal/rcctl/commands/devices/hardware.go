@@ -36,6 +36,7 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -43,7 +44,7 @@ import (
 )
 
 const (
-	defaultHardwareGRPCPort   int32 = 44775
+	defaultHardwareGRPCPort   int32 = podmanifest.DefaultHardwarePort
 	defaultHardwareRPCTimeout       = 15 * time.Second
 )
 

@@ -28,14 +28,12 @@ import (
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/datad/deviceserver"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
-const (
-	defaultInternalTokenFile = "/run/rc-internal/token"
-	defaultHardwareListen    = "0.0.0.0:44775"
-)
+const defaultInternalTokenFile = podmanifest.InternalTokenFile
 
 type fidelityFlag x86sim.Fidelity
 
@@ -86,6 +84,7 @@ type serveDeviceOptions struct {
 
 func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
 	defaultInternalListen := fmt.Sprintf("0.0.0.0:%d", deviceserver.DefaultInternalLifecyclePort)
+	defaultHardwareListen := fmt.Sprintf("0.0.0.0:%d", podmanifest.DefaultHardwarePort)
 
 	fs.StringVar(&o.internalListen, "internal-listen", defaultInternalListen, "Listen address for controller-only DeviceLifecycleService gRPC")
 	fs.StringVar(&o.internalTokenFile, "internal-token-file", defaultInternalTokenFile, "Bearer token file for DeviceLifecycleService")

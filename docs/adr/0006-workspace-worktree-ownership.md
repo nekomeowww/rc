@@ -206,7 +206,7 @@ kind create cluster --name rc-ownership-gc --image kindest/node:v1.36.1 \
   --kubeconfig "$PWD/bin/ownership-gc/kubeconfig"
 kubectl --kubeconfig "$PWD/bin/ownership-gc/kubeconfig" apply -f config/crd/bases
 RC_OWNERSHIP_KUBECONFIG="$PWD/bin/ownership-gc/kubeconfig" \
-  go test -tags=ownershipgc ./internal/controller/repositories \
+  go test -tags=ownershipgc ./internal/controllers/repositories/worktree \
   -run 'TestWorkspaceOwnershipWithRealGC|TestLivePVCDeletionWithRealAPI' -count=2 -v
 kind delete cluster --name rc-ownership-gc
 ```

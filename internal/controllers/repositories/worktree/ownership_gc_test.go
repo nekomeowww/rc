@@ -52,9 +52,9 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 			consumer := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "consumer", Namespace: ns.Name}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, Path: ownershipWorktreeName, ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
 			require.NoError(t, kube.Create(ctx, consumer))
 			gate := worktrees.MountAccess{Client: kube, Reader: kube}
-			admitted, err := gate.Admit(ctx, worktree, consumer)
+			admission, err := gate.Admit(ctx, worktree, consumer, worktrees.WorkspaceHolder(consumer, worktrees.Read))
 			require.NoError(t, err)
-			require.True(t, admitted, "reserve read-only access before any Pod exists")
+			require.True(t, admission.Admitted, "reserve read-only access before any Pod exists")
 
 			// A Pending claim is enough to expose foreground propagation. This uses no
 			// storage driver and never provisions a volume or runs a workload.
@@ -70,9 +70,9 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 			}, 20*time.Second, 100*time.Millisecond)
 			r := newReconciler(t, kube, kube)
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
-			result, err := reconcileOwnershipGC(ctx, r, req)
+			_, err = reconcileOwnershipGC(ctx, r, req)
 			require.NoError(t, err)
-			assert.Positive(t, result.RequeueAfter, "live consumer blocks finalization")
+			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), new(repositoriesv1alpha1.Worktree)), "live consumer blocks finalization")
 			// ROOT CAUSE: foreground GC may delete the PVC below a finalizing Worktree.
 			// A Worktree finalizer alone cannot protect an owned descendant's data.
 			assert.Never(t, func() bool {
@@ -83,9 +83,9 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 			late.UID = ""
 			late.ResourceVersion = ""
 			require.NoError(t, kube.Create(ctx, late))
-			admitted, err = gate.Admit(ctx, worktree, late)
+			admission, err = gate.Admit(ctx, worktree, late, worktrees.WorkspaceHolder(late, worktrees.Read))
 			require.NoError(t, err)
-			require.False(t, admitted, "a direct API Workspace created after GC starts cannot gain runtime access")
+			require.False(t, admission.Admitted, "a direct API Workspace created after GC starts cannot gain runtime access")
 			require.NoError(t, kube.Delete(ctx, late))
 
 			require.NoError(t, kube.Delete(ctx, consumer))

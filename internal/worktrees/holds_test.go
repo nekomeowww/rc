@@ -82,26 +82,18 @@ func TestHolds(t *testing.T) {
 func TestEncodeHolds(t *testing.T) {
 	t.Parallel()
 
-	t.Run("drops the pre-holdset annotations", func(t *testing.T) {
+	t.Run("round-trips the hold set and the fence", func(t *testing.T) {
 		t.Parallel()
 
 		worktree := &repositoriesv1alpha1.Worktree{Name: testChild, Namespace: testNamespace, CreationTimestamp: metaNow()}
-		worktree.Annotations = map[string]string{
-			legacyMountHoldersAnnotation: `{"consumer-uid/consumer":true}`,
-			legacyMountsClosedAnnotation: annotationTrue,
-		}
-
-		state, err := Decode(worktree)
-		require.NoError(t, err)
+		state := holdset.State{Closed: true}
+		state.Put(WorkspaceHolder(&workspacesv1alpha1.Workspace{Name: "consumer", UID: "consumer-uid"}, Read))
 		require.NoError(t, EncodeHolds(worktree, state))
-
-		assert.NotContains(t, worktree.Annotations, legacyMountHoldersAnnotation)
-		assert.NotContains(t, worktree.Annotations, legacyMountsClosedAnnotation)
 
 		again, err := Decode(worktree)
 		require.NoError(t, err)
-		assert.True(t, again.Closed, "the fence survives the migration")
-		assert.Len(t, again.Holders, 1, "the legacy mount survives the migration")
+		assert.True(t, again.Closed)
+		assert.Len(t, again.Holders, 1)
 	})
 }
 

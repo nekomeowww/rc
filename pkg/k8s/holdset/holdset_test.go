@@ -61,7 +61,6 @@ func annotationStore(c client.Client, target *corev1.ConfigMap) AnnotationStore 
 		UID:        target.UID,
 		Annotation: testAnnotation,
 		New:        func() client.Object { return new(corev1.ConfigMap) },
-		Legacy:     []string{"example.test/legacy"},
 	}
 }
 
@@ -243,11 +242,11 @@ func TestSweepRemovesOnlyStaleHolders(t *testing.T) {
 	assert.Equal(t, "live", state.Holders[0].Name)
 }
 
-func TestSaveDropsLegacyAnnotations(t *testing.T) {
+func TestSaveKeepsOtherAnnotations(t *testing.T) {
 	t.Parallel()
 
 	target := owner("target")
-	target.Annotations = map[string]string{"example.test/legacy": "{}", "unrelated": "kept"}
+	target.Annotations = map[string]string{"unrelated": "kept"}
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(target).Build()
 	store := annotationStore(kube, target)
 	_, err := Acquire(t.Context(), store, HolderFor("ConfigMap", owner("consumer"), read), exclusiveWriter)
@@ -255,7 +254,6 @@ func TestSaveDropsLegacyAnnotations(t *testing.T) {
 
 	current := new(corev1.ConfigMap)
 	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(target), current))
-	assert.NotContains(t, current.Annotations, "example.test/legacy")
 	assert.Equal(t, "kept", current.Annotations["unrelated"])
 	state, err := Decode(current, testAnnotation)
 	require.NoError(t, err)

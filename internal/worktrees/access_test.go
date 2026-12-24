@@ -142,33 +142,6 @@ func TestReleaseOnlyTouchesExplicitCandidatesAndPreservesOtherMounts(t *testing.
 	assert.NotEmpty(t, remaining)
 }
 
-func TestLegacyMountAnnotationsAreReadAndMigratedOnWrite(t *testing.T) {
-	t.Parallel()
-
-	scheme, worktree, workspace := accessFixture(t)
-	worktree.Annotations = map[string]string{legacyMountHoldersAnnotation: `{"consumer-uid/consumer":true}`}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
-	gate := MountAccess{Client: kube, Reader: kube}
-	state, err := Decode(worktree)
-	require.NoError(t, err)
-	require.Len(t, state.Holders, 1, "an upgraded controller sees mounts admitted before the hold set")
-	assert.Equal(t, WorkspaceHolder(workspace, Read).Key(), state.Holders[0].Key())
-	remaining, err := gate.Close(t.Context(), worktree)
-	require.NoError(t, err)
-	assert.Len(t, remaining, 1, "a legacy mount keeps deletion waiting")
-	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(worktree), worktree))
-	assert.NotContains(t, worktree.Annotations, legacyMountHoldersAnnotation, "the first write migrates the encoding")
-	assert.True(t, MountsClosed(worktree))
-	require.NoError(t, gate.ReleaseExcept(t.Context(), workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
-	remaining, err = gate.Close(t.Context(), worktree)
-	require.NoError(t, err)
-	assert.Empty(t, remaining)
-
-	closed := worktree.DeepCopy()
-	closed.Annotations = map[string]string{legacyMountsClosedAnnotation: "true"}
-	assert.True(t, MountsClosed(closed), "a legacy storage fence stays closed")
-}
-
 func TestWritersAreExclusiveAndRetainDowngrades(t *testing.T) {
 	t.Parallel()
 

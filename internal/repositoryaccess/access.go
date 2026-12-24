@@ -5,10 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -58,12 +56,6 @@ const (
 	KindRepository     = "Repository"
 )
 
-// legacyRoles maps the role prefix of pre-holdset tokens to holder kinds.
-var legacyRoles = map[string]string{
-	"workspace": KindWorkspace, "clone": KindWorktree, "sync": KindRepositorySync,
-	"repository-exec": KindRepositoryExec, "bootstrap": KindRepository,
-}
-
 // Gate persists reservations before their Job, Pod, or PVC is created. Updates
 // use resourceVersion for atomic admission across controllers. Reservations do
 // not expire: a timeout cannot fence a Pod that still accesses the volume.
@@ -93,55 +85,9 @@ func Conflicts(existing []holdset.Holder, candidate holdset.Holder) []holdset.Ho
 	return blocking
 }
 
-// Decode reads a Repository access Lease, including the pre-holdset encoding
-// {"mode":M,"holders":{"role/uid/name":true}} written by older controllers.
+// Decode reads the hold set of a Repository access Lease.
 func Decode(lease client.Object) (holdset.State, error) {
-	value := lease.GetAnnotations()[StateAnnotation]
-
-	var probe struct {
-		Mode    Mode            `json:"mode"`
-		Holders json.RawMessage `json:"holders"`
-	}
-
-	if value == "" {
-		return holdset.State{}, nil
-	}
-
-	err := json.Unmarshal([]byte(value), &probe)
-	if err != nil {
-		return holdset.State{}, fmt.Errorf("decode Repository reservation: %w", err)
-	}
-
-	if !strings.HasPrefix(strings.TrimSpace(string(probe.Holders)), "{") {
-		return holdset.Decode(lease, StateAnnotation)
-	}
-
-	tokens := map[string]bool{}
-
-	err = json.Unmarshal(probe.Holders, &tokens)
-	if err != nil {
-		return holdset.State{}, fmt.Errorf("decode legacy Repository reservation: %w", err)
-	}
-
-	state := holdset.State{}
-
-	for token, held := range tokens {
-		role, rest, _ := strings.Cut(token, "/")
-
-		uid, name, _ := strings.Cut(rest, "/")
-		if !held || uid == "" {
-			continue
-		}
-
-		kind := legacyRoles[role]
-		if kind == "" {
-			kind = role
-		}
-
-		state.Put(holdset.Holder{Kind: kind, Name: name, UID: types.UID(uid), Mode: probe.Mode, Since: lease.GetCreationTimestamp()})
-	}
-
-	return state, nil
+	return holdset.Decode(lease, StateAnnotation)
 }
 
 // HeldBy reports whether the lease's reservation holds any holder, whatever
@@ -190,7 +136,7 @@ func Holds(lease *coordinationv1.Lease, key string) bool {
 // Store returns the hold set of this Repository incarnation.
 func (g Gate) Store(repository *repositoriesv1alpha1.Repository) holdset.LeaseStore {
 	return holdset.LeaseStore{
-		Client: g.Client, Reader: g.Reader, Key: LeaseKey(repository), Annotation: StateAnnotation, Decode: Decode,
+		Client: g.Client, Reader: g.Reader, Key: LeaseKey(repository), Annotation: StateAnnotation,
 		Labels:          map[string]string{gateLabel: "true"},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: repositoriesv1alpha1.SchemeGroupVersion.String(), Kind: "Repository", Name: repository.Name, UID: repository.UID}},
 	}

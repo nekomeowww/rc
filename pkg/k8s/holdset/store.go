@@ -24,10 +24,6 @@ type AnnotationStore struct {
 	// UID, when set, treats any other incarnation as absent.
 	UID        types.UID
 	Annotation string
-	// Decode overrides Decode, for example to read legacy annotations.
-	Decode func(client.Object) (State, error)
-	// Legacy annotations are removed on every Save.
-	Legacy []string
 }
 
 // Load reads the object outside the cache.
@@ -47,12 +43,7 @@ func (s AnnotationStore) Load(ctx context.Context) (client.Object, State, error)
 		return nil, State{}, nil
 	}
 
-	decode := s.Decode
-	if decode == nil {
-		decode = func(obj client.Object) (State, error) { return Decode(obj, s.Annotation) }
-	}
-
-	state, err := decode(obj)
+	state, err := Decode(obj, s.Annotation)
 
 	return obj, state, err
 }
@@ -69,13 +60,6 @@ func (s AnnotationStore) Save(ctx context.Context, obj client.Object, state Stat
 	if err != nil {
 		return err
 	}
-
-	annotations := obj.GetAnnotations()
-	for _, legacy := range s.Legacy {
-		delete(annotations, legacy)
-	}
-
-	obj.SetAnnotations(annotations)
 
 	wrapErr := s.Client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if wrapErr != nil {
@@ -96,8 +80,6 @@ type LeaseStore struct {
 	// Labels and OwnerReferences are set when the Lease is created.
 	Labels          map[string]string
 	OwnerReferences []metav1.OwnerReference
-	// Decode overrides Decode, for example to read a legacy encoding.
-	Decode func(client.Object) (State, error)
 }
 
 // Load reads the Lease outside the cache.
@@ -113,12 +95,7 @@ func (s LeaseStore) Load(ctx context.Context) (client.Object, State, error) {
 		return nil, State{}, fmt.Errorf("get: %w", err)
 	}
 
-	decode := s.Decode
-	if decode == nil {
-		decode = func(obj client.Object) (State, error) { return Decode(obj, s.Annotation) }
-	}
-
-	state, err := decode(lease)
+	state, err := Decode(lease, s.Annotation)
 
 	return lease, state, err
 }

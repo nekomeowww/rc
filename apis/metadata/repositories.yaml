@@ -109,28 +109,6 @@ annotations:
       Stores the JSON hold set tracking active Workspace and WorktreeExec
       holders and the irreversible deletion fence on a Worktree.
 
-  - name: repositories.rc.ayaka.io/mount-holders
-    const: AnnotationWorktreeLegacyMountHolders
-    resources:
-      - Worktree
-    internalOnly: true
-    stage: Alpha
-    deprecated: true
-    description: >-
-      Deprecated pre-holdset annotation tracking Worktree mount holders;
-      migrated into repositories.rc.ayaka.io/holders on write.
-
-  - name: repositories.rc.ayaka.io/mounts-closed
-    const: AnnotationWorktreeLegacyMountsClosed
-    resources:
-      - Worktree
-    internalOnly: true
-    stage: Alpha
-    deprecated: true
-    description: >-
-      Deprecated pre-holdset deletion fence annotation on a Worktree; migrated
-      into repositories.rc.ayaka.io/holders on write.
-
   - name: repositories.rc.ayaka.io/worktree-path
     const: AnnotationWorktreePath
     resources:

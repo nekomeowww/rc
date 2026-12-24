@@ -370,43 +370,49 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 // EnsureHoldPodForSuspend ensures a node-pinned warm-suspend hold Pod is
 // scheduled before the controller deletes the runtime Pod so Karpenter never
 // observes a zero-protected-Pod window on a node carrying a local Home PVC.
-// Returns (false, nil) while waiting for the newly created hold Pod to be
-// scheduled; falls back to (true, nil) if the hold Pod is reported
-// Unschedulable or exceeds suspendHoldScheduleTimeout so suspend never
-// deadlocks on a full node or wedged scheduler.
-func (a *Archiver) EnsureHoldPodForSuspend(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) (bool, error) {
+// It returns false while waiting for the hold Pod to be scheduled, with the
+// time left until suspendHoldScheduleTimeout when that deadline applies.
+// It falls back to true if the hold Pod is reported Unschedulable or exceeds
+// suspendHoldScheduleTimeout so suspend never deadlocks on a full node or
+// wedged scheduler.
+func (a *Archiver) EnsureHoldPodForSuspend(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) (bool, time.Duration, error) {
 	raw, plan := ws.Raw, ws.Plan
 	if !storagearchive.Enabled(raw) || !ws.IsLinux() || !ws.HomeBound() ||
 		storagearchive.IsArchived(raw) || storagearchive.IsRestoring(raw) ||
 		plan == nil || plan.HomeClaimName == "" || ws.HomeNode() == "" ||
 		plan.ManagerConfig.StorageArchive.UseVolumeSnapshot(raw) {
-		return true, nil
+		return true, 0, nil
 	}
 
 	hold := new(corev1.Pod)
 
 	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)}, hold)
 	if err != nil {
-		return false, fmt.Errorf("get archive hold Pod: %w", err)
+		return false, 0, fmt.Errorf("get archive hold Pod: %w", err)
 	}
 	if !found {
-		return false, createHoldPod(ctx, kube, ws)
+		return false, suspendHoldScheduleTimeout, createHoldPod(ctx, kube, ws)
 	}
 
 	err = archiveartifacts.CheckOwner(raw, hold)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if !hold.DeletionTimestamp.IsZero() {
-		return false, nil
+		return false, 0, nil
 	}
 
-	return holdPodReadyForSuspend(ctx, hold, a.clk.Now()), nil
+	wait := holdPodScheduleWait(ctx, hold, a.clk.Now())
+
+	return wait == 0, wait, nil
 }
 
-func holdPodReadyForSuspend(ctx context.Context, hold *corev1.Pod, now time.Time) bool {
+// holdPodScheduleWait returns how long the runtime Pod still waits for the
+// hold Pod to schedule: zero once it is scheduled, Unschedulable, or past
+// suspendHoldScheduleTimeout.
+func holdPodScheduleWait(ctx context.Context, hold *corev1.Pod, now time.Time) time.Duration {
 	if hold.Spec.NodeName != "" {
-		return true
+		return 0
 	}
 
 	if msg, unschedulable := conditions.PodUnschedulable(hold); unschedulable {
@@ -416,22 +422,27 @@ func holdPodReadyForSuspend(ctx context.Context, hold *corev1.Pod, now time.Time
 			"message", msg,
 		)
 
-		return true
+		return 0
 	}
 
-	if !hold.CreationTimestamp.IsZero() {
-		if waited := now.Sub(hold.CreationTimestamp.Time); waited >= suspendHoldScheduleTimeout {
-			logf.FromContext(ctx).Info(
-				"Timed out waiting for warm-suspend hold Pod to schedule; proceeding to stop runtime Pod",
-				"pod", hold.Name,
-				"waited", waited,
-			)
-
-			return true
-		}
+	// The API server always sets creationTimestamp; without one the full
+	// timeout is still ahead.
+	if hold.CreationTimestamp.IsZero() {
+		return suspendHoldScheduleTimeout
 	}
 
-	return false
+	waited := now.Sub(hold.CreationTimestamp.Time)
+	if waited < suspendHoldScheduleTimeout {
+		return suspendHoldScheduleTimeout - waited
+	}
+
+	logf.FromContext(ctx).Info(
+		"Timed out waiting for warm-suspend hold Pod to schedule; proceeding to stop runtime Pod",
+		"pod", hold.Name,
+		"waited", waited,
+	)
+
+	return 0
 }
 
 // CleanupForTerminatingHome removes Workspace-owned archive helper Pods, Jobs,
@@ -974,8 +985,6 @@ func (a *Archiver) setSnapshotFallback(uid types.UID, snapName, storageClassName
 	}
 }
 
-const volumeSnapshotStatusResync = 30 * time.Second
-
 func (a *Archiver) syncVolumeSnapshotArchive(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *Workspace,
@@ -1015,7 +1024,8 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 		logf.FromContext(ctx).Info("Created Workspace archive VolumeSnapshot", "snapshot", snapName, "pvc", plan.HomeClaimName)
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
-		return conditions.BlockFor("Archiving", "Creating VolumeSnapshot for Workspace home volume", volumeSnapshotStatusResync)
+		// The owned VolumeSnapshot watch starts the pass that reads its status.
+		return conditions.Block("Archiving", "Creating VolumeSnapshot for Workspace home volume")
 	}
 
 	if volumesnapshots.IsReadyToUse(current) {
@@ -1048,7 +1058,9 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 
 	plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
-	return conditions.BlockFor("Archiving", "Waiting for VolumeSnapshot to become ready", volumeSnapshotStatusResync)
+	// The owned VolumeSnapshot watch starts the pass once readyToUse or an
+	// error is set.
+	return conditions.Block("Archiving", "Waiting for VolumeSnapshot to become ready")
 }
 
 func (a *Archiver) completeVolumeSnapshotArchive(
@@ -1356,6 +1368,23 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 		return time.Time{}, errors.New("storage archive client is not configured")
 	}
 
+	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
+
+	existing := new(corev1.Secret)
+	found, err := archiveartifacts.FindOneLive(ctx, live, key, existing)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
+	}
+	// NOTICE: security boundary. The name is deterministic, so a Secret of
+	// that name may belong to another controller; minted credentials and the
+	// repository password must never reach its consumers.
+	if found {
+		err = archiveartifacts.CheckOwner(ws, existing)
+		if err != nil {
+			return time.Time{}, err
+		}
+	}
+
 	sessionDuration := archiveCfg.SessionDurationOrDefault()
 
 	creds, err := a.client.MintScopedCredentials(ctx, target.Bucket, target.Region, target.Prefix, sessionDuration)
@@ -1364,15 +1393,8 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 	}
 
 	fallbackExpiry := a.clk.Now().UTC().Add(sessionDuration)
-	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
 
-	existing := new(corev1.Secret)
-	err = live.Get(ctx, key, existing)
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
-		}
-
+	if !found {
 		secret := &corev1.Secret{
 			Name:      key.Name,
 			Namespace: ws.Namespace,

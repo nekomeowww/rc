@@ -228,6 +228,124 @@ func TestRuntimeDecision(t *testing.T) {
 		assert.Equal(t, recorded, fixture.workspace.Status.Runtime, "Hold keeps the recorded runtime")
 	})
 
+	// ROOT CAUSE:
+	//
+	// When a spec change altered the Workspace Plan fingerprint while
+	// processes were active, replaceRunningPod reported RuntimeReady=False
+	// TopologyChangeBlocked, although the Pod kept running and stayed healthy.
+	// Ready then went False for a pending replacement, against
+	// ADR 0016: a healthy Pod keeps RuntimeReady=True, and a pending change
+	// is reported on Outdated.
+	//
+	// The fix keeps the observed RuntimeReady and reports Outdated=True
+	// PlanChangePending until the idle Pod is replaced.
+	t.Run("keeps a busy Pod Ready while a spec change waits for idle", func(t *testing.T) {
+		t.Parallel()
+
+		fixture, _ := start(t)
+		process := fixture.startExecution(t)
+
+		fixture.workspace.Spec.PriorityClassName = "example-priority"
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+		fixture.reconcile(t)
+
+		pod, found := currentPod(t, fixture)
+		require.True(t, found)
+		assert.Equal(t, fixture.pod.UID, pod.UID, "a Pod with active processes keeps running")
+
+		for _, condType := range []string{
+			workspacesv1alpha1.WorkspaceConditionRuntimeReady,
+			workspacesv1alpha1.WorkspaceConditionReady,
+		} {
+			cond := condition(t, fixture, condType)
+			assert.Equal(t, metav1.ConditionTrue, cond.Status, "%s: %s %s", condType, cond.Reason, cond.Message)
+		}
+
+		outdated := condition(t, fixture, workspacesv1alpha1.WorkspaceConditionOutdated)
+		assert.Equal(t, metav1.ConditionTrue, outdated.Status)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonPlanChangePending, outdated.Reason)
+
+		fixture.endExecution(t, process)
+		fixture.reconcile(t)
+
+		_, found = currentPod(t, fixture)
+		assert.False(t, found, "the idle Pod is replaced")
+	})
+
+	// ROOT CAUSE:
+	//
+	// recordSkippedDefinitions compared the skipped set of each pass with
+	// status.runtime.skipped and emitted a Warning when they differed, but
+	// only Adopt, Keep, and Create recorded status.runtime. A pinned Pod
+	// kept its old runtime record, so a new unaccepted definition was never
+	// listed as skipped and every later pass emitted the same Warning.
+	//
+	// The fix records the skipped set on the kept runtime record.
+	t.Run("records a skipped definition once while a pinned Pod keeps running", func(t *testing.T) {
+		t.Parallel()
+
+		fixture, recorder := start(t)
+		require.NoError(t, fixture.client.Create(fixture.ctx, newPoolDefinition("pool", "a", configsv1alpha1.RuntimeDefinitionUpdatePolicyPin)))
+		fixture.reconcile(t)
+		require.Equal(t, metav1.ConditionTrue, condition(t, fixture, workspacesv1alpha1.WorkspaceConditionOutdated).Status)
+		drainEvents(recorder)
+
+		invalid := newPoolDefinition("invalid", "b", configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle)
+		invalid.Status.Conditions = nil
+		require.NoError(t, fixture.client.Create(fixture.ctx, k8stest.RejectRuntimeDefinition(invalid, "when does not compile")))
+
+		for range 3 {
+			fixture.reconcile(t)
+		}
+
+		skipped := lo.Filter(drainEvents(recorder), func(event string, _ int) bool {
+			return strings.HasPrefix(event, corev1.EventTypeWarning+" "+eventReasonRuntimeDefinitionSkipped+" ")
+		})
+		assert.Len(t, skipped, 1, "the skipped definition is reported once")
+		require.NotNil(t, fixture.workspace.Status.Runtime)
+		assert.Equal(t, []string{"invalid"}, lo.Map(fixture.workspace.Status.Runtime.Skipped, func(skipped runtimedef.SkippedDefinition, _ int) string {
+			return skipped.Name
+		}))
+
+		pod, found := currentPod(t, fixture)
+		require.True(t, found)
+		assert.Equal(t, fixture.pod.UID, pod.UID, "a pinned Pod keeps running")
+	})
+
+	// ROOT CAUSE:
+	//
+	// On Hold, RuntimeResolved left state.planned false, and the StorageReady
+	// and MountsReady observe steps returned Unknown "Waiting for the
+	// Workspace plan" without looking at the bound Home PVC or the hot
+	// mounts. Both count toward Ready, so a held Workspace with a healthy
+	// running Pod became unready, against ADR 0016 Hold.
+	//
+	// The fix observes the Home PVC and the mounts from the Workspace that
+	// RuntimeResolved loaded, so only RuntimeResolved reports the failure.
+	t.Run("keeps a held Pod Ready", func(t *testing.T) {
+		t.Parallel()
+
+		fixture, _ := start(t)
+		require.NoError(t, fixture.client.Create(fixture.ctx, newPoolDefinition("left", "a", configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle)))
+		require.NoError(t, fixture.client.Create(fixture.ctx, newPoolDefinition("right", "b", configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle)))
+
+		for range 2 {
+			fixture.reconcile(t)
+		}
+
+		require.Equal(t, metav1.ConditionFalse, condition(t, fixture, workspacesv1alpha1.WorkspaceConditionRuntimeResolved).Status)
+
+		for _, condType := range []string{
+			workspacesv1alpha1.WorkspaceConditionStorageReady,
+			workspacesv1alpha1.WorkspaceConditionRuntimeReady,
+			workspacesv1alpha1.WorkspaceConditionMountsReady,
+			workspacesv1alpha1.WorkspaceConditionReady,
+		} {
+			cond := condition(t, fixture, condType)
+			assert.Equal(t, metav1.ConditionTrue, cond.Status, "%s: %s %s", condType, cond.Reason, cond.Message)
+		}
+	})
+
 	t.Run("blocks a Workspace without a Pod when resolution fails", func(t *testing.T) {
 		t.Parallel()
 

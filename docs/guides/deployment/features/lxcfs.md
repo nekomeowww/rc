@@ -86,7 +86,7 @@ The LXCFS directory is part of the runtime topology hash of a Linux Workspace. W
 When you set, change, or clear it, each running Linux Workspace follows the usual topology rules:
 
 - If the Workspace has no active executions, `rc` deletes the runtime Pod and creates a new Pod with the new mounts. The Ready reason is `Replacing`.
-- If the Workspace has active executions, `rc` keeps the Pod and sets the Ready reason to `TopologyChangeBlocked`. `rc` replaces the Pod after the executions stop.
+- If the Workspace has active executions, `rc` keeps the Pod, and the Workspace stays Ready. The `Outdated` condition is True with reason `PlanChangePending`. `rc` replaces the Pod after the executions stop.
 
 Suspended Workspaces get the mounts when they start again. The home volume and the Workspace state stay the same through the replacement.
 

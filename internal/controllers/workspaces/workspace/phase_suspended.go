@@ -140,12 +140,18 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 		return reconcilex.Unknown(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping"), nil
 	}
 
-	holdReady, err := s.r.archiver().EnsureHoldPodForSuspend(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
+	holdReady, holdDeadline, err := s.r.archiver().EnsureHoldPodForSuspend(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("ensure warm-suspend hold Pod before stopping runtime: %w", err)
 	}
 
 	if !holdReady {
+		// NOTICE: the hold Pod scheduling timeout is a deadline. A hold Pod
+		// that stays Pending without a PodScheduled condition makes no event.
+		if holdDeadline > 0 {
+			s.RequeueAt(s.Now().Add(holdDeadline))
+		}
+
 		return reconcilex.Unknown(workspaceobj.ReasonStopping, "Waiting for warm-suspend hold Pod to schedule before stopping runtime"), nil
 	}
 

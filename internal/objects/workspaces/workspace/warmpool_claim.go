@@ -24,15 +24,20 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
+
+// warmPoolKind is the Kind of the warm pool that controls unclaimed warm PVCs.
+const warmPoolKind = "WorkspaceWarmPool"
 
 // WarmClaim names the warm pool Pod and Home PVC a Workspace adopted.
 type WarmClaim struct {
@@ -225,6 +230,13 @@ func (ws *Workspace) finalizeWarmPodClaim(
 		}
 
 		if !metav1.IsControlledBy(pvc, raw) {
+			// NOTICE: adoption replaces the owner references, so a PVC that
+			// another workload controls would be garbage-collected with the
+			// Workspace. Only the Pod's own pool may hand a PVC over.
+			if !warmPoolControls(pvc, candidate.Labels[workspaceobj.WarmPoolNameLabel]) {
+				return nil, fmt.Errorf("warm PVC %s of adopted Pod %s is not controlled by its warm pool", pvcName, candidate.Name)
+			}
+
 			err := access.AdoptClaim(pvc, func(claim *corev1.PersistentVolumeClaim) {
 				if claim.Labels == nil {
 					claim.Labels = map[string]string{}
@@ -251,4 +263,17 @@ func (ws *Workspace) finalizeWarmPodClaim(
 	)
 
 	return &WarmClaim{PodName: candidate.Name, HomeClaimName: homePVCName}, nil
+}
+
+// warmPoolControls reports whether the WorkspaceWarmPool named poolName is the
+// controller of claim.
+func warmPoolControls(claim *corev1.PersistentVolumeClaim, poolName string) bool {
+	owner := metav1.GetControllerOf(claim)
+	if owner == nil || poolName == "" || owner.Kind != warmPoolKind || owner.Name != poolName {
+		return false
+	}
+
+	gv, err := schema.ParseGroupVersion(owner.APIVersion)
+
+	return err == nil && gv.Group == workspacesv1alpha1.GroupVersion.Group
 }

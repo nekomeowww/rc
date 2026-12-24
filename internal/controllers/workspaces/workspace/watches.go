@@ -19,12 +19,14 @@ package workspacectrl
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -48,6 +50,7 @@ import (
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // Field indexes the Workspace controller registers and its watch mappers
@@ -78,15 +81,22 @@ var (
 		Extract: referencedObjects,
 	}
 	// workspaceRuntimeDefinitionIndex indexes Workspaces by the
-	// RuntimeDefinition their Pod runs on (status.runtime.definition.name).
+	// RuntimeDefinitions status.runtime records, applied
+	// (status.runtime.definition.name) or skipped.
 	workspaceRuntimeDefinitionIndex = reconcilex.FieldIndex[*workspacesv1alpha1.Workspace]{
 		Field: "rc.workspace.status.runtime.definition",
 		Extract: func(ws *workspacesv1alpha1.Workspace) []string {
-			if ws.Status.Runtime == nil || ws.Status.Runtime.Definition == nil {
+			recorded := ws.Status.Runtime
+			if recorded == nil {
 				return nil
 			}
 
-			return []string{ws.Status.Runtime.Definition.Name}
+			names := lo.Map(recorded.Skipped, func(skipped runtimedef.SkippedDefinition, _ int) string { return skipped.Name })
+			if recorded.Definition != nil {
+				names = append(names, recorded.Definition.Name)
+			}
+
+			return lo.Uniq(names)
 		},
 	}
 	// worktreeHolderIndex indexes Worktrees by the UIDs of the Workspaces
@@ -95,6 +105,20 @@ var (
 		Field: workspace.WorktreeHolderIndex,
 		Extract: func(worktree *repositoriesv1alpha1.Worktree) []string {
 			return workspace.WorktreeHolderIndexValues(worktree)
+		},
+	}
+	// pendingClaimStorageClassIndex indexes the Pending PVCs a Workspace
+	// controls by their StorageClass name.
+	pendingClaimStorageClassIndex = reconcilex.FieldIndex[*corev1.PersistentVolumeClaim]{
+		Field: "rc.workspace.pendingClaim.storageClass",
+		Extract: func(claim *corev1.PersistentVolumeClaim) []string {
+			owner := metav1.GetControllerOf(claim)
+			if claim.Status.Phase != corev1.ClaimPending || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" ||
+				owner == nil || owner.Kind != "Workspace" || owner.APIVersion != workspacesv1alpha1.GroupVersion.String() {
+				return nil
+			}
+
+			return []string{*claim.Spec.StorageClassName}
 		},
 	}
 	// repositoryHolderIndex indexes Repository access Leases by the UIDs of
@@ -128,6 +152,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		workspaceRuntimeDefinitionIndex.Register,
 		worktreeHolderIndex.Register,
 		repositoryHolderIndex.Register,
+		pendingClaimStorageClassIndex.Register,
 	} {
 		err := register(ctx, mgr)
 		if err != nil {
@@ -158,9 +183,10 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// NOTICE: the manager caches only Repository access Leases
 		// (repositoryaccess.LeaseCacheSelector), so this watch sees no other
 		// Lease. It wakes the Workspaces a hold set names, so a hold the cache
-		// delivers after a release pass is released on the next one.
-		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(workspacesForRepositoryLease)).
-		Watches(&corev1.ConfigMap{}, byIndex(workspaceObjectRefIndex, objectRefKey("ConfigMap")),
+		// delivers after a release pass is released on the next one, and the
+		// Workspaces that mount the Repository when a holder is released.
+		Watches(&coordinationv1.Lease{}, r.repositoryLeaseHandler()).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForConfigMap),
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		// NOTICE: the manager caches only Secrets labeled
 		// metadata.LabelSecretConsumer, so this watch sees only labeled
@@ -172,6 +198,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForSecret)).
 		Watches(&configsv1alpha1.Credential{}, byIndex(workspaceObjectRefIndex, objectRefKey("Credential"))).
 		Watches(&configsv1alpha1.AgentCredential{}, byIndex(workspaceObjectRefIndex, objectRefKey("AgentCredential"))).
+		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForStorageClass)).
 		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForClaimEvent),
 			builder.WithPredicates(claimWarningEvents())).
 		Watches(&configsv1alpha1.RuntimeDefinition{}, reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
@@ -303,6 +330,66 @@ func (r *WorkspaceReconciler) workspacesForWorktree(ctx context.Context, obj cli
 	return lo.Uniq(requests)
 }
 
+// repositoryLeaseHandler wakes Workspaces on Repository access Lease events:
+// the Workspaces a hold set names, and, when an update releases a holder,
+// the Workspaces that mount the Lease's Repository. A Workspace whose
+// admission found the Lease busy is not in the hold set, and a reservation
+// released before the Repository controller mirrors it changes no
+// Repository status, so only the release can wake it.
+func (r *WorkspaceReconciler) repositoryLeaseHandler() handler.EventHandler {
+	return reconcilex.NewWatchHandler[*coordinationv1.Lease](r.workspacesForRepositoryLease)
+}
+
+func (r *WorkspaceReconciler) workspacesForRepositoryLease(ctx context.Context, leases ...*coordinationv1.Lease) []reconcile.Request {
+	var requests []reconcile.Request
+
+	for _, lease := range leases {
+		requests = append(requests, workspacesForRepositoryLease(ctx, lease)...)
+	}
+
+	if len(leases) == 2 && releasesHolder(leases[0], leases[1]) {
+		if repository := leaseRepositoryName(leases[1]); repository != "" {
+			requests = append(requests, workspaceMountIndex.EnqueueMapper(
+				r.Client,
+				func() client.ObjectList { return new(workspacesv1alpha1.WorkspaceList) },
+				func(client.Object) string { return "Repository/" + repository },
+			)(ctx, leases[1])...)
+		}
+	}
+
+	return lo.Uniq(requests)
+}
+
+// releasesHolder reports whether a holder of old is missing from current. An
+// unreadable hold set counts as a release, so waiting Workspaces look again.
+func releasesHolder(old, current *coordinationv1.Lease) bool {
+	before, err := repositoryaccess.Decode(old)
+	if err != nil {
+		return false
+	}
+
+	after, err := repositoryaccess.Decode(current)
+	if err != nil {
+		return true
+	}
+
+	return lo.SomeBy(before.Holders, func(holder holdset.Holder) bool {
+		return !lo.ContainsBy(after.Holders, func(kept holdset.Holder) bool { return kept.Key() == holder.Key() })
+	})
+}
+
+// leaseRepositoryName returns the Repository that owns an access Lease.
+func leaseRepositoryName(lease *coordinationv1.Lease) string {
+	owner, found := lo.Find(lease.OwnerReferences, func(ref metav1.OwnerReference) bool {
+		return ref.Kind == "Repository" && ref.APIVersion == repositoriesv1alpha1.SchemeGroupVersion.String()
+	})
+	if !found {
+		return ""
+	}
+
+	return owner.Name
+}
+
 // workspacesForRepositoryLease wakes the Workspaces a Repository access
 // Lease's hold set names.
 func workspacesForRepositoryLease(_ context.Context, obj client.Object) []reconcile.Request {
@@ -318,6 +405,50 @@ func workspacesForRepositoryLease(_ context.Context, obj client.Object) []reconc
 
 	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (reconcile.Request, bool) {
 		return reconcile.Request{Namespace: lease.Namespace, Name: holder.Name}, holder.Kind == repositoryaccess.KindWorkspace && holder.Name != ""
+	}))
+}
+
+// workspacesForConfigMap wakes the Workspaces that reference the ConfigMap,
+// and, for an Environment revision ConfigMap, the Workspaces that use its
+// Environment: only the Environment's status names a revision ConfigMap, and
+// that status can reach the cache before the ConfigMap does.
+func (r *WorkspaceReconciler) workspacesForConfigMap(ctx context.Context, obj client.Object) []reconcile.Request {
+	listWorkspaces := func() client.ObjectList { return new(workspacesv1alpha1.WorkspaceList) }
+
+	requests := workspaceObjectRefIndex.EnqueueMapper(r.Client, listWorkspaces, objectRefKey("ConfigMap"))(ctx, obj)
+
+	if environment := obj.GetLabels()[workspaceobj.EnvironmentManagedByLabel]; environment != "" {
+		requests = append(requests, workspaceEnvironmentIndex.EnqueueMapper(
+			r.Client,
+			listWorkspaces,
+			func(client.Object) string { return environment },
+		)(ctx, obj)...)
+	}
+
+	return lo.Uniq(requests)
+}
+
+// workspacesForStorageClass wakes the Workspaces whose Pending PVCs name
+// the StorageClass. A Pending PVC that names a missing class waits as
+// Immediate (volumeclaim.BindsOnFirstConsumer), and creating the class
+// changes neither the PVC nor emits a Warning Event. A PVC without a class
+// needs no wake here: assigning the default class updates the PVC.
+func (r *WorkspaceReconciler) workspacesForStorageClass(ctx context.Context, obj client.Object) []reconcile.Request {
+	claims := new(corev1.PersistentVolumeClaimList)
+
+	err := r.List(ctx, claims, pendingClaimStorageClassIndex.Matching(obj.GetName()))
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Could not list Pending PersistentVolumeClaims for StorageClass", "storageClass", obj.GetName())
+		return nil
+	}
+
+	return lo.Uniq(lo.FilterMap(claims.Items, func(claim corev1.PersistentVolumeClaim, _ int) (reconcile.Request, bool) {
+		owner := metav1.GetControllerOf(&claim)
+		if owner == nil {
+			return reconcile.Request{}, false
+		}
+
+		return reconcile.Request{Namespace: claim.Namespace, Name: owner.Name}, true
 	}))
 }
 
@@ -370,41 +501,67 @@ func (r *WorkspaceReconciler) workspaceForClaimEvent(ctx context.Context, obj cl
 	return []reconcile.Request{{Namespace: claim.Namespace, Name: owner.Name}}
 }
 
-// workspacesForRuntimeDefinition wakes the Workspaces whose Pod runs on the
-// definitions and the Workspaces in the namespaces they select (ADR 0016). An
-// Update passes the old and the new definition, so a narrowed match still
-// wakes the Workspaces it no longer selects.
+// workspacesForRuntimeDefinition wakes the Workspaces that recorded the
+// definitions, applied or skipped, and the Workspaces in the namespaces they
+// select (ADR 0016). An Update passes the old and the new definition, so a
+// narrowed match still wakes the Workspaces it no longer selects.
 func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []reconcile.Request {
 	names := lo.Uniq(lo.Map(defs, func(def *configsv1alpha1.RuntimeDefinition, _ int) string { return def.Name }))
-	items := make([]workspacesv1alpha1.Workspace, 0, len(names))
+	listOpts := [][]client.ListOption{}
 
 	for _, name := range names {
-		recorded := new(workspacesv1alpha1.WorkspaceList)
+		listOpts = append(listOpts, []client.ListOption{workspaceRuntimeDefinitionIndex.Matching(name)})
+	}
 
-		err := r.List(ctx, recorded, workspaceRuntimeDefinitionIndex.Matching(name))
+	namespaces, all := selectedNamespaces(defs)
+	if all {
+		// NOTICE: a definition without namespaces, or with a namespace glob,
+		// can select a Workspace in any namespace, so the selected set is
+		// the cached Workspaces of every namespace, filtered below.
+		listOpts = append(listOpts, nil)
+	}
+
+	for _, namespace := range namespaces {
+		listOpts = append(listOpts, []client.ListOption{client.InNamespace(namespace)})
+	}
+
+	var requests []reconcile.Request
+
+	for _, opts := range listOpts {
+		list := new(workspacesv1alpha1.WorkspaceList)
+
+		err := r.List(ctx, list, opts...)
 		if err != nil {
-			logf.FromContext(ctx).Error(err, "Failed to list Workspaces running on RuntimeDefinition", "runtimeDefinition", name)
+			logf.FromContext(ctx).Error(err, "Failed to list Workspaces for RuntimeDefinition watch")
+			continue
 		}
 
-		items = append(items, recorded.Items...)
+		requests = append(requests, lo.FilterMap(list.Items, func(ws workspacesv1alpha1.Workspace, _ int) (reconcile.Request, bool) {
+			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ws)}
+
+			return request, opts != nil || workspaceobj.RuntimeDefinitionMatchesAnyNamespace(ws.Namespace, defs...)
+		})...)
 	}
 
-	var selected workspacesv1alpha1.WorkspaceList
+	return lo.Uniq(requests)
+}
 
-	// TODO: a RuntimeDefinition selects by namespace only, and the cache has
-	// no namespace index of Workspaces beyond the namespace itself, so this
-	// lists every cached Workspace and filters. Index by namespace selector
-	// once definitions select by more than namespace.
-	err := r.List(ctx, &selected)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list Workspaces for RuntimeDefinition watch")
+// selectedNamespaces returns the namespaces defs name literally, or all when
+// one of them can select any namespace (no namespaces, or a glob).
+//
+// Reference: https://pkg.go.dev/path#Match (the metacharacters of the
+// patterns managerconfig.MatchesAnyGlob matches namespaces with).
+func selectedNamespaces(defs []*configsv1alpha1.RuntimeDefinition) ([]string, bool) {
+	var namespaces []string
+
+	for _, def := range defs {
+		patterns := def.Spec.Match.Namespaces
+		if len(patterns) == 0 || lo.SomeBy(patterns, func(pattern string) bool { return strings.ContainsAny(pattern, `*?[\`) }) {
+			return nil, true
+		}
+
+		namespaces = append(namespaces, patterns...)
 	}
 
-	items = append(items, lo.Filter(selected.Items, func(ws workspacesv1alpha1.Workspace, _ int) bool {
-		return workspaceobj.RuntimeDefinitionMatchesAnyNamespace(ws.Namespace, defs...)
-	})...)
-
-	return lo.Uniq(lo.Map(items, func(ws workspacesv1alpha1.Workspace, _ int) reconcile.Request {
-		return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ws)}
-	}))
+	return lo.Uniq(namespaces), false
 }

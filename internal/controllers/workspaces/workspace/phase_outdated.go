@@ -54,6 +54,10 @@ func observeOutdated(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonRuntimeDefinitionAdvanced,
 			"Workspace runtime Pod runs an older runtime plan than %s; the Pod %s", appliedName(decision.Runtime()), policy), nil
 
+	case state.pendingReplacement != "":
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonPlanChangePending,
+			"Workspace %s changed; the runtime Pod is replaced when no process is active", state.pendingReplacement), nil
+
 	case plan.Outdated:
 		return reconcilex.Unhealthy(reasonEnvironmentAdvanced, "Workspace uses an older Environment revision or image"), nil
 

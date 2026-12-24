@@ -73,6 +73,8 @@ func observeRuntimeResolved(state *workspaceState) (reconcilex.Observation, erro
 		return state.planFailed(conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, state.homeErr.Error()))
 	}
 
+	state.homeObserved = true
+
 	err = state.ws.ResolveEnvironments(state, state.Kube().Client())
 	if err != nil {
 		return state.planFailed(err)
@@ -146,6 +148,19 @@ func (s *workspaceState) loadHome() error {
 		}
 	}
 
+	// NOTICE: the read above may return a same-name claim that the cache
+	// delivered after FindOneOf checked it, so the object used as Home is
+	// checked again.
+	var conflict error
+	if home != nil {
+		conflict = volumeclaim.CheckOwner(home, ws.Raw)
+	}
+
+	if volumeclaim.IsConflict(conflict) {
+		s.homeErr = conflict
+		return nil
+	}
+
 	ws.Home = home
 	if home != nil || ws.Raw.Status.HomeVolumeClaimName != "" {
 		ws.Plan.HomeClaimName = name
@@ -187,6 +202,16 @@ func (s *workspaceState) recordSkippedDefinitions(defs []configsv1alpha1.Runtime
 		})
 		s.Eventf(nil, corev1.EventTypeWarning, eventReasonRuntimeDefinitionSkipped, "ResolveRuntime",
 			"Skipped RuntimeDefinitions that select this Workspace but are not accepted: %s", strings.Join(names, ", "))
+	}
+
+	// A Pod kept on its recorded runtime (Pin, Hold, or a replacement that
+	// waits for idle) keeps its applied definition and fingerprint, but
+	// status.runtime still lists what this pass skipped, so the Warning
+	// above fires once per change.
+	if current := s.raw().Status.Runtime; current != nil && !slices.Equal(decision.Skipped, current.Skipped) {
+		updated := current.DeepCopy()
+		updated.Skipped = slices.Clone(decision.Skipped)
+		s.raw().Status.Runtime = updated
 	}
 
 	if s.ws.Pod == nil && workspaceobj.AppliedRuntimeDefinitionDeleted(recorded, defs) && decision.Resolved() {

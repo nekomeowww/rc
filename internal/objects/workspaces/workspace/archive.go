@@ -985,8 +985,6 @@ func (a *Archiver) setSnapshotFallback(uid types.UID, snapName, storageClassName
 	}
 }
 
-const volumeSnapshotStatusResync = 30 * time.Second
-
 func (a *Archiver) syncVolumeSnapshotArchive(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *Workspace,
@@ -1026,7 +1024,8 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 		logf.FromContext(ctx).Info("Created Workspace archive VolumeSnapshot", "snapshot", snapName, "pvc", plan.HomeClaimName)
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
-		return conditions.BlockFor("Archiving", "Creating VolumeSnapshot for Workspace home volume", volumeSnapshotStatusResync)
+		// The owned VolumeSnapshot watch starts the pass that reads its status.
+		return conditions.Block("Archiving", "Creating VolumeSnapshot for Workspace home volume")
 	}
 
 	if volumesnapshots.IsReadyToUse(current) {
@@ -1059,7 +1058,9 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 
 	plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
-	return conditions.BlockFor("Archiving", "Waiting for VolumeSnapshot to become ready", volumeSnapshotStatusResync)
+	// The owned VolumeSnapshot watch starts the pass once readyToUse or an
+	// error is set.
+	return conditions.Block("Archiving", "Waiting for VolumeSnapshot to become ready")
 }
 
 func (a *Archiver) completeVolumeSnapshotArchive(

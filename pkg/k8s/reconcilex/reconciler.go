@@ -312,10 +312,15 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 			setCondition(conds, set.build(phase.Owns, o, pass.generation), pass.now)
 		}
 	}
-	reportFailure := func(err error) {
-		if phaseErr, ok := errors.AsType[*PhaseError](err); ok {
+	// reportFailure reports a Fail on the owned condition and says whether
+	// err was one.
+	reportFailure := func(err error) bool {
+		phaseErr, ok := errors.AsType[*PhaseError](err)
+		if ok {
 			report(Unhealthy(phaseErr.Reason, "%s", phaseErr.Err.Error()))
 		}
+
+		return ok
 	}
 
 	var observed Observation
@@ -359,8 +364,12 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 		}
 
 		if err != nil {
-			report(observed)
-			reportFailure(err)
+			// A Fail replaces the observation. Reporting both would flip the
+			// condition twice and move LastTransitionTime on every retry of
+			// the same failure.
+			if !reportFailure(err) {
+				report(observed)
+			}
 
 			return err
 		}

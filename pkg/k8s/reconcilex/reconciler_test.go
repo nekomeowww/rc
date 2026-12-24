@@ -293,6 +293,38 @@ func TestReconcilerErrors(t *testing.T) {
 		assert.Equal(t, 1, h.calls.get("status"))
 	})
 
+	// ROOT CAUSE:
+	//
+	// When Act failed with Fail after Observe reported healthy, the runner
+	// first set the condition True from the observation and then False from
+	// the failure. Both were status changes, so each moved
+	// LastTransitionTime to the pass time, and every retry of the same
+	// failure wrote status again. Its watch event started the next pass at
+	// once, around the error backoff.
+	//
+	// A Fail now replaces the observation instead of following it.
+	t.Run("writes no status when Act fails again the same way", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases[1].Act = func(*widgetPass) (reconcilex.Observation, error) {
+			return reconcilex.Observation{}, reconcilex.Fail("SyncFailed", errors.New("sync Pod labels: connection refused"))
+		}
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.Error(t, err)
+		require.Equal(t, 1, h.calls.get("status"))
+		require.Equal(t, "SyncFailed", condition(t, h.widget(), condPodReady).Reason)
+
+		h.clock.SetTime(h.clock.Now().Add(time.Minute))
+
+		_, err = reconcileWidget(t, r)
+		require.Error(t, err)
+		assert.Equal(t, 1, h.calls.get("status"), "the same failure changes no status")
+	})
+
 	t.Run("ends the pass at a plain error and keeps Ready from turning True", func(t *testing.T) {
 		t.Parallel()
 

@@ -213,13 +213,13 @@ func TestWarmPoolClaim(t *testing.T) {
 
 					f.ws.Labels = map[string]string{"tier": "scheduled"}
 					cfg := resolveTestWorkspaceConfig(t, f.reconciler(f.kube), t.Context(), f.ws)
-					def := configsv1alpha1.RuntimeDefinition{
+					def := *k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 						Name: "scheduled-runtime",
 						Spec: configsv1alpha1.RuntimeDefinitionSpec{
 							Match: configsv1alpha1.RuntimeDefinitionMatch{Labels: map[string]string{"tier": "scheduled"}},
 							Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"storage": "ssd"}},
 						},
-					}
+					})
 					plan, err := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
 					require.NoError(t, err)
 					require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])

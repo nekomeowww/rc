@@ -37,7 +37,7 @@ resolution:
     skipped:
     - name: broken-when
       reason: |-
-        spec.match.when: compile CEL expression: ERROR: <input>:1:8: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', '?', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+        spec.match.when: Invalid value: "labels[": compile CEL expression: ERROR: <input>:1:8: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', '?', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
          | labels[
          | .......^
 resourcePlan:

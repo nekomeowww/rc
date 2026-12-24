@@ -31,6 +31,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -47,7 +48,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		in := managerconfig.DeviceInput{
 			Device:     new(devicesv1alpha1.Device),
 			Definition: def,
-			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{
+			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions([]configsv1alpha1.RuntimeDefinition{
 				{
 					Name: "placement",
 					Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -55,7 +56,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 						Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"tier": "fast"}},
 					},
 				},
-			},
+			}...),
 		}
 		base, err := deviceobj.PlanRuntime(nil, in)
 		require.NoError(t, err)

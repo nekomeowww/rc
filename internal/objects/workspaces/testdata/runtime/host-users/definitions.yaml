@@ -8,3 +8,11 @@ spec:
       - ""
   pod:
     hostUsers: false
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 0
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

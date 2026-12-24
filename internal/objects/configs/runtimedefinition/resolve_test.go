@@ -22,11 +22,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -40,6 +42,8 @@ const (
 	sysboxRC      = "sysbox-runc"
 	gvisorRC      = "gvisor"
 	unsafeGate    = "docker.allowUnsafeDefaultRuntime"
+
+	brokenWhenMessage = `spec.match.when: Invalid value: "labels[": compile CEL expression: syntax error`
 )
 
 type defOption func(*configsv1alpha1.RuntimeDefinition)
@@ -68,7 +72,27 @@ func withGeneration(generation int64) defOption {
 	return func(d *configsv1alpha1.RuntimeDefinition) { d.Generation = generation }
 }
 
+// rejected marks the definition Accepted=False with brokenWhenMessage, as the
+// RuntimeDefinition controller does for an invalid definition. Apply it after
+// withGeneration.
+func rejected() defOption {
+	return func(d *configsv1alpha1.RuntimeDefinition) { k8stest.RejectRuntimeDefinition(d, brokenWhenMessage) }
+}
+
+// newDef returns a definition that the RuntimeDefinition controller accepted
+// at its current generation, unless an option set Accepted itself.
 func newDef(name string, opts ...defOption) configsv1alpha1.RuntimeDefinition {
+	def := newUnvalidatedDef(name, opts...)
+	if meta.FindStatusCondition(def.Status.Conditions, configsv1alpha1.RuntimeDefinitionConditionAccepted) == nil {
+		k8stest.AcceptRuntimeDefinition(&def)
+	}
+
+	return def
+}
+
+// newUnvalidatedDef returns a definition without an Accepted condition, as
+// before the RuntimeDefinition controller first validated it.
+func newUnvalidatedDef(name string, opts ...defOption) configsv1alpha1.RuntimeDefinition {
 	def := configsv1alpha1.RuntimeDefinition{Name: name, Generation: 1}
 	for _, opt := range opts {
 		opt(&def)
@@ -181,7 +205,7 @@ func TestResolveSelection(t *testing.T) {
 		t.Parallel()
 
 		decision := resolve(workspace(""),
-			newDef("broken", withPriority(99), withWhen("this is not valid CEL !!!")),
+			newDef("broken", withPriority(99), rejected()),
 			newDef("fallback", withPriority(1)),
 		)
 
@@ -189,14 +213,14 @@ func TestResolveSelection(t *testing.T) {
 		assert.Equal(t, "fallback", decision.Plan.Applied.Name)
 		require.Len(t, decision.Skipped, 1)
 		assert.Equal(t, "broken", decision.Skipped[0].Name)
-		assert.Contains(t, decision.Skipped[0].Reason, "spec.match.when")
+		assert.Equal(t, brokenWhenMessage, decision.Skipped[0].Reason)
 		assert.Equal(t, decision.Skipped, decision.Runtime().Skipped)
 	})
 
 	t.Run("does not list an unaccepted definition whose selectors miss the workload", func(t *testing.T) {
 		t.Parallel()
 
-		broken := newDef("broken", withWhen("this is not valid CEL !!!"))
+		broken := newDef("broken", rejected())
 		broken.Spec.Match.Namespaces = []string{"other"}
 
 		decision := resolve(workspace(""), broken)
@@ -600,7 +624,7 @@ func TestResolveChangeSafety(t *testing.T) {
 
 		recorded := record(t, newDef("applied", withPriority(2), placement("a")))
 		decision := resolveWith(runtimedefinition.Current{HasPod: true, Recorded: recorded},
-			newDef("applied", withPriority(2), placement("a"), withWhen("this is not valid CEL !!!")),
+			newDef("applied", withPriority(2), placement("a"), rejected()),
 			newDef("next", withPriority(1), placement("b")),
 		)
 

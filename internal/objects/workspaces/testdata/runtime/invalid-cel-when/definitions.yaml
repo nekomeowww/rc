@@ -8,3 +8,14 @@ spec:
   pod:
     nodeSelector:
       pool.example.com/name: never-applied
+status:
+  conditions:
+    - type: Accepted
+      status: "False"
+      observedGeneration: 0
+      reason: Invalid
+      message: |-
+        spec.match.when: Invalid value: "labels[": compile CEL expression: ERROR: <input>:1:8: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', '?', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+         | labels[
+         | .......^
+      lastTransitionTime: "2026-01-01T00:00:00Z"

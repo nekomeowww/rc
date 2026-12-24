@@ -41,6 +41,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -109,7 +110,7 @@ func (r *DeviceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
 			runtimeDefinitionWatch[*devicesv1alpha1.DeviceWarmPoolList](mgr.GetClient()),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+			builder.WithPredicates(runtimedefinitionctrl.ResolverInputChanged()),
 		).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},

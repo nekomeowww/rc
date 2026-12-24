@@ -27,6 +27,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -106,7 +107,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
-			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
+			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions(blockOnlyDef),
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceDefault)},
 		})
 		require.NoError(t, err)
@@ -118,7 +119,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: blockOnlyClass},
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceExplicit)},
-			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{blockOnlyDef},
+			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions(blockOnlyDef),
 		})
 		rej := requireConditionError(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
@@ -246,7 +247,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		withGPU, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass, HasGPU: true},
-			RuntimeDefinitions: runtimeDefs,
+			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions(runtimeDefs...),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, affinity, withGPU.Placement.Affinity)
@@ -255,7 +256,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		withoutGPU, err := PlanRuntimeDefinition(runtimeDefinitionInput{
 			OS:                 corev1.Linux,
 			EvalContext:        managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
-			RuntimeDefinitions: runtimeDefs,
+			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions(runtimeDefs...),
 		})
 		require.NoError(t, err)
 		assert.Nil(t, withoutGPU.Placement.Affinity)

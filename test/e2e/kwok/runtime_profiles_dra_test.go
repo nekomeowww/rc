@@ -113,6 +113,11 @@ spec:
       kwok-overlay: applied
 `, rdefName, testNS))).To(Succeed())
 
+		// Only an accepted RuntimeDefinition is a candidate, so create the
+		// Workspace after the RuntimeDefinition controller accepted it.
+		_, err := utils.Kubectl("wait", "--for=condition=Accepted", "runtimedefinition/"+rdefName, "--timeout=1m")
+		Expect(err).NotTo(HaveOccurred())
+
 		Expect(utils.KubectlApply(fmt.Sprintf(`apiVersion: workspaces.rc.ayaka.io/v1alpha1
 kind: Workspace
 metadata:

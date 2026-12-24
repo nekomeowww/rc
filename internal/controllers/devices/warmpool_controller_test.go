@@ -62,7 +62,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		}
 
 		def.Spec.Defaults.RuntimeClassName = new("simulator")
-		runtimeDef := &configsv1alpha1.RuntimeDefinition{
+		runtimeDef := k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 			Name: "placement",
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{
 				Match: configsv1alpha1.RuntimeDefinitionMatch{
@@ -71,7 +71,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 				},
 				Pod: &runtimedef.PodRequirements{NodeSelector: map[string]string{"hardware": "sim"}},
 			},
-		}
+		})
 		fakeClient := k8stest.NewFakeClient(t, def, pool, runtimeDef)
 		poolReconciler := &DeviceWarmPoolReconciler{
 			Client:    fakeClient,

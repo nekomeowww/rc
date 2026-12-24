@@ -55,8 +55,14 @@ spec:
     tolerations:
     - key: %[5]s
       operator: Exists
----
-apiVersion: devices.rc.ayaka.io/v1alpha1
+`, namespace, definition, fakeNodeLabel, fakeNodeValue, fakeNodeTaint))).To(Succeed())
+
+		// Only an accepted RuntimeDefinition is a candidate, so create the
+		// Device after the RuntimeDefinition controller accepted it.
+		_, err := utils.Kubectl("wait", "--for=condition=Accepted", "runtimedefinition/"+definition, "--timeout=1m")
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(utils.KubectlApply(fmt.Sprintf(`apiVersion: devices.rc.ayaka.io/v1alpha1
 kind: DeviceDefinition
 metadata:
   name: %[2]s
@@ -72,12 +78,12 @@ spec:
   os:
     name: iOS
     version: "27.2"
-  image: %[6]s
+  image: %[3]s
   formFactor:
     category: FoldablePhone
   defaults:
     storageSize: 512Mi
-    storageClassName: %[7]s
+    storageClassName: %[4]s
 ---
 apiVersion: devices.rc.ayaka.io/v1alpha1
 kind: Device
@@ -92,7 +98,7 @@ spec:
   desiredState: Running
   storage:
     size: 1Gi
-`, namespace, definition, fakeNodeLabel, fakeNodeValue, fakeNodeTaint, fakeImage, storageClassName))).To(Succeed())
+`, namespace, definition, fakeImage, storageClassName))).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.nodeName}")).To(Equal(fakeNodeName))

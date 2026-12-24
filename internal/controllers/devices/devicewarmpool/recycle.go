@@ -93,10 +93,10 @@ func recycle(run *pass) (reconcilex.Observation, error) {
 }
 
 // deleteReplica deletes an idle warm Pod and then its state PVC and
-// internal-token Secret while the pool still controls them. Each delete is
-// locked on the resourceVersion the pass read, so a Device that claimed the
-// Pod or a companion between the read and the delete keeps it. It reports
-// whether the Pod is gone or going.
+// internal-token Secret while the pool still controls them. The Pod delete
+// is locked on the resourceVersion the pass read, so a Device that claimed
+// the Pod between the read and the delete keeps it. It reports whether the
+// Pod is gone or going.
 func (s *pass) deleteReplica(pod *corev1.Pod, reason string) (bool, error) {
 	pool := s.Object()
 
@@ -139,12 +139,19 @@ func (s *pass) deleteReplica(pod *corev1.Pod, reason string) (bool, error) {
 }
 
 // deleteCompanion deletes obj when the pool controls it.
+//
+// NOTICE: the delete is locked on the UID only, not on the resourceVersion.
+// A Device moves the companions only after it claimed their Pod, and the Pod
+// delete before this one succeeded, so no claim can follow. A PVC binder can
+// still update a companion after the read; a resourceVersion lock would then
+// skip it, and no later pass would find it again, because the terminating
+// Pod is no longer listed.
 func (s *pass) deleteCompanion(obj client.Object) error {
 	if !metav1.IsControlledBy(obj, s.Object()) {
 		return nil
 	}
 
-	_, err := s.DeleteUnchanged(obj)
+	err := s.Delete(obj)
 	if err != nil {
 		return fmt.Errorf("delete warm companion %s: %w", obj.GetName(), err)
 	}

@@ -46,7 +46,13 @@ func syncAttachments(run *pass) (reconcilex.Observation, error) {
 			continue
 		}
 
-		err := run.updateWorkspaceManifest(ws, false, func(data map[string][]byte) (map[string][]byte, bool, error) {
+		// NOTICE: uncached read before an irreversible act. Dropping ws from
+		// status.attachedWorkspaces below is the last record of its entry.
+		// The attach writes the Secret without an expectation, so a cache
+		// that has not shown it yet would make the detach a no-op and leave
+		// the Device's token in the Workspace. Detaches are rare, never
+		// steady state.
+		err := run.updateWorkspaceManifest(ws, true, func(data map[string][]byte) (map[string][]byte, bool, error) {
 			return deviceobj.DetachFromWorkspaceManifest(data, dev.Name)
 		})
 		if err != nil {
@@ -76,8 +82,8 @@ func syncAttachments(run *pass) (reconcilex.Observation, error) {
 // and updates are guarded by its resourceVersion: a concurrent writer makes
 // this pass fail and retry with backoff.
 //
-// live reads the Secret from the API server instead of the cache, for the
-// finalizer, whose removal is irreversible.
+// live reads the Secret from the API server instead of the cache, for a
+// detach and for the finalizer, whose removals are irreversible.
 func (s *pass) updateWorkspaceManifest(
 	workspace string,
 	live bool,

@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -53,8 +54,14 @@ func desiredState(dev *devicesv1alpha1.Device) devicesv1alpha1.DeviceDesiredStat
 // observeRuntime reports the Device Pod from the cache. Only the act step
 // asks the guest; until then a Ready Pod keeps what status last recorded.
 func observeRuntime(run *pass) (reconcilex.Observation, error) {
-	dev := run.Object()
-	pod := run.pod
+	run.runtimeObserved = run.runtimeObservation()
+
+	return run.runtimeObserved, nil
+}
+
+func (s *pass) runtimeObservation() reconcilex.Observation {
+	dev := s.Object()
+	pod := s.pod
 
 	if pod != nil {
 		dev.Status.RuntimePodName = pod.Name
@@ -63,29 +70,29 @@ func observeRuntime(run *pass) (reconcilex.Observation, error) {
 
 	switch {
 	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
-		if pod != nil || run.oldPod != nil {
-			return reconcilex.Unhealthy(reasonSuspending, "Suspending Device"), nil
+		if pod != nil || s.oldPod != nil {
+			return reconcilex.Unhealthy(reasonSuspending, "Suspending Device")
 		}
 
-		return reconcilex.Unhealthy(reasonSuspended, "Device is suspended"), nil
-	case pod == nil && run.claimInFlight != "":
-		return reconcilex.Unknown(reasonClaimInFlight, "Waiting for the cache to show warm Pod %s as claimed", run.claimInFlight), nil
-	case pod == nil && run.oldPod != nil:
-		return reconcilex.Unhealthy(reasonPodTerminating, "Waiting for Device Pod %s to terminate", run.oldPod.Name), nil
+		return reconcilex.Unhealthy(reasonSuspended, "Device is suspended")
+	case pod == nil && s.claimInFlight != "":
+		return reconcilex.Unknown(reasonClaimInFlight, "Waiting for the cache to show warm Pod %s as claimed", s.claimInFlight)
+	case pod == nil && s.oldPod != nil:
+		return reconcilex.Unhealthy(reasonPodTerminating, "Waiting for Device Pod %s to terminate", s.oldPod.Name)
 	case pod == nil:
-		return reconcilex.Unhealthy(reasonPodMissing, "Device has no Pod"), nil
+		return reconcilex.Unhealthy(reasonPodMissing, "Device has no Pod")
 	case !conditions.IsPodReady(pod):
 		if msg, unschedulable := conditions.PodUnschedulable(pod); unschedulable {
-			return reconcilex.Unhealthy(corev1.PodReasonUnschedulable, "%s", msg), nil
+			return reconcilex.Unhealthy(corev1.PodReasonUnschedulable, "%s", msg)
 		}
 
-		return reconcilex.Unhealthy(reasonPodNotReady, "Waiting for Device Pod to become Ready"), nil
+		return reconcilex.Unhealthy(reasonPodNotReady, "Waiting for Device Pod to become Ready")
 	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused && dev.Status.Phase == devicesv1alpha1.DevicePhasePaused:
-		return reconcilex.Healthy(reasonPaused, "Device is paused at ~0%% CPU"), nil
+		return reconcilex.Healthy(reasonPaused, "Device is paused at ~0%% CPU")
 	case dev.Status.Phase == devicesv1alpha1.DevicePhaseRunning:
-		return reconcilex.Healthy(reasonRunning, "Device runtime is Ready"), nil
+		return reconcilex.Healthy(reasonRunning, "Device runtime is Ready")
 	default:
-		return reconcilex.Unhealthy(reasonBooting, "Waiting for Device guest"), nil
+		return reconcilex.Unhealthy(reasonBooting, "Waiting for Device guest")
 	}
 }
 
@@ -120,7 +127,11 @@ func runRuntime(run *pass) (reconcilex.Observation, error) {
 
 	switch {
 	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
+		// Suspension does not need healthy storage: a terminating state PVC
+		// waits for this Pod to go, so waiting for the PVC would deadlock.
 		return run.suspend()
+	case !run.storageReady():
+		return run.waitForStorage(), nil
 	case run.claimInFlight != "":
 		return reconcilex.Observation{}, nil
 	case run.pod == nil:
@@ -130,7 +141,8 @@ func runRuntime(run *pass) (reconcilex.Observation, error) {
 	run.recordRuntime()
 
 	if run.claimedWarmPod {
-		// A warm replica waits paused; resume it below.
+		// A warm replica usually waits paused; resume it below. pause()
+		// does not trust this for a pool that keeps its guests running.
 		dev.Status.Phase = devicesv1alpha1.DevicePhasePaused
 	}
 
@@ -157,6 +169,30 @@ func runRuntime(run *pass) (reconcilex.Observation, error) {
 	}
 
 	return run.pollGuest()
+}
+
+// storageReady reports whether StorageReady is healthy for the current
+// generation, which starting and running the guest need.
+func (s *pass) storageReady() bool {
+	c := meta.FindStatusCondition(s.Object().Status.Conditions, devicesv1alpha1.DeviceConditionStorageReady)
+
+	return c != nil && c.ObservedGeneration == s.Generation() && conditionSet.IsHealthy(*c)
+}
+
+// waitForStorage reports RuntimeReady while storage is not ready, as the
+// runner reports a phase whose need is unhealthy: a healthy observation
+// stays, anything else is blocked.
+func (s *pass) waitForStorage() reconcilex.Observation {
+	if s.runtimeObserved.IsHealthy() {
+		return reconcilex.Observation{}
+	}
+
+	need := metav1.Condition{Type: devicesv1alpha1.DeviceConditionStorageReady}
+	if c := meta.FindStatusCondition(s.Object().Status.Conditions, need.Type); c != nil {
+		need = *c
+	}
+
+	return runtimeBlocked(s, need)
 }
 
 // suspend stops the guest, deletes the Pod, and reports Suspended once the
@@ -374,7 +410,10 @@ func describeApplied(def *runtimedef.AppliedDefinition) string {
 func (s *pass) pause() (reconcilex.Observation, error) {
 	dev := s.Object()
 
-	if dev.Status.Phase != devicesv1alpha1.DevicePhasePaused && s.pod.Status.PodIP != "" {
+	// A just-claimed warm guest is recorded as Paused but runs when its pool
+	// sets pauseWhenReady: false, so it is always asked to pause. Pause is
+	// a no-op for a paused guest.
+	if (dev.Status.Phase != devicesv1alpha1.DevicePhasePaused || s.claimedWarmPod) && s.pod.Status.PodIP != "" {
 		lc, err := s.lifecycle(s.pod)
 		if err != nil {
 			return reconcilex.Observation{}, err

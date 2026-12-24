@@ -167,7 +167,7 @@ func TestFieldIndex(t *testing.T) {
 		},
 	}
 
-	t.Run("Register and Matching", func(t *testing.T) {
+	t.Run("registers the index and matches objects by its value", func(t *testing.T) {
 		t.Parallel()
 
 		rec := &recordingIndexer{}
@@ -182,7 +182,7 @@ func TestFieldIndex(t *testing.T) {
 		assert.Equal(t, client.MatchingFields{"spec.nodeName": testIndexedNode}, idx.Matching(testIndexedNode))
 	})
 
-	t.Run("EnqueueMapper lists indexed objects", func(t *testing.T) {
+	t.Run("maps an event to the objects indexed by its value", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := testCoreScheme(t)
@@ -246,7 +246,7 @@ func TestFieldIndex(t *testing.T) {
 func TestRegisterIfAndHasGVK(t *testing.T) {
 	t.Parallel()
 
-	t.Run("RegisterIf skips disabled entries", func(t *testing.T) {
+	t.Run("skips a disabled entry", func(t *testing.T) {
 		t.Parallel()
 
 		var calls []string
@@ -266,7 +266,7 @@ func TestRegisterIfAndHasGVK(t *testing.T) {
 		assert.Equal(t, []string{"enabled"}, calls)
 	})
 
-	t.Run("HasGVK checks RESTMapper", func(t *testing.T) {
+	t.Run("reports whether the RESTMapper knows a kind", func(t *testing.T) {
 		t.Parallel()
 
 		mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
@@ -362,7 +362,7 @@ func TestNewWatchHandler(t *testing.T) {
 		assert.Equal(t, []reconcile.Request{{Namespace: testNamespace, Name: "only-new"}}, drainQueue(queue))
 	})
 
-	t.Run("nil mapFunc is a safe no-op", func(t *testing.T) {
+	t.Run("ignores events when mapFunc is nil", func(t *testing.T) {
 		t.Parallel()
 
 		watchHandler := reconcilex.NewWatchHandler[*corev1.ConfigMap](nil)

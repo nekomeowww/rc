@@ -230,6 +230,46 @@ func TestRuntimeDecision(t *testing.T) {
 
 	// ROOT CAUSE:
 	//
+	// recordSkippedDefinitions compared the skipped set of each pass with
+	// status.runtime.skipped and emitted a Warning when they differed, but
+	// only Adopt, Keep, and Create recorded status.runtime. A pinned Pod
+	// kept its old runtime record, so a new unaccepted definition was never
+	// listed as skipped and every later pass emitted the same Warning.
+	//
+	// The fix records the skipped set on the kept runtime record.
+	t.Run("records a skipped definition once while a pinned Pod keeps running", func(t *testing.T) {
+		t.Parallel()
+
+		fixture, recorder := start(t)
+		require.NoError(t, fixture.client.Create(fixture.ctx, newPoolDefinition("pool", "a", configsv1alpha1.RuntimeDefinitionUpdatePolicyPin)))
+		fixture.reconcile(t)
+		require.Equal(t, metav1.ConditionTrue, condition(t, fixture, workspacesv1alpha1.WorkspaceConditionOutdated).Status)
+		drainEvents(recorder)
+
+		invalid := newPoolDefinition("invalid", "b", configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle)
+		invalid.Status.Conditions = nil
+		require.NoError(t, fixture.client.Create(fixture.ctx, k8stest.RejectRuntimeDefinition(invalid, "when does not compile")))
+
+		for range 3 {
+			fixture.reconcile(t)
+		}
+
+		skipped := lo.Filter(drainEvents(recorder), func(event string, _ int) bool {
+			return strings.HasPrefix(event, corev1.EventTypeWarning+" "+eventReasonRuntimeDefinitionSkipped+" ")
+		})
+		assert.Len(t, skipped, 1, "the skipped definition is reported once")
+		require.NotNil(t, fixture.workspace.Status.Runtime)
+		assert.Equal(t, []string{"invalid"}, lo.Map(fixture.workspace.Status.Runtime.Skipped, func(skipped runtimedef.SkippedDefinition, _ int) string {
+			return skipped.Name
+		}))
+
+		pod, found := currentPod(t, fixture)
+		require.True(t, found)
+		assert.Equal(t, fixture.pod.UID, pod.UID, "a pinned Pod keeps running")
+	})
+
+	// ROOT CAUSE:
+	//
 	// On Hold, RuntimeResolved left state.planned false, and the StorageReady
 	// and MountsReady observe steps returned Unknown "Waiting for the
 	// Workspace plan" without looking at the bound Home PVC or the hot

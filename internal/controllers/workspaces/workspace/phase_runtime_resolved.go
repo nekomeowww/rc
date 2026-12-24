@@ -202,6 +202,16 @@ func (s *workspaceState) recordSkippedDefinitions(defs []configsv1alpha1.Runtime
 			"Skipped RuntimeDefinitions that select this Workspace but are not accepted: %s", strings.Join(names, ", "))
 	}
 
+	// A Pod kept on its recorded runtime (Pin, Hold, or a replacement that
+	// waits for idle) keeps its applied definition and fingerprint, but
+	// status.runtime still lists what this pass skipped, so the Warning
+	// above fires once per change.
+	if current := s.raw().Status.Runtime; current != nil && !slices.Equal(decision.Skipped, current.Skipped) {
+		updated := current.DeepCopy()
+		updated.Skipped = slices.Clone(decision.Skipped)
+		s.raw().Status.Runtime = updated
+	}
+
 	if s.ws.Pod == nil && workspaceobj.AppliedRuntimeDefinitionDeleted(recorded, defs) && decision.Resolved() {
 		s.Eventf(nil, corev1.EventTypeWarning, eventReasonRuntimeDefinitionReplaced, "ResolveRuntime",
 			"RuntimeDefinition %s that the last runtime Pod ran on was deleted; the next Pod runs on %s",

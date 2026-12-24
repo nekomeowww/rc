@@ -1641,7 +1641,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		environment = fixture.reconcile(environment)
 		Expect(meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)).To(BeTrue())
 
-		// WorkspaceExecReconciler now reads the ready editor Pod and starts the processwire.
+		// WorkspaceExecReconciler now reads the ready editor Pod and starts the execution.
 		_, err = execReconciler.Reconcile(ctx, execReq)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(runtimeClient.startedRequest.ID).To(Equal(process.Name))

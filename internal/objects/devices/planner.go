@@ -169,7 +169,7 @@ func resolveRuntimeDefinition(
 	if ctx.HasGPU {
 		workload.Features = append(workload.Features, runtimedefinition.FeatureRequest{
 			Feature: runtimedef.FeatureGPU,
-			Modes:   gpuModes(cfg.GPUConfig),
+			Modes:   runtimedefinition.GPUModes(cfg.GPUConfig),
 			Path:    spec.Child("gpu"),
 		})
 	}
@@ -180,25 +180,6 @@ func resolveRuntimeDefinition(
 		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
 		Current:     current,
 	})
-}
-
-// gpuModes lists the GPU Capability modes the configured GPU path can serve:
-// a VFIO DRA driver needs VFIO passthrough, any other DRA driver needs host
-// device access, and device-plugin GPUs accept any mode. It matches the
-// Workspace rule in internal/objects/workspaces.
-func gpuModes(cfg *managerconfig.GPUConfig) []string {
-	if cfg == nil || cfg.Mode != managerconfig.GPUModeDRA {
-		return nil
-	}
-
-	if cfg.ResolveDRA("").DriverType == managerconfig.DRADriverTypeVFIO {
-		return []string{string(runtimedef.GPUModeVFIO)}
-	}
-
-	return []string{
-		string(runtimedef.GPUModeHostDevice),
-		string(runtimedef.GPUModeNVProxy),
-	}
 }
 
 // Pool keys are stored on Pods. Keep the serialized field order stable and

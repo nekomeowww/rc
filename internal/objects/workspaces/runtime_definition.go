@@ -220,7 +220,7 @@ func (in runtimeDefinitionInput) workload() runtimedefinition.Workload {
 	if in.EvalContext.HasGPU {
 		workload.Features = append(workload.Features, runtimedefinition.FeatureRequest{
 			Feature: runtimedef.FeatureGPU,
-			Modes:   gpuModes(in.GPU),
+			Modes:   runtimedefinition.GPUModes(&in.GPU),
 			Path:    spec.Child("gpu"),
 		})
 	}
@@ -241,21 +241,6 @@ func (in runtimeDefinitionInput) workload() runtimedefinition.Workload {
 	}
 
 	return workload
-}
-
-// gpuModes lists the GPU capability modes the configured DRA driver can serve:
-// a VFIO driver needs VFIO passthrough, any other driver needs host-device
-// access. Device-plugin GPUs accept any mode.
-func gpuModes(cfg managerconfig.GPUConfig) []string {
-	if cfg.Mode != managerconfig.GPUModeDRA {
-		return nil
-	}
-
-	if cfg.ResolveDRA("").DriverType == managerconfig.DRADriverTypeVFIO {
-		return []string{string(runtimedef.GPUModeVFIO)}
-	}
-
-	return []string{string(runtimedef.GPUModeHostDevice), string(runtimedef.GPUModeNVProxy)}
 }
 
 // gates returns the Feature Gate decisions for the workload.

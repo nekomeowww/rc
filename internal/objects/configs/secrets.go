@@ -19,7 +19,6 @@ limitations under the License.
 package configs
 
 import (
-
 	corev1 "k8s.io/api/core/v1"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"

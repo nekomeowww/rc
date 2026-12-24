@@ -122,13 +122,13 @@ func (m RuleMatcher) matches(ctx EvalContext) bool {
 	}
 
 	for k, want := range m.MatchLabels {
-		if ctx.Labels[k] != want {
+		if got, ok := ctx.Labels[k]; !ok || got != want {
 			return false
 		}
 	}
 
 	for k, want := range m.MatchAnnotations {
-		if ctx.Annotations[k] != want {
+		if got, ok := ctx.Annotations[k]; !ok || got != want {
 			return false
 		}
 	}

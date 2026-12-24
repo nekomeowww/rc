@@ -37,10 +37,13 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
@@ -447,4 +450,271 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) { //nolint:parallelt
 		// Drop the TCP/SSH connection immediately without exiting the shell.
 		require.NoError(t, abruptClient.Close())
 	}
+}
+
+func startFakeUpstreamSSH(t *testing.T) string {
+	t.Helper()
+
+	hostKey, err := sshproto.GenerateEd25519Signer()
+	require.NoError(t, err)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	srvCfg := &ssh.ServerConfig{
+		NoClientAuth: true,
+	}
+	srvCfg.AddHostKey(hostKey)
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+
+				sConn, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+
+				defer func() { _ = sConn.Close() }()
+
+				go ssh.DiscardRequests(reqs)
+
+				for nc := range chans {
+					ch, chReqs, err := nc.Accept()
+					if err != nil {
+						continue
+					}
+
+					go func(ch ssh.Channel, chReqs <-chan *ssh.Request) {
+						defer func() { _ = ch.Close() }()
+
+						for req := range chReqs {
+							if req.Type == "exec" {
+								if req.WantReply {
+									_ = req.Reply(true, nil)
+								}
+								// Echo stdin to stdout with a prefix so both rx and tx bytes flow.
+								data, _ := io.ReadAll(ch)
+								_, _ = ch.Write(append([]byte("echo:"), data...))
+								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+
+								return
+							}
+
+							if req.WantReply {
+								_ = req.Reply(false, nil)
+							}
+						}
+					}(ch, chReqs)
+				}
+			}(conn)
+		}
+	}()
+
+	return ln.Addr().String()
+}
+
+func TestSSHGatewayMetrics(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	gm, err := metrics.NewGatewayMetrics(mp.Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	upstreamAddr := startFakeUpstreamSSH(t)
+	clientSigner, authKeyLine, _ := generateTestEd25519KeyPair(t)
+	badSigner, _, _ := generateTestEd25519KeyPair(t)
+
+	resolver := &mapResolver{
+		targets: map[string]gateway.Target{
+			testSSHTargetKey: {
+				Namespace:         testSSHNamespace,
+				Name:              testSSHWorkspace,
+				Ready:             true,
+				State:             testSSHStateRunning,
+				SSHAddress:        upstreamAddr,
+				SSHEnabled:        true,
+				SSHAuthorizedKeys: []string{authKeyLine},
+				Insecure:          true,
+			},
+		},
+	}
+
+	sshGW, err := gateway.NewSSHServer(resolver, nil, gateway.SSHConfig{
+		Metrics: gm,
+	})
+	require.NoError(t, err)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	serveDone := make(chan struct{})
+
+	go func() {
+		defer close(serveDone)
+
+		_ = sshGW.ServeListener(ctx, ln)
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-serveDone
+	})
+
+	// 1. Failed auth attempt -> outcome=auth_failed
+	_, err = ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+		User:            testSSHUserTarget,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(badSigner)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         3 * time.Second,
+	})
+	require.Error(t, err)
+
+	// 2. Successful SSH session with exec + stdin/stdout IO
+	cli, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+		User:            testSSHUserTarget,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(clientSigner)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         3 * time.Second,
+	})
+	require.NoError(t, err)
+
+	sess, err := cli.NewSession()
+	require.NoError(t, err)
+
+	const inputPayload = "hello-ssh-metrics"
+
+	sess.Stdin = bytes.NewBufferString(inputPayload)
+	out, err := sess.Output("echo-stdin")
+	require.NoError(t, err)
+	assert.Equal(t, "echo:"+inputPayload, string(out))
+
+	_ = sess.Close()
+	require.NoError(t, cli.Close())
+
+	// Wait briefly for server goroutines to finish session cleanup & defer metrics.
+	require.Eventually(t, func() bool {
+		collected := collectGatewayMetrics(t, reader)
+
+		activeM, ok := collected[metrics.MetricDatadConnectionActive]
+		if !ok {
+			return false
+		}
+
+		dp, found := findGWInt64DP(
+			t,
+			activeM.Data.(metricdata.Sum[int64]).DataPoints,
+			metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		)
+
+		return found && dp.Value == 0
+	}, 3*time.Second, 20*time.Millisecond)
+
+	collected := collectGatewayMetrics(t, reader)
+
+	// Connections: 1 success (publickey), 1 auth_failed (none)
+	connsM := collected[metrics.MetricDatadConnections]
+	okConn, found := findGWInt64DP(
+		t,
+		connsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadOutcome.String(metrics.OutcomeSuccess),
+		metrics.AttrDatadAuthMethod.String(metrics.AuthMethodPublicKey),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), okConn.Value)
+
+	failConn, found := findGWInt64DP(
+		t,
+		connsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadOutcome.String(metrics.OutcomeAuthFailed),
+		metrics.AttrDatadAuthMethod.String(metrics.AuthMethodNone),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), failConn.Value)
+
+	// Connection durations: handshake (2), upstream_connect (1), session (1)
+	connDurDPs := collected[metrics.MetricDatadConnectionDuration].Data.(metricdata.Histogram[float64]).DataPoints
+	hsDP, found := findGWHistDP(
+		t,
+		connDurDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadPhase.String(metrics.PhaseHandshake),
+	)
+	require.True(t, found)
+	assert.Equal(t, uint64(2), hsDP.Count)
+
+	upDP, found := findGWHistDP(
+		t,
+		connDurDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadPhase.String(metrics.PhaseUpstreamConnect),
+	)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), upDP.Count)
+
+	sessDP, found := findGWHistDP(
+		t,
+		connDurDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadPhase.String(metrics.PhaseSession),
+	)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), sessDP.Count)
+
+	// Active SSH channel returned to 0
+	chanDP, found := findGWInt64DP(
+		t,
+		collected[metrics.MetricDatadSSHChannelActive].Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrDatadSSHChannelType.String("session"),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(0), chanDP.Value)
+
+	// SSH exec request counted
+	execReqDP, found := findGWInt64DP(
+		t,
+		collected[metrics.MetricDatadRequests].Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadStatus.String("ok"),
+		metrics.AttrDatadRequestType.String("exec"),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), execReqDP.Value)
+
+	// IO bytes counted in both directions
+	ioDPs := collected[metrics.MetricDatadIO].Data.(metricdata.Sum[int64]).DataPoints
+	rxDP, found := findGWInt64DP(
+		t,
+		ioDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrNetworkIODirection.String(metrics.IODirectionReceive),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(len(inputPayload)), rxDP.Value)
+
+	txDP, found := findGWInt64DP(
+		t,
+		ioDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrNetworkIODirection.String(metrics.IODirectionTransmit),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(len("echo:"+inputPayload)), txDP.Value)
 }

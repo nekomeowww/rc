@@ -288,12 +288,16 @@ cleanup-kind: ## Tear down a named Kind cluster.
 cleanup-test-e2e: cleanup-kind ## Tear down the Kind cluster used for e2e tests.
 
 .PHONY: lint
-lint: golangci-lint ## Run golangci-lint linter
+lint: golangci-lint check-test-layout ## Run golangci-lint linter and the test layout check
 	# Keep formatters out of the goanalysis runner: goimports currently fails
 	# there with Go 1.26, while golangci-lint's dedicated fmt command is stable.
 	@for mod in $(GO_MODULES); do \
 		(cd "$$mod" && "$(GOLANGCI_LINT)" fmt --enable gofmt,goimports --diff && "$(GOLANGCI_LINT)" run --build-tags=integration) || exit 1; \
 	done
+
+.PHONY: check-test-layout
+check-test-layout: ## Check that each x_test.go file pairs with an x.go source file
+	@hack/check-test-layout.sh
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes

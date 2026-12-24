@@ -17,7 +17,9 @@ limitations under the License.
 package actorctrl
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -27,9 +29,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
 	"github.com/nekomeowww/rc/internal/needypod"
+	"github.com/nekomeowww/rc/pkg/needy"
 )
 
 const (
@@ -92,4 +100,205 @@ func readyReason(actor *workspacesv1alpha1.Actor) string {
 	}
 
 	return ready.Reason
+}
+
+const (
+	testActorName     = "review"
+	testActorUID      = "0123abcd-89ab-cdef-0123-456789abcdef"
+	testActorRunner   = "actor-0123abcd89ab"
+	testRunID         = "run-1"
+	testBridgeExec    = "device"
+	testBridgeImage   = "registry.example.invalid/bridge-cli:latest"
+	testBridgePodIP   = "10.244.1.42"
+	testBridgeProfile = "extends: builtin:opencode\ncommands:\n  - { match: \"**\", to: device }\n"
+)
+
+// fakeDaemon records calls and serves runs from a map.
+type fakeDaemon struct {
+	runs        map[string]needy.Run
+	created     []needy.RunSpec
+	checked     []string
+	minted      []string
+	revoked     []string
+	stopped     []string
+	placement   error
+	credentials map[string]string
+	offline     map[string]bool
+}
+
+func newFakeDaemon() *fakeDaemon {
+	return &fakeDaemon{
+		runs:        make(map[string]needy.Run),
+		credentials: make(map[string]string),
+		offline:     make(map[string]bool),
+	}
+}
+
+func (daemon *fakeDaemon) Dial(context.Context, string, string) (needy.Daemon, error) {
+	return daemon, nil
+}
+
+func (daemon *fakeDaemon) CheckPlacement(_ context.Context, profileYAML string) error {
+	daemon.checked = append(daemon.checked, profileYAML)
+
+	return daemon.placement
+}
+
+func (daemon *fakeDaemon) IsActorRunnerConnected(_ context.Context, name string) (bool, error) {
+	return !daemon.offline[name], nil
+}
+
+func (daemon *fakeDaemon) IsExecutorRunnerConnected(_ context.Context, name string) (bool, error) {
+	return !daemon.offline[name], nil
+}
+
+func (daemon *fakeDaemon) MintRunnerCredential(_ context.Context, name string, _ time.Duration) (string, error) {
+	daemon.minted = append(daemon.minted, name)
+	// The daemon mints credentials in its prefixed form.
+	secret, err := needy.NewSecret()
+	credential := "needy-runner." + name + "." + secret
+	daemon.credentials[name] = credential
+
+	return credential, err
+}
+
+func (daemon *fakeDaemon) RevokeRunnerCredential(_ context.Context, name string) error {
+	daemon.revoked = append(daemon.revoked, name)
+
+	return nil
+}
+
+func (daemon *fakeDaemon) CreateRun(_ context.Context, spec needy.RunSpec) (needy.Run, error) {
+	daemon.created = append(daemon.created, spec)
+	run := needy.Run{
+		ID:         testRunID,
+		State:      needyv1.RunState_RUN_STATE_RUNNING,
+		ActorState: needyv1.ActorState_ACTOR_STATE_STARTING,
+	}
+	daemon.runs[run.ID] = run
+	daemon.runs[spec.Name] = run
+
+	return run, nil
+}
+
+func (daemon *fakeDaemon) GetRun(_ context.Context, id string) (needy.Run, error) {
+	run, found := daemon.runs[id]
+	if !found {
+		return needy.Run{}, needy.ErrNotFound
+	}
+
+	return run, nil
+}
+
+func (daemon *fakeDaemon) StopRun(_ context.Context, id string, _ time.Duration) error {
+	daemon.stopped = append(daemon.stopped, id)
+
+	return nil
+}
+
+func (*fakeDaemon) Close() error {
+	return nil
+}
+
+func testActor() *workspacesv1alpha1.Actor {
+	return &workspacesv1alpha1.Actor{
+		Name: testActorName, Namespace: testNamespace, UID: testActorUID,
+		Spec: workspacesv1alpha1.ActorSpec{
+			Profile: workspacesv1alpha1.ActorProfile{Inline: "extends: builtin:opencode\ncommands:\n  - { match: \"**\", to: ws }\n"},
+			Executors: []workspacesv1alpha1.ActorExecutor{
+				{
+					Name:         "ws",
+					WorkspaceRef: &corev1.LocalObjectReference{Name: testExecutorName},
+				},
+			},
+			Terminal:       true,
+			MaxRunDuration: &metav1.Duration{Duration: time.Hour},
+		},
+	}
+}
+
+func availableDaemon() *appsv1.Deployment {
+	return &appsv1.Deployment{
+		Name: needypod.DaemonName, Namespace: testNamespace,
+		Status: appsv1.DeploymentStatus{AvailableReplicas: 1},
+	}
+}
+
+func daemonClientSecret() *corev1.Secret {
+	return &corev1.Secret{
+		Name: needypod.ClientSecretName, Namespace: testNamespace,
+		Data: map[string][]byte{needypod.ClientTokenKey: []byte("needy-client.rc.token")},
+	}
+}
+
+type actorHarness struct {
+	t          *testing.T
+	client     client.Client
+	daemon     *fakeDaemon
+	reconciler *Reconciler
+	now        time.Time
+}
+
+func newActorHarness(t *testing.T, objects ...client.Object) *actorHarness {
+	t.Helper()
+	scheme := needyTestScheme(t)
+
+	objects = append(objects, testActor())
+	kube := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&workspacesv1alpha1.Actor{}, &corev1.Pod{}, &appsv1.Deployment{}).
+		WithObjects(objects...).Build()
+	harness := &actorHarness{
+		t:      t,
+		client: kube,
+		daemon: newFakeDaemon(),
+		now:    time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC),
+	}
+	harness.reconciler = NewReconciler(
+		kube,
+		scheme,
+		needyTestConfig(),
+		WithDialer(harness.daemon),
+		WithClock(func() time.Time {
+			return harness.now
+		}),
+	)
+
+	return harness
+}
+
+func (harness *actorHarness) reconcile() reconcile.Result {
+	harness.t.Helper()
+	result, err := harness.reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: testActorName})
+	require.NoError(harness.t, err)
+
+	return result
+}
+
+func (harness *actorHarness) actor() *workspacesv1alpha1.Actor {
+	harness.t.Helper()
+
+	var actor workspacesv1alpha1.Actor
+
+	require.NoError(harness.t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName}, &actor))
+
+	return &actor
+}
+
+func (harness *actorHarness) pod() *corev1.Pod {
+	harness.t.Helper()
+
+	var pod corev1.Pod
+
+	require.NoError(harness.t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-runner"}, &pod))
+
+	return &pod
+}
+
+func condition(t *testing.T, actor *workspacesv1alpha1.Actor, condType string) metav1.Condition {
+	t.Helper()
+
+	c := meta.FindStatusCondition(actor.Status.Conditions, condType)
+	require.NotNil(t, c, "condition %s", condType)
+
+	return *c
 }

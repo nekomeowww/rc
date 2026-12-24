@@ -47,6 +47,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
@@ -239,7 +240,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 
 	scheme := newTestScheme(t)
 
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name:       "quota",
 		Namespace:  testNamespace,
 		UID:        "quota-workspace-uid",
@@ -254,26 +255,26 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 		},
 	}
 
-	objects := []client.Object{workspace}
+	objects := []client.Object{ws}
 
 	if homeBound {
 		objects = append(objects, &corev1.PersistentVolumeClaim{
-			Name:            workspace.Name,
-			Namespace:       workspace.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+			Name:            ws.Name,
+			Namespace:       ws.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		})
 	}
 
 	base := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
+		WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
 		WithObjects(objects...).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		Build()
 	fixture := &admissionFixture{
 		ctx:       context.Background(),
 		client:    base,
-		workspace: workspace,
+		workspace: ws,
 		clock:     clocktesting.NewFakeClock(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
 	}
 	kubeClient := interceptor.NewClient(base, interceptor.Funcs{
@@ -442,7 +443,7 @@ func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 // runningWorkspace is Ready since readySince. Its Pod is a placeholder:
 // newRetentionTestClient replaces it with a real Ready runtime Pod.
 func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Workspace, *corev1.Pod) {
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name:              name,
 		Namespace:         testNamespace,
 		UID:               types.UID(name + "-uid"),
@@ -470,7 +471,7 @@ func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Wo
 		Labels: map[string]string{placeholderPodLabel: testTrueValue},
 	}
 
-	return workspace, pod
+	return ws, pod
 }
 
 func newRetentionTestClient(t *testing.T, objects ...client.Object) client.Client {
@@ -624,23 +625,23 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 		StorageClassName: testStorageClass,
 		Size:             resource.MustParse("20Gi"),
 	}
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name: testPodMetadataSubject, Namespace: testNamespace, UID: types.UID("metadata-uid"),
 		Spec: spec,
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name:      workspace.Name,
-		Namespace: workspace.Namespace,
+		Name:      ws.Name,
+		Namespace: ws.Namespace,
 		OwnerReferences: []metav1.OwnerReference{{
-			UID:        workspace.UID,
+			UID:        ws.UID,
 			Controller: new(true),
 		}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	podDeletes := new(atomic.Int32)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(workspace, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
-		WithObjects(workspace, home).
+		WithStatusSubresource(ws, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
+		WithObjects(ws, home).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
@@ -656,8 +657,8 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 	return podMetadataFixture{
 		client:     kubeClient,
 		reconciler: &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)},
-		key:        client.ObjectKeyFromObject(workspace),
-		workspace:  workspace,
+		key:        client.ObjectKeyFromObject(ws),
+		workspace:  ws,
 		podDeletes: podDeletes,
 	}
 }
@@ -1042,3 +1043,56 @@ const (
 	testClaimEventKind         = "PersistentVolumeClaim"
 	testRuntimeContainerName   = "runtime"
 )
+
+func resolveWorkspaceBase(
+	ctx context.Context,
+	reconciler *WorkspaceReconciler,
+	ws *workspacesv1alpha1.Workspace,
+) (*workspaceobj.ResolvedWorkspace, error) {
+	mgrCfg, err := reconciler.resolveManagerConfig(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+
+	resolved, err := workspaceobj.PlanPlatform(ws, mgrCfg)
+	if err != nil {
+		return resolved, err
+	}
+
+	err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveEnvironments(ctx, reconciler.kube().Client())
+
+	return resolved, err
+}
+
+// newTestDomainWorkspace wraps ws for a direct domain call, with its current
+// status as the recorded status of the pass.
+func newTestDomainWorkspace(ws *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) *workspace.Workspace {
+	return &workspace.Workspace{
+		Raw:      ws,
+		Plan:     resolved,
+		Recorded: ws.Status.DeepCopy(),
+	}
+}
+
+// recordTestArchiveStatus stands in for the status write between two passes:
+// the archive status the last call planned becomes the recorded status.
+func recordTestArchiveStatus(ws *workspace.Workspace) {
+	ws.Recorded.StorageArchive = ws.Plan.StorageArchiveStatus.DeepCopy()
+}
+
+const worktreeHolderIndexName = workspace.WorktreeHolderIndex
+
+const repositoryHolderIndexName = workspace.RepositoryHolderIndex
+
+func repositoryHolderNames(obj client.Object) []string {
+	return workspace.RepositoryHolderIndexValues(obj)
+}
+
+func worktreeHolderNames(obj client.Object) []string {
+	worktree, ok := obj.(*repositoriesv1alpha1.Worktree)
+	if !ok {
+		return nil
+	}
+
+	return workspace.WorktreeHolderIndexValues(worktree)
+}

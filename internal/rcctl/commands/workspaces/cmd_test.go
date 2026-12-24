@@ -20,7 +20,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -44,6 +47,7 @@ import (
 	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -746,8 +750,8 @@ func TestWorkspaceDetailShowsRuntimePodMetadataAndPriority(t *testing.T) {
 	assert.Equal(t, "-", podMetadataSummary(nil), "show absent metadata")
 
 	command := newCreateCommand(kubeconfig.NewFlags())
-	for _, flag := range []string{"pod-label", "pod-annotation", "priority-class"} {
-		assert.NotNil(t, command.Flag(flag), "workspace create exposes --%s", flag)
+	for _, flagName := range []string{"pod-label", "pod-annotation", "priority-class"} {
+		assert.NotNil(t, command.Flag(flagName), "workspace create exposes --%s", flagName)
 	}
 }
 
@@ -1252,4 +1256,470 @@ func TestFinishTopologyChange(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, stderr.String(), "workspace/dev topology updated; Worktree code is held for writing by WorktreeExec/build (check: rcctl workspace get dev)\n")
 	})
+}
+
+func TestApplyDeferredWorktreeMount(t *testing.T) {
+	t.Parallel()
+
+	for _, scenario := range []struct {
+		name             string
+		owner            string
+		readOnly         bool
+		volumeGeneration int64
+		wantError        bool
+	}{
+		{name: "initializes in owner Workspace", owner: testWorkspaceName, volumeGeneration: 2},
+		{name: "rejects another Workspace", owner: "foreign-workspace", volumeGeneration: 2, wantError: true},
+		{name: "rejects read-only initialization", owner: testWorkspaceName, readOnly: true, volumeGeneration: 2, wantError: true},
+		{name: "rejects stale volume readiness", owner: testWorkspaceName, volumeGeneration: 1, wantError: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
+			scheme := runtime.NewScheme()
+			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+			require.NoError(t, coordinationv1.AddToScheme(scheme))
+
+			workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
+			worktree := &repositoriesv1alpha1.Worktree{
+				Name: "deferred", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2,
+				Labels: map[string]string{worktrees.GeneratedForLabel: scenario.owner},
+				Spec:   repositoriesv1alpha1.WorktreeSpec{Branch: "feature"},
+				Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 2, VolumeClaimName: "child", Conditions: []metav1.Condition{{
+					Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue, ObservedGeneration: scenario.volumeGeneration, Reason: "VolumeReady",
+				}}},
+			}
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
+			stopCalls := 0
+
+			_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{readOnly: scenario.readOnly},
+				func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { stopCalls++; return nil, nil })
+			if scenario.wantError {
+				require.Error(t, err)
+				require.Zero(t, stopCalls)
+
+				return
+			}
+			// Ready depends on mounting this clone in the consuming Workspace.
+			// Requiring Ready here prevents the initializer from ever running.
+			require.NoError(t, err)
+			require.Equal(t, 1, stopCalls)
+		})
+	}
+}
+
+var updateGolden = flag.Bool("update", false, "Rewrite the golden files of the get tests")
+
+var getTestTime = metav1.NewTime(time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC))
+
+func assertGolden(t *testing.T, name string, actual []byte) {
+	t.Helper()
+
+	golden := filepath.Join("testdata", name)
+	if *updateGolden {
+		require.NoError(t, os.MkdirAll(filepath.Dir(golden), 0o755))
+		require.NoError(t, os.WriteFile(golden, actual, 0o644))
+	}
+
+	want, err := os.ReadFile(golden)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(actual))
+}
+
+func getTestCondition(condition, status metav1.ConditionStatus, reason, message string) metav1.Condition {
+	return metav1.Condition{Type: string(condition), Status: status, Reason: reason, Message: message, ObservedGeneration: 2, LastTransitionTime: getTestTime}
+}
+
+func getTestWorkspace() *workspacesv1alpha1.Workspace {
+	return &workspacesv1alpha1.Workspace{
+		Name:              "dev",
+		Namespace:         "team-a",
+		Generation:        2,
+		CreationTimestamp: getTestTime,
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Image:        "registry.example.com/rc/runner:v2",
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			ObservedGeneration: 2,
+			PodName:            "dev-runtime",
+			RuntimeImage:       "registry.example.com/rc/runner:v1",
+			Runtime: &runtimedef.ResolvedRuntime{
+				Definition:   &runtimedef.AppliedDefinition{Name: "sysbox", Generation: 4},
+				Fingerprint:  "5f3a9c2e7b1d4a6f8e0c2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a",
+				Features:     []runtimedef.EnabledFeature{{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModeUnprivileged)}},
+				FeatureGates: []string{"docker.allowUnsafeDefaultRuntime"},
+				Skipped:      []runtimedef.SkippedDefinition{{Name: "canary", Reason: "RuntimeDefinition generation 2 has not been validated yet"}},
+			},
+		},
+	}
+}
+
+func TestWorkspaceDetails(t *testing.T) {
+	t.Parallel()
+
+	t.Run("shows the Resolved Runtime of a running Workspace whose pinned definition advanced", func(t *testing.T) {
+		t.Parallel()
+
+		workspace := getTestWorkspace()
+		workspace.Status.Conditions = []metav1.Condition{
+			getTestCondition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionTrue, "WorkspaceReady", "Workspace is ready"),
+			getTestCondition(workspacesv1alpha1.WorkspaceConditionRuntimeResolved, metav1.ConditionTrue, "Resolved", "Workspace runtime resolves to RuntimeDefinition sysbox"),
+			getTestCondition(workspacesv1alpha1.WorkspaceConditionOutdated, metav1.ConditionTrue, workspacesv1alpha1.WorkspaceReasonRuntimeDefinitionAdvanced,
+				"Workspace runtime Pod runs an older runtime plan than RuntimeDefinition sysbox; the Pod keeps running until it is recreated for another reason"),
+		}
+
+		output := new(bytes.Buffer)
+		require.NoError(t, (&clioutput.Options{}).PrintDetails(output, workspace, nil, workspaceDetailFields(workspace)))
+
+		assertGolden(t, "get-runtime-resolved.golden", output.Bytes())
+	})
+
+	t.Run("shows a Workspace on Hold that keeps its recorded runtime", func(t *testing.T) {
+		t.Parallel()
+
+		workspace := getTestWorkspace()
+		workspace.Status.Conditions = []metav1.Condition{
+			getTestCondition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionTrue, "WorkspaceReady", "Workspace is ready"),
+			getTestCondition(workspacesv1alpha1.WorkspaceConditionRuntimeResolved, metav1.ConditionFalse, "RuntimeDefinitionTie",
+				`RuntimeDefinitions "sysbox", "sysbox-v2" select this workload at the same priority 10; exactly one must have the highest priority`),
+			getTestCondition(workspacesv1alpha1.WorkspaceConditionOutdated, metav1.ConditionFalse, "Current", "Workspace uses its desired image"),
+		}
+
+		output := new(bytes.Buffer)
+		require.NoError(t, (&clioutput.Options{}).PrintDetails(output, workspace, nil, workspaceDetailFields(workspace)))
+
+		assertGolden(t, "get-runtime-hold.golden", output.Bytes())
+	})
+}
+
+const (
+	testAPIWorktree     = "api-wt"
+	testWebWorktree     = "web-wt"
+	testMissingWorktree = "absent-wt"
+	testMountPath       = "code"
+	testAPIPath         = "api"
+)
+
+func newMultiMountClient(t *testing.T, worktreeNames ...string) (client.Client, *workspacesv1alpha1.Workspace) {
+	t.Helper()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, coordinationv1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
+	objects := make([]client.Object, 0, 1+len(worktreeNames))
+
+	objects = append(objects, workspace)
+
+	for _, name := range worktreeNames {
+		objects = append(objects, &repositoriesv1alpha1.Worktree{
+			Name: name, Namespace: testWorkspaceNamespace, UID: types.UID(name + "-uid"),
+			Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: name + "-pvc", Conditions: []metav1.Condition{{
+				Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: testWorktreeReadyReason,
+			}}},
+		})
+	}
+
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), workspace
+}
+
+func TestApplyWorktreeMountsAddsEveryWorktreeInOneUpdate(t *testing.T) {
+	t.Parallel()
+	kubeClient, workspace := newMultiMountClient(t, testAPIWorktree, testWebWorktree)
+	stopCalls := 0
+
+	result, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{testAPIWorktree + "=" + testAPIPath, testWebWorktree}, mountOptions{},
+		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { stopCalls++; return nil, nil })
+
+	require.NoError(t, err)
+	assert.Zero(t, stopCalls, "hot mounting ready Worktrees keeps running processes")
+
+	persisted := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+	assert.Equal(t, []workspacesv1alpha1.WorkspaceMount{
+		{
+			Name:        testAPIWorktree,
+			Path:        testAPIPath,
+			WorktreeRef: &workspacesv1alpha1.LocalReference{Name: testAPIWorktree},
+		},
+		{
+			Name:        testWebWorktree,
+			Path:        testWebWorktree,
+			WorktreeRef: &workspacesv1alpha1.LocalReference{Name: testWebWorktree},
+		},
+	}, persisted.Spec.Mounts, "take the path after = and default the rest to the Worktree name")
+	assert.Equal(t, persisted.ResourceVersion, result.workspace.ResourceVersion, "wait for the generation of the single update")
+}
+
+func TestApplyWorktreeMountsLeavesTopologyUnchangedWhenOneWorktreeFails(t *testing.T) {
+	t.Parallel()
+	kubeClient, workspace := newMultiMountClient(t, testAPIWorktree)
+
+	_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{testAPIWorktree, testMissingWorktree}, mountOptions{},
+		func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
+
+	require.ErrorContains(t, err, testMissingWorktree)
+
+	persisted := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+	assert.Empty(t, persisted.Spec.Mounts, "mount all Worktrees or none")
+}
+
+func TestApplyWorktreeMountsRejectsConflictingArguments(t *testing.T) {
+	t.Parallel()
+
+	for name, scenario := range map[string]struct {
+		selectors []string
+		options   mountOptions
+		want      string
+	}{
+		"name with several Worktrees": {selectors: []string{testAPIWorktree, testWebWorktree}, options: mountOptions{name: testMountPath}, want: "--name"},
+		"path with several Worktrees": {selectors: []string{testAPIWorktree, testWebWorktree}, options: mountOptions{path: testMountPath}, want: "--path"},
+		"path flag and inline path":   {selectors: []string{testAPIWorktree + "=" + testAPIPath}, options: mountOptions{path: testMountPath}, want: "--path"},
+		"same Worktree twice":         {selectors: []string{testAPIWorktree + "=a", testAPIWorktree + "=b"}, want: "already exists"},
+		"same path twice":             {selectors: []string{testAPIWorktree + "=" + testMountPath, testWebWorktree + "=" + testMountPath}, want: "already exists"},
+		"empty inline path":           {selectors: []string{testAPIWorktree + "="}, want: "empty path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kubeClient, workspace := newMultiMountClient(t, testAPIWorktree, testWebWorktree)
+			stopCalls := 0
+
+			_, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, scenario.selectors, scenario.options,
+				func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { stopCalls++; return nil, nil })
+
+			require.ErrorContains(t, err, scenario.want)
+			assert.Zero(t, stopCalls)
+
+			persisted := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+			assert.Empty(t, persisted.Spec.Mounts)
+		})
+	}
+}
+
+func TestMountWorktreeAcceptsSeveralWorktrees(t *testing.T) {
+	t.Parallel()
+
+	command := newMountCommand(kubeconfig.NewFlags())
+	worktree, _, err := command.Find([]string{"worktree"})
+	require.NoError(t, err)
+
+	require.NoError(t, worktree.Args(worktree, []string{testAPIWorktree + "=" + testAPIPath, testWebWorktree}))
+	require.Error(t, worktree.Args(worktree, nil), "require at least one Worktree")
+}
+
+const (
+	ownershipTestRepository  = "repo"
+	ownershipTestNamespace   = "test"
+	ownershipTestIndependent = "independent"
+	ownershipRunRepository   = "run-repo"
+	ownershipMountRepository = "mount-repo"
+	ownershipMountExisting   = "mount-existing"
+	ownershipRunWorktree     = "run-worktree"
+)
+
+// TestGeneratedWorktreeLifecycle covers each source once. The deprecated CLI
+// flag has no lifecycle effect. Fake clients do not run GC: owner identity is
+// asserted as the GC contract, separately from explicit CLI DELETE requests.
+func TestGeneratedWorktreeLifecycle(t *testing.T) {
+	t.Parallel()
+
+	for _, source := range []string{ownershipRunRepository, ownershipMountRepository, ownershipMountExisting, ownershipRunWorktree} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+			require.NoError(t, coordinationv1.AddToScheme(scheme))
+			require.NoError(t, corev1.AddToScheme(scheme))
+
+			workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: testWorkspaceUID}
+			repo := &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace, Status: repositoriesv1alpha1.RepositoryStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue}}}}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repo).WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*workspacesv1alpha1.Workspace); ok {
+					obj.SetUID(workspace.UID)
+				}
+
+				return c.Create(ctx, obj, opts...)
+			}}).Build()
+
+			var worktree *repositoriesv1alpha1.Worktree
+
+			switch source {
+			case ownershipRunRepository:
+				target, err := (&workspaceservice.Runner{Client: kube}).Prepare(ctx, workspaceservice.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Repositories: []workspaceservice.MountRequest{{Name: repo.Name}}})
+				require.NoError(t, err)
+
+				workspace = target.Workspace
+				worktree = new(repositoriesv1alpha1.Worktree)
+				require.NoError(t, kube.Get(ctx, client.ObjectKey{Namespace: ownershipTestNamespace, Name: "dev-repo"}, worktree))
+			case ownershipMountRepository:
+				require.NoError(t, kube.Create(ctx, workspace))
+				worktree = generatedWorkspaceWorktree(workspace, repo, repo.Name, nil)
+				worktree.Status = repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: worktree.Name, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}
+				require.NoError(t, kube.Create(ctx, worktree))
+				_, err := applyWorkspaceMounts(ctx, kube, client.ObjectKeyFromObject(workspace), []workspacesv1alpha1.WorkspaceMount{{Name: ownershipTestRepository, Path: ownershipTestRepository, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
+				require.NoError(t, err)
+				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
+			case ownershipRunWorktree:
+				worktree = &repositoriesv1alpha1.Worktree{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid", Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+				require.NoError(t, kube.Create(ctx, worktree))
+				target, err := (&workspaceservice.Runner{Client: kube}).Prepare(ctx, workspaceservice.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Worktrees: []workspaceservice.MountRequest{{Name: worktree.Name}}})
+				require.NoError(t, err)
+
+				workspace = target.Workspace
+
+				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
+			case ownershipMountExisting:
+				require.NoError(t, kube.Create(ctx, workspace))
+
+				worktree = &repositoriesv1alpha1.Worktree{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid", Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: ownershipTestIndependent, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
+				require.NoError(t, kube.Create(ctx, worktree))
+				_, err := applyWorktreeMounts(ctx, kube, workspace, ownershipTestNamespace, []string{worktree.Name}, mountOptions{readOnly: true}, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil })
+				require.NoError(t, err)
+				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
+				require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
+			}
+
+			owned := metav1.IsControlledBy(worktree, workspace)
+			// Generated Worktrees from run and mount carry the same UID-based GC
+			// contract at creation; labels never drive deletion.
+			assert.Equal(t, source == ownershipRunRepository || source == ownershipMountRepository, owned)
+
+			if owned {
+				assert.Contains(t, worktree.Finalizers, "repositories.rc.ayaka.io/worktree-delete-protection")
+			}
+
+			var output bytes.Buffer
+
+			cmd := &cobra.Command{}
+			cmd.SetContext(ctx)
+			cmd.SetErr(&output)
+			require.NoError(t, deleteWorkspace(cmd, kube, workspace, false, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil }))
+
+			remaining := new(repositoriesv1alpha1.Worktree)
+			err := kube.Get(ctx, client.ObjectKeyFromObject(worktree), remaining)
+			require.NoError(t, err, "the CLI delegates owned deletion to GC instead of issuing label-based DELETEs")
+
+			if source == ownershipMountExisting || source == ownershipRunWorktree {
+				assert.Empty(t, remaining.OwnerReferences)
+			}
+
+			if owned {
+				assert.Contains(t, output.String(), "cascade delete worktree/"+worktree.Name)
+			} else {
+				assert.Contains(t, output.String(), "retain worktree/"+worktree.Name)
+			}
+		})
+	}
+}
+
+func TestWorkspaceDeletionRetainsLegacyAndReusedNameResources(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "new-uid"}
+	legacy := &repositoriesv1alpha1.Worktree{Name: "legacy", Namespace: ownershipTestNamespace, Labels: map[string]string{worktrees.GeneratedForLabel: workspace.Name}}
+	oldOwner := workspace.DeepCopy()
+	oldOwner.UID = "old-uid"
+	reused := generatedWorkspaceWorktree(oldOwner, &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}, ownershipTestRepository, nil)
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, legacy, reused).Build()
+
+	var output bytes.Buffer
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.SetErr(&output)
+	require.NoError(t, deleteWorkspace(cmd, kube, workspace, false, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil }))
+
+	for _, resource := range []*repositoriesv1alpha1.Worktree{legacy, reused} {
+		current := new(repositoriesv1alpha1.Worktree)
+		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(resource), current))
+		assert.True(t, current.DeletionTimestamp.IsZero(), "a name or label never authorizes deletion")
+		assert.Contains(t, output.String(), "retain worktree/"+resource.Name)
+	}
+
+	assert.NotContains(t, output.String(), "cascade delete worktree/")
+}
+
+func TestWorkspaceDeletionRejectsSharedOwnedWorktreeBeforeStopping(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "dev-uid"}
+	worktree := generatedWorkspaceWorktree(workspace, &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}, ownershipTestRepository, nil)
+	other := &workspacesv1alpha1.Workspace{Name: "consumer", Namespace: ownershipTestNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: "code", ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree, other).Build()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+
+	stopped := false
+	err := deleteWorkspace(cmd, kube, workspace, false, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) {
+		stopped = true
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "worktree detach")
+	assert.False(t, stopped)
+	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
+	assert.True(t, workspace.DeletionTimestamp.IsZero())
+}
+
+func TestWorkspaceDeletionWarnsAboutDeprecatedCascadeFlag(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
+	var output bytes.Buffer
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(&output)
+	require.NoError(t, deleteWorkspace(cmd, kube, workspace, true, func(context.Context, *workspacesv1alpha1.Workspace) ([]string, error) { return nil, nil }))
+	assert.Contains(t, output.String(), "--cascade-created-worktrees is deprecated")
+}
+
+func TestWorkspaceDeletionRefreshesResourceVersionAfterStopping(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "workspace-uid"}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).Build()
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(new(bytes.Buffer))
+	require.NoError(t, deleteWorkspace(cmd, kube, workspace, false, func(ctx context.Context, stale *workspacesv1alpha1.Workspace) ([]string, error) {
+		current := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(stale), current))
+		current.Status.PodName = "stopped-pod"
+		require.NoError(t, kube.Status().Update(ctx, current))
+
+		return []string{"exec-1"}, nil
+	}))
+
+	current := new(workspacesv1alpha1.Workspace)
+	err := kube.Get(t.Context(), client.ObjectKeyFromObject(workspace), current)
+	assert.Error(t, err)
 }

@@ -22,6 +22,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -101,5 +104,46 @@ func TestRegisterAll(t *testing.T) {
 		require.ErrorIs(t, err, setupErr)
 		assert.Contains(t, err.Error(), "setup broken controller")
 		assert.False(t, thirdCalled)
+	})
+}
+
+func TestRegisterIfAndHasGVK(t *testing.T) {
+	t.Parallel()
+
+	t.Run("skips a disabled entry", func(t *testing.T) {
+		t.Parallel()
+
+		var calls []string
+
+		err := reconcilex.RegisterAll(
+			nil,
+			reconcilex.RegisterIf(false, "disabled", func(ctrl.Manager) error {
+				calls = append(calls, "disabled")
+				return nil
+			}),
+			reconcilex.RegisterIf(true, "enabled", func(ctrl.Manager) error {
+				calls = append(calls, "enabled")
+				return nil
+			}),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"enabled"}, calls)
+	})
+
+	t.Run("reports whether the RESTMapper knows a kind", func(t *testing.T) {
+		t.Parallel()
+
+		mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion})
+		mapper.Add(corev1.SchemeGroupVersion.WithKind("Pod"), meta.RESTScopeNamespace)
+
+		mgr := &stubManager{mapper: mapper}
+
+		assert.False(t, reconcilex.HasGVK(nil, corev1.SchemeGroupVersion.WithKind("Pod")))
+		assert.True(t, reconcilex.HasGVK(mgr, corev1.SchemeGroupVersion.WithKind("Pod")))
+		assert.False(t, reconcilex.HasGVK(mgr, schema.GroupVersionKind{
+			Group:   "resource.k8s.io",
+			Version: "v1",
+			Kind:    "ResourceClaimTemplate",
+		}))
 	})
 }

@@ -4,8 +4,7 @@ import (
 	"sync"
 	"testing"
 
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -14,6 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const (
@@ -205,5 +207,40 @@ func TestLeaseCacheSelector(t *testing.T) {
 		t.Parallel()
 
 		require.False(t, LeaseCacheSelector().Matches(labels.Set{"app": "leader-election"}))
+	})
+}
+
+func TestHolds(t *testing.T) {
+	t.Parallel()
+
+	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID}
+	lease := &coordinationv1.Lease{Name: LeaseKey(repository).Name, Namespace: repository.Namespace}
+	require.NoError(t, holdset.Encode(lease, StateAnnotation, holdset.State{Holders: []holdset.Holder{holder("writer", Write)}}))
+
+	t.Run("reports a recorded holder key", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, Holds(lease, key("writer")))
+	})
+
+	t.Run("does not report another key", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, Holds(lease, key("reader")))
+	})
+
+	t.Run("treats a missing Lease as holding nothing", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, Holds(nil, key("writer")))
+	})
+
+	t.Run("fails closed on an unreadable reservation", func(t *testing.T) {
+		t.Parallel()
+
+		broken := lease.DeepCopy()
+		broken.Annotations = map[string]string{StateAnnotation: "{"}
+
+		assert.True(t, Holds(broken, key("writer")), "a caller that releases only held keys must still try")
 	})
 }

@@ -177,7 +177,8 @@ func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*works
 			// Plans the platform, Environments, and the RuntimeDefinition.
 			{Owns: runtimeResolved, Observe: observeRuntimeResolved},
 			// ConfigMaps, Secrets, Repositories, and Worktrees the Pod uses.
-			{Owns: dependenciesReady, Needs: []string{runtimeResolved}, Observe: observeDependencies},
+			// Act labels the user Secrets the cache must hold.
+			{Owns: dependenciesReady, Needs: []string{runtimeResolved}, Observe: observeDependencies, Act: labelUserSecrets},
 			// Deletes a finished or failed runtime Pod once its diagnosis is
 			// recorded, whatever the dependencies report.
 			{Name: "RecoverTerminalRuntime", Act: recoverTerminalRuntime},

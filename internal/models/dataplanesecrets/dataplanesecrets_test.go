@@ -26,12 +26,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -40,6 +42,7 @@ import (
 const (
 	testNamespace  = "team-a"
 	testSecretName = "custom-token"
+	testConsumer   = "workspaces"
 )
 
 func newTestScheme(t *testing.T) *runtime.Scheme {
@@ -129,7 +132,7 @@ func TestUpsertGenerated(t *testing.T) {
 		})
 		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		name, err := dataplanesecrets.UpsertGenerated(s, ws)
+		name, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
 		require.NoError(t, err)
 		assert.Equal(t, dataplanesecrets.Name(ws.Name), name)
 		assert.Equal(t, 1, writes)
@@ -138,11 +141,12 @@ func TestUpsertGenerated(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, stored)
 		assert.True(t, metav1.IsControlledBy(stored, ws))
+		assert.Equal(t, testConsumer, stored.Labels[metadata.LabelSecretConsumer], "the label-filtered cache must hold the generated Secret")
 		firstToken := string(stored.Data[dataplanesecrets.DefaultTokenKey])
 		assert.GreaterOrEqual(t, len(firstToken), dataplanesecrets.MinTokenSize)
 
 		writes = 0
-		name2, err := dataplanesecrets.UpsertGenerated(s, ws)
+		name2, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
 		require.NoError(t, err)
 		assert.Equal(t, name, name2)
 		assert.Zero(t, writes, "steady-state UpsertGenerated must emit zero writes")
@@ -165,13 +169,51 @@ func TestUpsertGenerated(t *testing.T) {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, existing).Build()
 		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		name, err := dataplanesecrets.UpsertGenerated(s, ws)
+		name, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
 		require.NoError(t, err)
 
 		stored, err := dataplanesecrets.FindOne(s, testNamespace, name)
 		require.NoError(t, err)
 		require.NotNil(t, stored)
 		assert.GreaterOrEqual(t, len(stored.Data[dataplanesecrets.DefaultTokenKey]), dataplanesecrets.MinTokenSize)
+		assert.True(t, metav1.IsControlledBy(stored, ws))
+	})
+
+	t.Run("labels a generated Secret the label-filtered cache cannot see", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		scheme := newTestScheme(t)
+		token := strings.Repeat("t", dataplanesecrets.MinTokenSize)
+		existing := &corev1.Secret{
+			Name:      dataplanesecrets.Name(ws.Name),
+			Namespace: testNamespace,
+			Data:      map[string][]byte{dataplanesecrets.DefaultTokenKey: []byte(token)},
+		}
+		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, existing).Build()
+		cached := interceptor.NewClient(live, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if secret, ok := obj.(*corev1.Secret); ok {
+					err := c.Get(ctx, key, secret, opts...)
+					if err == nil && secret.Labels[metadata.LabelSecretConsumer] == "" {
+						return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+					}
+
+					return err
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cached, reconcilex.WithLiveReader(live), reconcilex.WithScheme(scheme)))
+
+		_, err := dataplanesecrets.UpsertGenerated(s, ws, testConsumer)
+		require.NoError(t, err)
+
+		stored := new(corev1.Secret)
+		require.NoError(t, live.Get(context.Background(), client.ObjectKeyFromObject(existing), stored))
+		assert.Equal(t, testConsumer, stored.Labels[metadata.LabelSecretConsumer])
+		assert.Equal(t, token, string(stored.Data[dataplanesecrets.DefaultTokenKey]), "a valid token is kept")
 		assert.True(t, metav1.IsControlledBy(stored, ws))
 	})
 }

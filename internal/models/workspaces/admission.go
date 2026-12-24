@@ -107,6 +107,14 @@ func CloseAdmission(session reconcilex.Session, workspace *workspacesv1alpha1.Wo
 			return fmt.Errorf("close Workspace execution admission: %w", err)
 		}
 	}
+
+	return ConfirmAdmissionClosed(session, workspace)
+}
+
+// ConfirmAdmissionClosed checks through the live APIReader that the closed
+// execution admission fence of workspace is persisted at its
+// resourceVersion.
+func ConfirmAdmissionClosed(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) error {
 	// An older CRD can prune this field. Confirm using a fresh object so response
 	// decoding cannot leave an unpersisted value from the request in memory.
 	// Do not replace the closed snapshot or its DELETE precondition with this read.

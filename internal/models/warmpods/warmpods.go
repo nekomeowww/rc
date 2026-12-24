@@ -67,6 +67,28 @@ func FindManyAvailableLiveByName(s reconcilex.Session, namespace, poolName strin
 	return list.Items, nil
 }
 
+// FindManyAvailableByName lists the available warm Pods for poolName in
+// namespace from the cache. A Pod the cache still shows as available may
+// already be claimed; adopting it then fails its compare-and-swap.
+func FindManyAvailableByName(s reconcilex.Session, namespace, poolName string) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+
+	err := s.Kube().Client().List(
+		s,
+		list,
+		client.InNamespace(namespace),
+		client.MatchingLabels{
+			PoolNameLabel: poolName,
+			StateLabel:    StateAvailable,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list available warm Pods for pool %s: %w", poolName, err)
+	}
+
+	return list.Items, nil
+}
+
 // FindOneClaimedLiveOf returns an active warm Pod already adopted by ws from
 // the live APIReader, or (nil, nil) if none exists.
 func FindOneClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {

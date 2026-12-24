@@ -17,9 +17,11 @@ limitations under the License.
 package workspaces
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -214,10 +216,34 @@ func ReleaseExecutorLease(session reconcilex.Session, key client.ObjectKey, acto
 // version when applying idle policy, so a concurrent acquisition conflicts with
 // suspension.
 func SweepExecutorLeases(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Time, error) {
-	before := workspace.DeepCopy()
-	reader := session.Kube().LiveReader()
+	expired, next, err := FindExpiredExecutorLeases(session, session.Kube().LiveReader(), workspace, now)
+	if err != nil {
+		return time.Time{}, err
+	}
 
-	var next time.Time
+	if len(expired) == 0 {
+		return next, nil
+	}
+
+	before := workspace.DeepCopy()
+	RemoveExecutorLeases(workspace, expired)
+
+	err = session.Kube().Client().Patch(session, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("sweep executor leases: %w", err)
+	}
+
+	return next, nil
+}
+
+// FindExpiredExecutorLeases returns the annotation keys of the expired,
+// terminal, deleted, or replaced Actor leases on workspace, reading Actors
+// through reader, and the earliest expiry of the leases that stay.
+func FindExpiredExecutorLeases(ctx context.Context, reader client.Reader, workspace *workspacesv1alpha1.Workspace, now time.Time) ([]string, time.Time, error) {
+	var (
+		expired []string
+		next    time.Time
+	)
 
 	for key, raw := range workspace.Annotations {
 		if !strings.HasPrefix(key, executorLeasePrefix) {
@@ -228,23 +254,23 @@ func SweepExecutorLeases(session reconcilex.Session, workspace *workspacesv1alph
 
 		err := json.Unmarshal([]byte(raw), &value)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("decode executor lease: %w", err)
+			return nil, time.Time{}, fmt.Errorf("decode executor lease: %w", err)
 		}
 
 		live := value.WorkspaceUID == workspace.UID && now.Before(value.ExpiresAt.Time) && now.Before(value.Until.Time)
 		if live {
 			var actor workspacesv1alpha1.Actor
 
-			err := reader.Get(session, client.ObjectKey{Namespace: workspace.Namespace, Name: value.ActorName}, &actor)
+			err := reader.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: value.ActorName}, &actor)
 			if err != nil && !apierrors.IsNotFound(err) {
-				return time.Time{}, fmt.Errorf("read executor lease owner: %w", err)
+				return nil, time.Time{}, fmt.Errorf("read executor lease owner: %w", err)
 			}
 
 			live = err == nil && actor.UID == value.ActorUID && actor.DeletionTimestamp == nil && !actor.Status.Phase.IsTerminal()
 		}
 
 		if !live {
-			delete(workspace.Annotations, key)
+			expired = append(expired, key)
 			continue
 		}
 
@@ -253,14 +279,17 @@ func SweepExecutorLeases(session reconcilex.Session, workspace *workspacesv1alph
 		}
 	}
 
-	if len(before.Annotations) != len(workspace.Annotations) {
-		err := session.Kube().Client().Patch(session, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return time.Time{}, fmt.Errorf("sweep executor leases: %w", err)
-		}
-	}
+	slices.Sort(expired)
 
-	return next, nil
+	return expired, next, nil
+}
+
+// RemoveExecutorLeases deletes the lease annotations named by keys from
+// workspace in memory.
+func RemoveExecutorLeases(workspace *workspacesv1alpha1.Workspace, keys []string) {
+	for _, key := range keys {
+		delete(workspace.Annotations, key)
+	}
 }
 
 func minTime(left, right time.Time) time.Time {

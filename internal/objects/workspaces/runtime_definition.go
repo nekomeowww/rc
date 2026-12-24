@@ -109,11 +109,8 @@ func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDe
 // the workload (ADR 0016), decides the requested Features (Docker, GPU, Data
 // Plane identity) against its Capabilities and Feature Gates, merges its Pod
 // requirements with the workload's, and plans the home volume in one pure
-// pass.
-//
-// TODO: the warm pool still reports a rejection as a
-// reconcilex.PermanentRejection. Move it to ResolveRuntimePlan when the warm
-// pool controller runs on a phase table.
+// pass. A rejection is a reconcilex.PermanentRejection; controllers that act
+// on a rejection use ResolveRuntimePlan.
 func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	plan, err := ResolveRuntimePlan(in)
 	if err != nil {

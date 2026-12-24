@@ -27,7 +27,7 @@ import (
 
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
@@ -380,7 +380,7 @@ func extractInputBytes(input *procpb.ProcessInput) []byte {
 }
 
 func mapProcessError(err error) error {
-	if errors.Is(err, processruntime.ErrNotFound) {
+	if errors.Is(err, processwire.ErrNotFound) {
 		return connect.NewError(connect.CodeNotFound, fmt.Sprintf("process not found: %v", err))
 	}
 

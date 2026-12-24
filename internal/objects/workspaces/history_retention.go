@@ -30,7 +30,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -40,12 +40,12 @@ const HistoryPruneInterval = time.Hour
 
 // HistoryPruner applies a retention policy to one supervisor's history.
 type HistoryPruner interface {
-	PruneHistory(ctx context.Context, target processruntime.Target, policy processruntime.HistoryPolicy) error
+	PruneHistory(ctx context.Context, target processwire.Target, policy processwire.HistoryPolicy) error
 }
 
 // ActivityReader reads the work a running supervisor recorded.
 type ActivityReader interface {
-	LastActivity(ctx context.Context, target processruntime.Target) (processruntime.Activity, error)
+	LastActivity(ctx context.Context, target processwire.Target) (processwire.Activity, error)
 }
 
 // HistoryRetention sends each running target's executionRetention to its

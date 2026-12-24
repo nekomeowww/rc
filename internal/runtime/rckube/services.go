@@ -32,7 +32,7 @@ import (
 	"github.com/failsafe-go/failsafe-go"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -95,7 +95,7 @@ type ServiceStatus struct {
 
 // WithServices sets the resident processes that Serve starts once it listens
 // and keeps running until it returns. Restart notices go to log.
-func WithServices(services []processruntime.Service, log io.Writer) SupervisorOption {
+func WithServices(services []processwire.Service, log io.Writer) SupervisorOption {
 	return func(supervisor *Supervisor) {
 		supervisor.services = services
 		if log != nil {
@@ -236,13 +236,13 @@ func (supervisor *Supervisor) recordServiceStopped(name string, exitedAt time.Ti
 // PrepareServices decodes the services argument and resolves each value that
 // Kubernetes placed in a ServiceEnvironmentPrefix variable. It then removes
 // those variables from this process, so no other process inherits them.
-func PrepareServices(encoded string) ([]processruntime.Service, error) {
-	var services []processruntime.Service
+func PrepareServices(encoded string) ([]processwire.Service, error) {
+	var services []processwire.Service
 
 	if encoded != "" {
 		var err error
 
-		services, err = processruntime.DecodeServices(encoded)
+		services, err = processwire.DecodeServices(encoded)
 		if err != nil {
 			return nil, err
 		}
@@ -251,8 +251,8 @@ func PrepareServices(encoded string) ([]processruntime.Service, error) {
 	for index := range services {
 		service := &services[index]
 		for name, source := range service.EnvironmentFrom {
-			if !strings.HasPrefix(source, processruntime.ServiceEnvironmentPrefix) {
-				return nil, fmt.Errorf("service %s variable %s must come from a %s variable", service.Name, name, processruntime.ServiceEnvironmentPrefix)
+			if !strings.HasPrefix(source, processwire.ServiceEnvironmentPrefix) {
+				return nil, fmt.Errorf("service %s variable %s must come from a %s variable", service.Name, name, processwire.ServiceEnvironmentPrefix)
 			}
 
 			value, found := os.LookupEnv(source)
@@ -273,7 +273,7 @@ func PrepareServices(encoded string) ([]processruntime.Service, error) {
 
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(strings.ToUpper(name), processruntime.ServiceEnvironmentPrefix) {
+		if strings.HasPrefix(strings.ToUpper(name), processwire.ServiceEnvironmentPrefix) {
 			err := os.Unsetenv(name)
 			if err != nil {
 				return nil, fmt.Errorf("remove service variable %s: %w", name, err)
@@ -297,7 +297,7 @@ func (supervisor *Supervisor) runServices(ctx context.Context, endpoint string) 
 
 // keepServiceRunning runs one service, like a container with restartPolicy
 // Always: every exit, successful or not, starts a new run after a delay.
-func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service processruntime.Service, endpoint string) {
+func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service processwire.Service, endpoint string) {
 	backoff := supervisor.serviceBackoff
 	logRestart := func(event failsafe.ExecutionScheduledEvent[string]) {
 		_, _ = fmt.Fprintf(
@@ -381,7 +381,7 @@ func (supervisor *Supervisor) keepServiceRunning(ctx context.Context, service pr
 // runService starts one run and waits for it to exit or for ctx to end, in
 // which case it stops the run with the supervisor stop grace. It returns how
 // the run ended along with the exit code when known.
-func (supervisor *Supervisor) runService(ctx context.Context, service processruntime.Service, endpoint string, now time.Time) (string, *int) {
+func (supervisor *Supervisor) runService(ctx context.Context, service processwire.Service, endpoint string, now time.Time) (string, *int) {
 	id := serviceIDPrefix + service.Name + "_" + now.UTC().Format("20060102T150405.000000000Z")
 
 	environment := maps.Clone(service.Environment)
@@ -393,12 +393,12 @@ func (supervisor *Supervisor) runService(ctx context.Context, service processrun
 		environment[EndpointVariable] = endpoint
 	}
 
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID:               id,
 		UID:              id,
 		Command:          service.Command,
 		WorkingDirectory: service.WorkingDirectory,
-		DefaultDirectory: processruntime.DefaultDirectoryWorkspace,
+		DefaultDirectory: processwire.DefaultDirectoryWorkspace,
 		Environment:      environment,
 	}
 
@@ -439,6 +439,6 @@ func (supervisor *Supervisor) runService(ctx context.Context, service processrun
 // pruneServiceRuns keeps the newest finished runs of one service.
 func (supervisor *Supervisor) pruneServiceRuns(name string) {
 	prefix := serviceIDPrefix + name + "_"
-	policy := processruntime.HistoryPolicy{MaxEntries: serviceRunHistory}
+	policy := processwire.HistoryPolicy{MaxEntries: serviceRunHistory}
 	_, _ = supervisor.pruneHistory(policy, time.Now(), func(id string) bool { return strings.HasPrefix(id, prefix) })
 }

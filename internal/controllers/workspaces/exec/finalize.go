@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -91,7 +91,7 @@ func (r *WorkspaceExecReconciler) stopDeletingProcess(pass *reconcilex.Pass[*wor
 	}
 
 	state, err := r.Runtime.Stop(pass, platform.ProcessTarget(process.Namespace, pod.Name, workspaceobj.RuntimeContainerName), process.Name)
-	if errors.Is(err, processruntime.ErrNotFound) {
+	if errors.Is(err, processwire.ErrNotFound) {
 		return finish(workspacesv1alpha1.WorkspaceExecPhaseLost, nil)
 	}
 

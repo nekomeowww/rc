@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -106,9 +106,9 @@ var execConditions = &reconcilex.ConditionSet{
 
 // Runtime controls processes at the Pod exec system boundary.
 type Runtime interface {
-	Start(ctx context.Context, target processruntime.Target, request processruntime.StartRequest) (processruntime.State, error)
-	Inspect(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error)
-	Stop(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error)
+	Start(ctx context.Context, target processwire.Target, request processwire.StartRequest) (processwire.State, error)
+	Inspect(ctx context.Context, target processwire.Target, id string) (processwire.State, error)
+	Stop(ctx context.Context, target processwire.Target, id string) (processwire.State, error)
 }
 
 // WorkspaceExecReconciler reconciles an at-most-once command with rc-kube.

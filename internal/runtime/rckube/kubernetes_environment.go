@@ -21,7 +21,7 @@ import (
 	"os"
 	"strings"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // HideKubernetesEnvironment removes every variable that the kubelet set for
@@ -36,7 +36,7 @@ import (
 func HideKubernetesEnvironment() error {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "" || !processruntime.IsKubernetesEnvironment(name) {
+		if name == "" || !processwire.IsKubernetesEnvironment(name) {
 			continue
 		}
 

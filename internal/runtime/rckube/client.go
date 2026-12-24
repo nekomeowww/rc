@@ -26,7 +26,7 @@ import (
 	"net"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // Client talks to one rc-kube local endpoint.
@@ -39,20 +39,20 @@ func NewClient(socketPath string) *Client {
 	return &Client{socketPath: socketPath}
 }
 
-func (client *Client) Start(ctx context.Context, request processruntime.StartRequest) (processruntime.State, error) {
+func (client *Client) Start(ctx context.Context, request processwire.StartRequest) (processwire.State, error) {
 	return client.stateRequest(ctx, protocolRequest{Action: "start", Start: &request})
 }
 
-func (client *Client) Inspect(ctx context.Context, id string) (processruntime.State, error) {
+func (client *Client) Inspect(ctx context.Context, id string) (processwire.State, error) {
 	return client.stateRequest(ctx, protocolRequest{Action: "inspect", ID: id})
 }
 
-func (client *Client) Stop(ctx context.Context, id string) (processruntime.State, error) {
+func (client *Client) Stop(ctx context.Context, id string) (processwire.State, error) {
 	return client.stateRequest(ctx, protocolRequest{Action: "stop", ID: id})
 }
 
 // PruneHistory applies a retention policy to finished process records.
-func (client *Client) PruneHistory(ctx context.Context, policy processruntime.HistoryPolicy) error {
+func (client *Client) PruneHistory(ctx context.Context, policy processwire.HistoryPolicy) error {
 	_, err := client.stateRequest(ctx, protocolRequest{Action: "prune-history", History: &policy})
 	return err
 }
@@ -86,7 +86,7 @@ func (client *Client) LastActivity(ctx context.Context) (time.Time, error) {
 }
 
 // List returns every process the supervisor has recorded, newest first.
-func (client *Client) List(ctx context.Context) ([]processruntime.HistoryEntry, error) {
+func (client *Client) List(ctx context.Context) ([]processwire.HistoryEntry, error) {
 	connection, _, response, err := client.open(ctx, protocolRequest{Action: "list"})
 	if err != nil {
 		return nil, err
@@ -126,7 +126,7 @@ func (client *Client) Logs(ctx context.Context, id string, output io.Writer) err
 	}
 
 	if response.State.TranscriptTruncated {
-		return processruntime.ErrTranscriptTruncated
+		return processwire.ErrTranscriptTruncated
 	}
 
 	return nil
@@ -135,7 +135,7 @@ func (client *Client) Logs(ctx context.Context, id string, output io.Writer) err
 // Attach streams process output to output and forwards input. With
 // CloseInputOnEOF, input travels as frames and its end closes the process's
 // standard input after every byte before it, while output keeps streaming.
-func (client *Client) Attach(ctx context.Context, id string, clientID string, input io.Reader, output io.Writer, options processruntime.AttachOptions) error {
+func (client *Client) Attach(ctx context.Context, id string, clientID string, input io.Reader, output io.Writer, options processwire.AttachOptions) error {
 	connection, reader, response, err := client.open(ctx, protocolRequest{
 		Action:          "attach",
 		ID:              id,
@@ -181,7 +181,7 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 	if err == nil && response.State.TranscriptTruncated {
 		// The replay of output produced before this client attached stopped
 		// at the transcript limit; everything after it arrived.
-		return processruntime.ErrTranscriptTruncated
+		return processwire.ErrTranscriptTruncated
 	}
 
 	if err != nil {
@@ -219,17 +219,17 @@ func (client *Client) Diagnostics(ctx context.Context) (Diagnostics, error) {
 	return *response.Diagnostics, nil
 }
 
-func (client *Client) stateRequest(ctx context.Context, request protocolRequest) (processruntime.State, error) {
+func (client *Client) stateRequest(ctx context.Context, request protocolRequest) (processwire.State, error) {
 	connection, _, response, err := client.open(ctx, request)
 	if err != nil {
-		return processruntime.State{}, err
+		return processwire.State{}, err
 	}
 
 	defer func() { _ = connection.Close() }()
 
 	err = responseError(response)
 	if err != nil {
-		return processruntime.State{}, err
+		return processwire.State{}, err
 	}
 
 	return response.State, nil
@@ -287,7 +287,7 @@ func responseError(response protocolResponse) error {
 
 	switch response.Code {
 	case "not_found":
-		return fmt.Errorf("%w: %s", processruntime.ErrNotFound, response.Error)
+		return fmt.Errorf("%w: %s", processwire.ErrNotFound, response.Error)
 	case "conflict":
 		return fmt.Errorf("%w: %s", ErrProcessConflict, response.Error)
 	default:

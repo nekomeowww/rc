@@ -45,8 +45,8 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -1812,7 +1812,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 
 		configMap := fixture.configMap()
 
-		var activation processruntime.RuntimeActivation
+		var activation processwire.RuntimeActivation
 
 		require.NoError(t, json.Unmarshal([]byte(configMap.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 		assert.Equal(t, "py", activation.Default)
@@ -2244,7 +2244,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 
 			fixture.reconcile()
 
-			var activation processruntime.RuntimeActivation
+			var activation processwire.RuntimeActivation
 
 			require.NoError(t, json.Unmarshal([]byte(fixture.configMap().Data[workspaceobj.EnvironmentActivationKey]), &activation))
 			assert.Equal(t, "py", activation.Default)
@@ -2392,7 +2392,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			fixture.reconcile()
 			recreated := fixture.configMap()
 
-			var activation processruntime.RuntimeActivation
+			var activation processwire.RuntimeActivation
 
 			require.NoError(t, json.Unmarshal([]byte(recreated.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 			assert.Equal(t, "py", activation.Default)
@@ -2425,7 +2425,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			fixture.reconcile()
 			restored := fixture.configMap()
 
-			var activation processruntime.RuntimeActivation
+			var activation processwire.RuntimeActivation
 
 			require.NoError(t, json.Unmarshal([]byte(restored.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 			assert.Equal(t, "py", activation.Default)

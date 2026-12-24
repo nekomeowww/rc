@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -46,7 +46,7 @@ func TestSupervisorRunsCommandOnceAndPersistsTranscript(t *testing.T) {
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "process-01", UID: "uid-01", Command: []string{"sh", "-c", "printf 'supervised output'; exit 7"},
 		WorkingDirectory: t.TempDir(),
 	}
@@ -87,7 +87,7 @@ func TestSupervisorRejectsProcessIDReusedWithAnotherUID(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
-	request := processruntime.StartRequest{ID: "same-id", UID: "first-uid", Command: []string{"sh", "-c", "exit 0"}}
+	request := processwire.StartRequest{ID: "same-id", UID: "first-uid", Command: []string{"sh", "-c", "exit 0"}}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "start original process")
 	waitForExit(t, supervisor, request.ID)
@@ -100,7 +100,7 @@ func TestSupervisorRejectsProcessIDReusedWithAnotherUID(t *testing.T) {
 func TestSupervisorRejectsProcessIDThatEscapesStateDirectory(t *testing.T) {
 	t.Parallel()
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
-	_, err := supervisor.Start(t.Context(), processruntime.StartRequest{ID: "../escape", UID: testProcessUID, Command: []string{testTrueCommand}})
+	_, err := supervisor.Start(t.Context(), processwire.StartRequest{ID: "../escape", UID: testProcessUID, Command: []string{testTrueCommand}})
 	require.EqualError(t, err, "process ID must be one safe path segment")
 }
 
@@ -120,7 +120,7 @@ func TestSupervisorDoesNotConsumeIdentityWhenRequestFailsBeforeLaunch(t *testing
 	requirements.NoError(os.WriteFile(blocked, nil, 0o600))
 
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{ID: "retryable", UID: testProcessUID, Command: []string{testTrueCommand}}
+	request := processwire.StartRequest{ID: "retryable", UID: testProcessUID, Command: []string{testTrueCommand}}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.Error(err, "report pre-launch failure")
 	requirements.NoError(os.Remove(blocked))
@@ -135,7 +135,7 @@ func TestSupervisorRecordsMissingExecutableAsTerminalCommandFailure(t *testing.T
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "missing-command", UID: testProcessUID, Command: []string{"/definitely/missing/command"},
 	}
 
@@ -160,7 +160,7 @@ func TestSupervisorBoundsPersistentTranscript(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithMaxTranscriptBytes(16))
-	request := processruntime.StartRequest{ID: "bounded", UID: testProcessUID, Command: []string{"sh", "-c", "printf 12345678901234567890"}}
+	request := processwire.StartRequest{ID: "bounded", UID: testProcessUID, Command: []string{"sh", "-c", "printf 12345678901234567890"}}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "start output producer")
 	requirements.Eventually(func() bool {
@@ -190,7 +190,7 @@ func TestSupervisorKeepsCredentialsOutOfPersistentState(t *testing.T) {
 	runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-scope")
 	credentialsRoot := filepath.Join(runtimeRoot, "credentials")
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "credential-scope", UID: testProcessUID, Command: []string{"sh", "-c", "cat \"$RC_CREDENTIALS_DIR/github/token\""},
 		Environment:       map[string]string{testCredentialsVariable: credentialsRoot},
 		ExposeCredentials: true, CredentialFiles: map[string][]byte{testGitHubCredentialPath: []byte("secret")},
@@ -222,7 +222,7 @@ func TestSupervisorProjectsGenericCredentialsWithPrivatePermissions(t *testing.T
 	runtimeRoot := t.TempDir()
 	credentialsRoot := filepath.Join(runtimeRoot, "credentials")
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "private-credentials", UID: testProcessUID, Command: []string{"sh", "-c", "sleep 30"},
 		ExposeCredentials: true,
 		CredentialFiles: map[string][]byte{
@@ -272,7 +272,7 @@ func TestSupervisorProjectsSSHConfigAndPreservesUserConfiguration(t *testing.T) 
 	requirements.NoError(os.WriteFile(sshConfigPath, []byte("Host existing\n  User existing\n"), 0o600), "create user SSH config")
 
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(home, t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "ssh-config", UID: testProcessUID,
 		Command: []string{"sh", "-c", "cat \"$SSH_CONFIG\"; cat \"$SSH_FRAGMENT\"; cat \"$RC_CREDENTIALS_DIR/github/id\""},
 		Environment: map[string]string{
@@ -324,12 +324,12 @@ func TestSupervisorProjectsWritableCredentialFileForProcessLifetime(t *testing.T
 	runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-consumer")
 	mountPath := filepath.Join(t.TempDir(), ".tool", "credentials.json")
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "credential-consumer", UID: testProcessUID,
 		Command:          []string{"sh", "-c", "cat \"$CREDENTIAL_FILE\"; printf rotated > \"$CREDENTIAL_FILE\""},
 		Environment:      map[string]string{"CREDENTIAL_FILE": mountPath},
 		CredentialFiles:  map[string][]byte{testCredentialDataPath: []byte("portable")},
-		CredentialMounts: []processruntime.CredentialMount{{Source: testCredentialDataPath, Target: mountPath}},
+		CredentialMounts: []processwire.CredentialMount{{Source: testCredentialDataPath, Target: mountPath}},
 	}
 
 	_, err := supervisor.Start(t.Context(), request)
@@ -359,10 +359,10 @@ func TestSupervisorDoesNotReplaceExistingCredentialMountTarget(t *testing.T) {
 	runtimeRoot := t.TempDir()
 	runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-conflict")
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "credential-conflict", UID: testProcessUID, Command: []string{testTrueCommand},
 		CredentialFiles:  map[string][]byte{testCredentialDataPath: []byte("credential")},
-		CredentialMounts: []processruntime.CredentialMount{{Source: testCredentialDataPath, Target: mountPath}},
+		CredentialMounts: []processwire.CredentialMount{{Source: testCredentialDataPath, Target: mountPath}},
 	}
 
 	failed, err := supervisor.Start(t.Context(), request)
@@ -402,7 +402,7 @@ func TestCredentialMount(t *testing.T) {
 		runtimeRoot := t.TempDir()
 		runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-pod-mounted")
 		supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-		request := processruntime.StartRequest{
+		request := processwire.StartRequest{
 			ID:      "credential-pod-mounted",
 			UID:     testProcessUID,
 			Command: []string{"sh", "-c", "cat \"$CREDENTIAL_FILE\""},
@@ -412,7 +412,7 @@ func TestCredentialMount(t *testing.T) {
 			CredentialFiles: map[string][]byte{
 				testCredentialDataPath: []byte("pod-secret"),
 			},
-			CredentialMounts: []processruntime.CredentialMount{
+			CredentialMounts: []processwire.CredentialMount{
 				{
 					Source: testCredentialDataPath,
 					Target: mountPath,
@@ -461,12 +461,12 @@ func TestSharedCredentialProjectionSurvivesAnotherProcessExit(t *testing.T) {
 	t.Cleanup(supervisor.Shutdown)
 
 	credentialFiles := map[string][]byte{testGitHubCredentialPath: []byte("secret")}
-	first := processruntime.StartRequest{
+	first := processwire.StartRequest{
 		ID: "first", UID: "first-uid", Command: []string{"sh", "-c", "read -r proceed; cat \"$RC_CREDENTIALS_DIR/github/token\""},
 		Environment:       map[string]string{testCredentialsVariable: credentialsRoot},
 		ExposeCredentials: true, CredentialFiles: credentialFiles, Stdin: true,
 	}
-	second := processruntime.StartRequest{
+	second := processwire.StartRequest{
 		ID: "second", UID: "second-uid", Command: []string{testTrueCommand},
 		Environment:       map[string]string{testCredentialsVariable: credentialsRoot},
 		ExposeCredentials: true, CredentialFiles: credentialFiles,
@@ -488,7 +488,7 @@ func TestSharedCredentialProjectionSurvivesAnotherProcessExit(t *testing.T) {
 
 	var transcript bytes.Buffer
 
-	requirements.NoError(supervisor.Attach(ctx, first.ID, "release", bytes.NewBufferString("continue\n"), &transcript, processruntime.AttachOptions{}), "release first process after checking shared ownership")
+	requirements.NoError(supervisor.Attach(ctx, first.ID, "release", bytes.NewBufferString("continue\n"), &transcript, processwire.AttachOptions{}), "release first process after checking shared ownership")
 	requirements.Equal("secret", transcript.String(), "first process retains credential after second exits")
 }
 
@@ -496,7 +496,7 @@ func TestSupervisorRestartNeverRerunsPersistedProcessIdentity(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
-	request := processruntime.StartRequest{ID: "restart-safe", UID: testProcessUID, Command: []string{testTrueCommand}}
+	request := processwire.StartRequest{ID: "restart-safe", UID: testProcessUID, Command: []string{testTrueCommand}}
 	first := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
 	_, err := first.Start(t.Context(), request)
 	requirements.NoError(err, "start original process")
@@ -507,7 +507,7 @@ func TestSupervisorRestartNeverRerunsPersistedProcessIdentity(t *testing.T) {
 
 	second := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
 	_, err = second.Start(t.Context(), request)
-	requirements.ErrorIs(err, processruntime.ErrNotFound, "persisted UID becomes lost instead of running twice")
+	requirements.ErrorIs(err, processwire.ErrNotFound, "persisted UID becomes lost instead of running twice")
 }
 
 func TestProcessOutputDisconnectsSlowClientInsteadOfDroppingBytes(t *testing.T) {
@@ -587,11 +587,11 @@ func TestSupervisorDerivesPathsFromLogicalRequest(t *testing.T) {
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(home, workspace, runtimeRoot))
 	t.Cleanup(supervisor.Shutdown)
 
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "logical", UID: testProcessUID,
 		Command:           []string{"sh", "-c", `printf '%s\n%s\n%s\n' "$PWD" "$CODEX_HOME" "$RC_CREDENTIALS_DIR"; cat "$CODEX_HOME/auth.json"; cat "$RC_CREDENTIALS_DIR/github/token"`},
-		DefaultDirectory:  processruntime.DefaultDirectoryHome,
-		Agent:             &processruntime.AgentRef{Type: "codex", Credential: "default"},
+		DefaultDirectory:  processwire.DefaultDirectoryHome,
+		Agent:             &processwire.AgentRef{Type: "codex", Credential: "default"},
 		ExposeCredentials: true,
 		CredentialFiles: map[string][]byte{
 			"agent/auth.json":        []byte("agent-secret\n"),
@@ -640,7 +640,7 @@ func TestTerminalAttachStreamsRawPTYBytes(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "raw-terminal", UID: testProcessUID,
 		Command: []string{"sh", "-c", "sleep 0.1; printf '\\033[31mraw-color\\033[0m'"}, TTY: true,
 	}
@@ -649,7 +649,7 @@ func TestTerminalAttachStreamsRawPTYBytes(t *testing.T) {
 
 	var attached bytes.Buffer
 
-	requirements.NoError(supervisor.Attach(context.Background(), request.ID, "viewer", nil, &attached, processruntime.AttachOptions{Rows: 24, Columns: 80}), "attach to live terminal stream")
+	requirements.NoError(supervisor.Attach(context.Background(), request.ID, "viewer", nil, &attached, processwire.AttachOptions{Rows: 24, Columns: 80}), "attach to live terminal stream")
 	requirements.Contains(attached.String(), "\x1b[31mraw-color\x1b[0m", "preserve the child PTY ANSI sequence byte-for-byte")
 }
 
@@ -657,7 +657,7 @@ func TestTerminalAttachAppliesInitialSizeBeforeForwardingInput(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "initial-size", UID: testProcessUID,
 		Command: []string{"sh", "-c", "read line; stty size"}, TTY: true,
 	}
@@ -667,7 +667,7 @@ func TestTerminalAttachAppliesInitialSizeBeforeForwardingInput(t *testing.T) {
 	var attached bytes.Buffer
 
 	input := bytes.NewBufferString("continue\n")
-	requirements.NoError(supervisor.Attach(context.Background(), request.ID, "viewer", input, &attached, processruntime.AttachOptions{Rows: 42, Columns: 120}), "attach with local terminal size")
+	requirements.NoError(supervisor.Attach(context.Background(), request.ID, "viewer", input, &attached, processwire.AttachOptions{Rows: 42, Columns: 120}), "attach with local terminal size")
 	requirements.Contains(attached.String(), "42 120", "resize the child PTY before forwarding attached input")
 }
 
@@ -675,7 +675,7 @@ func TestTerminalProcessDrainsPTYOutputBeforeExit(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "drain-terminal", UID: testProcessUID,
 		Command: []string{"sh", "-c", "i=0; while [ $i -lt 4096 ]; do printf '0123456789abcdef'; i=$((i+1)); done; printf 'tail-marker'"}, TTY: true,
 	}

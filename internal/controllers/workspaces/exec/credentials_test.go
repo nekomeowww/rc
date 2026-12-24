@@ -26,7 +26,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 )
@@ -106,7 +106,7 @@ func TestProcessCredential(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, creds.agentProfile)
 		assert.Equal(t, []byte("raw\x00credential"), creds.files["credentials/"+credentialName+"/files/0"])
-		assert.Equal(t, []processruntime.CredentialMount{
+		assert.Equal(t, []processwire.CredentialMount{
 			{
 				Source: "credentials/" + credentialName + "/files/0",
 				Target: mountPath,

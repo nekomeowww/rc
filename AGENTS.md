@@ -18,11 +18,10 @@ internal/repositoryaccess/*    Repository volume access gate (hold set on a labe
 internal/worktrees/*           Worktree ownership, mount access hold set, bootstrap, and clone storage planning
 internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
-internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle)
+internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle, process)
 internal/rckube/*              In-Pod rc-kube daemon (actions, osprocess)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, rckube)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
-internal/execution/*           Workspace execution wire contract: process, activation, environment, and service specs
 internal/k8s/*                 Manager-side and rcctl Kubernetes rendering and clients that know the rc wire contract (podexec)
 internal/metrics/*             Manager-only OpenTelemetry metrics
 internal/testutil/*            Shared unit-test fixtures (k8stest scheme, fake client, call counters)

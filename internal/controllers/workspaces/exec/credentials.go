@@ -28,14 +28,14 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 type resolvedCredentials struct {
 	agentProfile       *rcplatform.AgentProfile
 	files              map[string][]byte
-	mounts             []processruntime.CredentialMount
+	mounts             []processwire.CredentialMount
 	environment        map[string]string
 	sshConfigFragments map[string]string
 }
@@ -43,7 +43,7 @@ type resolvedCredentials struct {
 func resolveCredentials(ctx context.Context, readers startReaders, namespace string, process *workspacesv1alpha1.WorkspaceExec, workspace *workspacesv1alpha1.Workspace) (resolvedCredentials, error) {
 	creds := resolvedCredentials{
 		files:              make(map[string][]byte),
-		mounts:             make([]processruntime.CredentialMount, 0),
+		mounts:             make([]processwire.CredentialMount, 0),
 		environment:        make(map[string]string),
 		sshConfigFragments: make(map[string]string),
 	}
@@ -220,7 +220,7 @@ func appendGenericCredential(ctx context.Context, readers startReaders, namespac
 			source := path.Join(prefix, "files", strconv.Itoa(index))
 			mountOwners[file.MountPath] = refName
 			creds.files[source] = data
-			creds.mounts = append(creds.mounts, processruntime.CredentialMount{Source: source, Target: file.MountPath})
+			creds.mounts = append(creds.mounts, processwire.CredentialMount{Source: source, Target: file.MountPath})
 		}
 
 		for _, variable := range credential.Spec.Process.Envs {

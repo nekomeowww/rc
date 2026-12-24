@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
@@ -49,7 +49,7 @@ const (
 
 // HistoryLister reads the process history of one supervisor.
 type HistoryLister interface {
-	List(ctx context.Context, target processruntime.Target) ([]processruntime.HistoryEntry, error)
+	List(ctx context.Context, target processwire.Target) ([]processwire.HistoryEntry, error)
 }
 
 // InventoryTarget is one machine whose supervisor the inventory asked.
@@ -61,7 +61,7 @@ type InventoryTarget struct {
 
 // InventoryProcess is one process as its supervisor reports it.
 type InventoryProcess struct {
-	processruntime.HistoryEntry
+	processwire.HistoryEntry
 
 	Target InventoryTarget `json:"target"`
 	// Agent is derived from the command, as at start.
@@ -110,7 +110,7 @@ type InventoryRequest struct {
 type inventoryTarget struct {
 	InventoryTarget
 
-	runtime processruntime.Target
+	runtime processwire.Target
 }
 
 // List returns processes oldest start first. A running target that cannot be
@@ -210,10 +210,10 @@ func (inventory *ProcessInventory) Find(ctx context.Context, namespace, idOrPref
 }
 
 // RuntimeTarget returns the supervisor address of a running target.
-func (inventory *ProcessInventory) RuntimeTarget(ctx context.Context, target InventoryTarget) (processruntime.Target, error) {
+func (inventory *ProcessInventory) RuntimeTarget(ctx context.Context, target InventoryTarget) (processwire.Target, error) {
 	targets, err := inventory.targets(ctx, InventoryRequest{Namespace: target.Namespace})
 	if err != nil {
-		return processruntime.Target{}, err
+		return processwire.Target{}, err
 	}
 
 	for _, candidate := range targets {
@@ -222,7 +222,7 @@ func (inventory *ProcessInventory) RuntimeTarget(ctx context.Context, target Inv
 		}
 	}
 
-	return processruntime.Target{}, fmt.Errorf("%s %s/%s has no running runtime", target.Kind, target.Namespace, target.Name)
+	return processwire.Target{}, fmt.Errorf("%s %s/%s has no running runtime", target.Kind, target.Namespace, target.Name)
 }
 
 func (inventory *ProcessInventory) targets(ctx context.Context, request InventoryRequest) ([]inventoryTarget, error) {

@@ -36,7 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -45,7 +45,7 @@ import (
 )
 
 type recordedExecCall struct {
-	Target  processruntime.Target
+	Target  processwire.Target
 	Command []string
 	Stdin   []byte
 }
@@ -58,7 +58,7 @@ type fakePodExecutor struct {
 
 func (f *fakePodExecutor) Exec(
 	_ context.Context,
-	target processruntime.Target,
+	target processwire.Target,
 	command []string,
 	stdin io.Reader,
 	stdout io.Writer,
@@ -461,7 +461,7 @@ func TestRunInstallDevice(t *testing.T) {
 		calls := executor.Calls()
 		require.Len(t, calls, 6)
 
-		wantTarget := processruntime.Target{
+		wantTarget := processwire.Target{
 			Namespace: testNamespace,
 			Pod:       testDeviceCLI + "-pod",
 			Container: deviceobj.DeviceRuntimeContainerName,
@@ -960,7 +960,7 @@ type failingTarExecutor struct {
 
 func (f failingTarExecutor) Exec(
 	_ context.Context,
-	_ processruntime.Target,
+	_ processwire.Target,
 	_ []string,
 	stdin io.Reader,
 	_ io.Writer,
@@ -992,14 +992,14 @@ func TestUploadInstallPayload(t *testing.T) {
 	t.Run("reports remote stderr when the remote tar exits early", func(t *testing.T) {
 		t.Parallel()
 
-		err := uploadInstallPayload(context.Background(), failingTarExecutor{}, processruntime.Target{}, "/tmp/stage", ipaPath, "Demo.ipa", nil)
+		err := uploadInstallPayload(context.Background(), failingTarExecutor{}, processwire.Target{}, "/tmp/stage", ipaPath, "Demo.ipa", nil)
 		require.ErrorContains(t, err, "No space left on device")
 	})
 
 	t.Run("reports a local pack failure", func(t *testing.T) {
 		t.Parallel()
 
-		err := uploadInstallPayload(context.Background(), failingTarExecutor{readStdin: true}, processruntime.Target{}, "/tmp/stage", ipaPath+".missing", "Demo.ipa", nil)
+		err := uploadInstallPayload(context.Background(), failingTarExecutor{readStdin: true}, processwire.Target{}, "/tmp/stage", ipaPath+".missing", "Demo.ipa", nil)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 }

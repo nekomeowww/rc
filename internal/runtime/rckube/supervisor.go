@@ -32,7 +32,7 @@ import (
 	"syscall"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/rckube/osprocess"
 )
 
@@ -95,7 +95,7 @@ type terminalController interface {
 type supervisedProcess struct {
 	mu                  sync.Mutex
 	inputMu             sync.Mutex
-	state               processruntime.State
+	state               processwire.State
 	native              *osprocess.Process
 	input               io.WriteCloser
 	terminal            terminalController
@@ -155,7 +155,7 @@ type Supervisor struct {
 	maxLog       int64
 	aliases      map[string]*credentialAlias
 	// services are started by Serve and kept running until it returns.
-	services        []processruntime.Service
+	services        []processwire.Service
 	serviceLog      io.Writer
 	serviceBackoff  serviceBackoff
 	serviceStatusMu sync.RWMutex
@@ -298,7 +298,7 @@ func (supervisor *Supervisor) Shutdown() {
 // ctx governs preparation; launched children remain owned by the supervisor.
 // The protocol server passes its service context, so client disconnection does
 // not cancel an accepted start. Shutdown must run after pending starts finish.
-func (supervisor *Supervisor) Start(ctx context.Context, request processruntime.StartRequest) (processruntime.State, error) {
+func (supervisor *Supervisor) Start(ctx context.Context, request processwire.StartRequest) (processwire.State, error) {
 	return supervisor.start(ctx, request, true)
 }
 
@@ -336,14 +336,14 @@ func (supervisor *Supervisor) Resize(id string, clientID string, rows uint16, co
 
 // Inspect returns the latest state retained by this supervisor instance, or a
 // finished state that a previous instance recorded.
-func (supervisor *Supervisor) Inspect(id string) (processruntime.State, error) {
+func (supervisor *Supervisor) Inspect(id string) (processwire.State, error) {
 	process, err := supervisor.process(id)
-	if errors.Is(err, processruntime.ErrNotFound) {
+	if errors.Is(err, processwire.ErrNotFound) {
 		return supervisor.inspectRecord(id)
 	}
 
 	if err != nil {
-		return processruntime.State{}, err
+		return processwire.State{}, err
 	}
 
 	process.mu.Lock()
@@ -353,10 +353,10 @@ func (supervisor *Supervisor) Inspect(id string) (processruntime.State, error) {
 }
 
 // Stop terminates the whole child process group, escalating after stopGrace.
-func (supervisor *Supervisor) Stop(id string) (processruntime.State, error) {
+func (supervisor *Supervisor) Stop(id string) (processwire.State, error) {
 	process, err := supervisor.process(id)
 	if err != nil {
-		return processruntime.State{}, err
+		return processwire.State{}, err
 	}
 
 	process.mu.Lock()
@@ -374,7 +374,7 @@ func (supervisor *Supervisor) Stop(id string) (processruntime.State, error) {
 
 	err = native.Stop(false)
 	if err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
-		return processruntime.State{}, fmt.Errorf("request process tree stop: %w", err)
+		return processwire.State{}, fmt.Errorf("request process tree stop: %w", err)
 	}
 
 	timer := time.NewTimer(supervisor.stopGrace)
@@ -385,7 +385,7 @@ func (supervisor *Supervisor) Stop(id string) (processruntime.State, error) {
 	case <-timer.C:
 		err := native.Stop(true)
 		if err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
-			return processruntime.State{}, fmt.Errorf("terminate process tree: %w", err)
+			return processwire.State{}, fmt.Errorf("terminate process tree: %w", err)
 		}
 
 		<-exit
@@ -403,7 +403,7 @@ func (supervisor *Supervisor) Logs(id string, output io.Writer) error {
 		file, openErr := os.Open(path)
 		if openErr != nil {
 			if errors.Is(openErr, os.ErrNotExist) {
-				return processruntime.ErrNotFound
+				return processwire.ErrNotFound
 			}
 
 			return fmt.Errorf("open persisted transcript: %w", openErr)
@@ -439,7 +439,7 @@ func (supervisor *Supervisor) Logs(id string, output io.Writer) error {
 // sends a success response.
 func (supervisor *Supervisor) TranscriptAvailable(id string) error {
 	if filepath.Base(id) != id || id == "." || id == ".." {
-		return processruntime.ErrNotFound
+		return processwire.ErrNotFound
 	}
 
 	_, err := supervisor.process(id)
@@ -449,7 +449,7 @@ func (supervisor *Supervisor) TranscriptAvailable(id string) error {
 
 	_, err = os.Stat(filepath.Join(supervisor.stateDir, id, "transcript.log"))
 	if errors.Is(err, os.ErrNotExist) {
-		return processruntime.ErrNotFound
+		return processwire.ErrNotFound
 	}
 
 	if err != nil {
@@ -462,7 +462,7 @@ func (supervisor *Supervisor) TranscriptAvailable(id string) error {
 // Attach replays the raw transcript and then follows the raw PTY output. Input
 // is shared with every other attached client. A lossless client receives every
 // byte: the process waits for it instead of dropping it when it falls behind.
-func (supervisor *Supervisor) Attach(ctx context.Context, id string, clientID string, input io.Reader, output io.Writer, options processruntime.AttachOptions) error {
+func (supervisor *Supervisor) Attach(ctx context.Context, id string, clientID string, input io.Reader, output io.Writer, options processwire.AttachOptions) error {
 	session, _, err := supervisor.openAttach(id, clientID, options)
 	if err != nil {
 		return err
@@ -474,22 +474,22 @@ func (supervisor *Supervisor) Attach(ctx context.Context, id string, clientID st
 // start launches a command once. Only requested work records activity: a
 // resident service starting or restarting is not work, or a crash loop would
 // keep the Workspace awake.
-func (supervisor *Supervisor) start(ctx context.Context, request processruntime.StartRequest, activity bool) (processruntime.State, error) {
+func (supervisor *Supervisor) start(ctx context.Context, request processwire.StartRequest, activity bool) (processwire.State, error) {
 	err := ctx.Err()
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("err: %w", err)
+		return processwire.State{}, fmt.Errorf("err: %w", err)
 	}
 
 	if request.ID == "" || request.UID == "" {
-		return processruntime.State{}, errors.New("process ID and UID are required")
+		return processwire.State{}, errors.New("process ID and UID are required")
 	}
 
 	if filepath.Base(request.ID) != request.ID || request.ID == "." || request.ID == ".." {
-		return processruntime.State{}, errors.New("process ID must be one safe path segment")
+		return processwire.State{}, errors.New("process ID must be one safe path segment")
 	}
 
 	if len(request.Command) == 0 || request.Command[0] == "" {
-		return processruntime.State{}, errors.New("process command is required")
+		return processwire.State{}, errors.New("process command is required")
 	}
 
 	if activity {
@@ -500,12 +500,12 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 	defer supervisor.mu.Unlock()
 
 	if supervisor.shuttingDown {
-		return processruntime.State{}, ErrSupervisorClosed
+		return processwire.State{}, ErrSupervisorClosed
 	}
 
 	err = ctx.Err()
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("err: %w", err)
+		return processwire.State{}, fmt.Errorf("err: %w", err)
 	}
 
 	if existing := supervisor.processes[request.ID]; existing != nil {
@@ -513,7 +513,7 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 		defer existing.mu.Unlock()
 
 		if existing.state.UID != request.UID {
-			return processruntime.State{}, ErrProcessConflict
+			return processwire.State{}, ErrProcessConflict
 		}
 
 		return cloneState(existing.state), nil
@@ -523,7 +523,7 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 
 	err = os.MkdirAll(stateDirectory, 0o700)
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("create persistent process state directory: %w", err)
+		return processwire.State{}, fmt.Errorf("create persistent process state directory: %w", err)
 	}
 
 	ownerPath := filepath.Join(stateDirectory, "owner.uid")
@@ -531,24 +531,24 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 	ownerUID, err := os.ReadFile(ownerPath)
 	if err == nil {
 		if string(ownerUID) != request.UID {
-			return processruntime.State{}, ErrProcessConflict
+			return processwire.State{}, ErrProcessConflict
 		}
 
-		return processruntime.State{}, processruntime.ErrNotFound
+		return processwire.State{}, processwire.ErrNotFound
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return processruntime.State{}, fmt.Errorf("read persistent process ownership: %w", err)
+		return processwire.State{}, fmt.Errorf("read persistent process ownership: %w", err)
 	}
 
 	err = os.WriteFile(ownerPath, []byte(request.UID), 0o600)
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("record persistent process ownership: %w", err)
+		return processwire.State{}, fmt.Errorf("record persistent process ownership: %w", err)
 	}
 
 	attempt := &processStart{
 		supervisor: supervisor,
 		ownerPath:  ownerPath,
 		process: &supervisedProcess{
-			state:            processruntime.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
+			state:            processwire.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
 			exit:             make(chan struct{}),
 			clients:          make(map[string]*attachClient),
 			clientSizes:      make(map[string]terminalSize),
@@ -564,22 +564,22 @@ func (supervisor *Supervisor) start(ctx context.Context, request processruntime.
 	return attempt.runLocked(ctx, request)
 }
 
-func (supervisor *Supervisor) recordCommandStartFailureLocked(process *supervisedProcess, startErr error, exitCode int32) (processruntime.State, error) {
+func (supervisor *Supervisor) recordCommandStartFailureLocked(process *supervisedProcess, startErr error, exitCode int32) (processwire.State, error) {
 	message := fmt.Appendf(nil, "rc-kube: command could not start: %v\n", startErr)
 
 	_, err := (processOutput{process: process}).Write(message)
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("record command start failure: %w", err)
+		return processwire.State{}, fmt.Errorf("record command start failure: %w", err)
 	}
 
 	err = process.transcript.Sync()
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("sync command start failure: %w", err)
+		return processwire.State{}, fmt.Errorf("sync command start failure: %w", err)
 	}
 
 	err = process.transcript.Close()
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("close command start failure transcript: %w", err)
+		return processwire.State{}, fmt.Errorf("close command start failure transcript: %w", err)
 	}
 
 	process.transcript = nil
@@ -621,10 +621,10 @@ type attachSession struct {
 
 // openAttach registers a client and captures its replay. A finished process
 // returns a session that only writes the replay.
-func (supervisor *Supervisor) openAttach(id string, clientID string, options processruntime.AttachOptions) (*attachSession, processruntime.State, error) {
+func (supervisor *Supervisor) openAttach(id string, clientID string, options processwire.AttachOptions) (*attachSession, processwire.State, error) {
 	process, err := supervisor.process(id)
 	if err != nil {
-		return nil, processruntime.State{}, err
+		return nil, processwire.State{}, err
 	}
 
 	process.mu.Lock()
@@ -632,7 +632,7 @@ func (supervisor *Supervisor) openAttach(id string, clientID string, options pro
 
 	replay, err := process.readTranscriptLocked()
 	if err != nil {
-		return nil, processruntime.State{}, err
+		return nil, processwire.State{}, err
 	}
 
 	state := cloneState(process.state)
@@ -646,7 +646,7 @@ func (supervisor *Supervisor) openAttach(id string, clientID string, options pro
 	}
 
 	if _, exists := process.clients[clientID]; exists {
-		return nil, processruntime.State{}, errors.New("attach client ID is already connected")
+		return nil, processwire.State{}, errors.New("attach client ID is already connected")
 	}
 
 	client := &attachClient{data: make(chan []byte, 128), done: make(chan struct{}), lossless: options.Lossless, closeInputOnEOF: options.CloseInputOnEOF}
@@ -665,7 +665,7 @@ func (supervisor *Supervisor) openAttach(id string, clientID string, options pro
 			err := process.terminal.Resize(int(size.Cols), int(size.Rows))
 			if err != nil {
 				process.removeClientLocked(clientID, client)
-				return nil, processruntime.State{}, fmt.Errorf("set initial PTY size: %w", err)
+				return nil, processwire.State{}, fmt.Errorf("set initial PTY size: %w", err)
 			}
 		}
 	}
@@ -783,7 +783,7 @@ func (supervisor *Supervisor) process(id string) (*supervisedProcess, error) {
 
 	process := supervisor.processes[id]
 	if process == nil {
-		return nil, processruntime.ErrNotFound
+		return nil, processwire.ErrNotFound
 	}
 
 	return process, nil
@@ -1074,7 +1074,7 @@ func mergedEnvironment(overrides map[string]string) ([]string, error) {
 	return environment, nil
 }
 
-func cloneState(state processruntime.State) processruntime.State {
+func cloneState(state processwire.State) processwire.State {
 	clone := state
 
 	if state.ExitCode != nil {

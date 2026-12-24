@@ -28,8 +28,8 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
@@ -252,7 +252,7 @@ func (s *Server) handleInterruptCommand(c *echo.Context) (echox.Response, error)
 
 	_, err := s.supervisor.Stop(id)
 	if err != nil {
-		if errors.Is(err, processruntime.ErrNotFound) {
+		if errors.Is(err, processwire.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
 
@@ -290,7 +290,7 @@ func (s *Server) handleCommandStatus(c *echo.Context) (echox.Response, error) {
 	if rec == nil {
 		state, err := s.supervisor.Inspect(id)
 		if err != nil {
-			if errors.Is(err, processruntime.ErrNotFound) {
+			if errors.Is(err, processwire.ErrNotFound) {
 				return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 			}
 
@@ -329,7 +329,7 @@ func (s *Server) handleCommandLogs(c *echo.Context) (echox.Response, error) {
 
 	err := s.supervisor.Logs(id, &buf)
 	if err != nil {
-		if errors.Is(err, processruntime.ErrNotFound) {
+		if errors.Is(err, processwire.ErrNotFound) {
 			return nil, apierrors.NotFound(fmt.Sprintf("command %q not found", id)).WithCode(codeCommandNotFound)
 		}
 

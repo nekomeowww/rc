@@ -29,7 +29,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/opshttp"
@@ -101,7 +101,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	if opts.runtime.editSession {
 		tracking := runtime.NewSessionTracking(
 			podlayout.Current().Home,
-			runtime.WithTrackedPrefix(os.Getenv(processruntime.PrefixVariable)),
+			runtime.WithTrackedPrefix(os.Getenv(processwire.PrefixVariable)),
 		)
 
 		err := runtime.PrepareSessionBaseline(runtime.BaselineFile(), tracking)

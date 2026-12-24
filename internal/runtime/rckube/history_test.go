@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const testHistoryTimeout = 3 * time.Second
@@ -45,7 +45,7 @@ func TestSupervisorRecordsFinishedProcessAcrossRestart(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID:               "recorded",
 		UID:              testProcessUID,
 		Command:          []string{"sh", "-c", "exit 3"},
@@ -80,7 +80,7 @@ func TestSupervisorRecordsFinishedProcessAcrossRestart(t *testing.T) {
 	assertions.False(entry.CompletedAt.Before(*entry.StartedAt))
 
 	_, err = second.Start(t.Context(), request)
-	requirements.ErrorIs(err, processruntime.ErrNotFound, "a recorded identity still never runs twice")
+	requirements.ErrorIs(err, processwire.ErrNotFound, "a recorded identity still never runs twice")
 }
 
 func TestSupervisorRecordsStartFailure(t *testing.T) {
@@ -88,7 +88,7 @@ func TestSupervisorRecordsStartFailure(t *testing.T) {
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
-	request := processruntime.StartRequest{ID: "missing", UID: testProcessUID, Command: []string{"/definitely/missing"}}
+	request := processwire.StartRequest{ID: "missing", UID: testProcessUID, Command: []string{"/definitely/missing"}}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err)
 
@@ -106,7 +106,7 @@ func TestRecoverHistoryMarksUnfinishedRecordsLost(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
-	request := processruntime.StartRequest{ID: "orphaned", UID: testProcessUID, Command: []string{"sleep", "30"}}
+	request := processwire.StartRequest{ID: "orphaned", UID: testProcessUID, Command: []string{"sleep", "30"}}
 	first := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
 	_, err := first.Start(t.Context(), request)
 	requirements.NoError(err)
@@ -125,7 +125,7 @@ func TestRecoverHistoryMarksUnfinishedRecordsLost(t *testing.T) {
 	assertions.WithinDuration(recovered, *entries[0].CompletedAt, time.Second)
 
 	_, err = second.Inspect(request.ID)
-	assertions.ErrorIs(err, processruntime.ErrNotFound, "the controller still marks a lost process Lost")
+	assertions.ErrorIs(err, processwire.ErrNotFound, "the controller still marks a lost process Lost")
 }
 
 func TestListOrdersNewestStartFirstWithLiveState(t *testing.T) {
@@ -133,11 +133,11 @@ func TestListOrdersNewestStartFirstWithLiveState(t *testing.T) {
 	requirements := require.New(t)
 	stateDirectory := t.TempDir()
 	supervisor := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
-	older := processruntime.StartRequest{ID: "older", UID: testProcessUID, Command: []string{testTrueCommand}}
+	older := processwire.StartRequest{ID: "older", UID: testProcessUID, Command: []string{testTrueCommand}}
 	_, err := supervisor.Start(t.Context(), older)
 	requirements.NoError(err)
 	waitForExit(t, supervisor, older.ID)
-	newer := processruntime.StartRequest{ID: "newer", UID: testProcessUID, Command: []string{"sleep", "30"}}
+	newer := processwire.StartRequest{ID: "newer", UID: testProcessUID, Command: []string{"sleep", "30"}}
 	_, err = supervisor.Start(t.Context(), newer)
 	requirements.NoError(err)
 	t.Cleanup(func() { _, _ = supervisor.Stop(newer.ID) })
@@ -162,7 +162,7 @@ func TestPruneHistoryAppliesAgeCountAndTranscriptBounds(t *testing.T) {
 		requirements.NoError(os.MkdirAll(filepath.Join(stateDirectory, id), 0o700))
 		requirements.NoError(os.WriteFile(filepath.Join(stateDirectory, id, "owner.uid"), []byte(testProcessUID), 0o600))
 		requirements.NoError(os.WriteFile(filepath.Join(stateDirectory, id, "transcript.log"), []byte(id), 0o600))
-		entry := processruntime.HistoryEntry{ID: id, UID: testProcessUID, Phase: phase, Command: []string{testTrueCommand}}
+		entry := processwire.HistoryEntry{ID: id, UID: testProcessUID, Phase: phase, Command: []string{testTrueCommand}}
 		started := now.Add(-completedAgo - time.Minute)
 		entry.StartedAt = &started
 
@@ -182,7 +182,7 @@ func TestPruneHistoryAppliesAgeCountAndTranscriptBounds(t *testing.T) {
 	requirements.NoError(os.WriteFile(filepath.Join(stateDirectory, "legacy", "owner.uid"), []byte(testProcessUID), 0o600))
 
 	supervisor := newTestSupervisor(t, stateDirectory, time.Second)
-	removed, err := supervisor.PruneHistory(processruntime.HistoryPolicy{
+	removed, err := supervisor.PruneHistory(processwire.HistoryPolicy{
 		TTLAfterFinished: 90 * day,
 		MaxEntries:       2,
 		TranscriptTTL:    14 * day,
@@ -198,7 +198,7 @@ func TestPruneHistoryAppliesAgeCountAndTranscriptBounds(t *testing.T) {
 	assertions.FileExists(filepath.Join(stateDirectory, "active", "owner.uid"), "never prune an unfinished record")
 	assertions.FileExists(filepath.Join(stateDirectory, "legacy", "owner.uid"), "skip a legacy directory without a record")
 
-	removed, err = supervisor.PruneHistory(processruntime.HistoryPolicy{}, now)
+	removed, err = supervisor.PruneHistory(processwire.HistoryPolicy{}, now)
 	requirements.NoError(err)
 	assertions.Zero(removed, "a zero policy disables retention")
 }
@@ -209,7 +209,7 @@ func TestPrepareTranscriptScopeRemovesInheritedRecords(t *testing.T) {
 	stateDirectory := t.TempDir()
 	requirements.NoError(PrepareTranscriptScope(stateDirectory, "source-uid"))
 	requirements.NoError(os.MkdirAll(filepath.Join(stateDirectory, "copied"), 0o700))
-	requirements.NoError(writeRecord(stateDirectory, processruntime.HistoryEntry{ID: "copied", Phase: phaseExited}))
+	requirements.NoError(writeRecord(stateDirectory, processwire.HistoryEntry{ID: "copied", Phase: phaseExited}))
 
 	requirements.NoError(PrepareTranscriptScope(stateDirectory, "clone-uid"))
 	requirements.NoFileExists(filepath.Join(stateDirectory, "copied", recordFileName), "a clone does not inherit another target's history")

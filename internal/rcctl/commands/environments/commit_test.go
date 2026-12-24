@@ -41,7 +41,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -52,7 +52,7 @@ const testNamespace = "default"
 // workedExampleProposal is the proposal for the edit session of the
 // environments design's worked example: in Prefix environment py, the
 // session set up a pixi project in the prefix and left a note there.
-func workedExampleProposal(t *testing.T) *execution.EnvironmentProposal {
+func workedExampleProposal(t *testing.T) *processwire.EnvironmentProposal {
 	t.Helper()
 
 	const prefix = "/opt/rc/envs/py"
@@ -101,7 +101,7 @@ func workedExampleProposal(t *testing.T) *execution.EnvironmentProposal {
 	)
 	require.NoError(t, err)
 
-	return &execution.EnvironmentProposal{
+	return &processwire.EnvironmentProposal{
 		Spec:         proposal.Spec,
 		Entries:      proposal.Entries,
 		Declarations: proposal.Declarations,
@@ -141,7 +141,7 @@ func TestWriteReview(t *testing.T) {
 	t.Run("marks files, what they declare, and warnings", func(t *testing.T) {
 		t.Parallel()
 
-		proposal := &execution.EnvironmentProposal{
+		proposal := &processwire.EnvironmentProposal{
 			Entries: []fsproposal.Entry{
 				{
 					Path:        "~/.config/mise.toml",
@@ -189,7 +189,7 @@ func TestWriteReview(t *testing.T) {
 		t.Parallel()
 
 		output := new(bytes.Buffer)
-		require.NoError(t, writeReview(output, &execution.EnvironmentProposal{}, workspacesv1alpha1.EnvironmentScopeHome))
+		require.NoError(t, writeReview(output, &processwire.EnvironmentProposal{}, workspacesv1alpha1.EnvironmentScopeHome))
 
 		assert.Equal(t, "  No files changed in this edit session.\n", output.String())
 	})
@@ -248,7 +248,7 @@ type commitTest struct {
 	current []byte
 	edited  []string
 	// proposal replaces the worked example as what env propose returns.
-	proposal *execution.EnvironmentProposal
+	proposal *processwire.EnvironmentProposal
 }
 
 func newCommitTest(t *testing.T) *commitTest {
@@ -271,14 +271,14 @@ func newCommitTest(t *testing.T) *commitTest {
 }
 
 type fakeDraftProposer struct {
-	propose func(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*execution.EnvironmentProposal, error)
+	propose func(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*processwire.EnvironmentProposal, error)
 }
 
 func (f fakeDraftProposer) Propose(
 	ctx context.Context,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	current []byte,
-) (*execution.EnvironmentProposal, error) {
+) (*processwire.EnvironmentProposal, error) {
 	return f.propose(ctx, environment, current)
 }
 
@@ -309,7 +309,7 @@ func (c *commitTest) run(t *testing.T, stdin string, options commitOptions, inte
 	cmd.SetErr(c.errors)
 
 	proposer := fakeDraftProposer{
-		propose: func(_ context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*execution.EnvironmentProposal, error) {
+		propose: func(_ context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*processwire.EnvironmentProposal, error) {
 			assert.Equal(t, "py", environment.Name)
 
 			c.current = current
@@ -409,7 +409,7 @@ func TestCommitEnvironment(t *testing.T) {
 			},
 		}, false, nil))
 
-		proposal := new(execution.EnvironmentProposal)
+		proposal := new(processwire.EnvironmentProposal)
 		require.NoError(t, json.Unmarshal(c.output.Bytes(), proposal))
 		assert.Len(t, proposal.Entries, 5)
 	})
@@ -544,7 +544,7 @@ func TestCommitEnvironment(t *testing.T) {
 		cmd.SetContext(context.Background())
 
 		proposer := fakeDraftProposer{
-			propose: func(context.Context, *workspacesv1alpha1.WorkspaceEnvironment, []byte) (*execution.EnvironmentProposal, error) {
+			propose: func(context.Context, *workspacesv1alpha1.WorkspaceEnvironment, []byte) (*processwire.EnvironmentProposal, error) {
 				return nil, errors.New("session file is invalid")
 			},
 		}

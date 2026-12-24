@@ -28,7 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const protocolCodeBadRequest = "bad_request"
@@ -126,7 +126,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 
 	switch request.Action {
 	case "ping":
-		server.writeState(connection, processruntime.State{}, nil)
+		server.writeState(connection, processwire.State{}, nil)
 	case "start":
 		if request.Start == nil {
 			_ = writeProtocolResponse(connection, protocolResponse{Error: "start request is required", Code: protocolCodeBadRequest})
@@ -148,10 +148,10 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 		}
 
 		_, err := server.supervisor.PruneHistory(*request.History, time.Now())
-		server.writeState(connection, processruntime.State{}, err)
+		server.writeState(connection, processwire.State{}, err)
 	case "touch":
 		server.supervisor.Touch(time.Now())
-		server.writeState(connection, processruntime.State{}, nil)
+		server.writeState(connection, processwire.State{}, nil)
 	case "activity":
 		response := protocolResponse{}
 		if last := server.supervisor.LastActivity(); !last.IsZero() {
@@ -165,18 +165,18 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 	case "list":
 		entries, err := server.supervisor.List()
 		if err != nil {
-			server.writeState(connection, processruntime.State{}, err)
+			server.writeState(connection, processwire.State{}, err)
 			return
 		}
 
 		_ = writeProtocolResponse(connection, protocolResponse{Entries: entries})
 	case "resize":
 		err := server.supervisor.Resize(request.ID, request.ClientID, request.Rows, request.Columns)
-		server.writeState(connection, processruntime.State{}, err)
+		server.writeState(connection, processwire.State{}, err)
 	case "logs":
 		err := server.supervisor.TranscriptAvailable(request.ID)
 		if err != nil {
-			server.writeState(connection, processruntime.State{}, err)
+			server.writeState(connection, processwire.State{}, err)
 			return
 		}
 		// A missing state only means no live or recorded process; the
@@ -190,7 +190,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 
 		_ = server.supervisor.Logs(request.ID, connection)
 	case "attach":
-		options := processruntime.AttachOptions{
+		options := processwire.AttachOptions{
 			Rows:            request.Rows,
 			Columns:         request.Columns,
 			Lossless:        request.Lossless,
@@ -227,14 +227,14 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 	}
 }
 
-func (server *Server) writeState(connection net.Conn, state processruntime.State, err error) {
+func (server *Server) writeState(connection net.Conn, state processwire.State, err error) {
 	if err == nil {
 		_ = writeProtocolResponse(connection, protocolResponse{State: state})
 		return
 	}
 
 	code := "internal"
-	if errors.Is(err, processruntime.ErrNotFound) {
+	if errors.Is(err, processwire.ErrNotFound) {
 		code = "not_found"
 	} else if errors.Is(err, ErrProcessConflict) {
 		code = "conflict"

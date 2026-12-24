@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
@@ -25,7 +25,7 @@ func TestWindowsJobStopsDescendants(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "child.pid")
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
 	t.Cleanup(supervisor.Shutdown)
-	request := processruntime.StartRequest{ID: "tree", UID: "tree-uid", Command: []string{executable, "-test.run=^TestWindowsSubprocess$"}, Environment: map[string]string{"RC_TEST_CHILD": "parent", "RC_TEST_MARKER": marker}}
+	request := processwire.StartRequest{ID: "tree", UID: "tree-uid", Command: []string{executable, "-test.run=^TestWindowsSubprocess$"}, Environment: map[string]string{"RC_TEST_CHILD": "parent", "RC_TEST_MARKER": marker}}
 	state, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err)
 	requirements.Equal(phaseRunning, state.Phase)
@@ -58,7 +58,7 @@ func TestWindowsConPTYAndNamedPipe(t *testing.T) {
 	client := NewClient(address)
 	requirements.Eventually(func() bool { return client.Ping(ctx) == nil }, 10*time.Second, 20*time.Millisecond)
 	marker := filepath.Join(directory, "ready.txt")
-	request := processruntime.StartRequest{ID: "terminal", UID: "terminal-uid", TTY: true, Command: []string{"powershell.exe", "-NoProfile", "-Command", "[IO.File]::WriteAllText($env:RC_TEST_MARKER, 'ready'); Start-Sleep -Seconds 60"}, Environment: map[string]string{"RC_TEST_MARKER": marker}}
+	request := processwire.StartRequest{ID: "terminal", UID: "terminal-uid", TTY: true, Command: []string{"powershell.exe", "-NoProfile", "-Command", "[IO.File]::WriteAllText($env:RC_TEST_MARKER, 'ready'); Start-Sleep -Seconds 60"}, Environment: map[string]string{"RC_TEST_MARKER": marker}}
 	_, err := client.Start(ctx, request)
 	requirements.NoError(err)
 	requirements.Eventually(func() bool { _, err := os.Stat(marker); return err == nil }, 15*time.Second, 20*time.Millisecond)
@@ -67,7 +67,7 @@ func TestWindowsConPTYAndNamedPipe(t *testing.T) {
 	requirements.NoError(err)
 	assert.Equal(t, "Stopped", state.Phase)
 	_, err = client.Inspect(ctx, "missing")
-	assert.ErrorIs(t, err, processruntime.ErrNotFound)
+	assert.ErrorIs(t, err, processwire.ErrNotFound)
 }
 
 // This subprocess fixture creates a real descendant before the supervisor can
@@ -135,8 +135,8 @@ func TestWindowsAgentCredentialLifetime(t *testing.T) {
 	t.Cleanup(supervisor.Shutdown)
 	// Use the test binary fixture instead of powershell.exe so Windows CI runs
 	// do not time out waiting for PowerShell/.NET cold startup under load.
-	request := processruntime.StartRequest{
-		ID: "credential", UID: "credential-uid", Agent: &processruntime.AgentRef{Type: "codex"},
+	request := processwire.StartRequest{
+		ID: "credential", UID: "credential-uid", Agent: &processwire.AgentRef{Type: "codex"},
 		CredentialFiles: map[string][]byte{"agent/auth.json": []byte(`{"test":"fixture"}`)},
 		Command:         []string{executable, "-test.run=^TestWindowsSubprocess$"},
 		Environment: map[string]string{

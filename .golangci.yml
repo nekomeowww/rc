@@ -141,6 +141,8 @@ linters:
           alias: execctrl
         - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool
           alias: warmpoolctrl
+        - pkg: github.com/nekomeowww/rc/internal/common/process
+          alias: processwire
         - pkg: github.com/nekomeowww/rc/internal/rckube/actions
           alias: lifecycleactions
     wsl_v5:

@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 func TestRuntimeEnvironments(t *testing.T) {
@@ -48,15 +48,15 @@ func TestRuntimeEnvironments(t *testing.T) {
 
 	environments := &RuntimeEnvironments{
 		directory: t.TempDir(),
-		activation: processruntime.RuntimeActivation{
+		activation: processwire.RuntimeActivation{
 			Default: pyEnvName,
-			Environments: []processruntime.EnvironmentActivation{
+			Environments: []processwire.EnvironmentActivation{
 				{
 					Name:   pyEnvName,
 					Prefix: pyPrefix,
-					Activation: processruntime.Activation{
+					Activation: processwire.Activation{
 						PathPrepend: []string{pyBin},
-						Env: []processruntime.ActivationVariable{
+						Env: []processwire.ActivationVariable{
 							{
 								Name:  "VIRTUAL_ENV",
 								Value: pyPrefix,
@@ -71,9 +71,9 @@ func TestRuntimeEnvironments(t *testing.T) {
 				{
 					Name:   nodeEnvName,
 					Prefix: nodePrefix,
-					Activation: processruntime.Activation{
+					Activation: processwire.Activation{
 						PathPrepend: []string{nodeBin},
-						Env: []processruntime.ActivationVariable{
+						Env: []processwire.ActivationVariable{
 							{
 								Name:  "NODE_ENV",
 								Value: "development",
@@ -88,9 +88,9 @@ func TestRuntimeEnvironments(t *testing.T) {
 				{
 					Name:   rustEnvName,
 					Prefix: rustPrefix,
-					Activation: processruntime.Activation{
+					Activation: processwire.Activation{
 						PathPrepend: []string{rustBin},
-						Env: []processruntime.ActivationVariable{
+						Env: []processwire.ActivationVariable{
 							{
 								Name:  "CARGO_HOME",
 								Value: rustPrefix + "/cargo",
@@ -119,7 +119,7 @@ func TestRuntimeEnvironments(t *testing.T) {
 
 		assert.Equal(t, pyEnvName, ActiveEnvironment(got))
 		assert.Equal(t, []string{pyEnvName}, ActiveEnvironments(got))
-		value, _ := envValue(got, processruntime.PrefixVariable)
+		value, _ := envValue(got, processwire.PrefixVariable)
 		assert.Equal(t, pyPrefix, value)
 		value, _ = envValue(got, "VIRTUAL_ENV")
 		assert.Equal(t, pyPrefix, value)
@@ -144,7 +144,7 @@ func TestRuntimeEnvironments(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, nodeEnvName, ActiveEnvironment(afterNode))
-		value, _ := envValue(afterNode, processruntime.PrefixVariable)
+		value, _ := envValue(afterNode, processwire.PrefixVariable)
 		assert.Equal(t, nodePrefix, value)
 		value, _ = envValue(afterNode, "NODE_ENV")
 		assert.Equal(t, "development", value)
@@ -255,13 +255,13 @@ func TestRuntimeEnvironments(t *testing.T) {
 		t.Parallel()
 
 		directory := t.TempDir()
-		want := processruntime.RuntimeActivation{
+		want := processwire.RuntimeActivation{
 			Default: "enva-load",
-			Environments: []processruntime.EnvironmentActivation{
+			Environments: []processwire.EnvironmentActivation{
 				{
 					Name:   "enva-load",
 					Prefix: "/opt/rc/envs/enva-load",
-					Activation: processruntime.Activation{
+					Activation: processwire.Activation{
 						PathPrepend: []string{"/opt/rc/envs/enva-load/bin"},
 					},
 				},

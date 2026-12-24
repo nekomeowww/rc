@@ -31,7 +31,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -268,7 +268,7 @@ func (r *WorkspaceReconciler) postponeForRuntimeActivity(state *workspaceState) 
 
 	activity, err := r.Activity.LastActivity(queryCtx, platform.ProcessTarget(ws.Namespace, pod.Name, workspaceobj.RuntimeContainerName))
 	if err != nil {
-		if errors.Is(err, processruntime.ErrActivityUnsupported) {
+		if errors.Is(err, processwire.ErrActivityUnsupported) {
 			return time.Time{}, nil
 		}
 

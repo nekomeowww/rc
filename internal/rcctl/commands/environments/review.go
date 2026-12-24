@@ -24,7 +24,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // reviewNoteColumn is where a parenthesized note starts in a review line,
@@ -36,7 +36,7 @@ const reviewNoteColumn = 40
 // EnvSpec replays it and ✗ when it lives only in the environment's snapshot
 // or image, with a note on why. The files a declared overlay installs are
 // counted on one line. Warnings follow.
-func writeReview(w io.Writer, proposal *execution.EnvironmentProposal, scope workspacesv1alpha1.EnvironmentScope) error {
+func writeReview(w io.Writer, proposal *processwire.EnvironmentProposal, scope workspacesv1alpha1.EnvironmentScope) error {
 	var b strings.Builder
 	if len(proposal.Entries) == 0 {
 		b.WriteString("  No files changed in this edit session.\n")

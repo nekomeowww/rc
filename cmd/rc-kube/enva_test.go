@@ -33,7 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
@@ -68,15 +68,15 @@ func prepareTestActivationDir(t *testing.T) string {
 	t.Helper()
 
 	activationFile := filepath.Join(t.TempDir(), "input.json")
-	activation := processruntime.RuntimeActivation{
+	activation := processwire.RuntimeActivation{
 		Default: testEnvaPyName,
-		Environments: []processruntime.EnvironmentActivation{
+		Environments: []processwire.EnvironmentActivation{
 			{
 				Name:   testEnvaPyName,
 				Prefix: "/opt/rc/envs/" + testEnvaPyName,
-				Activation: processruntime.Activation{
+				Activation: processwire.Activation{
 					PathPrepend: []string{"/opt/rc/envs/" + testEnvaPyName + "/bin"},
-					Env: []processruntime.ActivationVariable{
+					Env: []processwire.ActivationVariable{
 						{
 							Name:  testEnvaLangVar,
 							Value: "python",
@@ -91,9 +91,9 @@ func prepareTestActivationDir(t *testing.T) string {
 			{
 				Name:   testEnvaNodeName,
 				Prefix: "/opt/rc/envs/" + testEnvaNodeName,
-				Activation: processruntime.Activation{
+				Activation: processwire.Activation{
 					PathPrepend: []string{"/opt/rc/envs/" + testEnvaNodeName + "/bin"},
-					Env: []processruntime.ActivationVariable{
+					Env: []processwire.ActivationVariable{
 						{
 							Name:  testEnvaLangVar,
 							Value: "javascript",
@@ -342,20 +342,20 @@ func TestEnvaRunPathResolution(t *testing.T) {
 	writeScript(jsBin, "js-only-tool", "printf 'js-only'")
 
 	activationFile := filepath.Join(t.TempDir(), "input.json")
-	activation := processruntime.RuntimeActivation{
+	activation := processwire.RuntimeActivation{
 		Default: testEnvaPyName,
-		Environments: []processruntime.EnvironmentActivation{
+		Environments: []processwire.EnvironmentActivation{
 			{
 				Name:   testEnvaPyName,
 				Prefix: filepath.Dir(pyBin),
-				Activation: processruntime.Activation{
+				Activation: processwire.Activation{
 					PathPrepend: []string{pyBin},
 				},
 			},
 			{
 				Name:   testEnvaNodeName,
 				Prefix: filepath.Dir(jsBin),
-				Activation: processruntime.Activation{
+				Activation: processwire.Activation{
 					PathPrepend: []string{jsBin},
 				},
 			},

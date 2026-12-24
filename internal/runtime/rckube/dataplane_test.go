@@ -26,7 +26,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const testPOSIXShell = "/bin/sh"
@@ -272,7 +272,7 @@ func TestDataPlaneLogReleasesHeapAfterExitAndReplaysFromDisk(t *testing.T) {
 	require.Contains(t, stderrBytes.String(), "err-marker")
 
 	// PruneHistory TranscriptTTL must remove dataplane.log alongside transcript.log.
-	_, err = supervisor.PruneHistory(processruntime.HistoryPolicy{
+	_, err = supervisor.PruneHistory(processwire.HistoryPolicy{
 		TranscriptTTL: time.Nanosecond,
 	}, time.Now().Add(time.Second))
 	require.NoError(t, err)

@@ -37,7 +37,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
@@ -89,12 +89,12 @@ func newEnvProposeCommand(root string) *cobra.Command {
 				}
 			}
 
-			prefix := os.Getenv(execution.PrefixVariable)
+			prefix := os.Getenv(processwire.PrefixVariable)
 
 			baseline, err := runtime.ReadRootSnapshot(baselineFile)
 			if errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube serve --%s",
-					baselineFile, execution.EditSessionFlag)
+					baselineFile, processwire.EditSessionFlag)
 			}
 
 			if err != nil {
@@ -144,7 +144,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 				warnings = append(warnings, fmt.Sprintf("could not read %s, so what the session changed there is unknown", listed))
 			}
 
-			return json.NewEncoder(command.OutOrStdout()).Encode(execution.EnvironmentProposal{
+			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.EnvironmentProposal{
 				Spec:         proposal.Spec,
 				Entries:      proposal.Entries,
 				Declarations: proposal.Declarations,

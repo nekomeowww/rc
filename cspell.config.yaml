@@ -50,7 +50,7 @@ words:
   - podresize
   - podvolume
   - portforward
-  - processruntime
+  - processwire
   - PVCRW
   - rbacv1
   - rcctl

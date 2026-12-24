@@ -39,7 +39,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -446,7 +446,7 @@ func (processes *ProcessClient) Attach(ctx context.Context, process *workspacesv
 
 	resumeReporter := processes.emitOSC7577Resume(process, streams)
 
-	err = processes.Runtime.Attach(ctx, target, process.Name, clientID, streams.Input, streams.Output, streams.ErrorOutput, processruntime.AttachOptions{
+	err = processes.Runtime.Attach(ctx, target, process.Name, clientID, streams.Input, streams.Output, streams.ErrorOutput, processwire.AttachOptions{
 		Rows:            rows,
 		Columns:         columns,
 		Lossless:        streams.Lossless && !process.Spec.TTY,
@@ -633,7 +633,7 @@ func isTerminalWriter(w io.Writer) bool {
 	return ok && term.IsTerminal(int(file.Fd()))
 }
 
-func (processes *ProcessClient) prepareLocalTerminal(ctx context.Context, target processruntime.Target, process *workspacesv1alpha1.WorkspaceExec, clientID string, input io.Reader) (uint16, uint16, func(), error) {
+func (processes *ProcessClient) prepareLocalTerminal(ctx context.Context, target processwire.Target, process *workspacesv1alpha1.WorkspaceExec, clientID string, input io.Reader) (uint16, uint16, func(), error) {
 	inputFile, ok := input.(*os.File)
 	if !process.Spec.TTY || !ok || !term.IsTerminal(int(inputFile.Fd())) {
 		return 0, 0, func() {}, nil

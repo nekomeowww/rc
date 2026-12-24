@@ -27,27 +27,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 type ResolvedProcessTarget struct {
 	Workspace             *workspacesv1alpha1.Workspace
 	Platform              rcplatform.Runtime
-	Runtime               processruntime.Target
+	Runtime               processwire.Target
 	PodUID                string
 	WorkingDir            string
 	DefaultDirectory      rcplatform.DefaultDirectory
 	Environment           map[string]string
 	AgentProfile          *rcplatform.AgentProfile
 	Credentials           map[string][]byte
-	Mounts                []processruntime.CredentialMount
+	Mounts                []processwire.CredentialMount
 	CredentialEnvironment map[string]string
 	SSHConfigFragments    map[string]string
 }
 
 type ResolvedCredentialProjection struct {
-	Mounts             []processruntime.CredentialMount
+	Mounts             []processwire.CredentialMount
 	Environment        map[string]string
 	SSHConfigFragments map[string]string
 }
@@ -116,7 +116,7 @@ func ClaimProcessRuntime(process *workspacesv1alpha1.WorkspaceExec, target *Reso
 func ApplyRuntimeState(
 	current *workspacesv1alpha1.WorkspaceExec,
 	target *ResolvedProcessTarget,
-	state processruntime.State,
+	state processwire.State,
 	now time.Time,
 ) {
 	if current.Status.Phase.Terminal() {

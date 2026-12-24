@@ -54,7 +54,6 @@ var zones = []zone{
 		Name: "common",
 		Prefixes: []string{
 			"internal/common",
-			"internal/execution",
 			"internal/version",
 		},
 	},

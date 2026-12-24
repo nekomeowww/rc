@@ -32,7 +32,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -280,13 +280,13 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 					runtime.Executable(),
 					"env",
 					"apply",
-					"--" + processruntime.EnvConfigFlag,
+					"--" + processwire.EnvConfigFlag,
 					runtime.EnvironmentConfigFile(EnvironmentReplayConfigKey(name)),
-					"--" + processruntime.EnvResultFlag,
+					"--" + processwire.EnvResultFlag,
 					runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, name, environmentReplayResult)),
-					"--" + processruntime.EnvMarkerFlag,
+					"--" + processwire.EnvMarkerFlag,
 					runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, name, environmentReplayMarker)),
-					"--" + processruntime.EnvPrefixFlag,
+					"--" + processwire.EnvPrefixFlag,
 					runtime.EnvironmentMountPath(name),
 				}},
 			})

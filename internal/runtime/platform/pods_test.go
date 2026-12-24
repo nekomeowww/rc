@@ -15,7 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/podvolume"
 )
 
@@ -1189,7 +1189,7 @@ func TestEnvironmentEditorPodBlockVolume(t *testing.T) {
 	})
 }
 
-const testHideKubernetesArgument = "--" + processruntime.HideKubernetesEnvironmentFlag
+const testHideKubernetesArgument = "--" + processwire.HideKubernetesEnvironmentFlag
 
 func testKubernetesEnvironmentIntent(automountToken bool) WorkspacePodIntent {
 	action := lifecycle.Action{Script: "true"}
@@ -1644,7 +1644,7 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 	assertions.Equal(sudoersContainerName, pod.Spec.InitContainers[0].Name, "the sudoers step still uses the image shell")
 	container := pod.Spec.Containers[0]
 	assertions.Equal(RCKubeExecutable, container.Command[0])
-	assertions.Contains(container.Args, "--"+processruntime.EditSessionFlag, "the editor snapshots the files of its session")
+	assertions.Contains(container.Args, "--"+processwire.EditSessionFlag, "the editor snapshots the files of its session")
 	assertions.Contains(container.Args, healthListenArgument)
 	requirements.NotNil(container.ReadinessProbe)
 	assertions.Nil(container.ReadinessProbe.Exec)

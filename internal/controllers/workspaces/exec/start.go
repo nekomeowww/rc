@@ -27,7 +27,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -94,7 +94,7 @@ func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Obser
 	}
 
 	state, err := r.Runtime.Start(pass, target.Runtime, request)
-	if errors.Is(err, processruntime.ErrNotFound) {
+	if errors.Is(err, processwire.ErrNotFound) {
 		return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseLost, "ProcessOwnershipLost", "rc-kube retained the process identity but no longer owns the original process"), nil
 	}
 

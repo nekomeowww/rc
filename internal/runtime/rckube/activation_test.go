@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -40,28 +40,28 @@ const (
 // testRuntimeActivation has a Home environment and two Prefix environments.
 // py, the default, replaces SHARED and EMPTY, which the tests set, and sets
 // ONLY_PY, which they leave unset.
-func testRuntimeActivation(hookDirectory string) processruntime.RuntimeActivation {
-	return processruntime.RuntimeActivation{
-		Home: processruntime.Activation{
-			Env: []processruntime.ActivationVariable{
+func testRuntimeActivation(hookDirectory string) processwire.RuntimeActivation {
+	return processwire.RuntimeActivation{
+		Home: processwire.Activation{
+			Env: []processwire.ActivationVariable{
 				{
 					Name:  "HOME_TOOL",
 					Value: "it's home",
 				},
 			},
 			PathPrepend: []string{"/home/user/.local/bin"},
-			ShellHooks: []processruntime.ActivationShellHook{
+			ShellHooks: []processwire.ActivationShellHook{
 				{
 					Name:   "home",
 					Script: "home_hook=ran\n",
 				},
 			},
 		},
-		Environments: []processruntime.EnvironmentActivation{
+		Environments: []processwire.EnvironmentActivation{
 			{
 				Name: "node",
-				Activation: processruntime.Activation{
-					Env: []processruntime.ActivationVariable{
+				Activation: processwire.Activation{
+					Env: []processwire.ActivationVariable{
 						{
 							Name:  "SHARED",
 							Value: "node",
@@ -73,8 +73,8 @@ func testRuntimeActivation(hookDirectory string) processruntime.RuntimeActivatio
 			{
 				Name:   "py",
 				Prefix: "/opt/rc/envs/py",
-				Activation: processruntime.Activation{
-					Env: []processruntime.ActivationVariable{
+				Activation: processwire.Activation{
+					Env: []processwire.ActivationVariable{
 						{
 							Name:  "SHARED",
 							Value: "py",
@@ -92,7 +92,7 @@ func testRuntimeActivation(hookDirectory string) processruntime.RuntimeActivatio
 						"/opt/rc/envs/py/bin",
 						"/opt/company/bin",
 					},
-					ShellHooks: []processruntime.ActivationShellHook{
+					ShellHooks: []processwire.ActivationShellHook{
 						{Path: filepath.Join(hookDirectory, "pixi.sh")},
 						{Path: filepath.Join(hookDirectory, "pixi.ps1")},
 						{

@@ -17,7 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
@@ -177,9 +177,9 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, ho
 			runtime.layout.executable,
 			envCommand,
 			"seed",
-			"--" + processruntime.EnvSeedSourceFlag,
+			"--" + processwire.EnvSeedSourceFlag,
 			runtime.layout.home,
-			"--" + processruntime.EnvSeedTargetFlag,
+			"--" + processwire.EnvSeedTargetFlag,
 			targetDir,
 		},
 		VolumeMounts: []corev1.VolumeMount{
@@ -281,7 +281,7 @@ type WorkspacePodIntent struct {
 	// Services reach rc-kube serve as one argument. ServiceEnvironment holds
 	// the runtime container variables their Secret and ConfigMap values come
 	// from; both are part of the Pod, so a change takes a new runtime.
-	Services           []processruntime.Service
+	Services           []processwire.Service
 	ServiceEnvironment []corev1.EnvVar
 	// LXCFSDir is the host directory where LXCFS serves its files. When set,
 	// a Linux runtime bind-mounts the LXCFS views over the matching /proc and
@@ -536,7 +536,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	// variables stay, so in-cluster clients keep working.
 	var runtimeFlags []string
 	if runtime.os == corev1.Linux && !intent.AutomountToken {
-		runtimeFlags = []string{"--" + processruntime.HideKubernetesEnvironmentFlag}
+		runtimeFlags = []string{"--" + processwire.HideKubernetesEnvironmentFlag}
 	}
 
 	lifecycleCommandLine := func(encoded string) []string {
@@ -588,11 +588,11 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	}
 
 	if intent.ActivationFile != "" {
-		serveArgs = append(serveArgs, "--"+processruntime.ActivationFileFlag, intent.ActivationFile)
+		serveArgs = append(serveArgs, "--"+processwire.ActivationFileFlag, intent.ActivationFile)
 	}
 
 	if len(intent.Services) > 0 {
-		encoded, err := processruntime.EncodeServices(intent.Services)
+		encoded, err := processwire.EncodeServices(intent.Services)
 		if err != nil {
 			return nil, fmt.Errorf("encode Workspace services: %w", err)
 		}
@@ -1071,7 +1071,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 			{Name: editorHomeVolumeName, MountPath: runtime.MountPath(runtime.layout.home)},
 			{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)},
 		}
-		env = append(env, corev1.EnvVar{Name: processruntime.PrefixVariable, Value: prefixPath})
+		env = append(env, corev1.EnvVar{Name: processwire.PrefixVariable, Value: prefixPath})
 	}
 
 	env = append(env, intent.Env...)
@@ -1105,7 +1105,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 	} else {
 		// The injected rc-kube has the flag, so Linux editors always take a
 		// baseline of the session and expose the HTTP /healthz probe listener.
-		container.Args = append(container.Args, "--"+processruntime.EditSessionFlag, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
+		container.Args = append(container.Args, "--"+processwire.EditSessionFlag, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
 		runAsRoot, runAsRootGroup := int64(0), int64(0)
 		runAsNonRoot, disallowPrivilegeEscalation, allowPrivilegeEscalation := false, false, true
 		container.SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation}

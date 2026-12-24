@@ -31,7 +31,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 )
 
@@ -52,7 +52,7 @@ func writeTestFile(t *testing.T, path string, content string) {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
-func runEnvPropose(t *testing.T, root string, stdin string, args ...string) (*execution.EnvironmentProposal, error) {
+func runEnvPropose(t *testing.T, root string, stdin string, args ...string) (*processwire.EnvironmentProposal, error) {
 	t.Helper()
 
 	output := new(bytes.Buffer)
@@ -67,7 +67,7 @@ func runEnvPropose(t *testing.T, root string, stdin string, args ...string) (*ex
 		return nil, err
 	}
 
-	proposal := new(execution.EnvironmentProposal)
+	proposal := new(processwire.EnvironmentProposal)
 	require.NoError(t, json.Unmarshal(output.Bytes(), proposal), output.String())
 
 	return proposal, nil
@@ -89,7 +89,7 @@ func TestEnvPropose(t *testing.T) {
 		writeTestFile(t, filepath.Join(home, ".vimrc"), "set number\n")
 		prefix, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
-		t.Setenv(execution.PrefixVariable, prefix)
+		t.Setenv(processwire.PrefixVariable, prefix)
 		baseline := newBaseline(t, home, prefix)
 		writeTestFile(t, filepath.Join(home, ".vimrc"), "set number\nset hlsearch\n")
 		writeTestFile(t, filepath.Join(home, ".config", "mise.toml"), "[tools]\nnode = \"22\"\n")
@@ -200,7 +200,7 @@ userSpace:
 
 		require.NoError(t, os.MkdirAll(filepath.Join(root, home), 0o755))
 		require.NoError(t, os.MkdirAll(filepath.Join(root, prefix), 0o755))
-		t.Setenv(execution.PrefixVariable, prefix)
+		t.Setenv(processwire.PrefixVariable, prefix)
 		baseline := newBaseline(t, filepath.Join(root, home), filepath.Join(root, prefix))
 		writeTestFile(t, filepath.Join(root, prefix, "pixi.toml"), "[workspace]\nname = \"py\"\n")
 		writeTestFile(t, filepath.Join(root, prefix, "pixi.lock"), "version: 6\n")

@@ -34,7 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -63,12 +63,12 @@ type countingProcessRuntime struct {
 	inspects int
 }
 
-func (r *countingProcessRuntime) Start(ctx context.Context, target processruntime.Target, request processruntime.StartRequest) (processruntime.State, error) {
+func (r *countingProcessRuntime) Start(ctx context.Context, target processwire.Target, request processwire.StartRequest) (processwire.State, error) {
 	r.starts++
 	return r.recordingProcessRuntime.Start(ctx, target, request)
 }
 
-func (r *countingProcessRuntime) Inspect(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error) {
+func (r *countingProcessRuntime) Inspect(ctx context.Context, target processwire.Target, id string) (processwire.State, error) {
 	r.inspects++
 	return r.recordingProcessRuntime.Inspect(ctx, target, id)
 }
@@ -149,7 +149,7 @@ func newExecFixture(t *testing.T, wrap func(client.WithWatch) client.WithWatch, 
 		cachedBase = wrap(f.base)
 	}
 
-	running := processruntime.State{
+	running := processwire.State{
 		ID:    f.process.Name,
 		UID:   string(f.process.UID),
 		Phase: testRuntimeRunningPhase,
@@ -217,20 +217,20 @@ const (
 )
 
 type recordingProcessRuntime struct {
-	startedTarget  processruntime.Target
-	startedRequest processruntime.StartRequest
-	stoppedTarget  processruntime.Target
+	startedTarget  processwire.Target
+	startedRequest processwire.StartRequest
+	stoppedTarget  processwire.Target
 	stoppedID      string
-	startState     processruntime.State
-	inspectState   processruntime.State
-	stopState      processruntime.State
+	startState     processwire.State
+	inspectState   processwire.State
+	stopState      processwire.State
 }
 
 func (processRuntime *recordingProcessRuntime) Start(
 	_ context.Context,
-	target processruntime.Target,
-	request processruntime.StartRequest,
-) (processruntime.State, error) {
+	target processwire.Target,
+	request processwire.StartRequest,
+) (processwire.State, error) {
 	processRuntime.startedTarget = target
 	processRuntime.startedRequest = request
 
@@ -239,17 +239,17 @@ func (processRuntime *recordingProcessRuntime) Start(
 
 func (processRuntime *recordingProcessRuntime) Inspect(
 	context.Context,
-	processruntime.Target,
+	processwire.Target,
 	string,
-) (processruntime.State, error) {
+) (processwire.State, error) {
 	return processRuntime.inspectState, nil
 }
 
 func (processRuntime *recordingProcessRuntime) Stop(
 	_ context.Context,
-	target processruntime.Target,
+	target processwire.Target,
 	id string,
-) (processruntime.State, error) {
+) (processwire.State, error) {
 	processRuntime.stoppedTarget = target
 	processRuntime.stoppedID = id
 

@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -39,13 +39,13 @@ const (
 )
 
 type podResult struct {
-	entries []processruntime.HistoryEntry
+	entries []processwire.HistoryEntry
 	err     error
 }
 
 type podHistory map[string]podResult
 
-func (history podHistory) List(_ context.Context, target processruntime.Target) ([]processruntime.HistoryEntry, error) {
+func (history podHistory) List(_ context.Context, target processwire.Target) ([]processwire.HistoryEntry, error) {
 	result, ok := history[target.Pod]
 	if !ok {
 		return nil, errors.New("unexpected target " + target.Pod)
@@ -54,8 +54,8 @@ func (history podHistory) List(_ context.Context, target processruntime.Target) 
 	return result.entries, result.err
 }
 
-func historyEntry(id, phase string, exitCode *int32, started time.Time, command ...string) processruntime.HistoryEntry {
-	return processruntime.HistoryEntry{
+func historyEntry(id, phase string, exitCode *int32, started time.Time, command ...string) processwire.HistoryEntry {
+	return processwire.HistoryEntry{
 		ID: id, Phase: phase, ExitCode: exitCode,
 		Command:   command,
 		StartedAt: &started,
@@ -120,12 +120,12 @@ func TestProcessInventoryAggregatesRunningSupervisors(t *testing.T) {
 	base := time.Date(2026, 10, 20, 1, 0, 0, 0, time.UTC)
 	zero, one := int32(0), int32(1)
 	inventory := inventoryFixture(t, podHistory{
-		"coding-pod": {entries: []processruntime.HistoryEntry{
+		"coding-pod": {entries: []processwire.HistoryEntry{
 			historyEntry("process-server", "Running", nil, base.Add(2*time.Minute), "pnpm", "dev"),
 			historyEntry("process-test", "Exited", &one, base, "pnpm", "test"),
 			historyEntry("codex-task", "Exited", &zero, base.Add(time.Minute), "codex", "exec"),
 		}},
-		"editor-pod": {entries: []processruntime.HistoryEntry{
+		"editor-pod": {entries: []processwire.HistoryEntry{
 			historyEntry("process-setup", "Stopped", nil, base.Add(3*time.Minute), "sh"),
 		}},
 		"broken-pod": {err: errors.New("container not ready")},

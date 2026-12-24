@@ -34,7 +34,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/registry"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
@@ -150,7 +150,7 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 			// Steps find the directory of a Prefix environment in
 			// RC_ENV_PREFIX, wherever the replay runs.
 			if prefix != "" {
-				opts.StepEnv = utils.MergeEnv(os.Environ(), map[string]string{execution.PrefixVariable: prefix})
+				opts.StepEnv = utils.MergeEnv(os.Environ(), map[string]string{processwire.PrefixVariable: prefix})
 			}
 
 			result, err := b.Apply(command.Context(), opts)
@@ -202,13 +202,13 @@ func newEnvApplyCommand(registries envRegistries) *cobra.Command {
 			return writeMarker(markerFile)
 		},
 	}
-	command.Flags().StringVar(&configFile, execution.EnvConfigFlag, "", "Path to the builder config JSON")
-	command.Flags().StringVar(&resultFile, execution.EnvResultFlag, "", "Path to write the result JSON (default "+applyResultFile+" next to the config, unless --termination-log is set)")
-	command.Flags().StringVar(&terminationLog, execution.EnvTerminationLogFlag, "", "Path to also write the result JSON without the overlays, at most 4 KiB, such as "+defaultTerminationLog+
+	command.Flags().StringVar(&configFile, processwire.EnvConfigFlag, "", "Path to the builder config JSON")
+	command.Flags().StringVar(&resultFile, processwire.EnvResultFlag, "", "Path to write the result JSON (default "+applyResultFile+" next to the config, unless --termination-log is set)")
+	command.Flags().StringVar(&terminationLog, processwire.EnvTerminationLogFlag, "", "Path to also write the result JSON without the overlays, at most 4 KiB, such as "+defaultTerminationLog+
 		"; the whole result then ends the output, and an activation too large for the termination log is only there")
-	command.Flags().StringVar(&prefix, execution.EnvPrefixFlag, "", "Directory of the Prefix environment, exported to the steps as "+execution.PrefixVariable+", which the replay must not leave empty")
-	command.Flags().StringVar(&markerFile, execution.EnvMarkerFlag, "", "File that records a successful replay; the replay is skipped while it exists")
-	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
+	command.Flags().StringVar(&prefix, processwire.EnvPrefixFlag, "", "Directory of the Prefix environment, exported to the steps as "+processwire.PrefixVariable+", which the replay must not leave empty")
+	command.Flags().StringVar(&markerFile, processwire.EnvMarkerFlag, "", "File that records a successful replay; the replay is skipped while it exists")
+	_ = command.MarkFlagRequired(processwire.EnvConfigFlag)
 
 	return command
 }
@@ -266,10 +266,10 @@ func newEnvSeedCommand() *cobra.Command {
 			return writeMarker(marker)
 		},
 	}
-	command.Flags().StringVar(&source, execution.EnvSeedSourceFlag, "", "Directory to copy from, such as the home of the image")
-	command.Flags().StringVar(&target, execution.EnvSeedTargetFlag, "", "Directory to copy into, such as the mounted home volume")
-	_ = command.MarkFlagRequired(execution.EnvSeedSourceFlag)
-	_ = command.MarkFlagRequired(execution.EnvSeedTargetFlag)
+	command.Flags().StringVar(&source, processwire.EnvSeedSourceFlag, "", "Directory to copy from, such as the home of the image")
+	command.Flags().StringVar(&target, processwire.EnvSeedTargetFlag, "", "Directory to copy into, such as the mounted home volume")
+	_ = command.MarkFlagRequired(processwire.EnvSeedSourceFlag)
+	_ = command.MarkFlagRequired(processwire.EnvSeedTargetFlag)
 
 	return command
 }

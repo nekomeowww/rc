@@ -36,7 +36,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/podvolume"
@@ -125,7 +125,7 @@ type ResolvedWorkspace struct {
 	WorktreeMounts        []*repositoriesv1alpha1.Worktree
 	Initializers          []WorkspaceInitializer
 	BeforeStop            []lifecycle.Action
-	Services              []processruntime.Service
+	Services              []processwire.Service
 	ServiceEnvironment    []corev1.EnvVar
 	CredentialMounts      []corev1.VolumeMount
 	CredentialEnvironment []corev1.EnvVar
@@ -480,8 +480,8 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		// keeps the fingerprint of existing runtime Pods and does not replace them.
 		PriorityClassName string `json:",omitempty"`
 		// Omitted when empty, so Workspaces without services keep their fingerprint.
-		Services           []processruntime.Service `json:",omitempty"`
-		ServiceEnvironment []corev1.EnvVar          `json:",omitempty"`
+		Services           []processwire.Service `json:",omitempty"`
+		ServiceEnvironment []corev1.EnvVar       `json:",omitempty"`
 		// LXCFSDir is omitted when empty, so a controller without LXCFS keeps
 		// the fingerprint of existing runtime Pods and does not replace them.
 		LXCFSDir string `json:",omitempty"`

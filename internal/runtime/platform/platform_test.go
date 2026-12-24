@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -190,8 +190,8 @@ func TestProcessCompilesLogicalRequest(t *testing.T) {
 		ID: testProcessName, Command: []string{"electron.exe"}, AgentProfile: &AgentProfile{Type: "codex"}, ExposeCredentials: true,
 	})
 	assert.Empty(t, request.WorkingDirectory)
-	assert.Equal(t, processruntime.DefaultDirectoryWorkspace, request.DefaultDirectory)
-	assert.Equal(t, &processruntime.AgentRef{Type: "codex", Credential: "default"}, request.Agent)
+	assert.Equal(t, processwire.DefaultDirectoryWorkspace, request.DefaultDirectory)
+	assert.Equal(t, &processwire.AgentRef{Type: "codex", Credential: "default"}, request.Agent)
 	assert.True(t, request.ExposeCredentials)
 	assert.NotContains(t, request.Environment, "CODEX_HOME")
 	assert.NotContains(t, request.Environment, "RC_CREDENTIALS_DIR")
@@ -235,17 +235,17 @@ func TestWorkspacePodSetsPriorityClassOnlyWhenRequested(t *testing.T) {
 func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 	t.Parallel()
 
-	services := []processruntime.Service{
+	services := []processwire.Service{
 		{
 			Name:            "agent",
 			Command:         []string{"device-agent", "serve"},
 			Environment:     map[string]string{"GATEWAY": "wss://gateway.example.com"},
-			EnvironmentFrom: map[string]string{"TOKEN": processruntime.ServiceEnvironmentPrefix + "0"},
+			EnvironmentFrom: map[string]string{"TOKEN": processwire.ServiceEnvironmentPrefix + "0"},
 		},
 	}
 	environment := []corev1.EnvVar{
 		{
-			Name: processruntime.ServiceEnvironmentPrefix + "0",
+			Name: processwire.ServiceEnvironmentPrefix + "0",
 			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				Name: "agent-token",
 				Key:  "token",
@@ -292,7 +292,7 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 
 			require.NotEqual(t, -1, index, "rc-kube serve receives the services argument")
 			require.Less(t, index+1, len(container.Args))
-			decoded, err := processruntime.DecodeServices(container.Args[index+1])
+			decoded, err := processwire.DecodeServices(container.Args[index+1])
 			require.NoError(t, err)
 			assert.Equal(t, services, decoded)
 			assert.Equal(t, environment, container.Env, "Kubernetes resolves Secret values at container start")
@@ -345,7 +345,7 @@ func TestDarwinWorkspacePodRejectsServices(t *testing.T) {
 		Metadata:     metav1.ObjectMeta{Name: testProcessName},
 		Image:        "example/macos",
 		HomeHostPath: "/var/lib/rc/home",
-		Services: []processruntime.Service{
+		Services: []processwire.Service{
 			{
 				Name:    "agent",
 				Command: []string{"device-agent"},

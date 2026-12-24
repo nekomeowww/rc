@@ -13,7 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // RCKubeDirectory is where a Linux runtime Pod holds the rc-kube and tini that
@@ -269,8 +269,8 @@ func (runtime Runtime) SSHCredentialMountPath(filename string) string {
 }
 
 // ProcessTarget identifies the rc-kube bridge inside an existing Pod.
-func (runtime Runtime) ProcessTarget(namespace, pod, container string) processruntime.Target {
-	return processruntime.Target{
+func (runtime Runtime) ProcessTarget(namespace, pod, container string) processwire.Target {
+	return processwire.Target{
 		Namespace: namespace, Pod: pod, Container: container,
 		Executable: runtime.layout.executable, Endpoint: runtime.layout.endpoint,
 	}
@@ -302,7 +302,7 @@ type ProcessIntent struct {
 	Environment        map[string]string
 	AgentProfile       *AgentProfile
 	CredentialFiles    map[string][]byte
-	CredentialMounts   []processruntime.CredentialMount
+	CredentialMounts   []processwire.CredentialMount
 	ExposeCredentials  bool
 	SSHConfigFragments map[string]string
 	// Stdin keeps a non-TTY process's standard input open.
@@ -310,13 +310,13 @@ type ProcessIntent struct {
 }
 
 // Process compiles one logical process into the rc-kube wire request.
-func (runtime Runtime) Process(intent ProcessIntent) processruntime.StartRequest {
+func (runtime Runtime) Process(intent ProcessIntent) processwire.StartRequest {
 	environment := maps.Clone(intent.Environment)
 	if environment == nil {
 		environment = make(map[string]string)
 	}
 
-	var agentProfile *processruntime.AgentRef
+	var agentProfile *processwire.AgentRef
 
 	if intent.AgentProfile != nil && intent.AgentProfile.Type != "" {
 		credential := intent.AgentProfile.Credential
@@ -324,15 +324,15 @@ func (runtime Runtime) Process(intent ProcessIntent) processruntime.StartRequest
 			credential = "default"
 		}
 
-		agentProfile = &processruntime.AgentRef{Type: intent.AgentProfile.Type, Credential: credential}
+		agentProfile = &processwire.AgentRef{Type: intent.AgentProfile.Type, Credential: credential}
 	}
 
-	defaultDirectory := processruntime.DefaultDirectoryWorkspace
+	defaultDirectory := processwire.DefaultDirectoryWorkspace
 	if intent.DefaultDirectory == HomeDirectory {
-		defaultDirectory = processruntime.DefaultDirectoryHome
+		defaultDirectory = processwire.DefaultDirectoryHome
 	}
 
-	return processruntime.StartRequest{
+	return processwire.StartRequest{
 		ID: intent.ID, UID: intent.UID, Command: slices.Clone(intent.Command),
 		WorkingDirectory: intent.WorkingDirectory, DefaultDirectory: defaultDirectory,
 		TTY: intent.TTY, Stdin: intent.Stdin, Environment: environment, Agent: agentProfile, ExposeCredentials: intent.ExposeCredentials,

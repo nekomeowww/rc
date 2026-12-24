@@ -14,7 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package execution
+// Package process is the wire contract for processes rc-kube supervises in a
+// runtime Pod: start requests, states, history, activation, the environment
+// flags of rc-kube subcommands, and resident service specs. It is imported
+// with the canonical alias processwire.
+package process
 
 import (
 	"encoding/base64"

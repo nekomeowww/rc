@@ -24,7 +24,7 @@ import (
 	"github.com/samber/lo"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // BuildRuntimeActivation builds the activation that the runtime Pod of
@@ -39,13 +39,13 @@ func BuildRuntimeActivation(
 	workspace *workspacesv1alpha1.Workspace,
 	environments []workspacesv1alpha1.WorkspaceEnvironment,
 	prefixOf func(environment string) string,
-) (processruntime.RuntimeActivation, error) {
+) (processwire.RuntimeActivation, error) {
 	pinned := lo.SliceToMap(workspace.Status.Environments, func(pin workspacesv1alpha1.PinnedEnvironment) (string, int64) { return pin.Name, pin.Revision })
 	byName := lo.SliceToMap(environments, func(environment workspacesv1alpha1.WorkspaceEnvironment) (string, workspacesv1alpha1.WorkspaceEnvironment) {
 		return environment.Name, environment
 	})
 
-	var activation processruntime.RuntimeActivation
+	var activation processwire.RuntimeActivation
 
 	homeName := ""
 
@@ -57,17 +57,17 @@ func BuildRuntimeActivation(
 
 		environment, found := byName[reference.Name]
 		if !found {
-			return processruntime.RuntimeActivation{}, fmt.Errorf("pinned WorkspaceEnvironment %s was not provided", reference.Name)
+			return processwire.RuntimeActivation{}, fmt.Errorf("pinned WorkspaceEnvironment %s was not provided", reference.Name)
 		}
 
 		converted, err := convertActivation(environment, revision)
 		if err != nil {
-			return processruntime.RuntimeActivation{}, fmt.Errorf("WorkspaceEnvironment %s: %w", reference.Name, err)
+			return processwire.RuntimeActivation{}, fmt.Errorf("WorkspaceEnvironment %s: %w", reference.Name, err)
 		}
 
 		if environment.Spec.Scope != workspacesv1alpha1.EnvironmentScopePrefix {
 			if homeName != "" {
-				return processruntime.RuntimeActivation{}, fmt.Errorf("WorkspaceEnvironments %s and %s are both Home environments", homeName, reference.Name)
+				return processwire.RuntimeActivation{}, fmt.Errorf("WorkspaceEnvironments %s and %s are both Home environments", homeName, reference.Name)
 			}
 
 			homeName = reference.Name
@@ -76,7 +76,7 @@ func BuildRuntimeActivation(
 			continue
 		}
 
-		activation.Environments = append(activation.Environments, processruntime.EnvironmentActivation{
+		activation.Environments = append(activation.Environments, processwire.EnvironmentActivation{
 			Name:       reference.Name,
 			Prefix:     prefixOf(reference.Name),
 			Activation: converted,
@@ -95,26 +95,26 @@ var ErrPinnedRevisionMissing = errors.New("it is missing or was collected")
 
 // convertActivation converts the activation of one revision of an
 // environment to the wire form.
-func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revision int64) (processruntime.Activation, error) {
+func convertActivation(environment workspacesv1alpha1.WorkspaceEnvironment, revision int64) (processwire.Activation, error) {
 	entry, found := lo.Find(environment.Status.Revisions, func(entry workspacesv1alpha1.EnvironmentRevision) bool { return entry.Revision == revision })
 	if !found {
-		return processruntime.Activation{}, fmt.Errorf("pinned revision %d is not in status.revisions; %w", revision, ErrPinnedRevisionMissing)
+		return processwire.Activation{}, fmt.Errorf("pinned revision %d is not in status.revisions; %w", revision, ErrPinnedRevisionMissing)
 	}
 
 	if entry.Activation == nil {
-		return processruntime.Activation{}, nil
+		return processwire.Activation{}, nil
 	}
 
-	activation := processruntime.Activation{PathPrepend: slices.Clone(entry.Activation.PathPrepend)}
+	activation := processwire.Activation{PathPrepend: slices.Clone(entry.Activation.PathPrepend)}
 	for _, variable := range entry.Activation.Env {
-		activation.Env = append(activation.Env, processruntime.ActivationVariable{
+		activation.Env = append(activation.Env, processwire.ActivationVariable{
 			Name:  variable.Name,
 			Value: variable.Value,
 		})
 	}
 
 	for _, hook := range entry.Activation.ShellHooks {
-		activation.ShellHooks = append(activation.ShellHooks, processruntime.ActivationShellHook{
+		activation.ShellHooks = append(activation.ShellHooks, processwire.ActivationShellHook{
 			Path:   hook.Path,
 			Name:   hook.Name,
 			Script: hook.Script,

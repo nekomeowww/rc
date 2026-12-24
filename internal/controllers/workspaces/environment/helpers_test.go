@@ -34,7 +34,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -285,7 +285,7 @@ type fakeHistoryPruner struct {
 	calls int
 }
 
-func (p *fakeHistoryPruner) PruneHistory(_ context.Context, _ processruntime.Target, _ processruntime.HistoryPolicy) error {
+func (p *fakeHistoryPruner) PruneHistory(_ context.Context, _ processwire.Target, _ processwire.HistoryPolicy) error {
 	p.calls++
 	return nil
 }

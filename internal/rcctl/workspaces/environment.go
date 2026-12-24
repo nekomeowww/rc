@@ -23,7 +23,7 @@ import (
 	"regexp"
 	"strings"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -153,7 +153,7 @@ func callerEnvironmentExcluded(name string) bool {
 		}
 	}
 
-	return processruntime.IsKubernetesEnvironment(name) || strings.HasPrefix(name, "RC_")
+	return processwire.IsKubernetesEnvironment(name) || strings.HasPrefix(name, "RC_")
 }
 
 func ReadEnvironmentFiles(paths []string) ([]map[string]string, error) {

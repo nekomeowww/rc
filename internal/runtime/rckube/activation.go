@@ -33,7 +33,7 @@ import (
 
 	"github.com/samber/lo"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -52,7 +52,7 @@ const (
 	ActivationMetadataFileName = "activation.json"
 	// ActivationDirectoryVariable names the environment variable that points
 	// enva to the activation directory (defaults to /run/rc/env on Linux).
-	ActivationDirectoryVariable = processruntime.ActivationStatePrefix + "DIR"
+	ActivationDirectoryVariable = processwire.ActivationStatePrefix + "DIR"
 	// defaultEnvironmentFileName holds the name of the default Prefix
 	// environment on one line.
 	defaultEnvironmentFileName = "default"
@@ -65,10 +65,10 @@ const (
 	bashStartupFileName = "bashrc"
 	zshDirectoryName    = "zdotdir"
 	// userZdotdirVariable keeps the ZDOTDIR that ActivateShell replaced.
-	userZdotdirVariable       = processruntime.ActivationStatePrefix + "USER_ZDOTDIR"
-	homeActiveVariable        = processruntime.ActivationStatePrefix + "HOME_ACTIVE"
-	activeEnvironmentVariable = processruntime.ActivationStatePrefix + "ACTIVE"
-	savedVariablePrefix       = processruntime.ActivationStatePrefix + "SAVED_"
+	userZdotdirVariable       = processwire.ActivationStatePrefix + "USER_ZDOTDIR"
+	homeActiveVariable        = processwire.ActivationStatePrefix + "HOME_ACTIVE"
+	activeEnvironmentVariable = processwire.ActivationStatePrefix + "ACTIVE"
+	savedVariablePrefix       = processwire.ActivationStatePrefix + "SAVED_"
 )
 
 //go:embed activation/*.tmpl
@@ -86,7 +86,7 @@ var activationTemplates = template.Must(template.New("activation").
 		"active":         func() string { return activeEnvironmentVariable },
 		"homeActive":     func() string { return homeActiveVariable },
 		"saved":          func() string { return savedVariablePrefix },
-		"prefixVariable": func() string { return processruntime.PrefixVariable },
+		"prefixVariable": func() string { return processwire.PrefixVariable },
 		"userZdotdir":    func() string { return userZdotdirVariable },
 		"profileScript":  func() string { return ProfileScriptName },
 	}).
@@ -133,7 +133,7 @@ type activationScript struct {
 	SystemBashrcs []string
 	Name          string
 	Prefix        string
-	Activation    processruntime.Activation
+	Activation    processwire.Activation
 	Names         []string
 	ShellHooks    []string
 	RCPath        []string
@@ -153,7 +153,7 @@ func PrepareActivation(path, directory string, opts ...ActivationOption) error {
 		return fmt.Errorf("read runtime activation: %w", err)
 	}
 
-	var activation processruntime.RuntimeActivation
+	var activation processwire.RuntimeActivation
 
 	err = json.Unmarshal(data, &activation)
 	if err != nil {
@@ -182,7 +182,7 @@ func PrepareActivation(path, directory string, opts ...ActivationOption) error {
 //	home/activate.sh, home/activate.ps1    the Home environment
 //	envs/<name>/activate.sh, activate.ps1  startup activation per environment
 //	home or envs/<name>: hooks.sh, hooks.ps1, and hooks/<n>.sh for inline hooks
-func writeActivationScripts(directory string, activation processruntime.RuntimeActivation, opts ...ActivationOption) error {
+func writeActivationScripts(directory string, activation processwire.RuntimeActivation, opts ...ActivationOption) error {
 	options := activationOptions{
 		systemBashrcs: defaultSystemBashrcs,
 	}
@@ -195,7 +195,7 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 		return fmt.Errorf("remove activation directory: %w", err)
 	}
 
-	names := lo.Map(activation.Environments, func(environment processruntime.EnvironmentActivation, _ int) string { return environment.Name })
+	names := lo.Map(activation.Environments, func(environment processwire.EnvironmentActivation, _ int) string { return environment.Name })
 	write := func(content []byte, parts ...string) error {
 		path := filepath.Join(append([]string{directory}, parts...)...)
 
@@ -354,7 +354,7 @@ func writeActivationScripts(directory string, activation processruntime.RuntimeA
 // environment as a new shell. Shell hooks need a shell, so it skips them;
 // profile.sh sources them when a shell starts. On Unix it also sets ENV, which
 // makes interactive sh source profile.sh.
-func activateProcessEnvironment(directory string, activation processruntime.RuntimeActivation) error {
+func activateProcessEnvironment(directory string, activation processwire.RuntimeActivation) error {
 	prependPath := func(directories []string) error {
 		value := strings.Join(directories, string(os.PathListSeparator))
 		if current := os.Getenv("PATH"); current != "" {
@@ -395,7 +395,7 @@ func activateProcessEnvironment(directory string, activation processruntime.Runt
 		}
 	}
 
-	environment, found := lo.Find(activation.Environments, func(environment processruntime.EnvironmentActivation) bool {
+	environment, found := lo.Find(activation.Environments, func(environment processwire.EnvironmentActivation) bool {
 		return environment.Name == activation.Default
 	})
 	if !found {
@@ -439,9 +439,9 @@ func activateProcessEnvironment(directory string, activation processruntime.Runt
 	}
 
 	if environment.Prefix != "" {
-		err := os.Setenv(processruntime.PrefixVariable, environment.Prefix)
+		err := os.Setenv(processwire.PrefixVariable, environment.Prefix)
 		if err != nil {
-			return fmt.Errorf("set %s: %w", processruntime.PrefixVariable, err)
+			return fmt.Errorf("set %s: %w", processwire.PrefixVariable, err)
 		}
 	}
 

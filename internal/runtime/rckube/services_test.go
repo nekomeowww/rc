@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -64,13 +64,13 @@ func (buffer *lockedBuffer) String() string {
 }
 
 // serviceRuns returns the recorded runs of one service, newest first.
-func serviceRuns(t *testing.T, supervisor *Supervisor) []processruntime.HistoryEntry {
+func serviceRuns(t *testing.T, supervisor *Supervisor) []processwire.HistoryEntry {
 	t.Helper()
 
 	entries, err := supervisor.List()
 	require.NoError(t, err)
 
-	runs := make([]processruntime.HistoryEntry, 0, len(entries))
+	runs := make([]processwire.HistoryEntry, 0, len(entries))
 
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.ID, serviceIDPrefix+testServiceName+"_") {
@@ -81,7 +81,7 @@ func serviceRuns(t *testing.T, supervisor *Supervisor) []processruntime.HistoryE
 	return runs
 }
 
-func newServiceSupervisor(t *testing.T, log *lockedBuffer, services ...processruntime.Service) *Supervisor {
+func newServiceSupervisor(t *testing.T, log *lockedBuffer, services ...processwire.Service) *Supervisor {
 	t.Helper()
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), t.TempDir()), WithServices(services, log))
 	supervisor.serviceBackoff = serviceBackoff{
@@ -97,7 +97,7 @@ func TestServiceRestartsWithCappedBackoffWithoutActivity(t *testing.T) {
 	t.Parallel()
 
 	log := new(lockedBuffer)
-	supervisor := newServiceSupervisor(t, log, processruntime.Service{
+	supervisor := newServiceSupervisor(t, log, processwire.Service{
 		Name:    testServiceName,
 		Command: []string{"sh", "-c", "printf run; exit 3"},
 	})
@@ -131,7 +131,7 @@ func TestServiceBackoffResetsAfterALongRun(t *testing.T) {
 	t.Parallel()
 
 	log := new(lockedBuffer)
-	supervisor := newServiceSupervisor(t, log, processruntime.Service{
+	supervisor := newServiceSupervisor(t, log, processwire.Service{
 		Name:    testServiceName,
 		Command: []string{"sh", "-c", "exit 1"},
 	})
@@ -152,7 +152,7 @@ func TestServiceRestartsWithJitteredBackoff(t *testing.T) {
 	t.Parallel()
 
 	log := new(lockedBuffer)
-	supervisor := newServiceSupervisor(t, log, processruntime.Service{
+	supervisor := newServiceSupervisor(t, log, processwire.Service{
 		Name:    testServiceName,
 		Command: []string{"sh", "-c", "exit 2"},
 	})
@@ -183,7 +183,7 @@ func TestServiceRestartsWithJitteredBackoff(t *testing.T) {
 
 func TestServiceReceivesWorkspaceEnvironmentAndEndpoint(t *testing.T) {
 	t.Parallel()
-	supervisor := newServiceSupervisor(t, new(lockedBuffer), processruntime.Service{
+	supervisor := newServiceSupervisor(t, new(lockedBuffer), processwire.Service{
 		Name:        testServiceName,
 		Command:     []string{"sh", "-c", `printf '%s|%s|%s' "$RC_KUBE_SOCKET" "$MODE" "$(pwd -P)"; exec sleep 30`},
 		Environment: map[string]string{testServiceVariable: testServiceValue},
@@ -224,7 +224,7 @@ func TestServicesStopOnShutdownAndAreNotRestarted(t *testing.T) {
 	t.Parallel()
 
 	log := new(lockedBuffer)
-	supervisor := newServiceSupervisor(t, log, processruntime.Service{
+	supervisor := newServiceSupervisor(t, log, processwire.Service{
 		Name:    testServiceName,
 		Command: []string{"sh", "-c", testServiceSleepCommand},
 	})
@@ -262,7 +262,7 @@ func TestServeStartsServicesThatReportWork(t *testing.T) {
 
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	supervisor, client := startTestServer(t, WithServices([]processruntime.Service{
+	supervisor, client := startTestServer(t, WithServices([]processwire.Service{
 		{
 			Name:        testServiceName,
 			Command:     []string{executable, "-test.run=^TestServiceHelperProcess$"},
@@ -295,15 +295,15 @@ func TestServiceHelperProcess(t *testing.T) {
 }
 
 func TestPrepareServicesResolvesAndRemovesContainerVariables(t *testing.T) {
-	source := processruntime.ServiceEnvironmentPrefix + "0"
+	source := processwire.ServiceEnvironmentPrefix + "0"
 	t.Setenv(source, "synthetic-token")
-	t.Setenv(processruntime.ServiceEnvironmentPrefix+"1", "unused")
-	encoded, err := processruntime.EncodeServices([]processruntime.Service{
+	t.Setenv(processwire.ServiceEnvironmentPrefix+"1", "unused")
+	encoded, err := processwire.EncodeServices([]processwire.Service{
 		{
 			Name:            testServiceName,
 			Command:         []string{"device-agent"},
 			Environment:     map[string]string{testServiceVariable: testServiceValue},
-			EnvironmentFrom: map[string]string{"TOKEN": source, "OPTIONAL": processruntime.ServiceEnvironmentPrefix + "9"},
+			EnvironmentFrom: map[string]string{"TOKEN": source, "OPTIONAL": processwire.ServiceEnvironmentPrefix + "9"},
 		},
 	})
 	require.NoError(t, err)
@@ -317,7 +317,7 @@ func TestPrepareServicesResolvesAndRemovesContainerVariables(t *testing.T) {
 
 	_, found := os.LookupEnv(source)
 	assert.False(t, found, "no other process inherits a service value")
-	_, found = os.LookupEnv(processruntime.ServiceEnvironmentPrefix + "1")
+	_, found = os.LookupEnv(processwire.ServiceEnvironmentPrefix + "1")
 	assert.False(t, found)
 
 	empty, err := PrepareServices("")
@@ -334,11 +334,11 @@ func TestServiceStatusTrackingLifecycle(t *testing.T) {
 		supervisor := newServiceSupervisor(
 			t,
 			new(lockedBuffer),
-			processruntime.Service{
+			processwire.Service{
 				Name:    "zeta",
 				Command: []string{"sh", "-c", testServiceSleepCommand},
 			},
-			processruntime.Service{
+			processwire.Service{
 				Name:    "alpha",
 				Command: []string{"sh", "-c", testServiceSleepCommand},
 			},
@@ -391,7 +391,7 @@ func TestServiceStatusTrackingLifecycle(t *testing.T) {
 	t.Run("tracks crash-loop restarts, exit code, and consecutive failures", func(t *testing.T) {
 		t.Parallel()
 
-		supervisor := newServiceSupervisor(t, new(lockedBuffer), processruntime.Service{
+		supervisor := newServiceSupervisor(t, new(lockedBuffer), processwire.Service{
 			Name:    testServiceName,
 			Command: []string{"sh", "-c", "exit 7"},
 		})
@@ -435,7 +435,7 @@ func TestServiceStatusTrackingLifecycle(t *testing.T) {
 	t.Run("resets consecutive failures when run exceeds backoff reset", func(t *testing.T) {
 		t.Parallel()
 
-		supervisor := newServiceSupervisor(t, new(lockedBuffer), processruntime.Service{
+		supervisor := newServiceSupervisor(t, new(lockedBuffer), processwire.Service{
 			Name:    testServiceName,
 			Command: []string{"sh", "-c", "exit 2"},
 		})

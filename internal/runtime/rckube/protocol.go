@@ -19,7 +19,7 @@ package rckube
 import (
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // NOTICE: Adding an action or an optional field keeps the version. An older
@@ -29,24 +29,24 @@ import (
 const protocolVersion = 4
 
 type protocolRequest struct {
-	Version  int                           `json:"version"`
-	Action   string                        `json:"action"`
-	UID      string                        `json:"uid,omitempty"`
-	ID       string                        `json:"id,omitempty"`
-	ClientID string                        `json:"clientID,omitempty"`
-	Start    *processruntime.StartRequest  `json:"start,omitempty"`
-	Rows     uint16                        `json:"rows,omitempty"`
-	Columns  uint16                        `json:"columns,omitempty"`
-	History  *processruntime.HistoryPolicy `json:"history,omitempty"`
-	Lossless bool                          `json:"lossless,omitempty"`
+	Version  int                        `json:"version"`
+	Action   string                     `json:"action"`
+	UID      string                     `json:"uid,omitempty"`
+	ID       string                     `json:"id,omitempty"`
+	ClientID string                     `json:"clientID,omitempty"`
+	Start    *processwire.StartRequest  `json:"start,omitempty"`
+	Rows     uint16                     `json:"rows,omitempty"`
+	Columns  uint16                     `json:"columns,omitempty"`
+	History  *processwire.HistoryPolicy `json:"history,omitempty"`
+	Lossless bool                       `json:"lossless,omitempty"`
 	// CloseInputOnEOF sends input as frames whose end closes the process input.
 	CloseInputOnEOF bool `json:"closeInputOnEOF,omitempty"`
 }
 
 type protocolResponse struct {
-	Version int                           `json:"version"`
-	State   processruntime.State          `json:"state,omitempty"`
-	Entries []processruntime.HistoryEntry `json:"entries,omitempty"`
+	Version int                        `json:"version"`
+	State   processwire.State          `json:"state,omitempty"`
+	Entries []processwire.HistoryEntry `json:"entries,omitempty"`
 	// LastActivity answers the activity action. Nil means no activity was
 	// recorded since the supervisor started.
 	LastActivity *time.Time   `json:"lastActivity,omitempty"`

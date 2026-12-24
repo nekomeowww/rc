@@ -11,14 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 func TestCancellationAfterPreparationRollsBackResources(t *testing.T) {
 	t.Parallel()
 	directory, runtimeRoot := t.TempDir(), t.TempDir()
 	supervisor := newTestSupervisor(t, directory, time.Second, WithRoots(t.TempDir(), t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "prepared", UID: "prepared-uid", Command: []string{missingStartCommand},
 		ExposeCredentials:  true,
 		CredentialFiles:    map[string][]byte{"credentials/selected/id": []byte("synthetic-key")},
@@ -27,7 +27,7 @@ func TestCancellationAfterPreparationRollsBackResources(t *testing.T) {
 	ownerPath := filepath.Join(directory, "owner.uid")
 	require.NoError(t, os.WriteFile(ownerPath, []byte(request.UID), 0o600))
 	attempt := &processStart{supervisor: supervisor, ownerPath: ownerPath, process: &supervisedProcess{
-		state: processruntime.State{ID: request.ID, UID: request.UID}, processID: request.ID,
+		state: processwire.State{ID: request.ID, UID: request.UID}, processID: request.ID,
 	}}
 
 	supervisor.mu.Lock()

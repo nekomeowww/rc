@@ -28,7 +28,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -140,7 +140,7 @@ func resolveStartTarget(ctx context.Context, readers startReaders, process *work
 }
 
 // BuildStartRequest renders the rc-kube StartRequest from process and target.
-func BuildStartRequest(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec, target *Target) (processruntime.StartRequest, error) {
+func BuildStartRequest(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec, target *Target) (processwire.StartRequest, error) {
 	intent := workspaceobj.NewProcessIntent(process, target)
 
 	if target.AgentProfile != nil {
@@ -157,7 +157,7 @@ func BuildStartRequest(ctx context.Context, process *workspacesv1alpha1.Workspac
 	}
 
 	if ctx.Err() != nil {
-		return processruntime.StartRequest{}, fmt.Errorf("prepare start request: %w", ctx.Err())
+		return processwire.StartRequest{}, fmt.Errorf("prepare start request: %w", ctx.Err())
 	}
 
 	return target.Platform.Process(intent), nil

@@ -32,10 +32,10 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
@@ -350,11 +350,11 @@ func TestWindowsRuntime(t *testing.T) {
 		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
-		target := &execctrl.Target{Platform: platform, Runtime: processruntime.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, DefaultDirectory: rcplatform.WorkspaceDirectory}
+		target := &execctrl.Target{Platform: platform, Runtime: processwire.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, DefaultDirectory: rcplatform.WorkspaceDirectory}
 		request, err := execctrl.BuildStartRequest(context.Background(), process, target)
 		require.NoError(t, err)
 		assert.Empty(t, request.WorkingDirectory)
-		assert.Equal(t, processruntime.DefaultDirectoryWorkspace, request.DefaultDirectory)
+		assert.Equal(t, processwire.DefaultDirectoryWorkspace, request.DefaultDirectory)
 	})
 }
 
@@ -4551,18 +4551,18 @@ func TestCompileWorkspaceServices(t *testing.T) {
 
 		require.Empty(t, reason)
 		require.Len(t, services, 1)
-		assert.Equal(t, processruntime.Service{
+		assert.Equal(t, processwire.Service{
 			Name:             testServiceName,
 			Command:          []string{testServiceCommand, testServiceArgument},
 			WorkingDirectory: "/workspace/app",
 			Environment:      map[string]string{testModeVariable: "service"},
 			EnvironmentFrom: map[string]string{
-				"GATEWAY":           processruntime.ServiceEnvironmentPrefix + "0",
-				testServiceVariable: processruntime.ServiceEnvironmentPrefix + "1",
+				"GATEWAY":           processwire.ServiceEnvironmentPrefix + "0",
+				testServiceVariable: processwire.ServiceEnvironmentPrefix + "1",
 			},
 		}, services[0], "the service env overrides the Workspace env, as a WorkspaceExec env does")
 		require.Len(t, environment, 2)
-		assert.Equal(t, processruntime.ServiceEnvironmentPrefix+"1", environment[1].Name)
+		assert.Equal(t, processwire.ServiceEnvironmentPrefix+"1", environment[1].Name)
 		assert.Equal(t, testServiceSecret, environment[1].ValueFrom.SecretKeyRef.Name, "Kubernetes reads the Secret; rc never copies its value")
 
 		again, _, _, _ := workspaceobj.CompileWorkspaceServices(ws)

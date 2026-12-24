@@ -38,7 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
@@ -245,7 +245,7 @@ func runInstallDevice(
 		return err
 	}
 
-	execTarget := processruntime.Target{
+	execTarget := processwire.Target{
 		Namespace: namespace,
 		Pod:       dev.Status.RuntimePodName,
 		Container: deviceobj.DeviceRuntimeContainerName,
@@ -384,7 +384,7 @@ func fetchSimulatorDeviceName(ctx context.Context, kube client.Client, namespace
 func runRemoteURLInstall(
 	ctx context.Context,
 	execRunner podexec.PodExecutor,
-	execTarget processruntime.Target,
+	execTarget processwire.Target,
 	x86CLI *x86sim.CLI,
 	deviceName string,
 	rawURL string,
@@ -417,7 +417,7 @@ func runRemoteURLInstall(
 func runLocalInstall(
 	ctx context.Context,
 	execRunner podexec.PodExecutor,
-	execTarget processruntime.Target,
+	execTarget processwire.Target,
 	x86CLI *x86sim.CLI,
 	deviceName string,
 	source inspectedSource,
@@ -494,7 +494,7 @@ func runLocalInstall(
 func terminateBestEffort(
 	ctx context.Context,
 	execRunner podexec.PodExecutor,
-	execTarget processruntime.Target,
+	execTarget processwire.Target,
 	x86CLI *x86sim.CLI,
 	bundleID string,
 ) {
@@ -506,7 +506,7 @@ func terminateBestEffort(
 func cleanupStageDir(
 	ctx context.Context,
 	execRunner podexec.PodExecutor,
-	execTarget processruntime.Target,
+	execTarget processwire.Target,
 	stageDir string,
 ) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultInstallCleanupTimeout)
@@ -671,7 +671,7 @@ func shouldSkipInstallEntry(baseName string) bool {
 func uploadInstallPayload(
 	ctx context.Context,
 	execRunner podexec.PodExecutor,
-	execTarget processruntime.Target,
+	execTarget processwire.Target,
 	stageDir string,
 	localPath string,
 	baseName string,

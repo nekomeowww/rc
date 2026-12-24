@@ -44,7 +44,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -239,35 +239,35 @@ func environmentEditorPod(
 }
 
 type recordingProcessRuntime struct {
-	startedTarget  processruntime.Target
-	startedRequest processruntime.StartRequest
-	stoppedTarget  processruntime.Target
+	startedTarget  processwire.Target
+	startedRequest processwire.StartRequest
+	stoppedTarget  processwire.Target
 	stoppedID      string
-	startState     processruntime.State
-	inspectState   processruntime.State
-	stopState      processruntime.State
+	startState     processwire.State
+	inspectState   processwire.State
+	stopState      processwire.State
 }
 
 func (r *recordingProcessRuntime) Start(
 	_ context.Context,
-	target processruntime.Target,
-	request processruntime.StartRequest,
-) (processruntime.State, error) {
+	target processwire.Target,
+	request processwire.StartRequest,
+) (processwire.State, error) {
 	r.startedTarget = target
 	r.startedRequest = request
 
 	return r.startState, nil
 }
 
-func (r *recordingProcessRuntime) Inspect(context.Context, processruntime.Target, string) (processruntime.State, error) {
+func (r *recordingProcessRuntime) Inspect(context.Context, processwire.Target, string) (processwire.State, error) {
 	return r.inspectState, nil
 }
 
 func (r *recordingProcessRuntime) Stop(
 	_ context.Context,
-	target processruntime.Target,
+	target processwire.Target,
 	id string,
-) (processruntime.State, error) {
+) (processwire.State, error) {
 	r.stoppedTarget = target
 	r.stoppedID = id
 

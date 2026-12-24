@@ -35,7 +35,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 )
@@ -132,7 +132,7 @@ func TestProcessClientStart(t *testing.T) {
 
 type partialLogExecutor struct{}
 
-func (partialLogExecutor) Exec(_ context.Context, _ processruntime.Target, _ []string, _ io.Reader, output io.Writer, errorOutput io.Writer, _ bool) error {
+func (partialLogExecutor) Exec(_ context.Context, _ processwire.Target, _ []string, _ io.Reader, output io.Writer, errorOutput io.Writer, _ bool) error {
 	_, _ = io.WriteString(output, "partial")
 	_, _ = io.WriteString(errorOutput, "rc-kube: error: truncated")
 
@@ -168,9 +168,9 @@ func TestLogsNeverFallBackAfterALiveRead(t *testing.T) {
 	require.Len(t, pods.Items, 1, "create no offline reader Pod")
 }
 
-type stateExecutor struct{ state processruntime.State }
+type stateExecutor struct{ state processwire.State }
 
-func (executor stateExecutor) Exec(_ context.Context, _ processruntime.Target, _ []string, _ io.Reader, output io.Writer, _ io.Writer, _ bool) error {
+func (executor stateExecutor) Exec(_ context.Context, _ processwire.Target, _ []string, _ io.Reader, output io.Writer, _ io.Writer, _ bool) error {
 	return json.NewEncoder(output).Encode(executor.state)
 }
 
@@ -190,14 +190,14 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 
 	zero, five := int32(0), int32(5)
 	for name, test := range map[string]struct {
-		state processruntime.State
+		state processwire.State
 		known bool
 		code  int32
 	}{
-		"Succeeded":            {state: processruntime.State{Phase: supervisorPhaseExited, ExitCode: &zero}, known: true},
-		"Failed":               {state: processruntime.State{Phase: supervisorPhaseExited, ExitCode: &five}, known: true, code: 5},
-		supervisorPhaseStopped: {state: processruntime.State{Phase: supervisorPhaseStopped}, known: true},
-		supervisorPhaseRunning: {state: processruntime.State{Phase: supervisorPhaseRunning}},
+		"Succeeded":            {state: processwire.State{Phase: supervisorPhaseExited, ExitCode: &zero}, known: true},
+		"Failed":               {state: processwire.State{Phase: supervisorPhaseExited, ExitCode: &five}, known: true, code: 5},
+		supervisorPhaseStopped: {state: processwire.State{Phase: supervisorPhaseStopped}, known: true},
+		supervisorPhaseRunning: {state: processwire.State{Phase: supervisorPhaseRunning}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -221,7 +221,7 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 
 	replaced := process.DeepCopy()
 	replaced.Status.RuntimePodUID = "other-uid"
-	processes := &ProcessClient{Kube: kube, Runtime: podexec.NewKubeRuntime(stateExecutor{state: processruntime.State{Phase: supervisorPhaseExited, ExitCode: &zero}})}
+	processes := &ProcessClient{Kube: kube, Runtime: podexec.NewKubeRuntime(stateExecutor{state: processwire.State{Phase: supervisorPhaseExited, ExitCode: &zero}})}
 	known, _ := processes.RuntimeResult(t.Context(), replaced)
 	assert.False(t, known, "never report a result from a replacement runtime")
 }

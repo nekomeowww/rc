@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 func TestSupervisorRetainsSSHPreparationFailure(t *testing.T) {
@@ -19,7 +19,7 @@ func TestSupervisorRetainsSSHPreparationFailure(t *testing.T) {
 	stateDirectory := t.TempDir()
 	runtimeRoot := t.TempDir()
 	supervisor := newTestSupervisor(t, stateDirectory, time.Second, WithRoots("relative-home", t.TempDir(), runtimeRoot))
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "ssh-rejected", UID: "ssh-uid", Command: []string{missingStartCommand},
 		ExposeCredentials:  true,
 		CredentialFiles:    map[string][]byte{"credentials/selected/id": []byte("synthetic-key")},
@@ -46,7 +46,7 @@ func TestSupervisorRetainsSSHPreparationFailure(t *testing.T) {
 
 	restarted := newTestSupervisor(t, stateDirectory, time.Second)
 	_, err = restarted.Start(t.Context(), request)
-	requirements.ErrorIs(err, processruntime.ErrNotFound, "retain ownership across supervisor restarts")
+	requirements.ErrorIs(err, processwire.ErrNotFound, "retain ownership across supervisor restarts")
 }
 
 func TestCancelledStartDoesNotClaimIdentity(t *testing.T) {
@@ -56,12 +56,12 @@ func TestCancelledStartDoesNotClaimIdentity(t *testing.T) {
 
 	directory := t.TempDir()
 	supervisor := newTestSupervisor(t, directory, time.Second)
-	request := processruntime.StartRequest{ID: "cancelled", UID: "cancelled-uid", Command: []string{missingStartCommand}}
+	request := processwire.StartRequest{ID: "cancelled", UID: "cancelled-uid", Command: []string{missingStartCommand}}
 	_, err := supervisor.Start(ctx, request)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NoDirExists(t, filepath.Join(directory, request.ID))
 	_, err = supervisor.Inspect(request.ID)
-	require.ErrorIs(t, err, processruntime.ErrNotFound)
+	require.ErrorIs(t, err, processwire.ErrNotFound)
 	state, err := supervisor.Start(t.Context(), request)
 	require.NoError(t, err, "a cancelled unstarted request does not consume the identity")
 	assert.Equal(t, phaseExited, state.Phase)
@@ -73,7 +73,7 @@ func TestStartRejectedAfterShutdown(t *testing.T) {
 	supervisor := NewSupervisor(stateDir, time.Second)
 	supervisor.Shutdown()
 
-	_, err := supervisor.Start(t.Context(), processruntime.StartRequest{
+	_, err := supervisor.Start(t.Context(), processwire.StartRequest{
 		ID:      "after-shutdown",
 		UID:     "after-shutdown-uid",
 		Command: []string{missingStartCommand},

@@ -31,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -322,12 +322,12 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	command = append(command, cfg.Cmd)
 	command = append(command, cfg.Args...)
 
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID:               id,
 		UID:              id,
 		Command:          command,
 		WorkingDirectory: cfg.Cwd,
-		DefaultDirectory: processruntime.DefaultDirectoryHome,
+		DefaultDirectory: processwire.DefaultDirectoryHome,
 		Environment:      maps.Clone(cfg.Envs),
 		TTY:              cfg.PTY,
 		Stdin:            cfg.Stdin,
@@ -365,7 +365,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 	cfgCopy.Envs = maps.Clone(cfg.Envs)
 
 	process := &supervisedProcess{
-		state:            processruntime.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
+		state:            processwire.State{ID: request.ID, UID: request.UID, Phase: phaseStarting},
 		exit:             make(chan struct{}),
 		clients:          make(map[string]*attachClient),
 		clientSizes:      make(map[string]terminalSize),
@@ -574,7 +574,7 @@ func (supervisor *Supervisor) findDataPlaneProcess(pid uint32, tag string) (*sup
 		return fallback, nil
 	}
 
-	return nil, processruntime.ErrNotFound
+	return nil, processwire.ErrNotFound
 }
 
 func (process *supervisedProcess) dataPlaneInfo() DataPlaneProcessInfo {

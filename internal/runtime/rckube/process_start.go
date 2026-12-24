@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/rckube/osprocess"
 )
 
@@ -23,7 +23,7 @@ type processStart struct {
 	ownerPath  string
 }
 
-func (attempt *processStart) runLocked(ctx context.Context, request processruntime.StartRequest) (processruntime.State, error) {
+func (attempt *processStart) runLocked(ctx context.Context, request processwire.StartRequest) (processwire.State, error) {
 	command, err := attempt.prepare(ctx, request)
 	if err != nil {
 		return attempt.failLocked(err, 125)
@@ -32,7 +32,7 @@ func (attempt *processStart) runLocked(ctx context.Context, request processrunti
 	return attempt.launchLocked(ctx, request, command)
 }
 
-func (attempt *processStart) launchLocked(ctx context.Context, request processruntime.StartRequest, command *exec.Cmd) (processruntime.State, error) {
+func (attempt *processStart) launchLocked(ctx context.Context, request processwire.StartRequest, command *exec.Cmd) (processwire.State, error) {
 	err := ctx.Err()
 	if err != nil {
 		return attempt.failLocked(err, 125)
@@ -92,14 +92,14 @@ func (attempt *processStart) launchLocked(ctx context.Context, request processru
 	return started, nil
 }
 
-func (attempt *processStart) failLocked(cause error, exitCode int32) (processruntime.State, error) {
+func (attempt *processStart) failLocked(cause error, exitCode int32) (processwire.State, error) {
 	if attempt.process.transcript == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
-		return processruntime.State{}, errors.Join(cause, attempt.rollbackLocked())
+		return processwire.State{}, errors.Join(cause, attempt.rollbackLocked())
 	}
 
 	state, err := attempt.supervisor.recordCommandStartFailureLocked(attempt.process, cause, exitCode)
 	if err != nil {
-		return processruntime.State{}, errors.Join(cause, err, attempt.rollbackLocked())
+		return processwire.State{}, errors.Join(cause, err, attempt.rollbackLocked())
 	}
 	// A recorded failure owns its identity just like a running command.
 	return state, attempt.releaseResourcesLocked()
@@ -137,7 +137,7 @@ type processCredentials struct {
 // prepare checks cancellation between dependent filesystem operations. Cleanup
 // deliberately runs without the cancelled context so temporary credentials are
 // still released before the caller receives an outcome.
-func (attempt *processStart) prepare(ctx context.Context, request processruntime.StartRequest) (*exec.Cmd, error) {
+func (attempt *processStart) prepare(ctx context.Context, request processwire.StartRequest) (*exec.Cmd, error) {
 	err := attempt.openTranscript(ctx, request)
 	if err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func (attempt *processStart) prepare(ctx context.Context, request processruntime
 	return attempt.prepareCommand(ctx, request, credentials)
 }
 
-func (attempt *processStart) openTranscript(ctx context.Context, request processruntime.StartRequest) error {
+func (attempt *processStart) openTranscript(ctx context.Context, request processwire.StartRequest) error {
 	supervisor, process := attempt.supervisor, attempt.process
 
 	err := ctx.Err()
@@ -201,7 +201,7 @@ func (attempt *processStart) openTranscript(ctx context.Context, request process
 	return nil
 }
 
-func (attempt *processStart) prepareCredentials(ctx context.Context, request processruntime.StartRequest) (processCredentials, error) {
+func (attempt *processStart) prepareCredentials(ctx context.Context, request processwire.StartRequest) (processCredentials, error) {
 	supervisor, process := attempt.supervisor, attempt.process
 	runtimeDirectory := process.runtimeDir
 
@@ -286,7 +286,7 @@ func (attempt *processStart) prepareCredentials(ctx context.Context, request pro
 	return processCredentials{root: credentialsRoot, sshConfigLinks: sshConfigLinks, agentHome: agentHome}, nil
 }
 
-func (attempt *processStart) prepareCommand(ctx context.Context, request processruntime.StartRequest, credentials processCredentials) (*exec.Cmd, error) {
+func (attempt *processStart) prepareCommand(ctx context.Context, request processwire.StartRequest, credentials processCredentials) (*exec.Cmd, error) {
 	err := ctx.Err()
 	if err != nil {
 		return nil, fmt.Errorf("err: %w", err)
@@ -309,9 +309,9 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 
 	if command.Dir == "" {
 		switch request.DefaultDirectory {
-		case processruntime.DefaultDirectoryHome:
+		case processwire.DefaultDirectoryHome:
 			command.Dir = supervisor.homeDir
-		case processruntime.DefaultDirectoryWorkspace:
+		case processwire.DefaultDirectoryWorkspace:
 			command.Dir = supervisor.workspaceDir
 		}
 	}

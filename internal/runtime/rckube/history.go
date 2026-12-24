@@ -26,7 +26,7 @@ import (
 	"slices"
 	"time"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -46,7 +46,7 @@ func historyTerminal(phase string) bool {
 // holds process.mu. History is diagnostic: a failed write never changes the
 // process outcome, so the error is returned only for tests and logging.
 func (process *supervisedProcess) recordLocked() error {
-	entry := processruntime.HistoryEntry{
+	entry := processwire.HistoryEntry{
 		State:            cloneState(process.state),
 		Command:          process.command,
 		WorkingDirectory: process.workingDirectory,
@@ -59,7 +59,7 @@ func (process *supervisedProcess) recordLocked() error {
 	return writeRecord(process.supervisor.stateDir, entry)
 }
 
-func writeRecord(stateDirectory string, entry processruntime.HistoryEntry) error {
+func writeRecord(stateDirectory string, entry processwire.HistoryEntry) error {
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("encode process record: %w", err)
@@ -87,21 +87,21 @@ func writeRecord(stateDirectory string, entry processruntime.HistoryEntry) error
 	return nil
 }
 
-func readRecord(root *os.Root, id string) (processruntime.HistoryEntry, bool, error) {
+func readRecord(root *os.Root, id string) (processwire.HistoryEntry, bool, error) {
 	data, err := root.ReadFile(filepath.Join(id, recordFileName))
 	if errors.Is(err, os.ErrNotExist) {
-		return processruntime.HistoryEntry{}, false, nil
+		return processwire.HistoryEntry{}, false, nil
 	}
 
 	if err != nil {
-		return processruntime.HistoryEntry{}, false, fmt.Errorf("read file: %w", err)
+		return processwire.HistoryEntry{}, false, fmt.Errorf("read file: %w", err)
 	}
 
-	entry := processruntime.HistoryEntry{}
+	entry := processwire.HistoryEntry{}
 
 	err = json.Unmarshal(data, &entry)
 	if err != nil {
-		return processruntime.HistoryEntry{}, false, fmt.Errorf("decode process record %s: %w", id, err)
+		return processwire.HistoryEntry{}, false, fmt.Errorf("decode process record %s: %w", id, err)
 	}
 
 	return entry, true, nil
@@ -109,7 +109,7 @@ func readRecord(root *os.Root, id string) (processruntime.HistoryEntry, bool, er
 
 // readRecords returns every process record in the state directory. Legacy
 // directories without a record are skipped.
-func readRecords(stateDirectory string) ([]processruntime.HistoryEntry, error) {
+func readRecords(stateDirectory string) ([]processwire.HistoryEntry, error) {
 	root, err := os.OpenRoot(stateDirectory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -135,7 +135,7 @@ func readRecords(stateDirectory string) ([]processruntime.HistoryEntry, error) {
 		return nil, err
 	}
 
-	records := make([]processruntime.HistoryEntry, 0, len(entries))
+	records := make([]processwire.HistoryEntry, 0, len(entries))
 
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -187,25 +187,25 @@ func (supervisor *Supervisor) RecoverHistory(now time.Time) error {
 // inspectRecord returns a finished process that a previous supervisor
 // recorded. Lost and unfinished records stay ErrNotFound, so the controller
 // still treats them as lost.
-func (supervisor *Supervisor) inspectRecord(id string) (processruntime.State, error) {
+func (supervisor *Supervisor) inspectRecord(id string) (processwire.State, error) {
 	if filepath.Base(id) != id || id == "." || id == ".." {
-		return processruntime.State{}, processruntime.ErrNotFound
+		return processwire.State{}, processwire.ErrNotFound
 	}
 
 	root, err := os.OpenRoot(supervisor.stateDir)
 	if err != nil {
-		return processruntime.State{}, processruntime.ErrNotFound
+		return processwire.State{}, processwire.ErrNotFound
 	}
 
 	defer func() { _ = root.Close() }()
 
 	record, found, err := readRecord(root, id)
 	if err != nil {
-		return processruntime.State{}, err
+		return processwire.State{}, err
 	}
 
 	if !found || (record.Phase != phaseExited && record.Phase != phaseStopped) {
-		return processruntime.State{}, processruntime.ErrNotFound
+		return processwire.State{}, processwire.ErrNotFound
 	}
 
 	return record.State, nil
@@ -213,7 +213,7 @@ func (supervisor *Supervisor) inspectRecord(id string) (processruntime.State, er
 
 // List returns every recorded process, newest start first. Processes this
 // supervisor owns report their live state.
-func (supervisor *Supervisor) List() ([]processruntime.HistoryEntry, error) {
+func (supervisor *Supervisor) List() ([]processwire.HistoryEntry, error) {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()
 
@@ -229,7 +229,7 @@ func (supervisor *Supervisor) List() ([]processruntime.HistoryEntry, error) {
 
 	for id, process := range supervisor.processes {
 		process.mu.Lock()
-		live := processruntime.HistoryEntry{
+		live := processwire.HistoryEntry{
 			State:            cloneState(process.state),
 			Command:          process.command,
 			WorkingDirectory: process.workingDirectory,
@@ -246,7 +246,7 @@ func (supervisor *Supervisor) List() ([]processruntime.HistoryEntry, error) {
 		}
 	}
 
-	slices.SortFunc(records, func(left, right processruntime.HistoryEntry) int {
+	slices.SortFunc(records, func(left, right processwire.HistoryEntry) int {
 		if order := compareTimes(right.StartedAt, left.StartedAt); order != 0 {
 			return order
 		}
@@ -262,13 +262,13 @@ func (supervisor *Supervisor) List() ([]processruntime.HistoryEntry, error) {
 // record are never removed. Removing a process directory also removes its
 // at-most-once identity, which is safe only because no start request outlives
 // the policy age and a WorkspaceExec record is never started twice.
-func (supervisor *Supervisor) PruneHistory(policy processruntime.HistoryPolicy, now time.Time) (int, error) {
+func (supervisor *Supervisor) PruneHistory(policy processwire.HistoryPolicy, now time.Time) (int, error) {
 	return supervisor.pruneHistory(policy, now, nil)
 }
 
 // pruneHistory applies policy to the finished records whose ID matches, or to
 // every finished record when matches is nil.
-func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, now time.Time, matches func(string) bool) (int, error) {
+func (supervisor *Supervisor) pruneHistory(policy processwire.HistoryPolicy, now time.Time, matches func(string) bool) (int, error) {
 	if policy.TTLAfterFinished <= 0 && policy.MaxEntries <= 0 && policy.TranscriptTTL <= 0 {
 		return 0, nil
 	}
@@ -281,7 +281,7 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 		return 0, err
 	}
 
-	finished := make([]processruntime.HistoryEntry, 0, len(records))
+	finished := make([]processwire.HistoryEntry, 0, len(records))
 
 	for _, record := range records {
 		if !historyTerminal(record.Phase) || record.CompletedAt == nil || matches != nil && !matches(record.ID) {
@@ -295,7 +295,7 @@ func (supervisor *Supervisor) pruneHistory(policy processruntime.HistoryPolicy, 
 		finished = append(finished, record)
 	}
 
-	slices.SortFunc(finished, func(left, right processruntime.HistoryEntry) int {
+	slices.SortFunc(finished, func(left, right processwire.HistoryEntry) int {
 		return compareTimes(right.CompletedAt, left.CompletedAt)
 	})
 

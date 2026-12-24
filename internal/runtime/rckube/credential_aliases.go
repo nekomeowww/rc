@@ -27,7 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 type credentialAlias struct {
@@ -180,7 +180,7 @@ func (supervisor *Supervisor) prepareCredentialAliases(processID string, process
 	return links, nil
 }
 
-func (supervisor *Supervisor) prepareCredentialMounts(processID string, processDirectory string, mounts []processruntime.CredentialMount) ([]string, error) {
+func (supervisor *Supervisor) prepareCredentialMounts(processID string, processDirectory string, mounts []processwire.CredentialMount) ([]string, error) {
 	links := make([]string, 0, len(mounts))
 
 	completed := false

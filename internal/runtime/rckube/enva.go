@@ -33,7 +33,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // ShellFormat selects the syntax rendered by EnvironmentDiff.Format.
@@ -136,7 +136,7 @@ func (diff EnvironmentDiff) Format(format ShellFormat) string {
 // between or stacking them.
 type RuntimeEnvironments struct {
 	directory  string
-	activation processruntime.RuntimeActivation
+	activation processwire.RuntimeActivation
 }
 
 // NewEmptyRuntimeEnvironments returns a RuntimeEnvironments with no mounted
@@ -157,7 +157,7 @@ func OpenRuntimeEnvironments(directory string) (*RuntimeEnvironments, error) {
 		return nil, fmt.Errorf("read activation metadata %s: %w", path, err)
 	}
 
-	var activation processruntime.RuntimeActivation
+	var activation processwire.RuntimeActivation
 
 	err = json.Unmarshal(data, &activation)
 	if err != nil {
@@ -182,24 +182,24 @@ func (environments *RuntimeEnvironments) Default() string {
 }
 
 // Environments returns the mounted Prefix environments in order.
-func (environments *RuntimeEnvironments) Environments() []processruntime.EnvironmentActivation {
+func (environments *RuntimeEnvironments) Environments() []processwire.EnvironmentActivation {
 	return environments.activation.Environments
 }
 
 // Resolve returns the named Prefix environment, or an error listing available
 // environments when it is not mounted. An empty name falls back to the default
 // environment.
-func (environments *RuntimeEnvironments) Resolve(name string) (processruntime.EnvironmentActivation, error) {
+func (environments *RuntimeEnvironments) Resolve(name string) (processwire.EnvironmentActivation, error) {
 	target := cmp.Or(strings.TrimSpace(name), environments.activation.Default)
 	if target == "" {
-		return processruntime.EnvironmentActivation{}, environments.missingDefaultError()
+		return processwire.EnvironmentActivation{}, environments.missingDefaultError()
 	}
 
-	found, ok := lo.Find(environments.activation.Environments, func(environment processruntime.EnvironmentActivation) bool {
+	found, ok := lo.Find(environments.activation.Environments, func(environment processwire.EnvironmentActivation) bool {
 		return environment.Name == target
 	})
 	if !ok {
-		return processruntime.EnvironmentActivation{}, environments.unknownEnvironmentError(target)
+		return processwire.EnvironmentActivation{}, environments.unknownEnvironmentError(target)
 	}
 
 	return found, nil
@@ -208,7 +208,7 @@ func (environments *RuntimeEnvironments) Resolve(name string) (processruntime.En
 // ResolveSpec resolves a single environment name or a comma-separated list of
 // environment names to stack in order (later names layer on top of earlier
 // ones). An empty spec falls back to the default environment.
-func (environments *RuntimeEnvironments) ResolveSpec(spec string) ([]processruntime.EnvironmentActivation, error) {
+func (environments *RuntimeEnvironments) ResolveSpec(spec string) ([]processwire.EnvironmentActivation, error) {
 	trimmed := strings.TrimSpace(spec)
 	if trimmed == "" {
 		target, err := environments.Resolve("")
@@ -216,7 +216,7 @@ func (environments *RuntimeEnvironments) ResolveSpec(spec string) ([]processrunt
 			return nil, err
 		}
 
-		return []processruntime.EnvironmentActivation{target}, nil
+		return []processwire.EnvironmentActivation{target}, nil
 	}
 
 	parts := strings.Split(trimmed, ",")
@@ -233,7 +233,7 @@ func (environments *RuntimeEnvironments) ResolveSpec(spec string) ([]processrunt
 
 	uniqueNames := lo.Uniq(names)
 
-	resolved := make([]processruntime.EnvironmentActivation, 0, len(uniqueNames))
+	resolved := make([]processwire.EnvironmentActivation, 0, len(uniqueNames))
 	for _, name := range uniqueNames {
 		target, err := environments.Resolve(name)
 		if err != nil {
@@ -296,9 +296,9 @@ func (environments *RuntimeEnvironments) BuildEnvironment(baseEnv []string, spec
 
 	values[activeEnvironmentVariable] = strings.Join(activeNames, ",")
 	if lastPrefix != "" {
-		values[processruntime.PrefixVariable] = lastPrefix
+		values[processwire.PrefixVariable] = lastPrefix
 	} else {
-		delete(values, processruntime.PrefixVariable)
+		delete(values, processwire.PrefixVariable)
 	}
 
 	return lo.Map(slices.Sorted(maps.Keys(values)), func(key string, _ int) string {
@@ -357,7 +357,7 @@ func (environments *RuntimeEnvironments) PrepareShell(baseEnv []string, spec str
 }
 
 func (environments *RuntimeEnvironments) availableNames() []string {
-	return lo.Map(environments.activation.Environments, func(environment processruntime.EnvironmentActivation, _ int) string {
+	return lo.Map(environments.activation.Environments, func(environment processwire.EnvironmentActivation, _ int) string {
 		return environment.Name
 	})
 }
@@ -431,7 +431,7 @@ func environToMap(environ []string) map[string]string {
 	return values
 }
 
-func deactivatePrevious(values map[string]string, mounted []processruntime.EnvironmentActivation) {
+func deactivatePrevious(values map[string]string, mounted []processwire.EnvironmentActivation) {
 	previousNames := splitEnvironmentNames(values[activeEnvironmentVariable])
 	if len(previousNames) == 0 {
 		return
@@ -448,7 +448,7 @@ func deactivatePrevious(values map[string]string, mounted []processruntime.Envir
 	}
 
 	for _, name := range slices.Backward(previousNames) {
-		previous, ok := lo.Find(mounted, func(environment processruntime.EnvironmentActivation) bool {
+		previous, ok := lo.Find(mounted, func(environment processwire.EnvironmentActivation) bool {
 			return environment.Name == name
 		})
 		if !ok {
@@ -474,7 +474,7 @@ func deactivatePrevious(values map[string]string, mounted []processruntime.Envir
 	}
 
 	delete(values, activeEnvironmentVariable)
-	delete(values, processruntime.PrefixVariable)
+	delete(values, processwire.PrefixVariable)
 }
 
 func saveEnvVar(values map[string]string, name string) {

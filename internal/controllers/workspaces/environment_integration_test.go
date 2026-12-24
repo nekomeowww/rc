@@ -32,10 +32,10 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -1145,7 +1145,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		pod, err := environmentEditorPod(fixture.get(environment), "environment-empty-draft-1")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(pod.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: execution.PrefixVariable, Value: "/opt/rc/envs/empty"}))
+		Expect(pod.Spec.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: processwire.PrefixVariable, Value: "/opt/rc/envs/empty"}))
 		Expect(pod.Spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", "/opt/rc/envs/empty")))
 	})
 
@@ -1573,7 +1573,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 
-		runningState := execution.State{
+		runningState := processwire.State{
 			ID:    process.Name,
 			UID:   string(process.UID),
 			Phase: "Running",
@@ -1641,7 +1641,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		environment = fixture.reconcile(environment)
 		Expect(meta.IsStatusConditionTrue(environment.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)).To(BeTrue())
 
-		// WorkspaceExecReconciler now reads the ready editor Pod and starts the execution.
+		// WorkspaceExecReconciler now reads the ready editor Pod and starts the processwire.
 		_, err = execReconciler.Reconcile(ctx, execReq)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(runtimeClient.startedRequest.ID).To(Equal(process.Name))

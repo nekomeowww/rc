@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -128,7 +128,7 @@ func (r *WorkspaceExecReconciler) loseRuntime(pass *execPass) (reconcilex.Observ
 func (r *WorkspaceExecReconciler) followProcess(
 	pass *execPass,
 	verb string,
-	call func(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error),
+	call func(ctx context.Context, target processwire.Target, id string) (processwire.State, error),
 ) (reconcilex.Observation, error) {
 	process := pass.Object()
 
@@ -144,7 +144,7 @@ func (r *WorkspaceExecReconciler) followProcess(
 	}
 
 	state, err := call(pass, target.Runtime, process.Name)
-	if errors.Is(err, processruntime.ErrNotFound) {
+	if errors.Is(err, processwire.ErrNotFound) {
 		return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseLost, "ProcessMissing", "rc-kube no longer owns the original process"), nil
 	}
 
@@ -157,7 +157,7 @@ func (r *WorkspaceExecReconciler) followProcess(
 
 // applyRuntimeState records what rc-kube reported and, while the command
 // runs, asks to inspect it again.
-func applyRuntimeState(pass *execPass, target *Target, state processruntime.State) reconcilex.Observation {
+func applyRuntimeState(pass *execPass, target *Target, state processwire.State) reconcilex.Observation {
 	process := pass.Object()
 	workspaceobj.ApplyRuntimeState(process, target, state, pass.Now())
 

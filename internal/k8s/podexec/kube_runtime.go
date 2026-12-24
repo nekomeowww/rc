@@ -34,7 +34,7 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/streaming/pkg/httpstream"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const DefaultSocketPath = "/run/rc/rc-kube.sock"
@@ -48,7 +48,7 @@ const (
 
 // PodExecutor is the Kubernetes Pod exec system boundary.
 type PodExecutor interface {
-	Exec(ctx context.Context, target processruntime.Target, command []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, tty bool) error
+	Exec(ctx context.Context, target processwire.Target, command []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, tty bool) error
 }
 
 // KubeRuntime reaches rc-kube through a short-lived Pod exec bridge.
@@ -60,26 +60,26 @@ func NewKubeRuntime(executor PodExecutor) *KubeRuntime {
 	return &KubeRuntime{executor: executor}
 }
 
-func (runtime *KubeRuntime) Start(ctx context.Context, target processruntime.Target, request processruntime.StartRequest) (processruntime.State, error) {
+func (runtime *KubeRuntime) Start(ctx context.Context, target processwire.Target, request processwire.StartRequest) (processwire.State, error) {
 	data, err := json.Marshal(request)
 	if err != nil {
-		return processruntime.State{}, fmt.Errorf("encode process start request: %w", err)
+		return processwire.State{}, fmt.Errorf("encode process start request: %w", err)
 	}
 
 	return runtime.stateCommand(ctx, target, bridgeCommand(target, "start"), bytes.NewReader(data))
 }
 
-func (runtime *KubeRuntime) Inspect(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error) {
+func (runtime *KubeRuntime) Inspect(ctx context.Context, target processwire.Target, id string) (processwire.State, error) {
 	return runtime.stateCommand(ctx, target, bridgeCommand(target, "inspect", id), nil)
 }
 
-func (runtime *KubeRuntime) Stop(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error) {
+func (runtime *KubeRuntime) Stop(ctx context.Context, target processwire.Target, id string) (processwire.State, error) {
 	return runtime.stateCommand(ctx, target, bridgeCommand(target, "stop", id), nil)
 }
 
 // Attach connects input and output to a process. Process output arrives on
 // output; errors of the bridge itself arrive on errorOutput.
-func (runtime *KubeRuntime) Attach(ctx context.Context, target processruntime.Target, id string, clientID string, input io.Reader, output, errorOutput io.Writer, options processruntime.AttachOptions) error {
+func (runtime *KubeRuntime) Attach(ctx context.Context, target processwire.Target, id string, clientID string, input io.Reader, output, errorOutput io.Writer, options processwire.AttachOptions) error {
 	// The child owns the PTY. The Kubernetes exec bridge stays a transparent
 	// byte stream so it does not introduce a second terminal line discipline.
 	command := append(bridgeCommand(target, "attach", id), runtimeClientIDFlag, clientID)
@@ -100,16 +100,16 @@ func (runtime *KubeRuntime) Attach(ctx context.Context, target processruntime.Ta
 
 // Logs streams a process transcript to output. Errors of the bridge itself
 // arrive on errorOutput.
-func (runtime *KubeRuntime) Logs(ctx context.Context, target processruntime.Target, id string, output, errorOutput io.Writer) error {
+func (runtime *KubeRuntime) Logs(ctx context.Context, target processwire.Target, id string, output, errorOutput io.Writer) error {
 	return runtime.executor.Exec(ctx, target, bridgeCommand(target, "logs", id), nil, output, errorOutput, false)
 }
 
-func (runtime *KubeRuntime) Resize(ctx context.Context, target processruntime.Target, id string, clientID string, rows uint16, columns uint16) error {
+func (runtime *KubeRuntime) Resize(ctx context.Context, target processwire.Target, id string, clientID string, rows uint16, columns uint16) error {
 	command := append(bridgeCommand(target, "resize", id), runtimeClientIDFlag, clientID, "--rows", strconv.FormatUint(uint64(rows), 10), "--columns", strconv.FormatUint(uint64(columns), 10))
 	return runtime.executor.Exec(ctx, target, command, nil, io.Discard, io.Discard, false)
 }
 
-func bridgeCommand(target processruntime.Target, arguments ...string) []string {
+func bridgeCommand(target processwire.Target, arguments ...string) []string {
 	executable := target.Executable
 	if executable == "" {
 		executable = runtimeBridgeCommand
@@ -127,7 +127,7 @@ func bridgeCommand(target processruntime.Target, arguments ...string) []string {
 }
 
 // List returns every process the target supervisor has recorded, newest first.
-func (runtime *KubeRuntime) List(ctx context.Context, target processruntime.Target) ([]processruntime.HistoryEntry, error) {
+func (runtime *KubeRuntime) List(ctx context.Context, target processwire.Target) ([]processwire.HistoryEntry, error) {
 	stdout := new(bytes.Buffer)
 
 	stderr := new(bytes.Buffer)
@@ -141,7 +141,7 @@ func (runtime *KubeRuntime) List(ctx context.Context, target processruntime.Targ
 		return nil, fmt.Errorf("exec rc-kube bridge: %w", err)
 	}
 
-	entries := []processruntime.HistoryEntry{}
+	entries := []processwire.HistoryEntry{}
 
 	err = json.NewDecoder(stdout).Decode(&entries)
 	if err != nil {
@@ -153,7 +153,7 @@ func (runtime *KubeRuntime) List(ctx context.Context, target processruntime.Targ
 
 // PruneHistory applies a retention policy to the target supervisor's finished
 // process records.
-func (runtime *KubeRuntime) PruneHistory(ctx context.Context, target processruntime.Target, policy processruntime.HistoryPolicy) error {
+func (runtime *KubeRuntime) PruneHistory(ctx context.Context, target processwire.Target, policy processwire.HistoryPolicy) error {
 	command := bridgeCommand(target, "prune-history",
 		"--ttl-after-finished", policy.TTLAfterFinished.String(),
 		"--max-entries", strconv.Itoa(policy.MaxEntries),
@@ -165,8 +165,8 @@ func (runtime *KubeRuntime) PruneHistory(ctx context.Context, target processrunt
 }
 
 // LastActivity reads the activity the target supervisor recorded. A
-// supervisor without the activity command returns processruntime.ErrActivityUnsupported.
-func (runtime *KubeRuntime) LastActivity(ctx context.Context, target processruntime.Target) (processruntime.Activity, error) {
+// supervisor without the activity command returns processwire.ErrActivityUnsupported.
+func (runtime *KubeRuntime) LastActivity(ctx context.Context, target processwire.Target) (processwire.Activity, error) {
 	stdout := new(bytes.Buffer)
 
 	stderr := new(bytes.Buffer)
@@ -175,21 +175,21 @@ func (runtime *KubeRuntime) LastActivity(ctx context.Context, target processrunt
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if strings.Contains(message, `unknown command "activity"`) || strings.Contains(message, "unknown action") {
-			return processruntime.Activity{}, processruntime.ErrActivityUnsupported
+			return processwire.Activity{}, processwire.ErrActivityUnsupported
 		}
 
 		if message != "" {
-			return processruntime.Activity{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
+			return processwire.Activity{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
 		}
 
-		return processruntime.Activity{}, fmt.Errorf("exec rc-kube bridge: %w", err)
+		return processwire.Activity{}, fmt.Errorf("exec rc-kube bridge: %w", err)
 	}
 
-	activity := processruntime.Activity{}
+	activity := processwire.Activity{}
 
 	err = json.NewDecoder(stdout).Decode(&activity)
 	if err != nil {
-		return processruntime.Activity{}, fmt.Errorf("decode rc-kube activity: %w", err)
+		return processwire.Activity{}, fmt.Errorf("decode rc-kube activity: %w", err)
 	}
 
 	return activity, nil
@@ -197,16 +197,16 @@ func (runtime *KubeRuntime) LastActivity(ctx context.Context, target processrunt
 
 // CopyFrom streams path in the target runtime to output as a tar stream.
 // A relative path is resolved against the runtime's Workspace directory.
-func (runtime *KubeRuntime) CopyFrom(ctx context.Context, target processruntime.Target, path string, output io.Writer) error {
+func (runtime *KubeRuntime) CopyFrom(ctx context.Context, target processwire.Target, path string, output io.Writer) error {
 	return runtime.copy(ctx, target, "copy-from", path, nil, output)
 }
 
 // CopyTo unpacks a tar stream from input at path in the target runtime.
-func (runtime *KubeRuntime) CopyTo(ctx context.Context, target processruntime.Target, path string, input io.Reader) error {
+func (runtime *KubeRuntime) CopyTo(ctx context.Context, target processwire.Target, path string, input io.Reader) error {
 	return runtime.copy(ctx, target, "copy-to", path, input, io.Discard)
 }
 
-func (runtime *KubeRuntime) stateCommand(ctx context.Context, target processruntime.Target, command []string, input io.Reader) (processruntime.State, error) {
+func (runtime *KubeRuntime) stateCommand(ctx context.Context, target processwire.Target, command []string, input io.Reader) (processwire.State, error) {
 	stdout := new(bytes.Buffer)
 
 	stderr := new(bytes.Buffer)
@@ -214,32 +214,32 @@ func (runtime *KubeRuntime) stateCommand(ctx context.Context, target processrunt
 	err := runtime.executor.Exec(ctx, target, command, input, stdout, stderr, false)
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
-		if strings.Contains(message, processruntime.ErrNotFound.Error()) {
-			return processruntime.State{}, fmt.Errorf("%w: %s", processruntime.ErrNotFound, message)
+		if strings.Contains(message, processwire.ErrNotFound.Error()) {
+			return processwire.State{}, fmt.Errorf("%w: %s", processwire.ErrNotFound, message)
 		}
 
 		if message != "" {
-			return processruntime.State{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
+			return processwire.State{}, fmt.Errorf("exec rc-kube bridge: %w: %s", err, message)
 		}
 
-		return processruntime.State{}, fmt.Errorf("exec rc-kube bridge: %w", err)
+		return processwire.State{}, fmt.Errorf("exec rc-kube bridge: %w", err)
 	}
 
-	state := processruntime.State{}
+	state := processwire.State{}
 
 	err = json.NewDecoder(stdout).Decode(&state)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			return processruntime.State{}, errors.New("rc-kube bridge returned no process state")
+			return processwire.State{}, errors.New("rc-kube bridge returned no process state")
 		}
 
-		return processruntime.State{}, fmt.Errorf("decode rc-kube process state: %w", err)
+		return processwire.State{}, fmt.Errorf("decode rc-kube process state: %w", err)
 	}
 
 	return state, nil
 }
 
-func (runtime *KubeRuntime) copy(ctx context.Context, target processruntime.Target, action, path string, input io.Reader, output io.Writer) error {
+func (runtime *KubeRuntime) copy(ctx context.Context, target processwire.Target, action, path string, input io.Reader, output io.Writer) error {
 	executable := target.Executable
 	if executable == "" {
 		executable = runtimeBridgeCommand
@@ -278,7 +278,7 @@ func NewKubernetesPodExecutor(config *rest.Config) (*KubernetesPodExecutor, erro
 	}, nil
 }
 
-func (executor *KubernetesPodExecutor) Exec(ctx context.Context, target processruntime.Target, command []string, input io.Reader, output io.Writer, errorOutput io.Writer, terminal bool) error {
+func (executor *KubernetesPodExecutor) Exec(ctx context.Context, target processwire.Target, command []string, input io.Reader, output io.Writer, errorOutput io.Writer, terminal bool) error {
 	request := executor.clientset.CoreV1().RESTClient().Post().
 		Resource("pods").
 		Name(target.Pod).

@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -139,14 +139,14 @@ func TestBuildRuntimeActivation(t *testing.T) {
 	activation, err := BuildRuntimeActivation(workspace, environments, activationTestPrefix)
 	require.NoError(t, err)
 
-	assert.Equal(t, processruntime.RuntimeActivation{
-		Home: processruntime.Activation{PathPrepend: []string{"/home/user/.local/bin"}},
-		Environments: []processruntime.EnvironmentActivation{
+	assert.Equal(t, processwire.RuntimeActivation{
+		Home: processwire.Activation{PathPrepend: []string{"/home/user/.local/bin"}},
+		Environments: []processwire.EnvironmentActivation{
 			{
 				Name:   "py",
 				Prefix: activationTestPrefix("py"),
-				Activation: processruntime.Activation{
-					Env: []processruntime.ActivationVariable{
+				Activation: processwire.Activation{
+					Env: []processwire.ActivationVariable{
 						{
 							Name:  activationTestCondaVariable,
 							Value: activationTestPixiEnvironment,
@@ -156,7 +156,7 @@ func TestBuildRuntimeActivation(t *testing.T) {
 						"/opt/rc/envs/py/.pixi/envs/default/bin",
 						"/opt/company/bin",
 					},
-					ShellHooks: []processruntime.ActivationShellHook{
+					ShellHooks: []processwire.ActivationShellHook{
 						{Path: "/opt/rc/envs/py/.rc/hooks/pixi.sh"},
 						{
 							Name:   activationTestHookName,

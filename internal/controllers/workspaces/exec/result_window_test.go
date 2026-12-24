@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
@@ -370,7 +370,7 @@ func TestWorkspaceExecRetention(t *testing.T) {
 			},
 		})
 
-		runningState := processruntime.State{
+		runningState := processwire.State{
 			ID:    process.Name,
 			UID:   string(process.UID),
 			Phase: testRuntimeRunningPhase,
@@ -458,10 +458,10 @@ func TestWorkspaceExecRetention(t *testing.T) {
 
 type recordingHistoryPruner struct {
 	calls    int
-	policies []processruntime.HistoryPolicy
+	policies []processwire.HistoryPolicy
 }
 
-func (pruner *recordingHistoryPruner) PruneHistory(_ context.Context, _ processruntime.Target, policy processruntime.HistoryPolicy) error {
+func (pruner *recordingHistoryPruner) PruneHistory(_ context.Context, _ processwire.Target, policy processwire.HistoryPolicy) error {
 	pruner.calls++
 	pruner.policies = append(pruner.policies, policy)
 

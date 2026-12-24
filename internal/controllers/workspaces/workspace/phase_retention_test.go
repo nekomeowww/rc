@@ -39,10 +39,10 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
 	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
@@ -708,7 +708,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		scheme := newTestScheme(t)
 		armed := false
 
-		runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
+		runtimeClient := &recordingProcessRuntime{startState: processwire.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
 		intercepted := false
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
@@ -756,7 +756,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid", OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(workspace, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))}}
 		scheme := newTestScheme(t)
 
-		runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
+		runtimeClient := &recordingProcessRuntime{startState: processwire.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
 		intercepted := false
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).WithObjects(workspace, pod).WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -983,7 +983,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
 		kubeClient := newRetentionTestClient(t, workspace, pod)
 		recent := time.Now().Add(-10 * time.Minute)
-		activity := &stubActivityReader{activity: processruntime.Activity{LastActivity: &recent}}
+		activity := &stubActivityReader{activity: processwire.Activity{LastActivity: &recent}}
 		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity})
 
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
@@ -1011,7 +1011,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 			},
 			{
 				name:     "SupervisorTooOld",
-				activity: &stubActivityReader{err: processruntime.ErrActivityUnsupported},
+				activity: &stubActivityReader{err: processwire.ErrActivityUnsupported},
 			},
 		} {
 			t.Run(testCase.name, func(t *testing.T) {
@@ -1094,7 +1094,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 
 		// It answers again with activity older than the last unanswered query.
 		activity.err = nil
-		activity.activity = processruntime.Activity{LastActivity: &stale}
+		activity.activity = processwire.Activity{LastActivity: &stale}
 
 		_, err := reconciler.Reconcile(ctx, request)
 		require.NoError(t, err)
@@ -1113,7 +1113,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{
 			Client:    kubeClient,
 			APIReader: kubeClient,
-			Activity:  &stubActivityReader{activity: processruntime.Activity{LastActivity: &stale}},
+			Activity:  &stubActivityReader{activity: processwire.Activity{LastActivity: &stale}},
 		})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
@@ -1143,14 +1143,14 @@ func TestRetentionIdleActivity(t *testing.T) {
 
 type stubActivityReader struct {
 	calls    int
-	activity processruntime.Activity
+	activity processwire.Activity
 	err      error
 	// deadline records whether the query had a deadline, so a runtime that
 	// never answers cannot hold the retention worker.
 	deadline bool
 }
 
-func (reader *stubActivityReader) LastActivity(ctx context.Context, _ processruntime.Target) (processruntime.Activity, error) {
+func (reader *stubActivityReader) LastActivity(ctx context.Context, _ processwire.Target) (processwire.Activity, error) {
 	reader.calls++
 	_, reader.deadline = ctx.Deadline()
 

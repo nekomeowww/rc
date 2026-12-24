@@ -29,7 +29,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -100,8 +100,8 @@ func newEnvBuildPrepareCommand(registries envRegistries) *cobra.Command {
 			return writeJSONFile(filepath.Join(cfg.PreparedDir, prepareFile), prepared)
 		},
 	}
-	command.Flags().StringVar(&configFile, execution.EnvConfigFlag, "", "Path to the builder config JSON")
-	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
+	command.Flags().StringVar(&configFile, processwire.EnvConfigFlag, "", "Path to the builder config JSON")
+	_ = command.MarkFlagRequired(processwire.EnvConfigFlag)
 
 	return command
 }
@@ -161,8 +161,8 @@ func newEnvBuildRunCommand(runStep builder.StepRunner, mountPoints func() ([]str
 			return writeJSONFile(filepath.Join(cfg.OutputDir, runFile), run)
 		},
 	}
-	command.Flags().StringVar(&configFile, execution.EnvConfigFlag, "", "Path to the builder config JSON")
-	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
+	command.Flags().StringVar(&configFile, processwire.EnvConfigFlag, "", "Path to the builder config JSON")
+	_ = command.MarkFlagRequired(processwire.EnvConfigFlag)
 
 	return command
 }
@@ -201,9 +201,9 @@ func newEnvBuildPublishCommand(registries envRegistries) *cobra.Command {
 			return err
 		},
 	}
-	command.Flags().StringVar(&configFile, execution.EnvConfigFlag, "", "Path to the builder config JSON")
-	command.Flags().StringVar(&terminationLog, execution.EnvTerminationLogFlag, defaultTerminationLog, "Path to write the BuildResult JSON, at most 4 KiB")
-	_ = command.MarkFlagRequired(execution.EnvConfigFlag)
+	command.Flags().StringVar(&configFile, processwire.EnvConfigFlag, "", "Path to the builder config JSON")
+	command.Flags().StringVar(&terminationLog, processwire.EnvTerminationLogFlag, defaultTerminationLog, "Path to write the BuildResult JSON, at most 4 KiB")
+	_ = command.MarkFlagRequired(processwire.EnvConfigFlag)
 
 	return command
 }

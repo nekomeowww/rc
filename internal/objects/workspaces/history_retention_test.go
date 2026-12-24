@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 type failingHistoryPruner struct {
@@ -39,7 +39,7 @@ type failingHistoryPruner struct {
 	err   error
 }
 
-func (pruner *failingHistoryPruner) PruneHistory(context.Context, processruntime.Target, processruntime.HistoryPolicy) error {
+func (pruner *failingHistoryPruner) PruneHistory(context.Context, processwire.Target, processwire.HistoryPolicy) error {
 	pruner.calls.Add(1)
 	return pruner.err
 }

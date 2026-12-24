@@ -19,7 +19,7 @@ package main
 import (
 	"github.com/spf13/pflag"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // runtimeOptions configures lifecycle actions, resident services, shell
@@ -36,8 +36,8 @@ func (o *runtimeOptions) addFlags(fs *pflag.FlagSet) {
 		"Lifecycle actions run in the runtime container before readiness")
 	fs.StringVar(&o.encodedServices, "services", "",
 		"Base64url-encoded resident services to keep running")
-	fs.StringVar(&o.activationFile, processruntime.ActivationFileFlag, "",
+	fs.StringVar(&o.activationFile, processwire.ActivationFileFlag, "",
 		"JSON runtime activation file whose scripts enva and new shells use")
-	fs.BoolVar(&o.editSession, processruntime.EditSessionFlag, false,
+	fs.BoolVar(&o.editSession, processwire.EditSessionFlag, false,
 		"Snapshot the files of an environment edit session when it starts, for env propose")
 }

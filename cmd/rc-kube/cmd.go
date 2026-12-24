@@ -33,7 +33,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
@@ -68,7 +68,7 @@ func NewCommand() *cobra.Command {
 			return runtime.HideKubernetesEnvironment()
 		},
 	}
-	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processruntime.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
+	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
 	root.AddCommand(
 		newServeCommand(),
 		newServeDeviceCommand(),
@@ -238,7 +238,7 @@ func newStartCommand() *cobra.Command {
 		Short: "Start an idempotent process from a JSON request on stdin",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			request := processruntime.StartRequest{}
+			request := processwire.StartRequest{}
 
 			err := json.NewDecoder(command.InOrStdin()).Decode(&request)
 			if err != nil {
@@ -282,7 +282,7 @@ func newListCommand() *cobra.Command {
 func newPruneHistoryCommand() *cobra.Command {
 	var (
 		socketPath string
-		policy     processruntime.HistoryPolicy
+		policy     processwire.HistoryPolicy
 	)
 
 	command := &cobra.Command{
@@ -295,7 +295,7 @@ func newPruneHistoryCommand() *cobra.Command {
 				return err
 			}
 
-			return json.NewEncoder(command.OutOrStdout()).Encode(processruntime.State{})
+			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.State{})
 		},
 	}
 	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
@@ -321,7 +321,7 @@ func newTouchCommand() *cobra.Command {
 				return err
 			}
 
-			return json.NewEncoder(command.OutOrStdout()).Encode(processruntime.State{})
+			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.State{})
 		},
 	}
 	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
@@ -342,7 +342,7 @@ func newActivityCommand() *cobra.Command {
 				return err
 			}
 
-			activity := processruntime.Activity{}
+			activity := processwire.Activity{}
 			if !last.IsZero() {
 				activity.LastActivity = &last
 			}
@@ -366,7 +366,7 @@ func newStateCommand(action string) *cobra.Command {
 			client := runtime.NewClient(socketPath)
 
 			var (
-				state processruntime.State
+				state processwire.State
 				err   error
 			)
 			if action == "inspect" {
@@ -391,7 +391,7 @@ func newAttachCommand() *cobra.Command {
 	var (
 		socketPath string
 		clientID   string
-		options    processruntime.AttachOptions
+		options    processwire.AttachOptions
 	)
 
 	command := &cobra.Command{

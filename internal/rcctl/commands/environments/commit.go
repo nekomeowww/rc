@@ -41,7 +41,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -61,7 +61,7 @@ type commitOptions struct {
 // draftProposer proposes an EnvSpec from the files an edit session changed
 // inside the draft of environment.
 type draftProposer interface {
-	Propose(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*execution.EnvironmentProposal, error)
+	Propose(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*processwire.EnvironmentProposal, error)
 }
 
 // commitTerminal is the interactive TTY and external editor boundary of `env
@@ -186,7 +186,7 @@ func commitEnvironment(
 
 	if proposal.EmptyPrefix != "" && !options.dryRun {
 		return fmt.Errorf("the directory %s of Prefix environment %s is empty, so the commit would give Workspaces nothing; install into $%s and commit again",
-			proposal.EmptyPrefix, environment.Name, execution.PrefixVariable)
+			proposal.EmptyPrefix, environment.Name, processwire.PrefixVariable)
 	}
 
 	if options.dryRun {
@@ -321,7 +321,7 @@ func (p podDraftProposer) Propose(
 	ctx context.Context,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	current []byte,
-) (*execution.EnvironmentProposal, error) {
+) (*processwire.EnvironmentProposal, error) {
 	platform, err := rcplatform.Resolve(rcplatform.Target{
 		OS: environment.Spec.OS,
 	})
@@ -375,7 +375,7 @@ func (p podDraftProposer) Propose(
 		return nil, fmt.Errorf("propose EnvSpec in Environment draft: %w: %s", err, strings.TrimSpace(output.String()))
 	}
 
-	proposal := new(execution.EnvironmentProposal)
+	proposal := new(processwire.EnvironmentProposal)
 
 	err = json.Unmarshal(output.Bytes(), proposal)
 	if err != nil {

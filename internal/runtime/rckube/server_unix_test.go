@@ -33,7 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 func TestUnixServerKeepsProcessAfterClientDisconnect(t *testing.T) {
@@ -60,11 +60,11 @@ func TestUnixServerKeepsProcessAfterClientDisconnect(t *testing.T) {
 		client := NewClient(socketPath)
 		_, err := client.Inspect(context.Background(), "missing")
 
-		return errors.Is(err, processruntime.ErrNotFound)
+		return errors.Is(err, processwire.ErrNotFound)
 	}, time.Second, 10*time.Millisecond, "wait for Unix server")
 
 	client := NewClient(socketPath)
-	request := processruntime.StartRequest{
+	request := processwire.StartRequest{
 		ID: "detached", UID: "detached-uid", Command: []string{"sh", "-c", "sleep 0.1; printf done"},
 	}
 
@@ -104,7 +104,7 @@ func TestSupervisorSupportsConcurrentReadOnlyAttaches(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond)
-	request := processruntime.StartRequest{ID: "shared", UID: "shared-uid", Command: []string{"sh", "-c", "sleep 0.1; printf shared"}}
+	request := processwire.StartRequest{ID: "shared", UID: "shared-uid", Command: []string{"sh", "-c", "sleep 0.1; printf shared"}}
 	_, err := supervisor.Start(t.Context(), request)
 	requirements.NoError(err, "start shared process")
 
@@ -118,12 +118,12 @@ func TestSupervisorSupportsConcurrentReadOnlyAttaches(t *testing.T) {
 	go func() {
 		defer wait.Done()
 
-		_ = supervisor.Attach(context.Background(), request.ID, "first", nil, &first, processruntime.AttachOptions{})
+		_ = supervisor.Attach(context.Background(), request.ID, "first", nil, &first, processwire.AttachOptions{})
 	}()
 	go func() {
 		defer wait.Done()
 
-		_ = supervisor.Attach(context.Background(), request.ID, "second", nil, &second, processruntime.AttachOptions{})
+		_ = supervisor.Attach(context.Background(), request.ID, "second", nil, &second, processwire.AttachOptions{})
 	}()
 
 	wait.Wait()
@@ -147,7 +147,7 @@ func TestUnixServerReportsMissingLogs(t *testing.T) {
 	go func() { _ = server.Serve(ctx, socketPath) }()
 
 	requirements.Eventually(func() bool {
-		return errors.Is(NewClient(socketPath).Logs(context.Background(), "missing", &bytes.Buffer{}), processruntime.ErrNotFound)
+		return errors.Is(NewClient(socketPath).Logs(context.Background(), "missing", &bytes.Buffer{}), processwire.ErrNotFound)
 	}, time.Second, 10*time.Millisecond, "missing transcript is a protocol error")
 }
 
@@ -170,7 +170,7 @@ func TestUnixServerListsRecordedProcesses(t *testing.T) {
 
 	requirements.Eventually(func() bool { return client.Ping(context.Background()) == nil }, time.Second, 10*time.Millisecond)
 
-	request := processruntime.StartRequest{ID: "listed", UID: testProcessUID, Command: []string{testTrueCommand}}
+	request := processwire.StartRequest{ID: "listed", UID: testProcessUID, Command: []string{testTrueCommand}}
 	_, err = client.Start(ctx, request)
 	requirements.NoError(err)
 	waitForExit(t, supervisor, request.ID)
@@ -182,11 +182,11 @@ func TestUnixServerListsRecordedProcesses(t *testing.T) {
 	requirements.Equal(request.Command, entries[0].Command)
 	requirements.Equal(phaseExited, entries[0].Phase)
 
-	requirements.NoError(client.PruneHistory(ctx, processruntime.HistoryPolicy{MaxEntries: 1}), "keep the newest record")
+	requirements.NoError(client.PruneHistory(ctx, processwire.HistoryPolicy{MaxEntries: 1}), "keep the newest record")
 	entries, err = client.List(ctx)
 	requirements.NoError(err)
 	requirements.Len(entries, 1)
-	requirements.NoError(client.PruneHistory(ctx, processruntime.HistoryPolicy{TTLAfterFinished: time.Nanosecond}))
+	requirements.NoError(client.PruneHistory(ctx, processwire.HistoryPolicy{TTLAfterFinished: time.Nanosecond}))
 	entries, err = client.List(ctx)
 	requirements.NoError(err)
 	requirements.Empty(entries, "prune through the protocol")
@@ -271,7 +271,7 @@ func startTestServer(t *testing.T, options ...SupervisorOption) (*Supervisor, *C
 func TestProcessWithoutStdinReadsEndOfFile(t *testing.T) {
 	t.Parallel()
 	supervisor, client := startTestServer(t)
-	request := processruntime.StartRequest{ID: "no-stdin", UID: testProcessUID, Command: []string{"sh", "-c", "cat; echo finished"}}
+	request := processwire.StartRequest{ID: "no-stdin", UID: testProcessUID, Command: []string{"sh", "-c", "cat; echo finished"}}
 	_, err := client.Start(t.Context(), request)
 	require.NoError(t, err)
 	waitForExit(t, supervisor, request.ID)
@@ -284,7 +284,7 @@ func TestProcessWithoutStdinReadsEndOfFile(t *testing.T) {
 func TestAttachClosesInputAtEndOfFile(t *testing.T) {
 	t.Parallel()
 	_, client := startTestServer(t)
-	request := processruntime.StartRequest{ID: "pipe", UID: testProcessUID, Command: []string{"sh", "-c", "cat; echo finished"}, Stdin: true}
+	request := processwire.StartRequest{ID: "pipe", UID: testProcessUID, Command: []string{"sh", "-c", "cat; echo finished"}, Stdin: true}
 	_, err := client.Start(t.Context(), request)
 	require.NoError(t, err)
 
@@ -295,7 +295,7 @@ func TestAttachClosesInputAtEndOfFile(t *testing.T) {
 
 	var output bytes.Buffer
 
-	err = client.Attach(ctx, request.ID, "pipe", bytes.NewReader(input), &output, processruntime.AttachOptions{Lossless: true, CloseInputOnEOF: true})
+	err = client.Attach(ctx, request.ID, "pipe", bytes.NewReader(input), &output, processwire.AttachOptions{Lossless: true, CloseInputOnEOF: true})
 	require.NoError(t, err, "the process sees end of file and exits")
 	require.Equal(t, string(input)+"finished\n", output.String(), "deliver every input byte before closing input")
 }
@@ -318,7 +318,7 @@ func TestLosslessAttachDeliversEveryByteToASlowReader(t *testing.T) {
 
 	const size = 20 << 20
 
-	request := processruntime.StartRequest{ID: "bulk", UID: testProcessUID, Command: []string{"sh", "-c", fmt.Sprintf("head -c %d /dev/zero", size)}}
+	request := processwire.StartRequest{ID: "bulk", UID: testProcessUID, Command: []string{"sh", "-c", fmt.Sprintf("head -c %d /dev/zero", size)}}
 	_, err := client.Start(t.Context(), request)
 	require.NoError(t, err)
 
@@ -326,7 +326,7 @@ func TestLosslessAttachDeliversEveryByteToASlowReader(t *testing.T) {
 	defer cancel()
 
 	reader := &slowWriter{}
-	require.NoError(t, client.Attach(ctx, request.ID, "bulk", nil, reader, processruntime.AttachOptions{Lossless: true}))
+	require.NoError(t, client.Attach(ctx, request.ID, "bulk", nil, reader, processwire.AttachOptions{Lossless: true}))
 	require.Equal(t, size, reader.written, "a slow lossless client receives every byte")
 }
 
@@ -365,7 +365,7 @@ func TestLosslessAttachKeepsOutputWhenTheReaderStallsAfterExit(t *testing.T) {
 	// The marker appears after head has written its last byte into the pipe.
 	// The reader is the bottleneck, so output is still waiting in the pipe.
 	script := fmt.Sprintf("head -c %d /dev/zero && : > %s", size, marker)
-	request := processruntime.StartRequest{ID: "stall", UID: testProcessUID, Command: []string{"sh", "-c", script}}
+	request := processwire.StartRequest{ID: "stall", UID: testProcessUID, Command: []string{"sh", "-c", script}}
 	_, err := client.Start(t.Context(), request)
 	require.NoError(t, err)
 
@@ -373,7 +373,7 @@ func TestLosslessAttachKeepsOutputWhenTheReaderStallsAfterExit(t *testing.T) {
 	defer cancel()
 
 	reader := &stallAfterExitWriter{marker: marker, stall: 10 * stopGrace}
-	require.NoError(t, client.Attach(ctx, request.ID, "stall", nil, reader, processruntime.AttachOptions{Lossless: true}))
+	require.NoError(t, client.Attach(ctx, request.ID, "stall", nil, reader, processwire.AttachOptions{Lossless: true}))
 	require.True(t, reader.stalled, "the reader stalled after the process wrote its output")
 	require.Equal(t, size, reader.written, "a lossless client that stalls longer than the stop grace still receives every byte")
 }
@@ -384,19 +384,19 @@ func TestTruncatedReplayIsReportedNotSilent(t *testing.T) {
 	const limit = 1024
 
 	supervisor, client := startTestServer(t, WithMaxTranscriptBytes(limit))
-	request := processruntime.StartRequest{ID: "flood", UID: testProcessUID, Command: []string{"sh", "-c", "head -c 4096 /dev/zero"}}
+	request := processwire.StartRequest{ID: "flood", UID: testProcessUID, Command: []string{"sh", "-c", "head -c 4096 /dev/zero"}}
 	_, err := client.Start(t.Context(), request)
 	require.NoError(t, err)
 	waitForExit(t, supervisor, request.ID)
 
 	var attached bytes.Buffer
 
-	err = client.Attach(t.Context(), request.ID, "late", nil, &attached, processruntime.AttachOptions{Lossless: true})
-	require.ErrorIs(t, err, processruntime.ErrTranscriptTruncated, "a late client learns that output is missing")
+	err = client.Attach(t.Context(), request.ID, "late", nil, &attached, processwire.AttachOptions{Lossless: true})
+	require.ErrorIs(t, err, processwire.ErrTranscriptTruncated, "a late client learns that output is missing")
 	require.Equal(t, bytes.Repeat([]byte{0}, limit), attached.Bytes(), "the replay carries output only, never the truncation notice")
 
 	var logs bytes.Buffer
-	require.ErrorIs(t, client.Logs(t.Context(), request.ID, &logs), processruntime.ErrTranscriptTruncated)
+	require.ErrorIs(t, client.Logs(t.Context(), request.ID, &logs), processwire.ErrTranscriptTruncated)
 	require.Equal(t, limit, logs.Len())
 }
 
@@ -432,7 +432,7 @@ func TestUnixServerRecordsActivity(t *testing.T) {
 	assertions.False(last.Before(before), "the reported work is the last activity")
 
 	touched := last
-	request := processruntime.StartRequest{ID: "active", UID: testProcessUID, Command: []string{testTrueCommand}}
+	request := processwire.StartRequest{ID: "active", UID: testProcessUID, Command: []string{testTrueCommand}}
 	_, err = client.Start(ctx, request)
 	requirements.NoError(err)
 	waitForExit(t, supervisor, request.ID)
@@ -465,7 +465,7 @@ func TestUnixServerDiagnosticsAction(t *testing.T) {
 
 	_, client := startTestServer(
 		t,
-		WithServices([]processruntime.Service{
+		WithServices([]processwire.Service{
 			{
 				Name:    "worker",
 				Command: []string{"sh", "-c", testServiceSleepCommand},

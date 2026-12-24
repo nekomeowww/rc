@@ -41,7 +41,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
@@ -141,27 +141,27 @@ func withClients(r *WorkspaceReconciler, cached client.Client, live client.Reade
 }
 
 type recordingProcessRuntime struct {
-	startedTarget  processruntime.Target
-	startedRequest processruntime.StartRequest
-	stoppedTarget  processruntime.Target
+	startedTarget  processwire.Target
+	startedRequest processwire.StartRequest
+	stoppedTarget  processwire.Target
 	stoppedID      string
-	startState     processruntime.State
-	inspectState   processruntime.State
-	stopState      processruntime.State
+	startState     processwire.State
+	inspectState   processwire.State
+	stopState      processwire.State
 }
 
-func (processRuntime *recordingProcessRuntime) Start(_ context.Context, target processruntime.Target, request processruntime.StartRequest) (processruntime.State, error) {
+func (processRuntime *recordingProcessRuntime) Start(_ context.Context, target processwire.Target, request processwire.StartRequest) (processwire.State, error) {
 	processRuntime.startedTarget = target
 	processRuntime.startedRequest = request
 
 	return processRuntime.startState, nil
 }
 
-func (processRuntime *recordingProcessRuntime) Inspect(context.Context, processruntime.Target, string) (processruntime.State, error) {
+func (processRuntime *recordingProcessRuntime) Inspect(context.Context, processwire.Target, string) (processwire.State, error) {
 	return processRuntime.inspectState, nil
 }
 
-func (processRuntime *recordingProcessRuntime) Stop(_ context.Context, target processruntime.Target, id string) (processruntime.State, error) {
+func (processRuntime *recordingProcessRuntime) Stop(_ context.Context, target processwire.Target, id string) (processwire.State, error) {
 	processRuntime.stoppedTarget = target
 	processRuntime.stoppedID = id
 

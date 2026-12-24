@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
@@ -75,7 +75,7 @@ func TestLifecycleCommandHidesKubernetesEnvironment(t *testing.T) {
 
 	output := new(bytes.Buffer)
 	command := NewCommand()
-	command.SetArgs([]string{lifecycleCommandName, "--" + processruntime.HideKubernetesEnvironmentFlag, testActionsFlag, encoded})
+	command.SetArgs([]string{lifecycleCommandName, "--" + processwire.HideKubernetesEnvironmentFlag, testActionsFlag, encoded})
 	command.SetOut(output)
 	command.SetErr(output)
 

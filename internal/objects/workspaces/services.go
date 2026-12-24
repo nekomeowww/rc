@@ -24,7 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/needypod"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/needy"
@@ -72,7 +72,7 @@ func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1a
 // Kubernetes resolves at container start, so no secret value enters the Pod
 // spec. The result is deterministic, because it is part of the runtime
 // plan fingerprint.
-func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]processruntime.Service, []corev1.EnvVar, string, string) {
+func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]processwire.Service, []corev1.EnvVar, string, string) {
 	specified := workspace.Spec.Services
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
 		for _, service := range specified {
@@ -88,7 +88,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 		return nil, nil, "", ""
 	}
 
-	services := make([]processruntime.Service, 0, len(specified))
+	services := make([]processwire.Service, 0, len(specified))
 
 	var containerEnvironment []corev1.EnvVar
 
@@ -109,7 +109,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 
 		slices.Sort(names)
 
-		compiled := processruntime.Service{
+		compiled := processwire.Service{
 			Name:             service.Name,
 			Command:          slices.Clone(service.Command),
 			WorkingDirectory: service.WorkingDirectory,
@@ -134,7 +134,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 				return nil, nil, ReasonInvalidServiceEnvironment, fmt.Sprintf("Service %s variable %s must come from a value, a Secret key, or a ConfigMap key", service.Name, name)
 			}
 
-			containerName := processruntime.ServiceEnvironmentPrefix + strconv.Itoa(len(containerEnvironment))
+			containerName := processwire.ServiceEnvironmentPrefix + strconv.Itoa(len(containerEnvironment))
 			containerEnvironment = append(containerEnvironment, corev1.EnvVar{
 				Name:      containerName,
 				ValueFrom: variable.ValueFrom.DeepCopy(),

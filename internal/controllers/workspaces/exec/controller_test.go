@@ -36,7 +36,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
@@ -110,7 +110,7 @@ func TestWorkspaceExecConditions(t *testing.T) {
 
 		f := newExecFixture(t, nil)
 		exit := int32(0)
-		f.runtime.inspectState = processruntime.State{
+		f.runtime.inspectState = processwire.State{
 			Phase:    "Exited",
 			ExitCode: &exit,
 		}
@@ -208,7 +208,7 @@ func TestWorkspaceExecCallBudget(t *testing.T) {
 
 		f := newExecFixture(t, nil)
 		exit := int32(0)
-		f.runtime.inspectState = processruntime.State{
+		f.runtime.inspectState = processwire.State{
 			Phase:    "Exited",
 			ExitCode: &exit,
 		}
@@ -319,7 +319,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 			WithStatusSubresource(workspace, pod, process).
 			WithObjects(workspace, pod, process, processEnvironment).
 			Build()
-		runningState := processruntime.State{
+		runningState := processwire.State{
 			ID:    process.Name,
 			UID:   string(process.UID),
 			Phase: testRuntimeRunningPhase,
@@ -670,7 +670,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 				require.Nil(t, process.Status.ExitCode, "runtime exit is not a known child exit")
 
 				// An RPC that completed after the loss observation cannot resurrect it.
-				workspaceobj.ApplyRuntimeState(process, &Target{}, processruntime.State{
+				workspaceobj.ApplyRuntimeState(process, &Target{}, processwire.State{
 					Phase: testRuntimeRunningPhase,
 				}, time.Now())
 				require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, process.Status.Phase)
@@ -729,7 +729,7 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 					WithObjects(process, pod, workspace).
 					Build()
 				runtimeClient := &recordingProcessRuntime{
-					stopState: processruntime.State{
+					stopState: processwire.State{
 						ID:    process.Name,
 						UID:   string(process.UID),
 						Phase: "Stopped",

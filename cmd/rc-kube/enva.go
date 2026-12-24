@@ -32,7 +32,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
 )
@@ -314,7 +314,7 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 func buildEnvaListEntries(environments *runtime.RuntimeEnvironments, active []string) []envaListEntry {
 	defaultName := environments.Default()
 
-	return lo.Map(environments.Environments(), func(environment processruntime.EnvironmentActivation, _ int) envaListEntry {
+	return lo.Map(environments.Environments(), func(environment processwire.EnvironmentActivation, _ int) envaListEntry {
 		return envaListEntry{
 			Name:    environment.Name,
 			Prefix:  environment.Prefix,

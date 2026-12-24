@@ -40,6 +40,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentrevision"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -508,4 +509,77 @@ func TestRevisionReady(t *testing.T) {
 		assert.False(t, meta.IsStatusConditionTrue(persisted.Status.Conditions, condRevisionReady), "nothing was built")
 		assert.False(t, meta.IsStatusConditionTrue(persisted.Status.Conditions, condReady), "nothing was built")
 	})
+}
+
+// ROOT CAUSE:
+//
+// A promotion creates the revision ConfigMap, deletes the pending commit
+// ConfigMap, and then writes status. After a crash between the delete and
+// the status write, the restarted controller found no pending commit on the
+// API server and looked for the revision ConfigMap only in the cache. When
+// the cache had not delivered it yet, readCommitSource fell back to the
+// previous revision's content. For a blank Environment that content is
+// empty, so the commit was promoted without its EnvSpec and activation.
+//
+// readCommitSource now confirms on the API server that no recovery record
+// exists before it inherits the previous revision's content.
+func TestCommitRecovery(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recovers the committed content the cache has not delivered", func(t *testing.T) {
+		t.Parallel()
+
+		env, children := committingEnvironment(t, "commit-recover-stale")
+		content, err := workspaceobj.DecodeEnvironmentRevisionContent(pendingCommit(t, env, testValidEnvSpec))
+		require.NoError(t, err)
+
+		_, record, err := environmentrevision.Render(env, 2, env.Status.DraftVolumeClaimName, content)
+		require.NoError(t, err)
+		require.NotNil(t, record)
+		owned(t, env, record)
+		fixture := newRegressionFixture(t, env, append(children, record)...)
+
+		// The cache of the restarted controller has not delivered the
+		// revision ConfigMap the crashed pass created.
+		stale := true
+		cached := interceptor.NewClient(fixture.server, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok && stale && key.Name == record.Name {
+					return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		r := fixture.reconciler(cached)
+		// The pass may end with an error, as creating the revision ConfigMap
+		// the cache does not show conflicts, but it must not promote the
+		// commit without its content.
+		_ = fixture.reconcile(r)
+		assertCommittedContent(t, fixture.environment(), record.Name, content.Digest())
+
+		// Once the cache delivers the ConfigMap, the promotion completes.
+		stale = false
+		require.NoError(t, fixture.reconcile(r))
+
+		rev := workspaceobj.FindEnvironmentRevision(fixture.environment().Status, 2)
+		require.NotNil(t, rev, "the interrupted promotion completes")
+		assertCommittedContent(t, fixture.environment(), record.Name, content.Digest())
+	})
+}
+
+// assertCommittedContent checks that revision 2 of env, once recorded,
+// holds the committed EnvSpec in the ConfigMap name.
+func assertCommittedContent(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment, name, digest string) {
+	t.Helper()
+
+	rev := workspaceobj.FindEnvironmentRevision(env.Status, 2)
+	if rev == nil {
+		return
+	}
+
+	require.NotNil(t, rev.EnvSpecRef, "the promoted revision keeps the committed EnvSpec")
+	assert.Equal(t, name, rev.EnvSpecRef.Name)
+	assert.Equal(t, digest, rev.EnvSpecDigest)
 }

@@ -208,9 +208,23 @@ func readCommitSource(pass *environmentPass, nextRevision int64) (commitSource, 
 		return commitSource{kind: commitSourcePending, pending: pending}, nil
 	}
 
-	existing, err := pass.Get[corev1.ConfigMap](pass.key(workspaceobj.EnvironmentRevisionConfigMapName(env.Name, nextRevision)))
+	recordKey := pass.key(workspaceobj.EnvironmentRevisionConfigMapName(env.Name, nextRevision))
+
+	existing, err := pass.Get[corev1.ConfigMap](recordKey)
 	if err != nil {
 		return commitSource{}, err
+	}
+
+	if existing == nil {
+		// NOTICE: uncached read right before promoting a commit with the
+		// previous revision's content. After a crash between deleting the
+		// pending commit and the status write, the revision ConfigMap is
+		// the only record of the committed content, and a restarted
+		// controller's cache may not have delivered it yet.
+		existing, err = pass.GetLive[corev1.ConfigMap](recordKey)
+		if err != nil {
+			return commitSource{}, err
+		}
 	}
 
 	if existing != nil && metav1.IsControlledBy(existing, env) {

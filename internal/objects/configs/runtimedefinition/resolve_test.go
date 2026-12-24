@@ -217,6 +217,34 @@ func TestResolveSelection(t *testing.T) {
 		assert.Equal(t, decision.Skipped, decision.Runtime().Skipped)
 	})
 
+	t.Run("lists every accepted selecting definition as a candidate by priority", func(t *testing.T) {
+		t.Parallel()
+
+		decision := resolve(workspace(""),
+			newDef("low", withPriority(1)),
+			newDef("top", withPriority(5)),
+			newDef("middle-b", withPriority(3)),
+			newDef("middle-a", withPriority(3)),
+			newDef("broken", withPriority(9), rejected()),
+			newDef("gpu-only", withPriority(7), withWhen("hasGPU")),
+		)
+
+		require.True(t, decision.Resolved(), decision.Rejection)
+		assert.Equal(t, []string{"top", "middle-a", "middle-b", "low"}, decision.Candidates)
+	})
+
+	t.Run("lists the candidates of a rejected resolution", func(t *testing.T) {
+		t.Parallel()
+
+		decision := resolve(workspace(""),
+			newDef("beta", withPriority(10)),
+			newDef("alpha", withPriority(10)),
+		)
+
+		require.False(t, decision.Resolved())
+		assert.Equal(t, []string{"alpha", "beta"}, decision.Candidates)
+	})
+
 	t.Run("does not list an unaccepted definition whose selectors miss the workload", func(t *testing.T) {
 		t.Parallel()
 

@@ -179,6 +179,28 @@ func AcquireExecutorLease(
 	return admitted, err
 }
 
+// ExecutorLeaseRenewAt reads, from workspace as given (for example from the
+// informer cache), when AcquireExecutorLease would next write this Actor's
+// lease. The boolean is false when workspace holds no lease of this Actor for
+// its current incarnation, or the lease cannot be decoded.
+func ExecutorLeaseRenewAt(workspace *workspacesv1alpha1.Workspace, actorUID types.UID) (time.Time, bool) {
+	raw := workspace.Annotations[executorLeasePrefix+string(actorUID)]
+	if raw == "" {
+		return time.Time{}, false
+	}
+
+	var lease executorLease
+
+	err := json.Unmarshal([]byte(raw), &lease)
+	if err != nil || lease.ActorUID != actorUID || lease.WorkspaceUID != workspace.UID {
+		return time.Time{}, false
+	}
+
+	// NOTICE: AcquireExecutorLease skips the write while the lease expires
+	// more than half a LeaseDuration from now, so that is when it is due.
+	return lease.ExpiresAt.Add(-LeaseDuration / 2), true
+}
+
 // ReleaseExecutorLease removes only this Actor's lease, preserving concurrent
 // users. A replacement Workspace never inherits or releases another
 // incarnation's lease.

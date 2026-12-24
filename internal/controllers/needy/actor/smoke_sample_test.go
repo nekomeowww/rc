@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package needy
+package actorctrl
 
 import (
 	"os"
@@ -38,7 +38,7 @@ import (
 func TestPairedSmokeSample(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile("../../../config/samples/workspaces_v1alpha1_needy_smoke.yaml")
+	data, err := os.ReadFile("../../../../config/samples/workspaces_v1alpha1_needy_smoke.yaml")
 	require.NoError(t, err)
 
 	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package needy
+package actorctrl
 
 import (
 	"bytes"
@@ -183,7 +183,7 @@ type actorHarness struct {
 	t          *testing.T
 	client     client.Client
 	daemon     *fakeDaemon
-	reconciler *ActorReconciler
+	reconciler *Reconciler
 	now        time.Time
 }
 
@@ -201,12 +201,12 @@ func newActorHarness(t *testing.T, objects ...client.Object) *actorHarness {
 		daemon: newFakeDaemon(),
 		now:    time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC),
 	}
-	harness.reconciler = NewActorReconciler(
+	harness.reconciler = NewReconciler(
 		kube,
 		scheme,
 		needyTestConfig(),
-		WithActorDialer(harness.daemon),
-		WithActorClock(func() time.Time {
+		WithDialer(harness.daemon),
+		WithClock(func() time.Time {
 			return harness.now
 		}),
 	)
@@ -251,9 +251,9 @@ func TestActorWaitsForTheDaemon(t *testing.T) {
 
 	actor := harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, actor.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonWaitingForDaemon, actor.Status.Conditions[0].Reason)
-	assert.Contains(t, actor.Finalizers, actorFinalizer)
-	assert.Positive(t, result.RequeueAfter)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonWaitingForDaemon, readyReason(actor))
+	assert.Contains(t, actor.Finalizers, Finalizer)
+	assert.Zero(t, result.RequeueAfter, "a watch event starts the next pass")
 	assert.Empty(t, harness.daemon.minted)
 }
 
@@ -267,7 +267,7 @@ func TestActorExecutorConfiguration(t *testing.T) {
 
 	actor := harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, actor.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, actor.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(actor))
 	assert.Empty(t, harness.daemon.minted)
 }
 
@@ -326,7 +326,7 @@ func TestActorWaitsForItsRunnerBeforeCheckingPlacement(t *testing.T) {
 
 	actor := harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseStarting, actor.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonWaitingForRunner, actor.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonWaitingForRunner, readyReason(actor))
 	assert.Positive(t, result.RequeueAfter)
 	assert.Empty(t, harness.daemon.created)
 
@@ -336,7 +336,7 @@ func TestActorWaitsForItsRunnerBeforeCheckingPlacement(t *testing.T) {
 	harness.reconcile()
 	actor = harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, actor.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonRunnerFailed, actor.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonRunnerFailed, readyReason(actor))
 }
 
 func TestActorDoesNotCreateASecondRunAfterACrash(t *testing.T) {
@@ -368,7 +368,7 @@ func TestActorRefusesAProfileThatPicksRunners(t *testing.T) {
 
 	actor = harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, actor.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonInvalidProfile, actor.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonInvalidProfile, readyReason(actor))
 	assert.Empty(t, harness.daemon.minted)
 	assert.Empty(t, harness.daemon.created)
 }
@@ -386,7 +386,7 @@ func TestActorRevokesTheCredentialWhenPlacementFails(t *testing.T) {
 	// revoked once the Pod is gone.
 	harness.reconcile()
 	assert.Equal(t, []string{testActorRunner}, harness.daemon.revoked)
-	harness.now = harness.now.Add(actorPodLinger)
+	harness.now = harness.now.Add(podLinger)
 	harness.reconcile()
 	harness.reconcile()
 	assert.Equal(t, []string{testActorRunner, testActorRunner}, harness.daemon.revoked)
@@ -423,7 +423,7 @@ func TestActorFollowsTheRunAndRevokesAfterThePodEnds(t *testing.T) {
 	require.NoError(t, harness.client.Status().Update(context.Background(), pod))
 	harness.reconcile()
 	assert.Equal(t, []string{testActorRunner, testActorRunner}, harness.daemon.revoked)
-	assert.Equal(t, testTrueValue, harness.actor().Annotations[actorCredentialRevokedAnnotation])
+	assert.Equal(t, testTrueValue, harness.actor().Annotations[needypod.AnnotationCredentialRevoked])
 }
 
 func TestActorDeletesALingeringRunnerPod(t *testing.T) {
@@ -438,7 +438,7 @@ func TestActorDeletesALingeringRunnerPod(t *testing.T) {
 	harness.reconcile()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
 
-	harness.now = harness.now.Add(actorPodLinger)
+	harness.now = harness.now.Add(podLinger)
 	harness.reconcile()
 
 	var pod corev1.Pod
@@ -587,7 +587,7 @@ func TestActorFailsWhenRequiredEnvSecretIsMissing(t *testing.T) {
 
 	updated := harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, updated.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonInvalidProfile, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonInvalidProfile, readyReason(updated))
 	assert.Empty(t, harness.daemon.created)
 }
 
@@ -649,9 +649,9 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 
 	// First reconcile creates the Bridge Pod and waits for it to become Ready with a PodIP.
 	result := harness.reconcile()
-	assert.Positive(t, result.RequeueAfter)
+	assert.Zero(t, result.RequeueAfter, "a watch event starts the next pass")
 	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, harness.actor().Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(harness.actor()))
 	assert.Empty(t, harness.daemon.created)
 	assert.Empty(t, harness.daemon.minted)
 
@@ -707,9 +707,9 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 	require.NoError(t, harness.client.Status().Update(context.Background(), &bridgePod))
 
 	result = harness.reconcile()
-	assert.Positive(t, result.RequeueAfter)
+	assert.Zero(t, result.RequeueAfter, "a watch event starts the next pass")
 	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, harness.actor().Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(harness.actor()))
 	assert.Empty(t, harness.daemon.created)
 
 	// Mark the bridge container Running with a PodIP and reconcile again.
@@ -767,7 +767,7 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 	harness.reconcile()
 
 	err := harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod)
-	assert.True(t, apierrors.IsNotFound(err), "bridge Pod should be deleted immediately when Actor completes, without waiting for actorPodLinger")
+	assert.True(t, apierrors.IsNotFound(err), "bridge Pod should be deleted immediately when Actor completes, without waiting for podLinger")
 }
 
 func TestActorFailsWhenBridgePodFails(t *testing.T) {
@@ -799,7 +799,7 @@ func TestActorFailsWhenBridgePodFails(t *testing.T) {
 
 	harness.reconcile()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(harness.actor()))
 	assert.Empty(t, harness.daemon.created)
 }
 
@@ -838,7 +838,7 @@ func TestActorRejectsForeignBridgePod(t *testing.T) {
 
 	updated := harness.actor()
 	assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, updated.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(updated))
 	assert.Contains(t, updated.Status.Message, "not controlled by Actor")
 	assert.Empty(t, harness.daemon.created)
 
@@ -893,9 +893,9 @@ func TestActorWaitsForTerminatingBridgePod(t *testing.T) {
 	require.NoError(t, harness.client.Update(context.Background(), actor))
 
 	result := harness.reconcile()
-	assert.Positive(t, result.RequeueAfter)
+	assert.Zero(t, result.RequeueAfter, "a watch event starts the next pass")
 	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, harness.actor().Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(harness.actor()))
 	assert.Empty(t, harness.daemon.created)
 }
 
@@ -928,25 +928,25 @@ func TestEnsureBridgePodHandlesAlreadyExists(t *testing.T) {
 		}).Build()
 
 	daemon := newFakeDaemon()
-	reconciler := NewActorReconciler(
+	reconciler := NewReconciler(
 		kube,
 		scheme,
 		needyTestConfig(),
-		WithActorDialer(daemon),
-		WithActorClock(func() time.Time {
+		WithDialer(daemon),
+		WithClock(func() time.Time {
 			return time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 		}),
 	)
 
 	result, err := reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: testActorName})
 	require.NoError(t, err)
-	assert.Positive(t, result.RequeueAfter)
+	assert.Zero(t, result.RequeueAfter, "a watch event starts the next pass")
 	assert.Empty(t, daemon.created)
 
 	var updated workspacesv1alpha1.Actor
 	require.NoError(t, kube.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName}, &updated))
 	assert.Equal(t, workspacesv1alpha1.ActorPhasePending, updated.Status.Phase)
-	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(&updated))
 }
 
 func TestActorFailsWhenBridgePodDiesWhileRunning(t *testing.T) {
@@ -1018,7 +1018,7 @@ func TestActorFailsWhenBridgePodDiesWhileRunning(t *testing.T) {
 
 			updated := harness.actor()
 			assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, updated.Status.Phase)
-			assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, updated.Status.Conditions[0].Reason)
+			assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(updated))
 			assert.Contains(t, updated.Status.Message, "terminated unexpectedly")
 			assert.Equal(t, []string{testRunID}, harness.daemon.stopped)
 		})
@@ -1079,12 +1079,12 @@ func TestActorFinalizeDeletesBridgePod(t *testing.T) {
 // A transient daemon restart (Deployment present with 0 available replicas)
 // caused finalize to remove the finalizer and orphan the runner credential.
 //
-// Now IsGone checks Deployment/needy-daemon (matching Dial) and finalize
-// requeues on errNeedyDaemonNotReady whenever the Deployment still exists.
+// Now finalize keeps the finalizer while the Deployment still exists, and the
+// Deployment watch starts the pass that revokes the credential.
 func TestActorFinalizeCredentialRevocation(t *testing.T) {
 	t.Parallel()
 
-	t.Run("requeues credential revocation when daemon Deployment is temporarily unavailable", func(t *testing.T) {
+	t.Run("waits to revoke the credential while the daemon Deployment is unavailable", func(t *testing.T) {
 		t.Parallel()
 
 		harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
@@ -1104,8 +1104,8 @@ func TestActorFinalizeCredentialRevocation(t *testing.T) {
 		require.NoError(t, harness.client.Delete(context.Background(), harness.actor()))
 
 		result := harness.reconcile()
-		assert.Equal(t, needyDaemonPoll, result.RequeueAfter, "must requeue instead of orphaning credential")
-		assert.Contains(t, harness.actor().Finalizers, actorFinalizer, "finalizer must stay until daemon returns")
+		assert.Zero(t, result.RequeueAfter, "the daemon Deployment watch starts the next pass")
+		assert.Contains(t, harness.actor().Finalizers, Finalizer, "finalizer must stay until daemon returns")
 
 		// Bring daemon back and verify revocation completes and finalizer is removed.
 		deployment.Status.AvailableReplicas = 1
@@ -1257,7 +1257,7 @@ func TestActorExecutorReadiness(t *testing.T) {
 		harness.daemon.offline[needypod.WorkspaceRunnerName(testExecutorName)] = true
 		harness.reconcile()
 		assert.Empty(t, harness.daemon.created)
-		assert.Equal(t, "ExecutorWarming", harness.actor().Status.Conditions[0].Reason)
+		assert.Equal(t, "ExecutorWarming", readyReason(harness.actor()))
 		harness.daemon.offline[needypod.WorkspaceRunnerName(testExecutorName)] = false
 		harness.reconcile()
 		assert.Len(t, harness.daemon.created, 1)
@@ -1274,7 +1274,7 @@ func TestActorExecutorReadiness(t *testing.T) {
 		harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
 		harness.daemon.placement = needy.ErrPlacementUnavailable
 		harness.reconcile()
-		assert.Equal(t, "ExecutorWarming", harness.actor().Status.Conditions[0].Reason)
+		assert.Equal(t, "ExecutorWarming", readyReason(harness.actor()))
 		assert.NotEqual(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
 		harness.daemon.placement = nil
 		harness.reconcile()
@@ -1310,7 +1310,7 @@ func TestActorExecutorReadiness(t *testing.T) {
 			harness.reconcile()
 			assert.Equal(t, workspacesv1alpha1.ActorPhaseFailed, harness.actor().Status.Phase)
 			assert.Equal(t, []string{testRunID}, harness.daemon.stopped)
-			assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, harness.actor().Status.Conditions[0].Reason)
+			assert.Equal(t, workspacesv1alpha1.ActorReasonExecutorNotReady, readyReason(harness.actor()))
 		})
 	}
 }
@@ -1379,7 +1379,7 @@ func TestActorTransientAPIErrorsDoNotFailInvalidProfile(t *testing.T) {
 				},
 			}).Build()
 
-		reconciler := NewActorReconciler(kube, scheme, needyTestConfig(), WithActorDialer(newFakeDaemon()))
+		reconciler := NewReconciler(kube, scheme, needyTestConfig(), WithDialer(newFakeDaemon()))
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: testActorName})
 		require.ErrorIs(t, err, apiBoom)
@@ -1414,7 +1414,7 @@ func TestActorTransientAPIErrorsDoNotFailInvalidProfile(t *testing.T) {
 
 		cfg := needyTestConfig()
 		cfg.NetworkPolicies = true
-		reconciler := NewActorReconciler(kube, scheme, cfg, WithActorDialer(newFakeDaemon()))
+		reconciler := NewReconciler(kube, scheme, cfg, WithDialer(newFakeDaemon()))
 
 		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{Namespace: testNamespace, Name: testActorName})
 		require.ErrorIs(t, err, apiBoom)

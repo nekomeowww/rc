@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package needy
+package daemonctrl
 
 import (
 	"context"
@@ -49,7 +49,7 @@ type needyHarness struct {
 	now        time.Time
 }
 
-func newNeedyHarness(t *testing.T, config Config, objects ...client.Object) *needyHarness {
+func newNeedyHarness(t *testing.T, config needypod.Config, objects ...client.Object) *needyHarness {
 	t.Helper()
 	scheme := needyTestScheme(t)
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
@@ -277,14 +277,14 @@ func TestNeedyScalesTheDaemonToZeroWhenUnused(t *testing.T) {
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas, "the credential is not revoked yet")
 
 	require.NoError(t, harness.get(testActorName, &actor))
-	actor.Annotations = map[string]string{actorCredentialRevokedAnnotation: testTrueValue}
+	actor.Annotations = map[string]string{needypod.AnnotationCredentialRevoked: testTrueValue}
 	require.NoError(t, harness.client.Update(context.Background(), &actor))
 	result := harness.reconcile()
 	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
 	assert.Equal(t, int32(1), *deployment.Spec.Replicas, "the run can still be read")
-	assert.Equal(t, needyDaemonGrace+time.Second, result.RequeueAfter)
+	assert.Equal(t, needypod.DaemonGrace+time.Second, result.RequeueAfter)
 
-	harness.now = harness.now.Add(needyDaemonGrace)
+	harness.now = harness.now.Add(needypod.DaemonGrace)
 
 	harness.reconcile()
 	require.NoError(t, harness.get(needypod.DaemonName, &deployment))
@@ -339,7 +339,7 @@ func TestNeedyManagerConfig(t *testing.T) {
 
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("needy:\n  image: example.com/needy:1\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
-	harness := newNeedyHarness(t, Config{}, executorWorkspace())
+	harness := newNeedyHarness(t, needypod.Config{}, executorWorkspace())
 	harness.reconciler.managerConfig = store
 	harness.reconcile()
 

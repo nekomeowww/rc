@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
-	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
+	"github.com/nekomeowww/rc/internal/needypod"
 )
 
 // NeedyOptions configures needy Actors and executor Workspaces.
@@ -75,14 +75,14 @@ func (o *NeedyOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build validates the needy flags and returns a NeedyConfig.
-func (o *NeedyOptions) Build() (needycontroller.Config, error) {
+func (o *NeedyOptions) Build() (needypod.Config, error) {
 	config, err := o.parse()
 	if err != nil {
-		return needycontroller.Config{}, err
+		return needypod.Config{}, err
 	}
 
 	if config.DaemonKVM && config.KVMResource == "" {
-		return needycontroller.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
+		return needypod.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
 	}
 
 	return config, nil
@@ -90,21 +90,21 @@ func (o *NeedyOptions) Build() (needycontroller.Config, error) {
 
 // parse decodes flag syntax before ConfigMap merging; cross-field validation
 // happens on the effective ManagerConfig rather than a partial overlay.
-func (o *NeedyOptions) parse() (needycontroller.Config, error) {
+func (o *NeedyOptions) parse() (needypod.Config, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.KVMNodeSelector)
 	if err != nil {
-		return needycontroller.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
+		return needypod.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
 	}
 
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.KVMTolerations) != "" {
 		err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations)
 		if err != nil {
-			return needycontroller.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
+			return needypod.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
 		}
 	}
 
-	config := needycontroller.Config{
+	config := needypod.Config{
 		Image:               o.Image,
 		KVMResource:         corev1.ResourceName(o.KVMResource),
 		KVMNodeSelector:     selector,
@@ -120,7 +120,7 @@ func (o *NeedyOptions) parse() (needycontroller.Config, error) {
 		if cidr = strings.TrimSpace(cidr); cidr != "" {
 			_, _, err := net.ParseCIDR(cidr)
 			if err != nil {
-				return needycontroller.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
+				return needypod.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
 			}
 
 			config.GatewayBlockCIDRs = append(config.GatewayBlockCIDRs, cidr)

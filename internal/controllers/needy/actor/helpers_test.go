@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package needy
+package actorctrl
 
 import (
 	"testing"
@@ -23,11 +23,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/needypod"
 )
 
 const (
@@ -40,8 +42,8 @@ const (
 	testProxyURL     = "socks5h://203.0.113.10:1080"
 )
 
-func needyTestConfig() Config {
-	return Config{
+func needyTestConfig() needypod.Config {
+	return needypod.Config{
 		Image:           testNeedyImage,
 		KVMResource:     testKVMResource,
 		KVMNodeSelector: labels.Set{testKVMResource: testTrueValue},
@@ -79,4 +81,15 @@ func executorWorkspace() *workspacesv1alpha1.Workspace {
 			Needy: &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}},
 		},
 	}
+}
+
+// readyReason returns the reason of the Actor's Ready condition, or "" when
+// it has none.
+func readyReason(actor *workspacesv1alpha1.Actor) string {
+	ready := meta.FindStatusCondition(actor.Status.Conditions, workspacesv1alpha1.ActorConditionReady)
+	if ready == nil {
+		return ""
+	}
+
+	return ready.Reason
 }

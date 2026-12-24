@@ -134,3 +134,41 @@ func TestAcquireExecutorLeaseIncarnation(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, admitted, "maximum run cannot be extended by an Actor")
 }
+
+func TestExecutorLeaseRenewAt(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{Name: "leased-executor", Namespace: "leasing", UID: "leased-workspace-uid"}
+	actor := &workspacesv1alpha1.Actor{Name: "leasing-actor", Namespace: workspace.Namespace, UID: "leasing-actor-uid"}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, actor).Build()
+
+	t.Run("reports no lease before the first admission", func(t *testing.T) {
+		t.Parallel()
+
+		_, held := workspacesmodel.ExecutorLeaseRenewAt(workspace, actor.UID)
+		assert.False(t, held)
+	})
+
+	t.Run("is due half a lease before it expires", func(t *testing.T) {
+		t.Parallel()
+
+		leased := workspace.DeepCopy()
+		admitted, err := workspacesmodel.AcquireExecutorLease(newSession(kube), leased, actor, now, now.Add(time.Hour))
+		require.NoError(t, err)
+		require.True(t, admitted)
+		require.NoError(t, kube.Get(context.Background(), client.ObjectKeyFromObject(leased), leased))
+
+		renewAt, held := workspacesmodel.ExecutorLeaseRenewAt(leased, actor.UID)
+		require.True(t, held)
+		assert.True(t, now.Add(workspacesmodel.LeaseDuration/2).Equal(renewAt), "renew at %s", renewAt)
+
+		other := leased.DeepCopy()
+		other.UID = "other-workspace-uid"
+		_, held = workspacesmodel.ExecutorLeaseRenewAt(other, actor.UID)
+		assert.False(t, held, "a replacement Workspace does not inherit the lease")
+	})
+}

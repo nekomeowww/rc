@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,6 +43,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -173,6 +175,25 @@ func simulateWarmPodClaim(
 		pvc.Labels[workspaceobj.WorkspaceManagedByLabel] = ws.Name
 		pvc.Labels[warmpods.StateLabel] = warmpods.StateClaimed
 		require.NoError(t, cli.Update(ctx, pvc))
+	}
+}
+
+func availableLabels(pool *workspacesv1alpha1.WorkspaceWarmPool) map[string]string {
+	return map[string]string{
+		warmpods.PoolNameLabel: pool.Name,
+		warmpods.StateLabel:    warmpods.StateAvailable,
+	}
+}
+
+func poolOwnerReferences(pool *workspacesv1alpha1.WorkspaceWarmPool) []metav1.OwnerReference {
+	return []metav1.OwnerReference{
+		{
+			APIVersion: workspacesv1alpha1.GroupVersion.String(),
+			Kind:       "WorkspaceWarmPool",
+			Name:       pool.Name,
+			UID:        pool.UID,
+			Controller: ptr.To(true),
+		},
 	}
 }
 
@@ -1209,8 +1230,9 @@ rollouts:
 				},
 			}
 			idlePod := &corev1.Pod{
-				Name:      "pool-rejected-scaledown-pod-1",
-				Namespace: testNamespace,
+				Name:            "pool-rejected-scaledown-pod-1",
+				Namespace:       testNamespace,
+				OwnerReferences: poolOwnerReferences(pool),
 				Labels: map[string]string{
 					warmpods.PoolNameLabel: pool.Name,
 					warmpods.StateLabel:    warmpods.StateAvailable,
@@ -1584,7 +1606,7 @@ rollouts:
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		defer queue.ShutDown()
 
-		watchHandler := reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](reconciler.warmPoolsForRuntimeDefinition)
+		watchHandler := reconcilex.NewWatchHandler(runtimedefinitionctrl.NamespaceMapper[workspacesv1alpha1.WorkspaceWarmPoolList](reconciler.Client))
 		watchHandler.Update(t.Context(), event.UpdateEvent{
 			ObjectOld: oldDef,
 			ObjectNew: newDef,
@@ -1666,9 +1688,17 @@ rollouts:
 		t.Parallel()
 
 		pool := &workspacesv1alpha1.WorkspaceWarmPool{
-			Name:      "pool-guard",
-			Namespace: testNamespace,
-			UID:       "pool-guard-uid",
+			Name:       "pool-guard",
+			Namespace:  testNamespace,
+			UID:        "pool-guard-uid",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+				Replicas: 0,
+				Image:    testRunnerImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("1Gi"),
+				},
+			},
 		}
 		foreignPVC := &corev1.PersistentVolumeClaim{
 			Name:      "foreign-home",
@@ -1684,8 +1714,10 @@ rollouts:
 			},
 		}
 		pod := &corev1.Pod{
-			Name:      "pool-guard-pod-1",
-			Namespace: testNamespace,
+			Name:            "pool-guard-pod-1",
+			Namespace:       testNamespace,
+			Labels:          availableLabels(pool),
+			OwnerReferences: poolOwnerReferences(pool),
 			Spec: corev1.PodSpec{
 				Volumes: []corev1.Volume{
 					{
@@ -1698,11 +1730,22 @@ rollouts:
 			},
 		}
 
-		cli := k8stest.NewFakeClientBuilder(t, pool, foreignPVC, pod).Build()
-		kube := reconcilex.NewKube(cli, reconcilex.WithLiveReader(cli), reconcilex.WithScheme(cli.Scheme()))
-		session := reconcilex.NewSession(t.Context(), kube)
+		cli := k8stest.NewFakeClientBuilder(t, pool, foreignPVC, pod).
+			WithStatusSubresource(pool).
+			Build()
+		reconciler := &WorkspaceWarmPoolReconciler{
+			Client: cli,
+			Scheme: cli.Scheme(),
+			Config: workspacetest.NewManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+			}),
+		}
 
-		require.NoError(t, deleteWarmPodAndClaims(session, pool, pod))
+		_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
+		require.NoError(t, err)
+
+		err = cli.Get(t.Context(), client.ObjectKeyFromObject(pod), new(corev1.Pod))
+		require.True(t, apierrors.IsNotFound(err), "the surplus warm Pod is deleted")
 
 		remaining := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cli.Get(t.Context(), client.ObjectKeyFromObject(foreignPVC), remaining))
@@ -1726,8 +1769,9 @@ rollouts:
 			},
 		}
 		failedPod := &corev1.Pod{
-			Name:      "pool-terminal-neg-pod-1",
-			Namespace: testNamespace,
+			Name:            "pool-terminal-neg-pod-1",
+			Namespace:       testNamespace,
+			OwnerReferences: poolOwnerReferences(pool),
 			Labels: map[string]string{
 				warmpods.PoolNameLabel: pool.Name,
 				warmpods.StateLabel:    warmpods.StateAvailable,

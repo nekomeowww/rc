@@ -288,6 +288,22 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 
 			return c.Create(ctx, obj, opts...)
 		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			h.calls.add("update")
+			if funcs.Update != nil {
+				return funcs.Update(ctx, c, obj, opts...)
+			}
+
+			return c.Update(ctx, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			h.calls.add("list")
+			if funcs.List != nil {
+				return funcs.List(ctx, c, list, opts...)
+			}
+
+			return c.List(ctx, list, opts...)
+		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			h.calls.add("delete")
 			if funcs.Delete != nil {

@@ -23,7 +23,6 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -43,30 +42,6 @@ const (
 	// StateClaimed marks a warm Pod or PVC adopted by a Workspace.
 	StateClaimed = "claimed"
 )
-
-// FindManyAvailableLiveIn lists all available warm Pods belonging to pool
-// directly from the live APIReader.
-func FindManyAvailableLiveIn(s reconcilex.Session, pool *workspacesv1alpha1.WorkspaceWarmPool) ([]corev1.Pod, error) {
-	return FindManyAvailableLiveByName(s, pool.Namespace, pool.Name)
-}
-
-// FindManyAvailableLiveByName lists all available warm Pods for poolName in
-// namespace directly from the live APIReader.
-func FindManyAvailableLiveByName(s reconcilex.Session, namespace, poolName string) ([]corev1.Pod, error) {
-	list, err := s.Kube().ListMany[*corev1.PodList](
-		s,
-		client.InNamespace(namespace),
-		client.MatchingLabels{
-			PoolNameLabel: poolName,
-			StateLabel:    StateAvailable,
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list available warm Pods for pool %s: %w", poolName, err)
-	}
-
-	return list.Items, nil
-}
 
 // FindManyAvailableByName lists the available warm Pods for poolName in
 // namespace from the cache. A Pod the cache still shows as available may
@@ -125,29 +100,6 @@ func FindManyClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspac
 	return lo.Filter(list.Items, func(pod corev1.Pod, _ int) bool {
 		return metav1.IsControlledBy(&pod, ws)
 	}), nil
-}
-
-// DeleteWithRV deletes an idle warm Pod with a ResourceVersion precondition so
-// a Pod concurrently claimed by a Workspace is never deleted out from under it.
-// It returns (false, nil) when the Pod was already deleted or conflicted with a
-// concurrent claim.
-func DeleteWithRV(s reconcilex.Session, pod *corev1.Pod) (bool, error) {
-	if pod == nil {
-		return false, nil
-	}
-
-	rv := pod.ResourceVersion
-
-	deleted, err := s.Kube().DeleteOne(s, pod, client.Preconditions{ResourceVersion: &rv})
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			return false, nil
-		}
-
-		return false, fmt.Errorf("delete warm Pod %s: %w", pod.Name, err)
-	}
-
-	return deleted, nil
 }
 
 // HomeClaimName returns the name of the home PersistentVolumeClaim mounted by

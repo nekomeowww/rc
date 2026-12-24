@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package devices
+package devicewarmpoolctrl
 
 import (
 	"context"
@@ -35,7 +35,6 @@ import (
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -61,12 +60,12 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 			},
 		}
 
-		def.Spec.Defaults.RuntimeClassName = new("simulator")
+		def.Spec.Defaults.RuntimeClassName = new(testRuntimeClass)
 		runtimeDef := k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 			Name: "placement",
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{
 				Match: configsv1alpha1.RuntimeDefinitionMatch{
-					RuntimeClasses: []string{"simulator"},
+					RuntimeClasses: []string{testRuntimeClass},
 					Namespaces:     []string{testNamespace},
 				},
 				Pod: &runtimedef.PodRequirements{NodeSelector: map[string]string{"hardware": "sim"}},
@@ -87,8 +86,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.List(ctx, &podList,
 			client.InNamespace(testNamespace),
 			client.MatchingLabels{
-				deviceobj.LabelWarmPoolName: testWarmPoolName,
-				labelWarmPoolState:          warmPoolStateAvailable,
+				deviceobj.LabelWarmPoolName:  testWarmPoolName,
+				deviceobj.LabelWarmPoolState: deviceobj.WarmPoolStateAvailable,
 			},
 		))
 		require.Len(t, podList.Items, 2)
@@ -131,7 +130,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.Get(ctx, client.ObjectKeyFromObject(warmPod), warmPod))
 		warmPod.OwnerReferences = nil
 		require.NoError(t, controllerutil.SetControllerReference(dev, warmPod, fakeClient.Scheme()))
-		warmPod.Labels[labelWarmPoolState] = warmPoolStateClaimed
+		warmPod.Labels[deviceobj.LabelWarmPoolState] = deviceobj.WarmPoolStateClaimed
 		warmPod.Labels[deviceobj.LabelDeviceName] = dev.Name
 		require.NoError(t, fakeClient.Update(ctx, warmPod))
 		assert.NotEmpty(t, warmPVCName)
@@ -147,8 +146,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, fakeClient.List(ctx, &afterRollover,
 			client.InNamespace(testNamespace),
 			client.MatchingLabels{
-				deviceobj.LabelWarmPoolName: testWarmPoolName,
-				labelWarmPoolState:          warmPoolStateAvailable,
+				deviceobj.LabelWarmPoolName:  testWarmPoolName,
+				deviceobj.LabelWarmPoolState: deviceobj.WarmPoolStateAvailable,
 			},
 		))
 		assert.Len(t, afterRollover.Items, 2, "pool should replenish back to 2 fresh replicas after rollover")
@@ -224,8 +223,8 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 	// checking metav1.IsControlledBy(obj, pool) or ResourceVersion preconditions,
 	// risking deletion of resources concurrently adopted by a Device.
 	//
-	// warmPoolStore.deleteReplica now verifies metav1.IsControlledBy(obj, pool)
-	// before deleting companion PVCs and Secrets.
+	// deleteReplica now verifies metav1.IsControlledBy(obj, pool) before
+	// deleting companion PVCs and Secrets.
 	t.Run("does not delete warm PVC or Secret already adopted by a Device", func(t *testing.T) {
 		t.Parallel()
 
@@ -282,9 +281,16 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(dev, &sec, fakeClient.Scheme()))
 		require.NoError(t, fakeClient.Update(ctx, &sec))
 
-		kube := reconcilex.NewKube(fakeClient, reconcilex.WithLiveReader(fakeClient), reconcilex.WithScheme(fakeClient.Scheme()))
-		store := warmPoolStore{kube: kube}
-		require.NoError(t, store.deleteReplica(ctx, pool, warmPod))
+		// Scale the pool to zero: the warm Pod is surplus and is deleted.
+		require.NoError(t, fakeClient.Get(ctx, client.ObjectKeyFromObject(pool), pool))
+		pool.Spec.Replicas = 0
+		require.NoError(t, fakeClient.Update(ctx, pool))
+
+		_, err = poolReconciler.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: pool.Name})
+		require.NoError(t, err)
+
+		err = fakeClient.Get(ctx, client.ObjectKeyFromObject(warmPod), new(corev1.Pod))
+		require.True(t, apierrors.IsNotFound(err), "the surplus warm Pod is deleted")
 
 		// Adopted PVC and Secret MUST still exist.
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: pvcName}, &corev1.PersistentVolumeClaim{}))

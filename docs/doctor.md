@@ -25,7 +25,7 @@ derive them again on the client:
 | Finding | Source |
 | --- | --- |
 | `MissingStorage`, `PVCConflict` | `StorageReady` (Workspace, WorkspaceEnvironment, Repository) or `VolumeReady` (Worktree) with reason `VolumeClaimLost` or `VolumeClaimConflict` |
-| `MissingRuntime`, `TerminalRuntimePod` | Workspace `Ready` with reason `RuntimeMissing` or `RuntimeTerminal`; the `Degraded` reason (`RuntimeFailed`, `RuntimeCompleted`) is in the message |
+| `MissingRuntime`, `TerminalRuntimePod` | Workspace `RuntimeReady` with reason `RuntimeMissing` or `RuntimeTerminal`. The message says whether the runtime completed or failed, and why. `Ready` can name another condition first, so doctor reads `RuntimeReady` |
 | `DeletionPending`, `DeletionBlocker` | `DeletionBlocked` (Workspace, Worktree, Repository): reason, message and the time since its last transition. Other kinds, and these kinds before the controller writes the condition, show their finalizers instead |
 | `StorageUnpublished` | Status names no PVC. Doctor never predicts a PVC name from the object name |
 | Execution completion time | `status.completedAt` on WorkspaceExec, WorktreeExec, RepositoryExec and RepositorySync |
@@ -43,6 +43,49 @@ Doctor keeps these checks on the client, because status cannot report them:
 - Thresholds: `LongUnhealthy`, `LargeStorageRequest`, and `ProvisioningFailure`
   from PVC Events.
 
+## RuntimeDefinition checks before an upgrade
+
+Doctor also checks RuntimeDefinitions with the resolver of the `rcctl` version
+you run ([ADR 0016](adr/0016-resolve-one-runtime-definition-per-workload.md)).
+Run the `rcctl` of the release you upgrade to, before you upgrade the manager:
+
+```sh
+rcctl doctor -A
+rcctl doctor -A --manager-namespace rc-system --manager-configmap rc-manager-config
+```
+
+ADR 0016 removes stacking. Exactly one definition applies to a workload: the
+selecting definition with the highest priority. A conflict between the
+definition and the workload fails resolution. Doctor reports what changes:
+
+| Finding | Meaning | Fix |
+| --- | --- | --- |
+| `RuntimeDefinitionTie` | Two or more definitions select the Workspace or Device at its highest priority. It does not start, and a running one keeps its Pod but reports `RuntimeResolved=False` | Give one definition a higher priority, or narrow `spec.match` |
+| `RuntimeSchedulingConflict` | The applied definition and the workload set the same `nodeSelector` key to different values, both set `affinity`, or set different `hostUsers` | Remove the field from one side |
+| `RuntimeResolutionRejected` | The resolver rejects the workload for another reason, for example a Feature the runtime does not provide | Read the reason in the message |
+| `RuntimeDefinitionStacking` | Several definitions select the workload. Only the first one listed applies; fields set only by the others no longer reach it | Merge the definitions into one per target |
+| `RuntimeDefinitionInvalid` | The definition fails validation in this version (for example a `match.when` that does not compile). It is not a candidate | Fix the definition |
+| `RuntimeDefinitionNotAccepted` | The cluster reports `Accepted=False`, but the definition is valid in this version. The manager may run another version | Check the manager version |
+| `RuntimeDefinitionNotValidated` | No RuntimeDefinition controller has validated the current generation yet. This is expected before an upgrade | None |
+| `LegacyDockerPlacement` | The manager config still sets `docker.nodeSelector` or `docker.tolerations`, which are removed | Express the placement as a RuntimeDefinition that matches the Docker runtime build |
+| `ManagerConfigUnavailable` | Doctor could not read or decode the manager config, so it used the built-in defaults | Check `--manager-namespace` and `--manager-configmap` |
+
+How these checks work:
+
+- Doctor validates every definition itself and does not trust its `Accepted`
+  condition, because a cluster that runs an older manager has no
+  RuntimeDefinition controller.
+- It reads the manager config from the ConfigMap. Manager flags are not
+  visible to it. It ignores the removed Docker placement fields after it
+  reports them, so the other settings still apply.
+- It resolves each Workspace and Device with the same code the controllers
+  run, and treats a Workspace that names a runtime Pod in status as running.
+- Runtime findings are under `runtime` in JSON and YAML output.
+
+`rcctl workspace get` and `rcctl device get` show the Resolved Runtime each
+workload recorded in `status.runtime`, and its `RuntimeResolved` and
+`Outdated` conditions.
+
 Execution history is not a doctor or cleanup concern: each Workspace's
 supervisor keeps and prunes it, and `rcctl ps -a` lists it. See
 [`design/workspace-exec-history.md`](design/workspace-exec-history.md).
@@ -50,7 +93,7 @@ supervisor keeps and prunes it, and `rcctl ps -a` lists it. See
 ## Verification
 
 ```sh
-go test ./internal/audit ./internal/cli/rcctl/... -count=1
+go test ./internal/rcctl/... -count=1
 make lint
 ```
 

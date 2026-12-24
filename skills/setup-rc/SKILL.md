@@ -10,7 +10,7 @@ Prepare an existing Kubernetes cluster for rc. This skill does not create a clus
 ## Discover, then obtain approval
 
 1. Inspect kubeconfig context, connectivity, namespaces, rc CRDs/controller, and available StorageClasses without exposing credential contents. Select an existing namespace or propose an isolated one. Verify the chosen StorageClass supports CSI PVC cloning from CSI/vendor documentation or an approved clone probe; do not infer it merely from dynamic provisioning.
-2. If an installation is already healthy, do not reinstall it. Report the detected state and proceed only with requested bootstrap work.
+2. If an installation is already healthy, do not reinstall it. Report the detected state and proceed only with requested bootstrap work. Before an approved upgrade, run the target release's `rcctl doctor -A` and report its RuntimeDefinition findings (ties, conflicts, stacking, removed `docker.nodeSelector`/`docker.tolerations`); the operator fixes them first.
 3. Before applying manifests, creating a namespace, or importing credentials, summarize the exact context, namespace, StorageClass, and resources to be changed, then obtain explicit user approval.
 
 ## Install and verify

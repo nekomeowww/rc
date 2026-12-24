@@ -56,9 +56,9 @@ import (
 	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
 	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
-	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
 	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
+	devicewarmpoolctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicewarmpool"
 	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
 	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
@@ -461,7 +461,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-warmpool",
-			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
+			Setup: (&devicewarmpoolctrl.DeviceWarmPoolReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),

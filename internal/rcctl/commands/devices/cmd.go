@@ -346,6 +346,12 @@ func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
 		},
 	}
 
+	fields = append(fields, command.ResolvedRuntimeFields(
+		dev.Status.Runtime,
+		apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionRuntimeResolved),
+		apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionOutdated),
+	)...)
+
 	if cond := apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionReady); cond != nil {
 		val := string(cond.Status)
 		if cond.Reason != "" {

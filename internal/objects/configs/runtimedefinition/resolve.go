@@ -117,6 +117,10 @@ type Decision struct {
 	// Skipped lists the definitions that would select the workload but are not
 	// accepted, sorted by name.
 	Skipped []runtimedef.SkippedDefinition
+	// Candidates names every accepted definition that selects the workload,
+	// by priority (highest first), then by name. Only the first one applies;
+	// more than one shows a workload that relied on stacking definitions.
+	Candidates []string
 }
 
 // Resolved reports whether resolution produced a plan.
@@ -198,13 +202,19 @@ func (r *Rejection) String() string {
 func Resolve(in Input) Decision {
 	ctx := evalContext(in.Workload)
 	skipped := skippedDefinitions(in.Definitions, ctx)
+	candidates := candidateDefinitions(in.Definitions, ctx)
 
-	plan, rejection := resolvePlan(in, ctx)
+	plan, rejection := resolvePlan(in, candidates)
 	if rejection == nil {
 		rejection = checkNoFallback(in.Definitions, in.Current.Recorded)
 	}
 
-	decision := Decision{Plan: plan, Rejection: rejection, Skipped: skipped}
+	decision := Decision{
+		Plan:       plan,
+		Rejection:  rejection,
+		Skipped:    skipped,
+		Candidates: lo.Map(candidates, func(def *Definition, _ int) string { return def.Name }),
+	}
 	if rejection != nil {
 		decision.Plan = nil
 		decision.Action = lo.Ternary(in.Current.HasPod, ActionHold, ActionBlock)
@@ -243,8 +253,27 @@ func skippedDefinitions(defs []Definition, ctx managerconfig.EvalContext) []runt
 	return skipped
 }
 
-func resolvePlan(in Input, ctx managerconfig.EvalContext) (*Plan, *Rejection) {
-	winner, rejection := selectWinner(in.Definitions, ctx)
+// candidateDefinitions returns the accepted definitions that select the
+// workload, by priority (highest first), then by name.
+func candidateDefinitions(defs []Definition, ctx managerconfig.EvalContext) []*Definition {
+	candidates := make([]*Definition, 0, len(defs))
+
+	for i := range defs {
+		def := &defs[i]
+		if def.NotAccepted == "" && def.Match.Matches(ctx) {
+			candidates = append(candidates, def)
+		}
+	}
+
+	slices.SortFunc(candidates, func(a, b *Definition) int {
+		return cmp.Or(cmp.Compare(b.Priority, a.Priority), cmp.Compare(a.Name, b.Name))
+	})
+
+	return candidates
+}
+
+func resolvePlan(in Input, candidates []*Definition) (*Plan, *Rejection) {
+	winner, rejection := selectWinner(candidates)
 	if rejection != nil {
 		return nil, rejection
 	}
@@ -300,34 +329,20 @@ func resolvePlan(in Input, ctx managerconfig.EvalContext) (*Plan, *Rejection) {
 	return plan, nil
 }
 
-// selectWinner returns the accepted selecting definition with the highest
-// priority, nil when none selects the workload, or a rejection on a tie.
-func selectWinner(defs []Definition, ctx managerconfig.EvalContext) (*Definition, *Rejection) {
-	top := make([]*Definition, 0, 2)
-
-	for i := range defs {
-		def := &defs[i]
-		if def.NotAccepted != "" || !def.Match.Matches(ctx) {
-			continue
-		}
-
-		switch {
-		case len(top) == 0 || def.Priority > top[0].Priority:
-			top = append(top[:0], def)
-		case def.Priority == top[0].Priority:
-			top = append(top, def)
-		}
+// selectWinner returns the candidate with the highest priority, nil when no
+// definition selects the workload, or a rejection on a tie. candidates is
+// sorted as candidateDefinitions sorts it.
+func selectWinner(candidates []*Definition) (*Definition, *Rejection) {
+	if len(candidates) == 0 {
+		return nil, nil
 	}
 
-	switch len(top) {
-	case 0:
-		return nil, nil
-	case 1:
+	top := lo.Filter(candidates, func(def *Definition, _ int) bool { return def.Priority == candidates[0].Priority })
+	if len(top) == 1 {
 		return top[0], nil
 	}
 
 	names := lo.Map(top, func(def *Definition, _ int) string { return fmt.Sprintf("%q", def.Name) })
-	slices.Sort(names)
 
 	return nil, &Rejection{
 		Reason:  ReasonDefinitionTie,

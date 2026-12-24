@@ -41,6 +41,7 @@ import (
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -700,6 +701,36 @@ func TestListAndGetDevices(t *testing.T) {
 
 		assert.Equal(t, "ws-status", wsField)
 	})
+}
+
+func TestDeviceDetailFieldsShowResolvedRuntime(t *testing.T) {
+	t.Parallel()
+
+	dev := &devicesv1alpha1.Device{
+		ObjectMeta: metav1.ObjectMeta{Name: testDeviceCLI, Namespace: testNamespace}, //nolint:modernize // standard Kubernetes API struct literal style
+		Status: devicesv1alpha1.DeviceStatus{
+			Runtime: &runtimedef.ResolvedRuntime{
+				Definition:  &runtimedef.AppliedDefinition{Name: "sysbox", Generation: 2},
+				Fingerprint: "0123456789abcdef0123",
+				Features:    []runtimedef.EnabledFeature{{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeHostDevice)}},
+			},
+			Conditions: []metav1.Condition{
+				{Type: devicesv1alpha1.DeviceConditionRuntimeResolved, Status: metav1.ConditionTrue, Reason: "Resolved", Message: `Resolved RuntimeDefinition "sysbox" generation 2`},
+				{Type: devicesv1alpha1.DeviceConditionOutdated, Status: metav1.ConditionFalse, Reason: "Current"},
+			},
+		},
+	}
+
+	values := map[string]any{}
+	for _, field := range deviceDetailFields(dev) {
+		values[field.Name] = field.Value
+	}
+
+	assert.Equal(t, `True (Resolved): Resolved RuntimeDefinition "sysbox" generation 2`, values["Runtime resolved"])
+	assert.Equal(t, "sysbox (generation 2)", values["Runtime definition"])
+	assert.Equal(t, "0123456789ab", values["Runtime fingerprint"])
+	assert.Equal(t, "gpu=HostDevice", values["Runtime features"])
+	assert.Equal(t, "False (Current)", values["Outdated"])
 }
 
 func TestWorkspaceAttachmentsAndDesiredState(t *testing.T) {

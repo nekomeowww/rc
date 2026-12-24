@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/audit"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
@@ -16,10 +17,14 @@ import (
 
 const doctorCommand = "doctor"
 
+// defaultManagerNamespace is the namespace of the default rc install.
+const defaultManagerNamespace = "rc-system"
+
 type scanOptions struct {
 	policy        audit.Policy
 	allNamespaces bool
 	largePVC      string
+	managerConfig audit.ManagerConfigRef
 	output        clioutput.Options
 }
 
@@ -30,7 +35,20 @@ func Register(root *cobra.Command, flags *kubeconfig.Flags) {
 
 func newDoctorCommand(flags *kubeconfig.Flags) *cobra.Command {
 	options := &scanOptions{policy: audit.DefaultPolicy()}
-	cmd := &cobra.Command{Use: doctorCommand, Short: "Audit rc references, storage, runtime health and deletion blockers (read-only)", Args: cobra.NoArgs}
+	cmd := &cobra.Command{
+		Use:   doctorCommand,
+		Short: "Audit rc references, storage, runtime health, deletion blockers and RuntimeDefinitions (read-only)",
+		Long: `Audit rc references, storage, runtime health and deletion blockers (read-only).
+
+doctor also checks RuntimeDefinitions with the resolver of this rcctl version,
+so it can run before an upgrade. It reports Workspaces and Devices whose
+highest-priority definitions tie, that conflict with the definition that applies
+to them, or that several definitions select (only the highest-priority one
+applies), definitions that are invalid or not Accepted, and a manager config that
+still sets the removed docker.nodeSelector or docker.tolerations. It reads the
+manager config from a ConfigMap; manager flags are not visible.`,
+		Args: cobra.NoArgs,
+	}
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		err := options.output.Validate(true)
 		if err != nil {
@@ -54,6 +72,9 @@ func (options *scanOptions) addFlags(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&options.policy.UnusedFor, "unused-for", options.policy.UnusedFor, "Minimum Worktree age and execution inactivity; not proof of data safety")
 	cmd.Flags().DurationVar(&options.policy.UnhealthyFor, "unhealthy-for", options.policy.UnhealthyFor, "Minimum unhealthy condition duration")
 	cmd.Flags().StringVar(&options.largePVC, "large-pvc", "100Gi", "Report PVC requests at or above this capacity (not actual usage)")
+	cmd.Flags().StringVar(&options.managerConfig.Namespace, "manager-namespace", defaultManagerNamespace, "Namespace of the rc manager and its config ConfigMap")
+	cmd.Flags().StringVar(&options.managerConfig.Name, "manager-configmap", managerconfig.DefaultConfigMapName, "Name of the manager config ConfigMap")
+	cmd.Flags().StringVar(&options.managerConfig.Key, "manager-configmap-key", managerconfig.DefaultConfigMapKey, "Key of the manager config in the ConfigMap")
 	options.output.AddFlags(cmd, true)
 }
 
@@ -72,7 +93,19 @@ func (options *scanOptions) read(cmd *cobra.Command, flags *kubeconfig.Flags) (a
 		return audit.Report{}, err
 	}
 
-	return audit.Scan(cmd.Context(), connection.Kube, namespace, options.policy, time.Now())
+	report, err := audit.Scan(cmd.Context(), connection.Kube, namespace, options.policy, time.Now())
+	if err != nil {
+		return audit.Report{}, err
+	}
+
+	runtime, err := audit.ScanRuntime(cmd.Context(), connection.Kube, namespace, options.managerConfig)
+	if err != nil {
+		return audit.Report{}, err
+	}
+
+	report.Runtime = &runtime
+
+	return report, nil
 }
 
 // connect builds the cluster client and resolves the scan namespace; an empty

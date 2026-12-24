@@ -1,0 +1,46 @@
+Name:                             dev
+Namespace:                        team-a
+Created:                          2026-12-01T08:00:00Z
+Desired state:                    Running
+Ready:                            true
+Retention policy:                 Retain
+Environments:                     -
+Pinned environments:              -
+Configured image:                 registry.example.com/rc/runner:v2
+Runtime image:                    registry.example.com/rc/runner:v1
+Storage:                          -
+Home volume:                      -
+Runtime Pod:                      dev-runtime
+Default working directory:        -
+Service account:                  -
+Automount service account token:  default
+Runtime class:                    -
+Priority class:                   -
+Pod labels:                       -
+Pod annotations:                  -
+Idle timeout:                     disabled
+Max run duration:                 disabled
+Delete after suspended:           disabled
+Suspended at:                     -
+Active executions:                0
+Idle suspend at:                  -
+Max run suspend at:               -
+Running since:                    -
+Last automatic suspend:           -
+Delete at:                        -
+Mounts:                           -
+Agent credentials:                -
+Credentials:                      -
+ConfigMaps:                       -
+Secrets:                          -
+Environment variables:            -
+Lifecycle:                        -
+Services:                         -
+Runtime resolved:                 False (RuntimeDefinitionTie): RuntimeDefinitions "sysbox", "sysbox-v2" select this workload at the same priority 10; exactly one must have the highest priority
+Runtime definition:               sysbox (generation 4)
+Runtime fingerprint:              5f3a9c2e7b1d
+Runtime features:                 docker=Unprivileged
+Runtime feature gates:            docker.allowUnsafeDefaultRuntime
+Skipped runtime definitions:      canary: RuntimeDefinition generation 2 has not been validated yet
+Outdated:                         False (Current): Workspace uses its desired image
+Conditions:                       Ready=True (WorkspaceReady): Workspace is ready; RuntimeResolved=False (RuntimeDefinitionTie): RuntimeDefinitions "sysbox", "sysbox-v2" select this workload at the same priority 10; exactly one must have the highest priority; Outdated=False (Current): Workspace uses its desired image

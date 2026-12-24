@@ -54,6 +54,17 @@ type WorkspaceWarmPoolSpec struct {
 	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
 }
 
+// Condition types a WorkspaceWarmPool reports. Ready is derived from them: it
+// copies the first one that is not True.
+const (
+	// WorkspaceWarmPoolConditionRuntimeResolved reports whether the pool's
+	// runtime resolved through the RuntimeDefinition resolver.
+	WorkspaceWarmPoolConditionRuntimeResolved = "RuntimeResolved"
+	// WorkspaceWarmPoolConditionReplicasReady reports whether spec.replicas
+	// available warm Pods are Ready.
+	WorkspaceWarmPoolConditionReplicasReady = "ReplicasReady"
+)
+
 // WorkspaceWarmPoolStatus reports the live capacity of a WorkspaceWarmPool.
 type WorkspaceWarmPoolStatus struct {
 	// observedGeneration is the latest spec generation processed by the controller.

@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -335,5 +336,67 @@ func decodeRuntimeGoldenDefinitions(t *testing.T, raw []byte) []configsv1alpha1.
 		if def.Name != "" {
 			defs = append(defs, *def)
 		}
+	}
+}
+
+// TestDecideRuntimeDefinitionGolden checks that DecideRuntimeDefinition, which
+// rcctl doctor calls, reaches the same decision as the controller path on every
+// golden case: the same rejection, or the same action and Resolved Runtime.
+// Cases that fail for a reason outside the resolver (for example the home
+// volume) have no resolver decision to compare.
+func TestDecideRuntimeDefinitionGolden(t *testing.T) {
+	t.Parallel()
+
+	resolverReasons := []string{
+		runtimedefinition.ReasonDefinitionTie,
+		runtimedefinition.ReasonSchedulingConflict,
+		runtimedefinition.ReasonIncompatibleCapabilities,
+		runtimedefinition.ReasonFeatureGateRefused,
+		runtimedefinition.ReasonAppliedDefinitionUnavailable,
+	}
+
+	entries, err := os.ReadDir(runtimeGoldenDir)
+	require.NoError(t, err)
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		dir := filepath.Join(runtimeGoldenDir, entry.Name())
+
+		t.Run(entry.Name(), func(t *testing.T) {
+			t.Parallel()
+
+			plan, _ := resolveRuntimeGoldenCase(t, dir)
+
+			ws := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, yaml.UnmarshalStrict(readRuntimeGoldenFile(t, dir, "workspace.yaml", true), ws))
+
+			defs := decodeRuntimeGoldenDefinitions(t, readRuntimeGoldenFile(t, dir, "definitions.yaml", false))
+
+			store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, readRuntimeGoldenFile(t, dir, "manager-config.yaml", true), "golden")
+			require.NoError(t, err)
+
+			target, err := store.ResolveForWorkspace(t.Context(), ws, nil)
+			require.NoError(t, err)
+
+			decision, ok, err := ReconcileHomeConfig(target, storagearchive.Config{}).DecideRuntimeDefinition(ws, defs)
+			require.NoError(t, err)
+			require.True(t, ok, "every golden case runs on Linux")
+
+			switch {
+			case plan.Error != nil && slices.Contains(resolverReasons, plan.Error.Reason):
+				require.NotNil(t, decision.Rejection)
+				assert.Equal(t, plan.Error.Reason, decision.Rejection.Reason)
+				assert.Equal(t, plan.Error.Message, decision.Rejection.String())
+			case plan.Error != nil:
+				t.Skipf("planning failed outside the resolver: %s", plan.Error.Reason)
+			default:
+				require.Nil(t, decision.Rejection)
+				assert.Equal(t, plan.Resolution.Action, decision.Action)
+				assert.Equal(t, plan.Resolution.Runtime, decision.Runtime())
+			}
+		})
 	}
 }

@@ -86,12 +86,8 @@ func TestWarmPods(t *testing.T) {
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(available, claimed).Build()
 	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
 
-	listed, err := warmpods.FindManyAvailableLiveIn(session, pool)
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
-	assert.Equal(t, available.Name, listed[0].Name)
-	assert.Equal(t, "pool-a-1-home", warmpods.HomeClaimName(&listed[0]))
-	assert.Equal(t, "pool-a-1-docker", warmpods.DockerClaimName(&listed[0]))
+	assert.Equal(t, "pool-a-1-home", warmpods.HomeClaimName(available))
+	assert.Equal(t, "pool-a-1-docker", warmpods.DockerClaimName(available))
 
 	gotClaimed, err := warmpods.FindOneClaimedLiveOf(session, ws)
 	require.NoError(t, err)
@@ -101,16 +97,4 @@ func TestWarmPods(t *testing.T) {
 	noneClaimed, err := warmpods.FindOneClaimedLiveOf(session, &workspacesv1alpha1.Workspace{Name: "other", Namespace: testNamespace})
 	require.NoError(t, err)
 	assert.Nil(t, noneClaimed)
-
-	// Stale RV returns (false, nil) without deleting the Pod.
-	stale := listed[0].DeepCopy()
-	stale.ResourceVersion = "99999"
-	deleted, err := warmpods.DeleteWithRV(session, stale)
-	require.NoError(t, err)
-	assert.False(t, deleted)
-
-	// Matching RV deletes the Pod.
-	deleted, err = warmpods.DeleteWithRV(session, &listed[0])
-	require.NoError(t, err)
-	assert.True(t, deleted)
 }

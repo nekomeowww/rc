@@ -131,6 +131,45 @@ func TestDoctorReportsEvidence(t *testing.T) {
 	assert.Contains(t, out, "delete-at=none")
 }
 
+// TestDoctorReportsRuntimeDefinitions runs the RuntimeDefinition checks on a
+// cluster before an upgrade: two definitions that no controller validated
+// select the Workspace at the same priority, and the manager config still sets
+// docker.nodeSelector.
+func TestDoctorReportsRuntimeDefinitions(t *testing.T) {
+	t.Parallel()
+
+	run := auditFixture(t)
+	out, err := run(doctorCommand, "-o", "json")
+	require.NoError(t, err)
+
+	var report audit.Report
+
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.NotNil(t, report.Runtime)
+
+	codes := map[string][]string{}
+	for _, finding := range report.Runtime.Findings {
+		codes[finding.Code] = append(codes[finding.Code], finding.Resource.Kind+"/"+finding.Resource.Name)
+	}
+
+	assert.Equal(t, map[string][]string{
+		audit.CodeRuntimeDefinitionNotValidated: {"RuntimeDefinition/layer-a", "RuntimeDefinition/layer-b"},
+		audit.CodeLegacyDockerPlacement:         {"ConfigMap/rc-manager-config"},
+		audit.CodeRuntimeDefinitionTie:          {"Workspace/dev"},
+	}, codes)
+
+	for _, observation := range report.Runtime.Coverage {
+		assert.True(t, observation.Complete, observation.Kind)
+	}
+
+	out, err = run(doctorCommand)
+	require.NoError(t, err)
+
+	assert.Contains(t, out, "RuntimeDefinitionTie")
+	assert.Contains(t, out, "RuntimeDefinition/layer-a")
+	assert.Contains(t, out, "ConfigMap/rc-system/rc-manager-config")
+}
+
 // TestPruneReportsBacklogReadOnly relies on the fixture server failing every
 // non-GET request: prune must never delete history itself.
 func TestDoctorRendersMissingRuntimeAndStorage(t *testing.T) {

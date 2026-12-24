@@ -101,6 +101,22 @@ func runtimeCapabilities(runtime rcplatform.Runtime) osCapabilities {
 	return platformCapabilities(runtime.OS())
 }
 
+// resolveWorkspacePlatform resolves the platform the Workspace runs on from
+// its OS, its own placement, and the configured RuntimeClass. The error is
+// returned as rcplatform reports it: RuntimePlatformCondition uses it as the
+// condition message.
+func resolveWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManagerConfig) (rcplatform.Runtime, error) {
+	return rcplatform.Resolve(rcplatform.Target{
+		OS: workspace.Spec.OS,
+		Placement: rcplatform.Placement{
+			NodeSelector:     workspace.Spec.NodeSelector,
+			Tolerations:      workspace.Spec.Tolerations,
+			Affinity:         workspace.Spec.Affinity,
+			RuntimeClassName: cfg.RuntimeClassName().ToPtr(),
+		},
+	})
+}
+
 // PlanPlatform resolves the target platform, validates OS capability
 // constraints against the Workspace spec, and populates platform-derived fields
 // on the planned workspace without performing any cluster I/O.
@@ -111,15 +127,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 		ManagerConfig: cfg,
 	}
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{
-		OS: workspace.Spec.OS,
-		Placement: rcplatform.Placement{
-			NodeSelector:     workspace.Spec.NodeSelector,
-			Tolerations:      workspace.Spec.Tolerations,
-			Affinity:         workspace.Spec.Affinity,
-			RuntimeClassName: cfg.RuntimeClassName().ToPtr(),
-		},
-	})
+	platform, err := resolveWorkspacePlatform(workspace, cfg)
 	if err != nil {
 		reason, message := RuntimePlatformCondition(err)
 		return resolved, reconcilex.PermanentRejection(reason, message)

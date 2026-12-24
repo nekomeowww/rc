@@ -18,6 +18,7 @@ package repositoryctrl
 
 import (
 	"fmt"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -29,12 +30,15 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
-	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
+
+// credentialRetry is how long a Repository whose Credential is missing waits
+// before it reads the Credential again.
+const credentialRetry = 30 * time.Second
 
 // Reasons of the StorageReady condition.
 const (
@@ -72,24 +76,18 @@ func observeStorage(req *pass) (reconcilex.Observation, error) {
 	}
 }
 
-// syncOwned reports whether a RepositorySync owns StorageReady: from the
-// moment it starts until its result is recorded, an older bootstrap result
-// must not turn a running or failed sync back into StorageReady=True.
-func syncOwned(repository *repositoriesv1alpha1.Repository) bool {
-	condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
-
-	return condition != nil && condition.ObservedGeneration == repository.Generation &&
-		(condition.Reason == repositorysyncctrl.ReasonSyncRunning || condition.Reason == repositorysyncctrl.ReasonSyncFailed)
-}
-
 // reconcileStorage converges the parent volume, then bootstraps it once per
 // generation. Each step that must be recorded before the next one returns,
 // and the status write of this pass starts the next.
 func reconcileStorage(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 
-	if syncOwned(repository) {
-		return reconcilex.Observation{}, nil
+	// A RepositorySync that resets the volume decides StorageReady from the
+	// moment it records its Job: an older bootstrap result must not turn a
+	// running or failed sync back into StorageReady=True.
+	observation, synced, err := syncStorage(req)
+	if err != nil || synced {
+		return observation, err
 	}
 
 	// Another consumer holds the Repository; its release changes the Lease,
@@ -249,6 +247,13 @@ func bootstrap(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if repoobj.JobFinished(job) {
+		// A failed Job of this generation stays failed: acquiring the
+		// reservation again for the recorded failure would release it, and
+		// the Lease change would start the same pass again.
+		if recordedBootstrapFailure(req.persisted) {
+			return reconcilex.Observation{}, nil
+		}
+
 		// The result changes the volume's readiness, so the bootstrap must
 		// hold the Repository while it records it.
 		admission, err := req.gate().Acquire(req, req.persisted, req.holder, false)
@@ -298,20 +303,26 @@ func bootstrap(req *pass) (reconcilex.Observation, error) {
 func startBootstrap(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 
-	admission, err := req.gate().Acquire(req, req.persisted, req.holder, false)
-	if err != nil || admission != repositoryaccess.Admitted {
-		// A reservation that is not admitted yet changes the Lease when its
-		// consumers stop or the cache catches up, which wakes this pass.
-		return reconcilex.Observation{}, err
-	}
-
+	// The Credential is checked before the reservation: a missing one would
+	// otherwise acquire and release the reservation on every pass.
 	credential, found, err := oneshot.Credential(req.Pass, repository)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
 	if !found {
+		// NOTICE: rc may only get Credentials, not watch them, so a created
+		// Credential is found by retrying after credentialRetry.
+		req.RequeueAt(req.Now().Add(credentialRetry))
+
 		return reconcilex.Unhealthy(reasonCredentialNotFound, "Referenced Credential does not exist"), nil
+	}
+
+	admission, err := req.gate().Acquire(req, req.persisted, req.holder, false)
+	if err != nil || admission != repositoryaccess.Admitted {
+		// A reservation that is not admitted yet changes the Lease when its
+		// consumers stop or the cache catches up, which wakes this pass.
+		return reconcilex.Observation{}, err
 	}
 
 	job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), req.runnerImage, credential)
@@ -322,6 +333,15 @@ func startBootstrap(req *pass) (reconcilex.Observation, error) {
 	}
 
 	return reconcilex.Unhealthy(reasonInitializing, "Repository bootstrap Job is running"), nil
+}
+
+// recordedBootstrapFailure reports whether StorageReady records a failed
+// bootstrap Job of the current generation.
+func recordedBootstrapFailure(repository *repositoriesv1alpha1.Repository) bool {
+	condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == reasonBootstrapFailed &&
+		condition.ObservedGeneration == repository.Generation
 }
 
 // backfillLastUpdated records the completion time of a bootstrap that was

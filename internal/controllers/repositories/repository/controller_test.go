@@ -17,6 +17,8 @@ limitations under the License.
 package repositoryctrl_test
 
 import (
+	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,9 +26,11 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -44,6 +48,7 @@ const (
 	namespace = "default"
 	repoName  = "parent"
 	class     = "csi"
+	syncName  = "refresh"
 )
 
 func newRepository() *repositoriesv1alpha1.Repository {
@@ -216,7 +221,76 @@ func TestStorageReady(t *testing.T) {
 		assert.Empty(t, jobs.Items)
 	})
 
-	t.Run("leaves a running sync in charge of StorageReady", func(t *testing.T) {
+	t.Run("reports the sync that holds the Repository as running", func(t *testing.T) {
+		t.Parallel()
+
+		repository, claim, job := readyRepository(t)
+		sync := &repositoriesv1alpha1.RepositorySync{
+			Name: syncName, Namespace: namespace, UID: "refresh-uid",
+			Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repoName}},
+			Status: repositoriesv1alpha1.RepositorySyncStatus{
+				JobName: syncName, RepositoryUID: string(repository.UID), RepositoryGeneration: repository.Generation,
+				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "JobCreated", LastTransitionTime: metav1.Now()}},
+			},
+		}
+		c := repotest.FakeBuilder(t, repository, claim, job, sync).Build()
+		reserve(t, c, repository, repositoryaccess.Holder(repositoryaccess.KindRepositorySync, sync, repositoryaccess.Write))
+
+		r := newReconciler(t, c)
+		reconcileOnce(t, r)
+		reconcileOnce(t, r)
+
+		ready := condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, "SyncRunning", ready.Reason)
+		assert.Equal(t, metav1.ConditionFalse, condition(t, c, repositoriesv1alpha1.RepositoryConditionReady).Status)
+
+		busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		require.NoError(t, err)
+		assert.True(t, busy, "a running sync keeps its reservation")
+	})
+
+	// ROOT CAUSE:
+	//
+	// The release of a deleted RepositorySync checked only the Pods that use
+	// the parent volume. A sync deleted right after its Job was created had
+	// no Pod yet, so the reservation went while the Job could still start a
+	// Pod beside the next writer.
+	//
+	// The release now confirms outside the cache that the sync's Job is gone
+	// or finished.
+	t.Run("keeps a deleted sync's reservation while its Job may still start a Pod", func(t *testing.T) {
+		t.Parallel()
+
+		repository, claim, job := readyRepository(t)
+		now := metav1.Now()
+		sync := &repositoriesv1alpha1.RepositorySync{
+			Name: syncName, Namespace: namespace, UID: "refresh-uid", Finalizers: []string{"repositories.rc.ayaka.io/parent-access"},
+			Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repoName}},
+			Status: repositoriesv1alpha1.RepositorySyncStatus{
+				JobName: syncName, RepositoryUID: string(repository.UID), RepositoryGeneration: repository.Generation,
+				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "JobCreated", LastTransitionTime: now}},
+			},
+		}
+		syncJob := &batchv1.Job{Name: syncName, Namespace: namespace}
+		require.NoError(t, controllerutil.SetControllerReference(sync, syncJob, k8stest.NewScheme(t)))
+		c := repotest.FakeBuilder(t, repository, claim, job, sync, syncJob).Build()
+		reserve(t, c, repository, repositoryaccess.Holder(repositoryaccess.KindRepositorySync, sync, repositoryaccess.Write))
+		require.NoError(t, c.Delete(t.Context(), sync))
+
+		r, err := repositoryctrl.New(repotest.SplitKube(syncJobBlindCache{Client: c}, c), repotest.RunnerImage)
+		require.NoError(t, err)
+		reconcileOnce(t, r)
+		reconcileOnce(t, r)
+
+		assert.Equal(t, "SyncFailed", condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+
+		busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		require.NoError(t, err)
+		assert.True(t, busy, "the reservation outlives a Job that may still start a Pod")
+	})
+
+	t.Run("fails a sync that lost its reservation without a result", func(t *testing.T) {
 		t.Parallel()
 
 		repository, claim, job := readyRepository(t)
@@ -225,7 +299,7 @@ func TestStorageReady(t *testing.T) {
 		c := repotest.FakeBuilder(t, repository, claim, job).Build()
 
 		reconcileOnce(t, newReconciler(t, c))
-		assert.Equal(t, "SyncRunning", condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+		assert.Equal(t, "SyncFailed", condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 	})
 
 	t.Run("rejects a shrink of the parent volume", func(t *testing.T) {
@@ -369,4 +443,93 @@ func TestCallBudget(t *testing.T) {
 		assert.Zero(t, cached.Snapshot().StatusWrites())
 		assert.Zero(t, live.Snapshot().Reads(), "a ready Repository reads only the cache")
 	})
+}
+
+// ROOT CAUSE:
+//
+// A bootstrap that failed, or a missing Credential, made every pass acquire
+// the bootstrap reservation again for the same recorded failure. The
+// release phase then dropped it, and the Lease change started the next pass:
+// the Repository wrote its access Lease in a loop without any change.
+//
+// A recorded bootstrap failure is now final for its generation, and the
+// Credential is checked before the reservation is acquired.
+func TestPersistentBootstrapFailure(t *testing.T) {
+	t.Parallel()
+
+	failedJob := func(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *batchv1.Job) {
+		t.Helper()
+
+		repository, claim, job := readyRepository(t)
+		repository.Status.Conditions = nil
+		repository.Status.LastUpdatedAt = nil
+		job.Status = batchv1.JobStatus{Failed: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}}
+
+		return repository, claim, job
+	}
+
+	missingCredential := func(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *batchv1.Job) {
+		t.Helper()
+
+		repository, claim, _ := readyRepository(t)
+		repository.Spec.Remote.CredentialRef = &repositoriesv1alpha1.RepositoryCredentialReference{Name: "missing"}
+		repository.Status.Conditions = nil
+		repository.Status.LastUpdatedAt = nil
+
+		return repository, claim, nil
+	}
+
+	for name, tc := range map[string]struct {
+		fixture func(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *batchv1.Job)
+		reason  string
+	}{
+		"a failed bootstrap Job": {fixture: failedJob, reason: "BootstrapFailed"},
+		"a missing Credential":   {fixture: missingCredential, reason: "CredentialNotFound"},
+	} {
+		t.Run("stops writing the access Lease after "+name+" is recorded", func(t *testing.T) {
+			t.Parallel()
+
+			repository, claim, job := tc.fixture(t)
+			objects := []client.Object{repository, claim}
+			if job != nil {
+				objects = append(objects, job)
+			}
+
+			base := repotest.FakeBuilder(t, objects...).Build()
+			counter := k8stest.NewCallCounter()
+			r, err := repositoryctrl.New(repotest.Kube(counter.Wrap(base)), repotest.RunnerImage)
+			require.NoError(t, err)
+
+			for range 3 {
+				reconcileOnce(t, r)
+			}
+
+			assert.Equal(t, tc.reason, condition(t, base, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+
+			counter.Reset()
+			reconcileOnce(t, r)
+			reconcileOnce(t, r)
+			assert.Zero(t, counter.Snapshot().ObjectWrites(), "an unchanged failure writes nothing")
+		})
+	}
+}
+
+// syncJobBlindCache is a cache that has not delivered the sync's Job.
+type syncJobBlindCache struct{ client.Client }
+
+func (c syncJobBlindCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*batchv1.Job); ok && key.Name == syncName {
+		return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
+	}
+
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c syncJobBlindCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := c.Client.List(ctx, list, opts...)
+	if jobs, ok := list.(*batchv1.JobList); ok && err == nil {
+		jobs.Items = slices.DeleteFunc(jobs.Items, func(job batchv1.Job) bool { return job.Name == syncName })
+	}
+
+	return err
 }

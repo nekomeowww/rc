@@ -80,12 +80,14 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		},
 		Phases: []reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the checkout Job once, and
-			// records its result on the Repository and the sync. Owns
-			// status.jobName, repositoryUID, repositoryGeneration, commit,
+			// records its result on the sync. The Repository controller
+			// derives the Repository status from it. Owns status.jobName,
+			// repositoryUID, repositoryGeneration, commit, submoduleFailures,
 			// and completedAt.
 			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},
-			// retire.go: releases the Repository after a terminal result,
-			// then deletes the sync when its retention ends.
+			// retire.go: waits for the Repository controller to release the
+			// sync after a terminal result, then deletes the sync when its
+			// retention ends.
 			{Name: "Retire", Act: retire},
 		},
 		Finalizer: Finalizer,
@@ -139,6 +141,9 @@ type pass struct {
 	holder      string
 	// repository is the referenced Repository from the cache, or nil.
 	repository *repositoriesv1alpha1.Repository
+	// terminalPersisted reports a terminal result read at the start of the
+	// pass, so it is persisted and not only written in memory by this pass.
+	terminalPersisted bool
 }
 
 func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerImage string) (*pass, error) {
@@ -149,16 +154,19 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerIma
 		return nil, err
 	}
 
+	record := oneshot.Record{
+		JobName:     &request.Status.JobName,
+		CompletedAt: &request.Status.CompletedAt,
+		Conditions:  &request.Status.Conditions,
+	}
+
 	return &pass{
-		Pass:        p,
-		runnerImage: runnerImage,
-		record: oneshot.Record{
-			JobName:     &request.Status.JobName,
-			CompletedAt: &request.Status.CompletedAt,
-			Conditions:  &request.Status.Conditions,
-		},
-		holder:     repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write).Key(),
-		repository: repository,
+		Pass:              p,
+		runnerImage:       runnerImage,
+		record:            record,
+		holder:            repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write).Key(),
+		repository:        repository,
+		terminalPersisted: record.Terminal() != nil,
 	}, nil
 }
 

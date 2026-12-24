@@ -14,7 +14,13 @@ true and prints the resolved commit. `--wait=false` prints the request name.
 `kubectl get repositorysync NAME -o yaml` shows the Job, captured Repository UID
 and generation, commit, completion time, and `Succeeded` condition.
 
-The controller retains the Job until it records the terminal result. Successful
+The controller retains the Job until it records the terminal result. The sync
+records its result only on itself, including `status.submoduleFailures`. The
+Repository controller owns the Repository status and derives it from the sync
+that holds the parent: `StorageReady=False` with reason `SyncRunning` from the
+moment the sync records its Job, then `RepositoryReady` or `SyncFailed` from the
+result, and `SubmodulesReady` from the submodule failures. It releases the
+sync's reservation once its own status records the result. Successful
 requests advance Repository `lastUpdatedAt`. Terminal results survive Job cleanup
 until the request expires. `spec.ttlSecondsAfterFinished` defaults to 259200
 (3 days) after success or failure. Set it when creating the immutable request.
@@ -81,9 +87,9 @@ cancels an in-flight storage operation.
 ## Implementation and checks
 
 - `internal/repositoryaccess`: atomic admission and consumer checks.
-- `internal/controller/repositories/repositorysync_controller.go`: request lifecycle and durable results.
-- `internal/controller/repositories/repository_checkout.go`: shared Git, Credential handling, and commit reporting.
-- `internal/controller/repositories/repository_operation.go`: guarded parent status updates and Job/Pod cleanup ordering.
+- `internal/controllers/repositories/repositorysync`: request lifecycle and durable results.
+- `internal/controllers/repositories/repository/sync.go`: Repository status derived from the sync that holds it, and the release of its reservation.
+- `internal/objects/repositories/repository_checkout.go`: shared Git, Credential handling, and commit reporting.
 - `internal/repositories/sync.go`: request submission and waiting.
 
 Tests cover competing writers, pending clones, stale readiness, informer delay,

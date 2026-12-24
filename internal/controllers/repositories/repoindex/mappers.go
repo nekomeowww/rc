@@ -144,6 +144,15 @@ func ForJobPod(reader client.Reader, newList func() client.ObjectList) handler.M
 	}
 }
 
+// ForBootstrapJob maps a Job event to the objects of list whose bootstrap Job
+// name it carries, whoever controls the Job: deleting a Job of another owner
+// that holds the name must resume the bootstrap.
+func ForBootstrapJob(reader client.Reader, newList func() client.ObjectList) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return listRequests(ctx, reader, newList(), obj.GetNamespace(), BootstrapJobField, obj.GetName())
+	}
+}
+
 // WorktreesUsingPod maps a Pod event to the Worktrees whose volume it mounts.
 func WorktreesUsingPod(reader client.Reader) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {

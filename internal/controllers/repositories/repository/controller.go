@@ -32,7 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/holders"
@@ -54,8 +56,9 @@ import (
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
 // Conditions is the condition set of a Repository. SubmodulesReady and
-// DeletionBlocked are retained results that no phase owns: a checkout Job sets
-// SubmodulesReady, and only a deleting Repository reports DeletionBlocked.
+// DeletionBlocked are retained results that no phase owns: the storage phase
+// sets SubmodulesReady from the bootstrap or the RepositorySync that holds
+// the Repository, and only a deleting Repository reports DeletionBlocked.
 var Conditions = reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.RepositoryConditionReady,
 	ReadyReason: reasonRepositoryReady,
@@ -93,12 +96,16 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		Phases: []reconcilex.Phase[*pass]{
 			// sweep.go: removes reservations whose owner was force-deleted.
 			{Name: "SweepHolders", Act: sweepHolders},
-			// storage.go: the parent volume and its bootstrap checkout. Owns
+			// storage.go: the parent volume, its bootstrap checkout, and the
+			// RepositorySync that resets it (sync.go). Owns
 			// status.volumeClaimName and status.lastUpdatedAt.
 			{Owns: repositoriesv1alpha1.RepositoryConditionStorageReady, Observe: observeStorage, Act: reconcileStorage},
 			// release.go: releases the bootstrap reservation once its result
 			// is recorded.
 			{Name: "ReleaseBootstrap", Act: releaseBootstrap},
+			// sync.go: releases the reservation of an ended RepositorySync
+			// once its outcome is recorded.
+			{Name: "ReleaseSync", Act: releaseSync},
 			// access.go: mirrors the reservations in status.access.
 			{Name: "PublishAccess", Act: publishAccess},
 		},
@@ -131,15 +138,25 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&repositoriesv1alpha1.Repository{}).
-		Owns(&corev1.PersistentVolumeClaim{}).
+		// The parent volume, and the clones that read it: a pending clone
+		// keeps writers waiting and a stale reservation from being swept.
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForClaim(cache, repoindex.Repositories))).
 		Owns(&batchv1.Job{}).
+		// The Job of a RepositorySync keeps the sync's reservation until it
+		// stops; checkout Jobs name their Repository in a label.
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(checkoutJobRepository)).
+		// A Job of another owner that holds the bootstrap Job name blocks
+		// the bootstrap until it is deleted.
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForBootstrapJob(cache, func() client.ObjectList { return new(repositoriesv1alpha1.RepositoryList) }))).
 		// Consumers change the access Lease; it is owned, not controlled.
 		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForAccessLease(cache, repoindex.Repositories))).
 		// Pods of the parent volume keep a deleting Repository waiting and a
 		// stale reservation from being swept.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForPod(cache, repoindex.Repositories))).
+		// StorageReady is derived from the RepositorySync that holds the
+		// Repository, so every change of a sync wakes its Repository.
+		Watches(&repositoriesv1alpha1.RepositorySync{}, ownerDeleted).
 		// An owner deleted without releasing its reservation leaves it stale.
-		Watches(&repositoriesv1alpha1.RepositorySync{}, ownerDeleted, builder.WithPredicates(holders.OnDelete)).
 		Watches(&repositoriesv1alpha1.RepositoryExec{}, ownerDeleted, builder.WithPredicates(holders.OnDelete)).
 		Watches(&repositoriesv1alpha1.Worktree{}, ownerDeleted, builder.WithPredicates(holders.OnDelete)).
 		Watches(&workspacesv1alpha1.Workspace{}, ownerDeleted, builder.WithPredicates(holders.OnDelete)).
@@ -200,4 +217,15 @@ func (req *pass) reservations() holdset.State {
 // cachedReader reads from the manager cache.
 func (req *pass) cachedReader() client.Reader {
 	return req.Kube().Client()
+}
+
+// checkoutJobRepository maps a checkout Job to the Repository its label
+// names.
+func checkoutJobRepository(_ context.Context, obj client.Object) []reconcile.Request {
+	name := obj.GetLabels()[metadata.LabelRepository]
+	if name == "" {
+		return nil
+	}
+
+	return []reconcile.Request{{Namespace: obj.GetNamespace(), Name: name}}
 }

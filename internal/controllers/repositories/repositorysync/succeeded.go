@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// Reasons of the Succeeded condition and of the parent's StorageReady.
+// Reasons of the Succeeded condition.
 const (
 	reasonRepositoryNotFound   = "RepositoryNotFound"
 	reasonRepositoryNotReady   = "RepositoryNotReady"
@@ -39,13 +39,6 @@ const (
 	reasonCredentialNotFound   = "CredentialNotFound"
 	reasonResultUnavailable    = "ResultUnavailable"
 	reasonSyncSucceeded        = "SyncSucceeded"
-
-	// ReasonSyncRunning and ReasonSyncFailed are the parent's StorageReady
-	// reasons while this sync owns it. The Repository controller leaves them
-	// alone.
-	ReasonSyncRunning = "SyncRunning"
-	ReasonSyncFailed  = "SyncFailed"
-	reasonParentReady = "RepositoryReady"
 )
 
 // failureReasons are the parent StorageReady reasons that stay false until
@@ -101,18 +94,8 @@ func run(req *pass) (reconcilex.Observation, error) {
 
 		return complete(req, job)
 	case oneshot.JobLost:
-		const message = "Sync Job disappeared before its result was recorded"
-
-		err := markParent(req, func(repository *repositoriesv1alpha1.Repository, generation int64) bool {
-			return repoobj.SetStorageReady(repository, generation, metav1.ConditionFalse, ReasonSyncFailed, message, "", nil)
-		})
-		if err != nil {
-			return reconcilex.Observation{}, err
-		}
-
 		req.record.Finish(nil, req.Now())
-
-		return reconcilex.Unhealthy(oneshot.ReasonJobLost, message), nil
+		return reconcilex.Unhealthy(oneshot.ReasonJobLost, "Sync Job disappeared before its result was recorded"), nil
 	case oneshot.JobConflict:
 		req.record.Finish(nil, req.Now())
 		return reconcilex.Unhealthy(oneshot.ReasonJobConflict, "A Job with this request name already exists"), nil
@@ -147,7 +130,7 @@ func start(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if repository.Status.ObservedGeneration != repository.Generation || ready == nil || ready.ObservedGeneration != repository.Generation ||
-		(ready.Status != metav1.ConditionTrue && ready.Reason != ReasonSyncFailed) || repository.Status.VolumeClaimName == "" {
+		(ready.Status != metav1.ConditionTrue && ready.Reason != repoobj.ReasonSyncFailed) || repository.Status.VolumeClaimName == "" {
 		return reconcilex.Unknown(reasonRepositoryNotReady, "Waiting for Repository bootstrap"), nil
 	}
 
@@ -176,14 +159,9 @@ func start(req *pass) (reconcilex.Observation, error) {
 	request.Status.RepositoryGeneration = repository.Generation
 	request.Status.RepositoryUID = string(repository.UID)
 
+	// The recorded Job name tells the Repository controller that this sync
+	// resets the parent volume, so it reports SyncRunning from now on.
 	err = oneshot.RecordJob(req.Pass, req.record, job.Name, "Sync Job is scheduled for creation")
-	if err != nil {
-		return reconcilex.Observation{}, err
-	}
-
-	err = markParent(req, func(repository *repositoriesv1alpha1.Repository, generation int64) bool {
-		return repoobj.SetStorageReady(repository, generation, metav1.ConditionFalse, ReasonSyncRunning, "Repository synchronization is running", "", nil)
-	})
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -196,35 +174,20 @@ func start(req *pass) (reconcilex.Observation, error) {
 	return reconcilex.Unknown(oneshot.ReasonJobCreated, "Sync Job was created"), nil
 }
 
-// complete records a finished Job's result on the parent first, then on the
-// sync. The reservation is released only after both, by retire.
+// complete records a finished Job's result on the sync. The Repository
+// controller derives its own status from it and then releases the
+// reservation.
 func complete(req *pass, job *batchv1.Job) (reconcilex.Observation, error) {
 	request := req.Object()
-	status, reason, message, _ := repoobj.TerminalJobOutcome(job)
+	status, reason, _, _ := repoobj.TerminalJobOutcome(job)
 
 	result, found, err := oneshot.CheckoutResult(req.Pass, job)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	if status != metav1.ConditionTrue {
-		message = repoobj.CheckoutFailureMessage(job, result)
-	}
-
-	if status == metav1.ConditionTrue {
-		request.Status.Commit = result.Commit
-		if request.Status.Commit == "" {
-			status = metav1.ConditionFalse
-			reason = reasonResultUnavailable
-			message = "Sync completed but the resolved commit is unavailable"
-		}
-	}
-
-	parentReason := ReasonSyncFailed
-	if status == metav1.ConditionTrue {
-		parentReason = reasonParentReady
-		reason = reasonSyncSucceeded
-		message = "Repository synchronization completed"
+	if found {
+		request.Status.SubmoduleFailures = result.SubmoduleFailures
 	}
 
 	completed := job.Status.CompletionTime
@@ -232,34 +195,21 @@ func complete(req *pass, job *batchv1.Job) (reconcilex.Observation, error) {
 		completed = new(metav1.NewTime(req.Now()))
 	}
 
-	parentMessage := message
+	req.record.Finish(completed, req.Now())
 
-	err = markParent(req, func(repository *repositoriesv1alpha1.Repository, generation int64) bool {
-		updatedAt := completed
-		if status != metav1.ConditionTrue {
-			updatedAt = nil
-		}
-
-		changed := repoobj.SetStorageReady(repository, generation, status, parentReason, parentMessage, "", updatedAt)
-		if found && repoobj.SetSubmodulesReady(repository, generation, result.SubmoduleFailures) {
-			changed = true
-		}
-
-		return changed
-	})
-	if err != nil {
-		return reconcilex.Observation{}, err
+	if status != metav1.ConditionTrue {
+		return reconcilex.Unhealthy(reason, "%s", repoobj.CheckoutFailureMessage(job, result)), nil
 	}
 
-	if status == metav1.ConditionTrue && len(result.SubmoduleFailures) > 0 {
+	request.Status.Commit = result.Commit
+	if request.Status.Commit == "" {
+		return reconcilex.Unhealthy(reasonResultUnavailable, "Sync completed but the resolved commit is unavailable"), nil
+	}
+
+	message := "Repository synchronization completed"
+	if len(result.SubmoduleFailures) > 0 {
 		message += "; " + repoobj.SubmoduleFailureMessage(result.SubmoduleFailures)
 	}
 
-	req.record.Finish(completed, req.Now())
-
-	if status == metav1.ConditionTrue {
-		return reconcilex.Healthy(reason, "%s", message), nil
-	}
-
-	return reconcilex.Unhealthy(reason, "%s", message), nil
+	return reconcilex.Healthy(reasonSyncSucceeded, "%s", message), nil
 }

@@ -168,11 +168,15 @@ func finishLost(req *pass) (reconcilex.Observation, error) {
 }
 
 // stopLostJobPods deletes the Pods of the lost Job and reports whether none
-// remain.
+// remain. The exec UID label tells them apart from the Pods of another Job
+// with the same name.
 func stopLostJobPods(req *pass) (bool, error) {
 	selector := []client.ListOption{
 		client.InNamespace(req.Object().Namespace),
-		client.MatchingLabels{batchv1.JobNameLabel: req.Object().Status.JobName},
+		client.MatchingLabels{
+			batchv1.JobNameLabel:         req.Object().Status.JobName,
+			repoobj.WorktreeExecUIDLabel: string(req.Object().UID),
+		},
 	}
 
 	pods, err := req.List[corev1.PodList](selector...)

@@ -17,6 +17,7 @@ limitations under the License.
 package repositoryexecctrl_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -24,8 +25,10 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -34,7 +37,9 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
 const (
@@ -216,4 +221,71 @@ func TestCompletedAt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// jobBlindCache is a cache that has delivered neither the Job nor its Pods.
+type jobBlindCache struct{ client.Client }
+
+func (c jobBlindCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
+	}
+
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c jobBlindCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.PodList); ok {
+		return nil
+	}
+
+	return c.Client.List(ctx, list, opts...)
+}
+
+// ROOT CAUSE:
+//
+// Finalize took a Job and Pods that the cache did not show as stopped. An
+// exec deleted right after its Job was created, while both informers lagged,
+// skipped StopJob, released its writer reservation, and removed its
+// finalizer. The Job could then start a Pod beside the next writer.
+//
+// The release now confirms outside the cache that the Job is gone or
+// finished and that its Pods have stopped.
+func TestFinalize(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not release a Job that the cache has not shown yet", func(t *testing.T) {
+		t.Parallel()
+
+		request := exec()
+		request.Finalizers = []string{repositoryexecctrl.Finalizer}
+		request.Status.JobName = request.Name
+		request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "JobCreated", ObservedGeneration: 1, LastTransitionTime: metav1.Now()}}
+		parent := repository(metav1.ConditionTrue, "RepositoryReady")
+		job := &batchv1.Job{Name: request.Name, Namespace: namespace}
+		require.NoError(t, controllerutil.SetControllerReference(request, job, k8stest.NewScheme(t)))
+
+		c := repotest.FakeBuilder(t, parent, request, job).Build()
+		holder := repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, request, repositoryaccess.Write)
+		gate := repositoryaccess.Gate{Client: c, Reader: c}
+		_, err := holdset.Update(t.Context(), gate.Store(parent), func(_ client.Object, state *holdset.State) (bool, error) {
+			state.Put(holder)
+			return true, nil
+		})
+		require.NoError(t, err)
+		require.NoError(t, c.Delete(t.Context(), request))
+
+		r, err := repositoryexecctrl.New(repotest.SplitKube(jobBlindCache{Client: c}, c), repotest.RunnerImage)
+		require.NoError(t, err)
+		reconcileOnce(t, r, request)
+
+		busy, err := gate.Busy(t.Context(), parent, "next-writer")
+		require.NoError(t, err)
+		assert.True(t, busy, "the writer reservation outlives a Job that may still start a Pod")
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositoryExec)), "the finalizer stays")
+
+		current := new(batchv1.Job)
+		err = c.Get(t.Context(), client.ObjectKeyFromObject(job), current)
+		assert.True(t, apierrors.IsNotFound(err) || !current.DeletionTimestamp.IsZero(), "the Job is stopped")
+	})
 }

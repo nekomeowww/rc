@@ -147,7 +147,10 @@ func reconcileStorageDeletion(req *pass, claimName string) (reconcilex.Observati
 
 	if claim == nil {
 		if condition := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady); condition != nil && condition.Reason == reasonVolumeDeleted {
-			return reconcilex.Observation{}, nil
+			// A clone reservation the cache shows only after VolumeDeleted
+			// was recorded is still released: the Worktree exists, so the
+			// Repository's sweep of gone owners never removes it.
+			return reconcilex.Observation{}, releaseClone(req.Pass)
 		}
 
 		return storageDeleted(req, claimName)

@@ -223,7 +223,10 @@ func TestReconciler(t *testing.T) {
 		t.Parallel()
 
 		exec := acceptedExec()
-		pod := &corev1.Pod{Name: "orphaned-command-pod", Namespace: namespace, Labels: map[string]string{batchv1.JobNameLabel: exec.Status.JobName}}
+		pod := &corev1.Pod{Name: "orphaned-command-pod", Namespace: namespace, Labels: map[string]string{
+			batchv1.JobNameLabel:          exec.Status.JobName,
+			repoobj.WorktreeExecUIDLabel: string(exec.UID),
+		}}
 		c := repotest.FakeBuilder(t, readyWorktree(repoobj.ExecHolder(exec)), exec, pod).Build()
 		r := newReconciler(t, c)
 
@@ -243,6 +246,35 @@ func TestReconciler(t *testing.T) {
 		condition = succeeded(t, c)
 		assert.Equal(t, metav1.ConditionFalse, condition.Status)
 		assert.Equal(t, "JobLost", condition.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// finishLost stopped the Pods of a lost Job by the Job name label alone.
+	// A Pod of another Job with the same name, or any Pod carrying that
+	// label, was deleted as if it ran this exec's command, and it also kept
+	// the exec waiting.
+	//
+	// The exec Job's Pods now carry the exec UID, and only Pods with that
+	// UID are stopped and waited for.
+	t.Run("does not stop a Pod of another Job with the lost Job's name", func(t *testing.T) {
+		t.Parallel()
+
+		exec := acceptedExec()
+		other := &corev1.Pod{
+			Name: "other-command-pod", Namespace: namespace,
+			Labels: map[string]string{
+				batchv1.JobNameLabel:       exec.Status.JobName,
+				batchv1.ControllerUidLabel: "other-job-uid",
+			},
+		}
+		c := repotest.FakeBuilder(t, readyWorktree(repoobj.ExecHolder(exec)), exec, other).Build()
+
+		_, err := reconcileOnce(t, newReconciler(t, c), exec)
+		require.NoError(t, err)
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(other), new(corev1.Pod)), "a Pod of another Job must not be stopped")
+		assert.Empty(t, holders(t, c))
+		assert.Equal(t, "JobLost", succeeded(t, c).Reason)
 	})
 
 	t.Run("releases its writer holder after the Job finishes", func(t *testing.T) {

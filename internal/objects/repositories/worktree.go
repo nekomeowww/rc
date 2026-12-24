@@ -40,6 +40,7 @@ const (
 	worktreeBootstrapJobSuffix = "-bootstrap"
 	worktreeRepositoryLabel    = metadata.LabelWorktreeRepository
 	WorktreeUIDLabel           = metadata.LabelWorktreeUID
+	WorktreeExecUIDLabel       = metadata.LabelWorktreeExecUID
 	WorktreePathAnnotation     = metadata.AnnotationWorktreePath
 	// WorktreeExpandToAnnotation on a Worktree PVC is the size the controller
 	// expands the clone to after it binds.

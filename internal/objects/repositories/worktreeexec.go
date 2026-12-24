@@ -66,7 +66,7 @@ func BuildWorktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *rep
 		Name: exec.Name, Namespace: exec.Namespace,
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoffLimit, TTLSecondsAfterFinished: &ttl,
-			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{WorktreeExecUIDLabel: string(exec.UID)}}, Spec: corev1.PodSpec{
 				RestartPolicy: corev1.RestartPolicyNever, SecurityContext: rcplatform.AgentPodSecurityContext(),
 				Containers: []corev1.Container{{
 					Name: "exec", Image: runnerImage, Command: []string{exec.Spec.Command[0]}, Args: append([]string(nil), exec.Spec.Command[1:]...), WorkingDir: workingDirectory,

@@ -56,6 +56,10 @@ const (
 	// LabelRepositoryUID: Records the owning Repository UID on RepositoryExec Jobs
 	// and Pods.
 	LabelRepositoryUID = "repositories.rc.ayaka.io/repository-uid"
+	// LabelWorktreeExecUID: Records the owning WorktreeExec UID on the Pods of its
+	// command Job, so the Pods of a lost Job can be told apart from the Pods of
+	// another Job with the same name.
+	LabelWorktreeExecUID = "repositories.rc.ayaka.io/worktree-exec-uid"
 	// LabelWorktreeUID: Records the owning Worktree UID on Worktree bootstrap Jobs
 	// and Pods.
 	LabelWorktreeUID = "repositories.rc.ayaka.io/worktree-uid"
@@ -330,6 +334,15 @@ var allLabels = []Instance{
 		Kind:         KindLabel,
 		Name:         LabelRepositoryUID,
 		Resources:    []string{"Job", "Pod"},
+		Stage:        StageAlpha,
+	},
+	{
+		Description:  "Records the owning WorktreeExec UID on the Pods of its command Job, so the Pods of a lost Job can be told apart from the Pods of another Job with the same name.",
+		Group:        "repositories",
+		InternalOnly: true,
+		Kind:         KindLabel,
+		Name:         LabelWorktreeExecUID,
+		Resources:    []string{"Pod"},
 		Stage:        StageAlpha,
 	},
 	{

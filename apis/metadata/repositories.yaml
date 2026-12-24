@@ -55,6 +55,17 @@ labels:
     description: >-
       Records the owning Worktree UID on Worktree bootstrap Jobs and Pods.
 
+  - name: repositories.rc.ayaka.io/worktree-exec-uid
+    const: LabelWorktreeExecUID
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the owning WorktreeExec UID on the Pods of its command Job, so
+      the Pods of a lost Job can be told apart from the Pods of another Job
+      with the same name.
+
   - name: workspaces.rc.ayaka.io/eager-bootstrap
     const: LabelWorktreeEagerBootstrap
     resources:

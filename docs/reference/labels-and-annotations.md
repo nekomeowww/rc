@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **56** (**26** labels, **30** annotations) across **6** domains.
+Total registered keys: **57** (**27** labels, **30** annotations) across **6** domains.
 
 ## Configs
 
@@ -65,6 +65,7 @@ Total registered keys: **56** (**26** labels, **30** annotations) across **6** d
 | `rc.ayaka.io/worktree-repository` | `PersistentVolumeClaim`, `Job` | No | Alpha | — | Identifies the source Repository name on a Worktree PersistentVolumeClaim and bootstrap Job. |
 | `repositories.rc.ayaka.io/access-gate` | `Lease` | Yes | Alpha | `true` | Marks a coordination Lease used as a Repository volume access gate. |
 | `repositories.rc.ayaka.io/repository-uid` | `Job`, `Pod` | Yes | Alpha | — | Records the owning Repository UID on RepositoryExec Jobs and Pods. |
+| `repositories.rc.ayaka.io/worktree-exec-uid` | `Pod` | Yes | Alpha | — | Records the owning WorktreeExec UID on the Pods of its command Job, so the Pods of a lost Job can be told apart from the Pods of another Job with the same name. |
 | `repositories.rc.ayaka.io/worktree-uid` | `Job`, `Pod` | Yes | Alpha | — | Records the owning Worktree UID on Worktree bootstrap Jobs and Pods. |
 | `workspaces.rc.ayaka.io/eager-bootstrap` | `Worktree` | Yes | Alpha | `true` | Opts a generated Worktree into a standalone bootstrap Job instead of deferred initialization inside the consuming Workspace Pod. |
 | `workspaces.rc.ayaka.io/generated-for` | `Worktree` | No | Alpha | — | Records the Workspace name for which a Worktree was generated as checkout provenance and a bootstrap hint; ownership is still governed by OwnerReferences. |

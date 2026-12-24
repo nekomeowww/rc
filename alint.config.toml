@@ -70,23 +70,21 @@ k8s = "./.alint/k8s"
 [config.group.rules]
 "k8s/convergent-reconcile" = "warn"
 
-# Tests: tests that can fail, and private data. Test helpers also keep sets
-# as sets and plain transforms as `lo` calls. Tests may build expected values
-# with literals and `fmt` freely, and a nil check in a test is an assertion,
-# so the formatting and nil-check rules stay off here.
+# Tests: tests that can fail, and private data. The design/go-* rules stay
+# off: tests build expected values with literals and `fmt` freely, a nil
+# check in a test is an assertion, and on test files go-sets and
+# go-lo-collections were below 50% precision in the first repository scan
+# (table-driven `t.Run` loops and maps of expected data).
 [[config.group]]
 files = ["**/*_test.go"]
 
 [config.group.plugins]
 testing = "./.alint/testing"
 safety = "./.alint/safety"
-design = "./.alint/design"
 
 [config.group.rules]
 "testing/tests-can-fail" = "warn"
 "safety/no-private-data" = "error"
-"design/go-sets" = "warn"
-"design/go-lo-collections" = "warn"
 
 # Docs, manifests, and fixtures: private data only.
 [[config.group]]

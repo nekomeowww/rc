@@ -5,23 +5,23 @@ import (
 	"time"
 )
 
-// Cache keeps recently resolved image digests.
-type Cache struct {
+// DigestCache keeps recently resolved image digests.
+type DigestCache struct {
 	entries map[string]string
 	ttl     time.Duration
 }
 
-// NewCache returns an empty Cache. It never returns nil.
-func NewCache(ttl time.Duration) *Cache {
-	return &Cache{
+// NewDigestCache returns an empty DigestCache. It never returns nil.
+func NewDigestCache(ttl time.Duration) *DigestCache {
+	return &DigestCache{
 		entries: make(map[string]string),
 		ttl:     ttl,
 	}
 }
 
 // Lookup returns the cached digest for ref.
-func (c *Cache) Lookup(ref string) (string, bool) {
-	if c == nil { // alint-expect: receiver only comes from NewCache; nil is a programmer error, remove the check
+func (c *DigestCache) Lookup(ref string) (string, bool) {
+	if c == nil { // alint-expect: receiver only comes from NewDigestCache; nil is a programmer error, remove the check
 		return "", false
 	}
 	d, ok := c.entries[ref]
@@ -29,17 +29,17 @@ func (c *Cache) Lookup(ref string) (string, bool) {
 	return d, ok
 }
 
-type resolver struct {
-	cache *Cache
+type digestResolver struct {
+	cache *DigestCache
 }
 
-func newResolver(ttl time.Duration) *resolver {
-	return &resolver{cache: NewCache(ttl)}
+func newDigestResolver(ttl time.Duration) *digestResolver {
+	return &digestResolver{cache: NewDigestCache(ttl)}
 }
 
-func (r *resolver) resolve(ref string) (string, error) {
-	if r.cache == nil { // alint-expect: cache is always set by newResolver; remove the defensive check
-		return "", errors.New("resolver has no cache")
+func (r *digestResolver) resolve(ref string) (string, error) {
+	if r.cache == nil { // alint-expect: cache is always set by newDigestResolver; remove the defensive check
+		return "", errors.New("digest digestResolver has no cache")
 	}
 	if d, ok := r.cache.Lookup(ref); ok {
 		return d, nil
@@ -48,8 +48,8 @@ func (r *resolver) resolve(ref string) (string, error) {
 	return "", errors.New("not cached")
 }
 
-func warm(r *resolver, refs []string) {
-	if r == nil { // alint-expect: unexported helper parameter only comes from newResolver; remove the check
+func warm(r *digestResolver, refs []string) {
+	if r == nil { // alint-expect: unexported helper parameter only comes from newDigestResolver; remove the check
 		return
 	}
 	for _, ref := range refs {

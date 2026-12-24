@@ -71,3 +71,10 @@ func firstFreeSlot(used []bool) (int, error) {
 func hasPort(ports []Port, number int) bool {
 	return slices.ContainsFunc(ports, func(p Port) bool { return p.Number == number })
 }
+
+// Calls a function for its effect on each element.
+func checkAll(ports []Port, check func(Port)) {
+	for _, p := range ports {
+		check(p)
+	}
+}

@@ -17,6 +17,7 @@ Do not report a loop that:
 - Writes more than one output (two slices, a slice and a map, a counter and a slice), or mutates state outside a local result (struct fields, logs, metrics, channels, I/O).
 - Ranges by index over a slice of large struct values (not pointers), or takes `&items[i]`, to avoid copying each element (such as a Kubernetes object); `lo` would copy each one by value.
 - Depends on index arithmetic, sorted output, or the order of map iteration for correctness.
+- Calls a function only for its effect in each iteration (running a subtest, an assertion, a write, a send); never suggest `lo.ForEach` for such a loop.
 - Is the implementation of a collection helper itself, or a loop over a channel, a reader, or an iterator with side effects.
 - Intersects, unions, or subtracts maps used as sets: a separate set rule owns those.
 - Already uses `lo`, `slices`, or `maps`; also skip generated code.

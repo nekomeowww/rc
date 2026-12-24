@@ -18,6 +18,7 @@ package devicectrl
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,13 +32,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	devicesctrl "github.com/nekomeowww/rc/internal/controllers/devices"
+	devicewarmpoolctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicewarmpool"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 )
 
 // newWarmPool creates a DeviceWarmPool with one Ready warm Pod through the
 // warm pool controller and returns that Pod.
 func newWarmPool(t *testing.T, h *harness) *corev1.Pod {
+	t.Helper()
+
+	return newWarmPoolReplicas(t, h, 1)[0]
+}
+
+// newWarmPoolReplicas creates a DeviceWarmPool with replicas Ready warm Pods
+// through the warm pool controller and returns them.
+func newWarmPoolReplicas(t *testing.T, h *harness, replicas int32) []*corev1.Pod {
 	t.Helper()
 
 	pool := &devicesv1alpha1.DeviceWarmPool{
@@ -49,13 +58,13 @@ func newWarmPool(t *testing.T, h *harness) *corev1.Pod {
 			DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{
 				Name: sampleDeviceDefinition().Name,
 			},
-			Replicas:       1,
+			Replicas:       replicas,
 			PauseWhenReady: ptr.To(true),
 		},
 	}
 	require.NoError(t, h.base.Create(h.ctx, pool))
 
-	poolReconciler := &devicesctrl.DeviceWarmPoolReconciler{
+	poolReconciler := &devicewarmpoolctrl.DeviceWarmPoolReconciler{
 		Client:    h.base,
 		APIReader: h.base,
 		Scheme:    h.base.Scheme(),
@@ -65,11 +74,15 @@ func newWarmPool(t *testing.T, h *harness) *corev1.Pod {
 
 	var pods corev1.PodList
 	require.NoError(t, h.base.List(h.ctx, &pods, client.InNamespace(testNamespace)))
-	require.Len(t, pods.Items, 1)
+	require.Len(t, pods.Items, int(replicas))
 
-	h.markPodReady(pods.Items[0].Name, "10.0.0.88")
+	ready := make([]*corev1.Pod, 0, len(pods.Items))
+	for i := range pods.Items {
+		h.markPodReady(pods.Items[i].Name, fmt.Sprintf("192.0.2.%d", 88+i))
+		ready = append(ready, h.pod(pods.Items[i].Name))
+	}
 
-	return h.pod(pods.Items[0].Name)
+	return ready
 }
 
 func TestDeviceReconcilerWarmClaim(t *testing.T) {

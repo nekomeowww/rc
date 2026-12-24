@@ -203,6 +203,10 @@ func gpuModes(cfg *managerconfig.GPUConfig) []string {
 
 // Pool keys are stored on Pods. Keep the serialized field order stable and
 // exclude resolution sources, idle policy and owner-specific template names.
+//
+// The runtime enters the key as the resolver's Workspace Plan fingerprint
+// (ADR 0016), so a DeviceWarmPool and the Devices that claim its Pods share
+// one plan, and an idle warm Pod of an older plan is recycled.
 func (p *RuntimePlan) computePoolKey() (string, error) {
 	var gpuTemplate *resourcev1.ResourceClaimTemplateSpec
 	if p.DesiredGPUTemplate != nil {
@@ -218,7 +222,7 @@ func (p *RuntimePlan) computePoolKey() (string, error) {
 		Image            string
 		RCKubeImage      string
 		RuntimeClassName *string
-		RuntimeDef       runtimedef.Definition
+		Fingerprint      string
 		StorageSize      resource.Quantity
 		StorageClassName *string
 		VolumeMode       *corev1.PersistentVolumeMode
@@ -241,7 +245,7 @@ func (p *RuntimePlan) computePoolKey() (string, error) {
 		Image:            p.Image,
 		RCKubeImage:      p.RCKubeImage,
 		RuntimeClassName: p.RuntimeClassName.ToPtr(),
-		RuntimeDef:       p.RuntimeDef,
+		Fingerprint:      p.Resolution.Plan.Fingerprint,
 		StorageSize:      p.StorageSize.ToValue(),
 		StorageClassName: p.StorageClassName.ToPtr(),
 		VolumeMode:       p.VolumeMode.ToPtr(),

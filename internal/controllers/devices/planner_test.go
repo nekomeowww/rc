@@ -275,7 +275,7 @@ func TestBuildDevicePod(t *testing.T) {
 				deviceobj.LabelDeviceName: "test",
 			},
 			map[string]string{
-				annotationPoolKeyDigest: plan.PoolKeyDigest,
+				deviceobj.AnnotationPoolKeyDigest: plan.PoolKeyDigest,
 			},
 			true,
 		)
@@ -491,7 +491,7 @@ func TestDevicePoolKey(t *testing.T) {
 		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "32da1a4df7dcdc6d4372aedc915c2efa1fbff495d4f72539ee01c4f6759d9b87", plan.PoolKeyDigest)
+	assert.Equal(t, "668471137ec874170ca6bccbddc2d2946e4c3afa089748041398cfb67ee9aa1e", plan.PoolKeyDigest)
 
 	defNextBuild := sampleDeviceDefinition()
 	defNextBuild.Spec.OS.Build = "24C9999"

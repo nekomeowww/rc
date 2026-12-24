@@ -2,6 +2,22 @@
 
 > Status: Implemented
 
+> **Migration notice:** [ADR 0017](../adr/0017-reconcile-with-watches-cache-and-one-status-write.md)
+> supersedes the control-flow parts of this spec. The `controllers -> objects -> models`
+> layering and the naming contracts still hold. These parts no longer describe the code:
+>
+> - `reconcilex.Runner`, `Scope`, and `Session` were deleted. Controllers run as
+>   `reconcilex` phase tables (see the [reconcilex README](../../pkg/k8s/reconcilex/README.md)),
+>   and domain helpers take a controller-runtime `client.Client` and, for reads that must
+>   bypass the cache, a `client.Reader` instead of a `Session`. A helper that takes no
+>   client is pure; a helper that takes one may do I/O.
+> - `*reconcilex.ConditionError`, `PermanentRejection`, `RetryableRejection`, `Stop()`, and
+>   `NextLoop()` were removed. A blocking condition is a `conditions.BlockedError`; the
+>   reconciler writes status once at the end of the pass.
+> - Bounded `RequeueAfter` retries at asynchronous barriers were replaced by watches;
+>   `RequeueAt` remains only for real deadlines, each with a `NOTICE:`.
+> - The steady-state call budget is the one in ADR 0017, not "1 live Workspace GET".
+
 ## Problem Statement
 
 As `Workspace`, `Workspace Environment`, `Workspace Exec`, `WorkspaceWarmPool`, and retention features evolved, the workspace controllers package accumulated heavy cognitive and maintenance debt:

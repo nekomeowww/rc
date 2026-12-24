@@ -1,6 +1,10 @@
 # Reconcile and runtime redesign
 
-Status: pending. Owner decisions are recorded in
+Status: implemented. Every controller runs on the `reconcilex` phase tables,
+and the Runner, Scope, and Session model is deleted. The durable rules live in
+ADR 0017, the [reconcilex README](../../../../pkg/k8s/reconcilex/README.md),
+and "Reconcile Rules" in `AGENTS.md`; read this spec as the history of the
+change. Owner decisions are recorded in
 [ADR 0016](../../../adr/0016-resolve-one-runtime-definition-per-workload.md)
 and [ADR 0017](../../../adr/0017-reconcile-with-watches-cache-and-one-status-write.md).
 Vocabulary follows [`docs/TERMS_AND_CONCEPTS.md`](../../../TERMS_AND_CONCEPTS.md).

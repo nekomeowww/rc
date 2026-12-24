@@ -7,18 +7,22 @@
 cmd/rc-manager/*               Manager entry & CLI flags (registers controllers/webhooks + data-plane-gateway)
 cmd/rc-kube/*                  In-Pod runtime daemon entry & subcommands
 cmd/rcctl/main.go              CLI entry
-apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
-pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
-internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
+apis/kubernetes/<group>/<version>/*  CRD schemas (+kubebuilder markers) & generated SDKs
+apis/metadata/*.yaml           Label and annotation registry (generates apis/kubernetes/metadata)
+pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (reconcilex, conditions, holdset, volumeclaim)
+internal/controllers/*         Control plane reconcilers (configs, devices, repositories, workspaces, needy), built on pkg/k8s/reconcilex
 internal/objects/*             Domain object logic & lifecycle helpers scoped by API group and object
-internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (Session-backed)
+internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
+internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
+internal/repositoryaccess/*    Repository volume access gate (hold set on a labeled Lease)
+internal/worktrees/*           Worktree ownership, mount access hold set, bootstrap, and clone storage planning
+internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
-internal/worktrees/*           Merged Worktree ownership, bootstrap, and clone storage planning
 internal/execution/*           Workspace execution runtime, activation, and service specs
 internal/metrics/*             Manager-only OpenTelemetry metrics
-internal/testutil/*            Shared unit-test fixtures (k8stest scheme & fake client)
+internal/testutil/*            Shared unit-test fixtures (k8stest scheme, fake client, call counters)
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
 config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
 config/samples/*               Example CRs (edit these)
@@ -27,10 +31,10 @@ PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 ```
 
 **Package naming across the three internal tiers:**
-- `internal/controllers/<group>/<obj>` uses `package <obj>ctrl` (for example `workspacectrl`, `environmentctrl`, `execctrl`, `warmpoolctrl`) so callers import controllers without ad-hoc aliases and exported reconciler names do not stutter.
-- `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `deviceobj`, `repoobj`, and `workspaceobj`.
-- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
-- `internal/models/<objs>` uses plural `package <objs>` (for example `package homeclaims`, `package runtimepods`) for stateless Kubernetes data access and builders.
+- `internal/controllers/<group>/<obj>` uses `package <obj>ctrl` (for example `workspacectrl`, `environmentctrl`, `execctrl`, `warmpoolctrl`, `worktreectrl`) so callers import controllers without ad-hoc aliases and exported reconciler names do not stutter. Helpers shared by the controllers of one group live next to them under a plain name (for example `internal/controllers/repositories/oneshot` and `repoindex`).
+- `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `configobj`, `deviceobj`, `repoobj`, and `workspaceobj`.
+- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`, `package runtimedefinition`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
+- `internal/models/<objs>` uses plural `package <objs>` (for example `package homeclaims`, `package runtimepods`) for stateless Kubernetes data access and builders. Model functions take a cached `client.Client` and, only where a read must bypass the cache, a live `client.Reader`; they never import `objects`, `controllers`, or a sibling model (`cmd/rc-manager/boundaries_test.go`).
 
 **Multi-group layout** (for projects with multiple API groups):
 ```
@@ -64,7 +68,16 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
 | `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |
 | `pkg/sshproto` | Shared mTLS SSH Data Plane constants (`DefaultPort`, `ProtocolALPN`, `ErrUnauthorized`) and OpenSSH host/authorized-key helpers | Sharing SSH wire constants and key helpers between Gateway and in-Pod SSH server |
-| `pkg/k8s/conditions` | Pure Kubernetes `metav1.Condition` helpers | Reading/updating status conditions without `rc` CRD coupling |
+| `pkg/aws` | S3 archive client: prefix-scoped STS credentials and prefix deletion | Only through `internal/storagearchive/s3archive`, so binaries other than the manager do not link the AWS SDK |
+| `pkg/cfval` | Typed configuration values that keep their origin (default, explicit, observed), plus the `cfvalgen` generator | Layering configuration and reporting where a value came from |
+| `pkg/metadatagen` | Loads the `apis/metadata` label and annotation registry and generates Go constants, catalogs, and Markdown reference docs | Adding or changing a label or annotation (`make generate`) |
+| `pkg/pki/zerotrust` | Provider-agnostic workload identity mTLS abstractions and reloading external TLS configs | Serving or dialing mTLS between the Gateway and workloads |
+| `pkg/ratelimit` | Bandwidth limiters, throttled writers, and client IP extraction | Throttling streamed transfers |
+| `pkg/telemetry` | OpenTelemetry SDK bootstrap, environment configuration, and W3C `traceparent` helpers | Starting tracing or propagating trace context |
+| `pkg/k8s/reconcilex` | Phase-table reconciler: condition sets, one status write per pass, expectations, watch indexes, `RequeueAt` deadlines | Writing or changing any controller (see "Reconcile Rules" below) |
+| `pkg/k8s/conditions` | Pure Kubernetes `metav1.Condition` helpers and `BlockedError` (`Block`, `BlockFor`, `AsBlockedError`) | Reading/updating status conditions, or reporting a blocking condition from a domain helper, without `rc` CRD coupling |
+| `pkg/k8s/devicedef` | Device driver configurations, endpoint declarations, ImageVolume assets, and form factors as `oneof`-compatible unions | Modeling DeviceDefinitions without CRD coupling |
+| `pkg/k8s/podspec` | Pure Kubernetes builders for PodSpecs, Jobs, volume and device attachments, and security audits | Building Pods or Jobs without CRD coupling |
 | `pkg/k8s/holdset` | Annotation-backed CAS holder sets and irreversible deletion fences | Serializing shared K8s object admission against deletion |
 | `pkg/k8s/k8sutils` | Pure Kubernetes DNS-1123 name formatting (`FormatDNS1123With`, `FormatDNS1123WithSuffix`) and generic `DeepCopySlice` | Truncating/normalizing K8s names or deep-copying K8s struct slices |
 | `pkg/k8s/podresize` | Pure Kubernetes Pod in-place resize and container QoS helpers | Comparing, applying, or classifying resizable vs non-resizable Pod resources |
@@ -77,6 +90,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
 | `pkg/utils/digest` | Deterministic canonical-JSON SHA-256 helpers (`SHA256JSON`, `SHA256JSONHex`, `SHA256JSONHexPrefix`) | Hashing specs or topologies without hand-rolled `json.Marshal` + `sha256` |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |
+| `pkg/utils/yamlx` | Sorted, stable YAML marshaling of named entries | Writing YAML that diffs cleanly |
 
 ## Environment Builder Module (`envbuild/`)
 
@@ -273,6 +287,17 @@ kubectl logs -n <project>-system deployment/<project>-controller-manager -c mana
 - **Owner references**: Enable automatic garbage collection (`SetControllerReference`)
 - **Watch secondary resources**: Use `.Owns()` or `.Watches()`, not just `RequeueAfter`
 - **Finalizers**: Clean up external resources (buckets, VMs, DNS entries)
+
+### Reconcile Rules
+
+Every rc controller runs on `pkg/k8s/reconcilex`. The rules come from [ADR 0017](docs/adr/0017-reconcile-with-watches-cache-and-one-status-write.md); the [reconcilex README](pkg/k8s/reconcilex/README.md) shows how to write a controller.
+
+- **Phase tables.** A controller declares its condition set and a phase table. Each phase owns at most one condition; `Observe` reads, `Act` writes and runs only when its `Needs` are healthy. `Ready` is derived, never owned.
+- **One status write per pass.** Phases change `pass.Object().Status` in memory; the reconciler writes status once at the end. Use `WriteAhead` only when a later act must not happen before the status is stored.
+- **Watches, not polls.** Wake a controller with `Owns`, `Watches`, and field indexes on what it reads. Do not return `RequeueAfter` to check again later.
+- **A `NOTICE:` on every `RequeueAt`.** `RequeueAt` is for a real deadline (a timeout, retention, a backoff) that no watch can report. The comment says why no watch covers it.
+- **Cached reads by default; uncached reads only before an irreversible act** (deleting storage, admitting a consumer, releasing a holder), each with a `NOTICE:`. Read your own writes through the `Pass` (`Get`, `List`), which overlays expectations on the cache.
+- **Domain helpers take plain clients.** `internal/objects` and `internal/models` take `client.Client` and `client.Reader`, and report a blocking condition with `conditions.BlockedError`.
 
 ### Logging
 

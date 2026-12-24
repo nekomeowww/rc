@@ -22,12 +22,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -211,5 +213,57 @@ func TestWorkspacesForConfigMap(t *testing.T) {
 		assert.Equal(t, []reconcile.Request{
 			{NamespacedName: client.ObjectKeyFromObject(consumer)},
 		}, r.workspacesForConfigMap(t.Context(), revision))
+	})
+}
+
+func TestWorkspacesForStorageClass(t *testing.T) {
+	t.Parallel()
+
+	waiting := &workspacesv1alpha1.Workspace{Name: "waiting", Namespace: testNamespace, UID: "waiting-uid"}
+	bound := &workspacesv1alpha1.Workspace{Name: "bound", Namespace: testNamespace, UID: "bound-uid"}
+	scheme := newTestScheme(t)
+	claim := func(t *testing.T, owner *workspacesv1alpha1.Workspace, phase corev1.PersistentVolumeClaimPhase) *corev1.PersistentVolumeClaim {
+		t.Helper()
+
+		pvc := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-" + owner.Name + "-home",
+			Namespace: testNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: new("late"),
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: phase},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(owner, pvc, scheme))
+
+		return pvc
+	}
+	kube := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(waiting, bound, claim(t, waiting, corev1.ClaimPending), claim(t, bound, corev1.ClaimBound)).
+		WithIndex(&corev1.PersistentVolumeClaim{}, pendingClaimStorageClassIndex.Field, func(obj client.Object) []string {
+			return pendingClaimStorageClassIndex.Extract(obj.(*corev1.PersistentVolumeClaim))
+		}).
+		Build()
+	r := &WorkspaceReconciler{Client: kube}
+
+	// ROOT CAUSE:
+	//
+	// BindsOnFirstConsumer treats a named StorageClass that does not exist
+	// as Immediate, so the Workspace waits for the Home PVC to bind before it
+	// creates the Pod. Nothing watched StorageClasses, and creating the
+	// class with WaitForFirstConsumer changes neither the PVC nor emits a
+	// Warning Event, so the Workspace stayed waiting for a binding that
+	// needs its Pod.
+	//
+	// The fix watches StorageClasses and wakes the Workspaces whose Pending
+	// PVCs name the class.
+	t.Run("wakes the Workspaces whose Pending PVCs name the class", func(t *testing.T) {
+		t.Parallel()
+
+		class := &storagev1.StorageClass{Name: "late", Provisioner: "example.com/csi"}
+
+		assert.Equal(t, []reconcile.Request{
+			{NamespacedName: client.ObjectKeyFromObject(waiting)},
+		}, r.workspacesForStorageClass(t.Context(), class))
 	})
 }

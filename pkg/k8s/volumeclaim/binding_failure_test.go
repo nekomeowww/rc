@@ -261,6 +261,67 @@ func TestFailureReason(t *testing.T) {
 		assert.Contains(t, msg, "disk quota exceeded")
 	})
 
+	// ROOT CAUSE:
+	//
+	// For a claim that names a StorageClass that does not exist, the PV
+	// controller records a ProvisioningFailed Warning. The Warning stays
+	// listed for the Event TTL after the class is created, so FailureReason
+	// kept reporting it, and a WaitForFirstConsumer Home never got the Pod
+	// that binds it.
+	//
+	// FailureReason ignores Warnings recorded before the claim's StorageClass
+	// was created.
+	t.Run("ignores a Warning recorded before the claim's StorageClass existed", func(t *testing.T) {
+		t.Parallel()
+
+		withStorage := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(withStorage))
+		require.NoError(t, storagev1.AddToScheme(withStorage))
+
+		created := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		class := &storagev1.StorageClass{
+			Name:              "late",
+			CreationTimestamp: metav1.NewTime(created),
+		}
+		claim := &corev1.PersistentVolumeClaim{
+			Name:      testClaimName,
+			Namespace: testClaimNamespace,
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: ptr.To(class.Name),
+			},
+		}
+		missingClass := &corev1.Event{
+			Name:          "missing-class",
+			Namespace:     testClaimNamespace,
+			Type:          corev1.EventTypeWarning,
+			Reason:        testProvisioningFailed,
+			Message:       `storageclass.storage.k8s.io "late" not found`,
+			LastTimestamp: metav1.NewTime(created.Add(-time.Minute)),
+			InvolvedObject: corev1.ObjectReference{
+				Kind: testPVCKind,
+				Name: testClaimName,
+			},
+		}
+
+		cli := fake.NewClientBuilder().WithScheme(withStorage).WithObjects(class, missingClass).Build()
+
+		reason, _, err := volumeclaim.FailureReason(t.Context(), cli, claim)
+		require.NoError(t, err)
+		assert.Empty(t, reason)
+
+		later := missingClass.DeepCopy()
+		later.Name = "quota"
+		later.ResourceVersion = ""
+		later.Message = "disk quota exceeded"
+		later.LastTimestamp = metav1.NewTime(created.Add(time.Minute))
+		require.NoError(t, cli.Create(t.Context(), later))
+
+		reason, msg, err := volumeclaim.FailureReason(t.Context(), cli, claim)
+		require.NoError(t, err)
+		assert.Equal(t, volumeclaim.ReasonProvisioningFailed, reason)
+		assert.Contains(t, msg, "disk quota exceeded")
+	})
+
 	t.Run("ignores Normal events and returns empty when no Warning matches", func(t *testing.T) {
 		t.Parallel()
 

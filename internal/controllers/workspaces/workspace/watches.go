@@ -25,6 +25,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -97,6 +98,20 @@ var (
 			return workspace.WorktreeHolderIndexValues(worktree)
 		},
 	}
+	// pendingClaimStorageClassIndex indexes the Pending PVCs a Workspace
+	// controls by their StorageClass name.
+	pendingClaimStorageClassIndex = reconcilex.FieldIndex[*corev1.PersistentVolumeClaim]{
+		Field: "rc.workspace.pendingClaim.storageClass",
+		Extract: func(claim *corev1.PersistentVolumeClaim) []string {
+			owner := metav1.GetControllerOf(claim)
+			if claim.Status.Phase != corev1.ClaimPending || claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName == "" ||
+				owner == nil || owner.Kind != "Workspace" || owner.APIVersion != workspacesv1alpha1.GroupVersion.String() {
+				return nil
+			}
+
+			return []string{*claim.Spec.StorageClassName}
+		},
+	}
 	// repositoryHolderIndex indexes Repository access Leases by the UIDs of
 	// the Workspaces that hold them.
 	repositoryHolderIndex = reconcilex.FieldIndex[*coordinationv1.Lease]{
@@ -128,6 +143,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		workspaceRuntimeDefinitionIndex.Register,
 		worktreeHolderIndex.Register,
 		repositoryHolderIndex.Register,
+		pendingClaimStorageClassIndex.Register,
 	} {
 		err := register(ctx, mgr)
 		if err != nil {
@@ -173,6 +189,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForSecret)).
 		Watches(&configsv1alpha1.Credential{}, byIndex(workspaceObjectRefIndex, objectRefKey("Credential"))).
 		Watches(&configsv1alpha1.AgentCredential{}, byIndex(workspaceObjectRefIndex, objectRefKey("AgentCredential"))).
+		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForStorageClass)).
 		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForClaimEvent),
 			builder.WithPredicates(claimWarningEvents())).
 		Watches(&configsv1alpha1.RuntimeDefinition{}, reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
@@ -400,6 +417,30 @@ func (r *WorkspaceReconciler) workspacesForConfigMap(ctx context.Context, obj cl
 	}
 
 	return lo.Uniq(requests)
+}
+
+// workspacesForStorageClass wakes the Workspaces whose Pending PVCs name
+// the StorageClass. A Pending PVC that names a missing class waits as
+// Immediate (volumeclaim.BindsOnFirstConsumer), and creating the class
+// changes neither the PVC nor emits a Warning Event. A PVC without a class
+// needs no wake here: assigning the default class updates the PVC.
+func (r *WorkspaceReconciler) workspacesForStorageClass(ctx context.Context, obj client.Object) []reconcile.Request {
+	claims := new(corev1.PersistentVolumeClaimList)
+
+	err := r.List(ctx, claims, pendingClaimStorageClassIndex.Matching(obj.GetName()))
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Could not list Pending PersistentVolumeClaims for StorageClass", "storageClass", obj.GetName())
+		return nil
+	}
+
+	return lo.Uniq(lo.FilterMap(claims.Items, func(claim corev1.PersistentVolumeClaim, _ int) (reconcile.Request, bool) {
+		owner := metav1.GetControllerOf(&claim)
+		if owner == nil {
+			return reconcile.Request{}, false
+		}
+
+		return reconcile.Request{Namespace: claim.Namespace, Name: owner.Name}, true
+	}))
 }
 
 // workspacesForSecret wakes the Workspaces that reference the Secret and the

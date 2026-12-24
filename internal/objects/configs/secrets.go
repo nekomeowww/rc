@@ -19,7 +19,6 @@ limitations under the License.
 package configs
 
 import (
-	"maps"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -145,24 +144,4 @@ func ReviewSecrets(refs []configsv1alpha1.SecretKeyReference, secrets map[string
 func HasCacheLabel(secret *corev1.Secret) bool {
 	_, ok := secret.Labels[metadata.LabelSecretConsumer]
 	return ok
-}
-
-// LabelForCache returns a copy of secret that carries
-// metadata.LabelSecretConsumer, so a label-filtered Secret cache holds it.
-//
-// TODO: the label stays when the last Credential stops referencing the Secret.
-// Removing it needs a reference count across Credentials, AgentCredentials,
-// and other rc consumers; add it when cache size makes stale labels matter.
-func LabelForCache(secret *corev1.Secret) *corev1.Secret {
-	labeled := secret.DeepCopy()
-
-	labels := maps.Clone(labeled.Labels)
-	if labels == nil {
-		labels = map[string]string{}
-	}
-
-	labels[metadata.LabelSecretConsumer] = SecretConsumerCredentials
-	labeled.Labels = labels
-
-	return labeled
 }

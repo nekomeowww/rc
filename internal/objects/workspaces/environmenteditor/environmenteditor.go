@@ -69,9 +69,12 @@ func DetectChange(env *workspacesv1alpha1.WorkspaceEnvironment, editor *corev1.P
 	case recorded == "" && env.Status.ObservedGeneration < env.Generation:
 		return RuntimeChanged, nil
 	// TODO: editors use the built-in preset of their RuntimeClass, not
-	// the RuntimeDefinition that applies to them. Resolve Environment
-	// editors through the shared RuntimeDefinition resolver (ADR 0016)
-	// once Environments resolve a runtime the way Workspaces do.
+	// the RuntimeDefinition that applies to them. Resolving them through
+	// the shared RuntimeDefinition resolver (ADR 0016) also needs the editor
+	// Pod builder to apply the definition, a RuntimeDefinition watch, and an
+	// Environment status field that pins the applied definition, so it is
+	// its own slice. Do it once Environments resolve a runtime the way
+	// Workspaces do.
 	case workspaceobj.IsPodRebuildRequiredForResourcesChanges(editor, env.Spec.Resources, new(runtimedef.ResolveDefault(ptr.Deref(editor.Spec.RuntimeClassName, "")))):
 		return ResourcesChanged, nil
 	default:

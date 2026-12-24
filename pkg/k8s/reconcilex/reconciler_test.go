@@ -589,19 +589,26 @@ func TestReconcilerStaleReads(t *testing.T) {
 		}
 		r := h.reconciler(newWidgetController(widgetPhases()))
 
+		// The first pass creates the Pod and writes status.
 		before := h.widget()
 		_, err := reconcileWidget(t, r)
 		require.NoError(t, err)
 
+		// The cache returns the Widget from before that write: the pass
+		// ends after reading it.
 		stale = before
-		writes := h.calls.writes()
+		writes, gets := h.calls.writes(), h.calls.get("get")
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)
-		assert.Equal(t, writes, h.calls.writes())
+		assert.Equal(t, writes, h.calls.writes(), "the pass over the stale copy writes nothing")
+		assert.Equal(t, gets+1, h.calls.get("get"), "the pass reads only the Widget")
 
+		// The cache catches up: the pass runs the phases again.
 		stale = nil
+		gets = h.calls.get("get")
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)
+		assert.Equal(t, gets+2, h.calls.get("get"), "the pass reads the Widget and its Pod")
 	})
 
 	t.Run("does not create a child twice while the cache lags its create", func(t *testing.T) {

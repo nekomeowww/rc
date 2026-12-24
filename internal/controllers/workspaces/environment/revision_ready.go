@@ -71,6 +71,12 @@ func actRevisionReady(pass *environmentPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
+	if env.Spec.EnvSpec != nil && workspaceobj.CurrentRevisionIsBlank(env.Status) {
+		// The first build replaces the blank revision. A revision of the
+		// blank volume would stop counting as blank and pass for a built one.
+		return reconcilex.Observation{}, nil
+	}
+
 	current := workspaceobj.FindEnvironmentRevision(env.Status, env.Status.CurrentRevision)
 	if current == nil || current.VolumeClaimName == "" {
 		return reconcilex.Observation{}, nil

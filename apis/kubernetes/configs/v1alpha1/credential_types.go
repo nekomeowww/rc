@@ -24,6 +24,33 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// Condition types and reasons of Credentials and AgentCredentials. Both kinds
+// report the same conditions.
+const (
+	// CredentialConditionReady is derived from the other conditions.
+	CredentialConditionReady = "Ready"
+	// CredentialConditionSecretsReady is True when every referenced Secret
+	// exists, holds the referenced key, and carries the rc cache label.
+	CredentialConditionSecretsReady = "SecretsReady"
+
+	// CredentialReasonReady is the reason of Ready=True.
+	CredentialReasonReady = "Ready"
+	// CredentialReasonSecretsFound is the reason of SecretsReady=True.
+	CredentialReasonSecretsFound = "SecretsFound"
+	// CredentialReasonSecretNotFound reports a referenced Secret that does
+	// not exist.
+	CredentialReasonSecretNotFound = "SecretNotFound"
+	// CredentialReasonSecretKeyNotFound reports a referenced Secret without
+	// the referenced key.
+	CredentialReasonSecretKeyNotFound = "SecretKeyNotFound"
+	// CredentialReasonSecretNotLabeled reports a referenced Secret without
+	// the rc cache label.
+	CredentialReasonSecretNotLabeled = "SecretNotLabeled"
+	// CredentialReasonSecretLabeled reports that the controller just added
+	// the rc cache label and waits for the cache to show the Secret.
+	CredentialReasonSecretLabeled = "SecretLabeled"
+)
+
 // CredentialType describes how a consumer presents credential data to a
 // remote system.
 // +kubebuilder:validation:Enum=SSHPrivateKey;HTTPBasicAuth;HTTPBearerToken;HTTPHeaders;Process

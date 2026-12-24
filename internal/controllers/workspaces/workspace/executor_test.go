@@ -36,7 +36,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
-	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
+	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
+	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
@@ -268,11 +269,11 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("needy:\n  image: registry.example.com/needy:1\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
 
-	namespace := needycontroller.NewReconciler(
+	namespace := daemonctrl.NewReconciler(
 		kube,
 		scheme,
-		needycontroller.Config{},
-		needycontroller.WithManagerConfig(store),
+		needypod.Config{},
+		daemonctrl.WithManagerConfig(store),
 	)
 	_, err = namespace.Reconcile(ctx, reconcile.Request{Namespace: workspace.Namespace, Name: "needy-daemon"})
 	require.NoError(t, err)
@@ -303,20 +304,20 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	require.NoError(t, kube.Update(ctx, workspace))
 
 	daemon := &executorDaemon{}
-	actorRec := needycontroller.NewActorReconciler(
+	actorRec := actorctrl.NewReconciler(
 		kube,
 		scheme,
-		needycontroller.Config{},
-		needycontroller.WithActorAPIReader(kube),
-		needycontroller.WithActorManagerConfig(store),
-		needycontroller.WithActorDialer(daemon),
-		needycontroller.WithActorClock(func() time.Time { return now }),
+		needypod.Config{},
+		actorctrl.WithAPIReader(kube),
+		actorctrl.WithManagerConfig(store),
+		actorctrl.WithDialer(daemon),
+		actorctrl.WithClock(func() time.Time { return now }),
 	)
 	actorRequest := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(actor)}
 	_, err = actorRec.Reconcile(ctx, actorRequest)
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, actorRequest.NamespacedName, actor))
-	assert.Equal(t, "WaitingForExecutor", actor.Status.Conditions[0].Reason)
+	assert.Equal(t, "WaitingForExecutor", meta.FindStatusCondition(actor.Status.Conditions, workspacesv1alpha1.ActorConditionReady).Reason)
 	assert.Zero(t, daemon.created)
 
 	_, err = retention.Reconcile(ctx, wsRequest)
@@ -328,7 +329,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	_, err = actorRec.Reconcile(ctx, actorRequest)
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, actorRequest.NamespacedName, actor))
-	assert.Equal(t, "ExecutorWarming", actor.Status.Conditions[0].Reason)
+	assert.Equal(t, "ExecutorWarming", meta.FindStatusCondition(actor.Status.Conditions, workspacesv1alpha1.ActorConditionReady).Reason)
 
 	daemon.connected = true
 	_, err = actorRec.Reconcile(ctx, actorRequest)

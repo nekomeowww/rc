@@ -182,10 +182,7 @@ func TestReadTarget(t *testing.T) {
 		UID:       types.UID("env-uid-1"),
 	}
 
-	// Keep cached client empty to prove ReadTarget uses the live reader.
-	cachedClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, env).Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
 
 	t.Run("returns Workspace when controller UID matches", func(t *testing.T) {
 		t.Parallel()
@@ -210,7 +207,7 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(session, exec)
+		target, err := workspaceexecs.ReadTarget(t.Context(), liveClient, exec)
 		require.NoError(t, err)
 
 		gotWS, ok := target.(*workspacesv1alpha1.Workspace)
@@ -241,7 +238,7 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(session, exec)
+		target, err := workspaceexecs.ReadTarget(t.Context(), liveClient, exec)
 		require.NoError(t, err)
 
 		gotEnv, ok := target.(*workspacesv1alpha1.WorkspaceEnvironment)
@@ -272,19 +269,19 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(session, mismatched)
+		target, err := workspaceexecs.ReadTarget(t.Context(), liveClient, mismatched)
 		require.NoError(t, err)
 		assert.Nil(t, target)
 
 		missing := mismatched.DeepCopy()
 		missing.Spec.TargetRef.Name = "does-not-exist"
-		target, err = workspaceexecs.ReadTarget(session, missing)
+		target, err = workspaceexecs.ReadTarget(t.Context(), liveClient, missing)
 		require.NoError(t, err)
 		assert.Nil(t, target)
 
 		unknownKind := mismatched.DeepCopy()
 		unknownKind.Spec.TargetRef.Kind = "Unknown"
-		target, err = workspaceexecs.ReadTarget(session, unknownKind)
+		target, err = workspaceexecs.ReadTarget(t.Context(), liveClient, unknownKind)
 		require.NoError(t, err)
 		assert.Nil(t, target)
 	})
@@ -301,7 +298,6 @@ func TestReadTarget(t *testing.T) {
 				},
 			}).
 			Build()
-		errSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(errReader)))
 
 		exec := &workspacesv1alpha1.WorkspaceExec{
 			Namespace: testNamespace,
@@ -314,7 +310,7 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(errSession, exec)
+		target, err := workspaceexecs.ReadTarget(t.Context(), errReader, exec)
 		assert.Nil(t, target)
 		require.ErrorIs(t, err, boom)
 	})

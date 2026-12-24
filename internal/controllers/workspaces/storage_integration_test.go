@@ -4,7 +4,6 @@ package workspaces_test
 
 import (
 	"context"
-	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -34,7 +33,6 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -167,16 +165,9 @@ var _ = Describe("PVC isolation", func() {
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 
-		execSession := reconcilex.NewSession(
-			ctx,
-			reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())),
-		)
-
-		var condErr *reconcilex.ConditionError
-
-		_, err := execctrl.ResolveTarget(execSession, process)
-		Expect(errors.As(err, &condErr)).To(BeTrue())
-		Expect(condErr.Reason).To(Equal(execctrl.ReasonTargetNotReady))
+		readiness, err := execctrl.ObserveTarget(ctx, k8sClient, process)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readiness.Reason).To(Equal(execctrl.ReasonTargetNotReady))
 
 		Eventually(func(g Gomega) {
 			g.Expect(reconcileEnvironment()).To(Succeed())
@@ -184,10 +175,9 @@ var _ = Describe("PVC isolation", func() {
 			g.Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
 		}).Should(Succeed())
 
-		condErr = nil
-		_, err = execctrl.ResolveTarget(execSession, process)
-		Expect(errors.As(err, &condErr)).To(BeTrue())
-		Expect(condErr.Reason).To(Equal(execctrl.ReasonTargetNotReady))
+		readiness, err = execctrl.ObserveTarget(ctx, k8sClient, process)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readiness.Reason).To(Equal(execctrl.ReasonTargetNotReady))
 
 		draft := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: environment.Status.DraftVolumeClaimName}, draft)).To(Succeed())

@@ -21,9 +21,9 @@ import (
 	"maps"
 	"path"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -102,26 +102,22 @@ func NewProcessIntent(process *workspacesv1alpha1.WorkspaceExec, target *Resolve
 	}
 }
 
+// ClaimProcessRuntime binds process to the Pod incarnation of target before
+// rc-kube starts it, and moves it to Starting. It sets status fields only.
 func ClaimProcessRuntime(process *workspacesv1alpha1.WorkspaceExec, target *ResolvedProcessTarget) {
-	process.Status.TranscriptPath = path.Join(".rc", "processes", process.Name, "transcript.log")
-	process.Status.ObservedGeneration = process.Generation
+	process.Status.TranscriptPath = processTranscriptPath(process)
 	process.Status.Phase = workspacesv1alpha1.WorkspaceExecPhaseStarting
 	process.Status.RuntimePodName = target.Runtime.Pod
 	process.Status.RuntimePodUID = target.PodUID
-	meta.SetStatusCondition(&process.Status.Conditions, metav1.Condition{
-		Type:               workspacesv1alpha1.WorkspaceExecConditionReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: process.Generation,
-		Reason:             ReasonStarting,
-		Message:            "rc-kube is starting the command",
-	})
 }
 
-// ApplyRuntimeState updates the latest WorkspaceExec without reopening a terminal execution.
+// ApplyRuntimeState records state, as rc-kube reported it at now, on current.
+// It never reopens a terminal execution.
 func ApplyRuntimeState(
 	current *workspacesv1alpha1.WorkspaceExec,
 	target *ResolvedProcessTarget,
 	state processruntime.State,
+	now time.Time,
 ) {
 	if current.Status.Phase.Terminal() {
 		return
@@ -129,29 +125,25 @@ func ApplyRuntimeState(
 
 	phase := RuntimePhase(state.Phase, state.ExitCode)
 	if phase.Terminal() {
-		SetTerminalProcessStatus(current, phase, state.ExitCode, state.Reason, runtimeMessage(phase), state.AttachedClients)
+		SetTerminalProcessStatus(current, phase, state.ExitCode, state.Reason, state.AttachedClients, now)
 		return
 	}
 
-	now := metav1.Now()
-	current.Status.ObservedGeneration = current.Generation
 	current.Status.Phase = phase
 	current.Status.RuntimePodName = target.Runtime.Pod
 	current.Status.RuntimePodUID = target.PodUID
 
 	if current.Status.StartedAt == nil && phase == workspacesv1alpha1.WorkspaceExecPhaseRunning {
-		current.Status.StartedAt = &now
+		started := metav1.NewTime(now)
+		current.Status.StartedAt = &started
 	}
 
 	current.Status.AttachedClients = state.AttachedClients
-	current.Status.TranscriptPath = path.Join(".rc", "processes", current.Name, "transcript.log")
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
-		Type:               workspacesv1alpha1.WorkspaceExecConditionReady,
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: current.Generation,
-		Reason:             "ProcessRunning",
-		Message:            "rc-kube owns the running process",
-	})
+	current.Status.TranscriptPath = processTranscriptPath(current)
+}
+
+func processTranscriptPath(process *workspacesv1alpha1.WorkspaceExec) string {
+	return path.Join(".rc", "processes", process.Name, "transcript.log")
 }
 
 func RuntimePhase(phase string, exitCode *int32) workspacesv1alpha1.WorkspaceExecPhase {
@@ -171,7 +163,8 @@ func RuntimePhase(phase string, exitCode *int32) workspacesv1alpha1.WorkspaceExe
 	}
 }
 
-func runtimeMessage(phase workspacesv1alpha1.WorkspaceExecPhase) string {
+// TerminalProcessMessage describes how an execution reached phase.
+func TerminalProcessMessage(phase workspacesv1alpha1.WorkspaceExecPhase) string {
 	switch phase {
 	case workspacesv1alpha1.WorkspaceExecPhaseSucceeded:
 		return "Process exited successfully"
@@ -179,53 +172,31 @@ func runtimeMessage(phase workspacesv1alpha1.WorkspaceExecPhase) string {
 		return "Process exited with a non-zero status"
 	case workspacesv1alpha1.WorkspaceExecPhaseStopped:
 		return "Process was stopped"
+	case workspacesv1alpha1.WorkspaceExecPhaseLost:
+		return "The original runtime of the process was lost"
 	default:
 		return "Process reached a terminal state"
 	}
 }
 
-func SetProcessCondition(
-	process *workspacesv1alpha1.WorkspaceExec,
-	phase workspacesv1alpha1.WorkspaceExecPhase,
-	status metav1.ConditionStatus,
-	reason string,
-	message string,
-) {
-	process.Status.ObservedGeneration = process.Generation
-	process.Status.Phase = phase
-	meta.SetStatusCondition(&process.Status.Conditions, metav1.Condition{
-		Type:               workspacesv1alpha1.WorkspaceExecConditionReady,
-		Status:             status,
-		ObservedGeneration: process.Generation,
-		Reason:             reason,
-		Message:            message,
-	})
-}
-
+// SetTerminalProcessStatus ends process in phase at now, with the reason
+// that explains it. It never replaces an earlier terminal outcome.
 func SetTerminalProcessStatus(
 	process *workspacesv1alpha1.WorkspaceExec,
 	phase workspacesv1alpha1.WorkspaceExecPhase,
 	exitCode *int32,
 	reason string,
-	message string,
 	attachedClients int32,
+	now time.Time,
 ) {
 	if process.Status.Phase.Terminal() {
 		return
 	}
 
-	now := metav1.Now()
-	process.Status.ObservedGeneration = process.Generation
+	completed := metav1.NewTime(now)
 	process.Status.Phase = phase
-	process.Status.CompletedAt = &now
+	process.Status.CompletedAt = &completed
 	process.Status.ExitCode = exitCode
 	process.Status.TerminationReason = reason
 	process.Status.AttachedClients = attachedClients
-	meta.SetStatusCondition(&process.Status.Conditions, metav1.Condition{
-		Type:               workspacesv1alpha1.WorkspaceExecConditionReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: process.Generation,
-		Reason:             string(phase),
-		Message:            message,
-	})
 }

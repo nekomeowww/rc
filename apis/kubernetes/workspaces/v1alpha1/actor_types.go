@@ -35,9 +35,33 @@ const (
 	ActorPhaseFailed    ActorPhase = "Failed"
 )
 
-// Actor condition types and reasons.
+// Actor condition types. Ready is derived from Running: it is True while
+// the run is live, and otherwise copies the reason of Running.
 const (
 	ActorConditionReady = ConditionReady
+	// ActorConditionDaemonReady reports the namespace's needy daemon.
+	ActorConditionDaemonReady = "DaemonReady"
+	// ActorConditionExecutorsReady reports the executor Workspaces and
+	// bridge Pods of the Actor.
+	ActorConditionExecutorsReady = "ExecutorsReady"
+	// ActorConditionRunnerReady reports the actor runner Pod and its
+	// connection to the daemon.
+	ActorConditionRunnerReady = "RunnerReady"
+	// ActorConditionRunCreated reports whether the needy run exists.
+	ActorConditionRunCreated = "RunCreated"
+	// ActorConditionRunning reports the needy run, and why it ended.
+	ActorConditionRunning = "Running"
+)
+
+// Actor condition reasons.
+const (
+	ActorReasonDaemonAvailable    = "DaemonAvailable"
+	ActorReasonExecutorsReady     = "ExecutorsReady"
+	ActorReasonWaitingForExecutor = "WaitingForExecutor"
+	ActorReasonExecutorWarming    = "ExecutorWarming"
+	ActorReasonRunnerConnected    = "RunnerConnected"
+	ActorReasonRunCreated         = "RunCreated"
+	ActorReasonEnded              = "Ended"
 
 	ActorReasonWaitingForDaemon   = "WaitingForDaemon"
 	ActorReasonNeedyNotConfigured = "NeedyNotConfigured"

@@ -17,6 +17,7 @@ limitations under the License.
 package execctrl
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"slices"
@@ -29,7 +30,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 type resolvedCredentials struct {
@@ -40,7 +40,7 @@ type resolvedCredentials struct {
 	sshConfigFragments map[string]string
 }
 
-func resolveCredentials(session reconcilex.Session, namespace string, process *workspacesv1alpha1.WorkspaceExec, workspace *workspacesv1alpha1.Workspace) (resolvedCredentials, error) {
+func resolveCredentials(ctx context.Context, readers startReaders, namespace string, process *workspacesv1alpha1.WorkspaceExec, workspace *workspacesv1alpha1.Workspace) (resolvedCredentials, error) {
 	creds := resolvedCredentials{
 		files:              make(map[string][]byte),
 		mounts:             make([]processruntime.CredentialMount, 0),
@@ -48,12 +48,11 @@ func resolveCredentials(session reconcilex.Session, namespace string, process *w
 		sshConfigFragments: make(map[string]string),
 	}
 
-	err := resolveAgentCredential(session, namespace, process, workspace, &creds)
+	err := resolveAgentCredential(ctx, readers, namespace, process, workspace, &creds)
 	if err != nil {
 		return resolvedCredentials{}, err
 	}
 
-	kube := session.Kube()
 	mountOwners := make(map[string]string)
 
 	for _, ref := range process.Spec.CredentialRefs {
@@ -61,12 +60,14 @@ func resolveCredentials(session reconcilex.Session, namespace string, process *w
 			return resolvedCredentials{}, fmt.Errorf("credential %s is not referenced by Workspace %s", ref.Name, workspace.Name)
 		}
 
-		credential, getErr := kube.GetCachedOne[*configsv1alpha1.Credential](session, client.ObjectKey{Name: ref.Name, Namespace: namespace})
+		credential := new(configsv1alpha1.Credential)
+
+		getErr := readers.objects.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: namespace}, credential)
 		if getErr != nil {
 			return resolvedCredentials{}, fmt.Errorf("get Credential %s: %w", ref.Name, getErr)
 		}
 
-		err = appendGenericCredential(session, namespace, ref.Name, credential, &creds, mountOwners)
+		err = appendGenericCredential(ctx, readers, namespace, ref.Name, credential, &creds, mountOwners)
 		if err != nil {
 			return resolvedCredentials{}, err
 		}
@@ -75,8 +76,7 @@ func resolveCredentials(session reconcilex.Session, namespace string, process *w
 	return creds, nil
 }
 
-func resolveAgentCredential(session reconcilex.Session, namespace string, process *workspacesv1alpha1.WorkspaceExec, workspace *workspacesv1alpha1.Workspace, creds *resolvedCredentials) error {
-	kube := session.Kube()
+func resolveAgentCredential(ctx context.Context, readers startReaders, namespace string, process *workspacesv1alpha1.WorkspaceExec, workspace *workspacesv1alpha1.Workspace, creds *resolvedCredentials) error {
 	agentRef := process.Spec.AgentCredentialRef
 
 	var agentCred *configsv1alpha1.AgentCredential
@@ -85,7 +85,9 @@ func resolveAgentCredential(session reconcilex.Session, namespace string, proces
 		for i := range workspace.Spec.AgentCredentialRefs {
 			ref := &workspace.Spec.AgentCredentialRefs[i]
 
-			candidate, err := kube.GetCachedOne[*configsv1alpha1.AgentCredential](session, client.ObjectKey{Name: ref.Name, Namespace: namespace})
+			candidate := new(configsv1alpha1.AgentCredential)
+
+			err := readers.objects.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: namespace}, candidate)
 			if err != nil {
 				return fmt.Errorf("get AgentCredential: %w", err)
 			}
@@ -115,9 +117,9 @@ func resolveAgentCredential(session reconcilex.Session, namespace string, proces
 			return fmt.Errorf("agent credential %s is not referenced by Workspace %s", agentRef.Name, workspace.Name)
 		}
 
-		var err error
+		agentCred = new(configsv1alpha1.AgentCredential)
 
-		agentCred, err = kube.GetCachedOne[*configsv1alpha1.AgentCredential](session, client.ObjectKey{Name: agentRef.Name, Namespace: namespace})
+		err := readers.objects.Get(ctx, client.ObjectKey{Name: agentRef.Name, Namespace: namespace}, agentCred)
 		if err != nil {
 			return fmt.Errorf("get AgentCredential: %w", err)
 		}
@@ -127,7 +129,10 @@ func resolveAgentCredential(session reconcilex.Session, namespace string, proces
 		return fmt.Errorf("agent credential %s has agent type %s, not %s", agentCred.Name, agentCred.Spec.Agent, process.Spec.AgentType)
 	}
 
-	data, _, err := kube.ReadSecretKey(session, namespace, &corev1.SecretKeySelector{Name: agentCred.Spec.SecretKeyRef.Name, Key: agentCred.Spec.SecretKeyRef.Key})
+	data, err := readers.secretValue(ctx, namespace, &corev1.SecretKeySelector{
+		Name: agentCred.Spec.SecretKeyRef.Name,
+		Key:  agentCred.Spec.SecretKeyRef.Key,
+	})
 	if err != nil {
 		return fmt.Errorf("read AgentCredential Secret: %w", err)
 	}
@@ -137,10 +142,12 @@ func resolveAgentCredential(session reconcilex.Session, namespace string, proces
 	return nil
 }
 
-func appendGenericCredential(session reconcilex.Session, namespace, refName string, credential *configsv1alpha1.Credential, creds *resolvedCredentials, mountOwners map[string]string) error {
-	kube := session.Kube()
+func appendGenericCredential(ctx context.Context, readers startReaders, namespace, refName string, credential *configsv1alpha1.Credential, creds *resolvedCredentials, mountOwners map[string]string) error {
 	readSecret := func(ref configsv1alpha1.SecretKeyReference) ([]byte, error) {
-		data, _, err := kube.ReadSecretKey(session, namespace, &corev1.SecretKeySelector{Name: ref.Name, Key: ref.Key})
+		data, err := readers.secretValue(ctx, namespace, &corev1.SecretKeySelector{
+			Name: ref.Name,
+			Key:  ref.Key,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("read Credential %s secret data: %w", credential.Name, err)
 		}

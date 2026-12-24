@@ -51,11 +51,13 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
+	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
+	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
 	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
-	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
+	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
+	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
@@ -65,6 +67,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -352,18 +355,12 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 
 	return []reconcilex.Registration{
 		{
-			Name: "agentcredential",
-			Setup: (&configscontroller.AgentCredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  agentcredentialctrl.Name,
+			Setup: agentcredentialctrl.SetupWithManager,
 		},
 		{
-			Name: "credential",
-			Setup: (&configscontroller.CredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  credentialctrl.Name,
+			Setup: credentialctrl.SetupWithManager,
 		},
 		{
 			Name: "repositories-repository",
@@ -481,20 +478,20 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-actor",
-			Setup: needycontroller.NewActorReconciler(
+			Setup: actorctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needycontroller.Config{},
-				needycontroller.WithActorManagerConfig(cfgRuntime.store),
+				needypod.Config{},
+				actorctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
 		{
 			Name: "workspaces-needy",
-			Setup: needycontroller.NewReconciler(
+			Setup: daemonctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needycontroller.Config{},
-				needycontroller.WithManagerConfig(cfgRuntime.store),
+				needypod.Config{},
+				daemonctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
 		reconcilex.RegisterIf(cfgRuntime.watchConfigMap, "rc-manager-config", (&managerconfig.ConfigMapReconciler{

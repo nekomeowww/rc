@@ -11,6 +11,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	"github.com/samber/lo"
 )
 
@@ -96,6 +98,8 @@ func (importer *Importer) ImportAgent(ctx context.Context, request ImportAgentRe
 		}
 
 		secret.Labels[managedByLabelName] = managedByRCCTL
+		// The manager may cache only Secrets that carry this label.
+		secret.Labels[metadata.LabelSecretConsumer] = configobj.SecretConsumerCredentials
 
 		secret.Type = corev1.SecretTypeOpaque
 

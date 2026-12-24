@@ -18,7 +18,6 @@ package execctrl
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -539,13 +538,9 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 				require.Nil(t, process.Status.ExitCode, "runtime exit is not a known child exit")
 
 				// An RPC that completed after the loss observation cannot resurrect it.
-				scope, scopeErr := reconcilex.NewScope(process.DeepCopy(), reconciler.kube())
-				require.NoError(t, scopeErr)
-				require.NoError(t, syncRuntimeState(ctx, scope, &Target{}, processruntime.State{
+				workspaceobj.ApplyRuntimeState(process, &Target{}, processruntime.State{
 					Phase: testRuntimeRunningPhase,
-				}))
-				require.NoError(t, scope.Flush(ctx))
-				require.NoError(t, kubeClient.Get(ctx, request.NamespacedName, process))
+				}, time.Now())
 				require.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseLost, process.Status.Phase)
 			})
 		}
@@ -815,9 +810,7 @@ func TestProcessCredential(t *testing.T) {
 			WithScheme(scheme).
 			WithObjects(workspace, credential, secret).
 			Build()
-		session := reconcilex.NewSession(ctx, reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)))
-
-		creds, err := resolveCredentials(session, testNamespace, process, workspace)
+		creds, err := resolveCredentials(ctx, startReaders{objects: kubeClient, secrets: kubeClient}, testNamespace, process, workspace)
 		require.NoError(t, err)
 		assert.Nil(t, creds.agentProfile)
 		assert.Equal(t, []byte("raw\x00credential"), creds.files["credentials/"+credentialName+"/files/0"])
@@ -903,9 +896,7 @@ func TestProcessCredential(t *testing.T) {
 			WithScheme(scheme).
 			WithObjects(credential, secret).
 			Build()
-		session := reconcilex.NewSession(ctx, reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)))
-
-		creds, err := resolveCredentials(session, testNamespace, process, workspace)
+		creds, err := resolveCredentials(ctx, startReaders{objects: kubeClient, secrets: kubeClient}, testNamespace, process, workspace)
 		require.NoError(t, err)
 		assert.Equal(t, []byte("private-key"), creds.files["credentials/"+credentialName+"/id"])
 		assert.Equal(t, []byte("github.com ssh-ed25519 host-key"), creds.files["credentials/"+credentialName+"/known_hosts"])
@@ -1120,7 +1111,7 @@ func TestWorkspaceExecRetention(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 
-		session := reconcilex.NewSession(ctx, reconciler.kube())
+		session := reconcilex.NewSession(ctx, reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 		summary, err := workspaceexecs.SummarizeForWorkspace(session, workspace)
 		require.NoError(t, err)
 		require.Zero(t, summary.Active)
@@ -1232,7 +1223,7 @@ func TestWorkspaceExecRetention(t *testing.T) {
 		require.NoError(t, err)
 		res, err := execReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
 		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.DefaultDependencyRequeue, res.RequeueAfter)
+		assert.Zero(t, res.RequeueAfter, "the WorkspaceEnvironment watch wakes the execution")
 
 		require.NoError(t, baseClient.Get(ctx, execKey, process))
 		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhasePending, process.Status.Phase)
@@ -1328,15 +1319,15 @@ func TestSyncTargetIdleClock(t *testing.T) {
 			WithStatusSubresource(ws).
 			WithObjects(ws).
 			Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)))
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(ws), ws))
 
 		// Older timestamp is ignored.
 		older := metav1.NewTime(earlier.Add(-time.Minute))
-		require.NoError(t, syncTargetIdleClock(session, ws, &older))
+		require.NoError(t, syncTargetIdleClock(t.Context(), kubeClient, ws, &older))
 		assert.True(t, ws.Status.LastExecutionCompletedAt.Equal(&earlier))
 
 		// Newer timestamp is committed.
-		require.NoError(t, syncTargetIdleClock(session, ws, &later))
+		require.NoError(t, syncTargetIdleClock(t.Context(), kubeClient, ws, &later))
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(ws), persisted))
@@ -1348,12 +1339,11 @@ func TestSyncTargetIdleClock(t *testing.T) {
 func TestResolveTarget(t *testing.T) {
 	t.Parallel()
 
-	t.Run("returns RetryableRejection when target Workspace does not exist", func(t *testing.T) {
+	t.Run("reports TargetNotFound when the target Workspace does not exist", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := workspacetest.NewScheme(t)
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)))
 
 		process := &workspacesv1alpha1.WorkspaceExec{
 			Name:      "exec-missing",
@@ -1366,11 +1356,10 @@ func TestResolveTarget(t *testing.T) {
 			},
 		}
 
-		_, err := ResolveTarget(session, process)
-		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
-		require.True(t, ok)
-		assert.Equal(t, reasonTargetNotFound, condErr.Reason)
-		assert.Equal(t, workspaceobj.DefaultDependencyRequeue, condErr.RequeueAfter)
+		readiness, err := ObserveTarget(t.Context(), kubeClient, process)
+		require.NoError(t, err)
+		assert.False(t, readiness.Ready)
+		assert.Equal(t, reasonTargetNotFound, readiness.Reason)
 	})
 
 	t.Run("resolves Environment target with agent and generic credentials without workspace allowlist", func(t *testing.T) {
@@ -1453,9 +1442,11 @@ func TestResolveTarget(t *testing.T) {
 			WithScheme(scheme).
 			WithObjects(env, editor, agentCred, secret).
 			Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)))
+		readiness, err := ObserveTarget(t.Context(), kubeClient, process)
+		require.NoError(t, err)
+		require.True(t, readiness.Ready, readiness.Message)
 
-		target, err := ResolveTarget(session, process)
+		target, err := resolveStartTarget(t.Context(), startReaders{objects: kubeClient, secrets: kubeClient}, process, &readiness)
 		require.NoError(t, err)
 		assert.Nil(t, target.Workspace)
 		assert.Equal(t, "editor-uid", target.PodUID)
@@ -1465,13 +1456,11 @@ func TestResolveTarget(t *testing.T) {
 	})
 }
 
-func TestFindOriginalRuntimePod(t *testing.T) {
+func TestCheckOriginalPod(t *testing.T) {
 	t.Parallel()
 
 	t.Run("reports RuntimeReplaced when Pod UID changes", func(t *testing.T) {
 		t.Parallel()
-
-		scheme := workspacetest.NewScheme(t)
 
 		pod := &corev1.Pod{
 			Name:      "ws-pod",
@@ -1481,9 +1470,6 @@ func TestFindOriginalRuntimePod(t *testing.T) {
 				Phase: corev1.PodRunning,
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)))
-
 		process := &workspacesv1alpha1.WorkspaceExec{
 			Name:      "exec-1",
 			Namespace: testNamespace,
@@ -1493,9 +1479,8 @@ func TestFindOriginalRuntimePod(t *testing.T) {
 			},
 		}
 
-		_, err := findOriginalRuntimePod(session, process)
-		lostErr, ok := errors.AsType[*runtimeLostError](err)
-		require.True(t, ok)
-		assert.Equal(t, reasonRuntimeReplaced, lostErr.reason)
+		loss := checkOriginalPod(process, pod)
+		require.NotNil(t, loss)
+		assert.Equal(t, reasonRuntimeReplaced, loss.reason)
 	})
 }

@@ -37,11 +37,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
+
+// envSecretConsumer is the metadata.LabelSecretConsumer value of a
+// WorkspaceExec environment Secret, registered in apis/metadata/configs.yaml.
+const envSecretConsumer = "workspaceexec"
 
 const WorkspaceHomePath = "/home/agent"
 
@@ -232,6 +237,11 @@ func (processes *ProcessClient) Start(ctx context.Context, request ProcessStartR
 
 		secret := &corev1.Secret{
 			Name: envSecretName, Namespace: request.Namespace,
+			// The WorkspaceExec controller deletes this Secret through its
+			// cache, which may hold only labeled Secrets.
+			Labels: map[string]string{
+				metadata.LabelSecretConsumer: envSecretConsumer,
+			},
 			Immutable: boolValuePointer(true),
 			Data:      data,
 		}

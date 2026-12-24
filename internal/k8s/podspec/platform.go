@@ -129,6 +129,9 @@ func Resolve(target Target) (Runtime, error) {
 	case corev1.Linux:
 		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: RCKubeExecutable, endpoint: "/run/rc/rc-kube.sock"}
 	case corev1.Windows:
+		// TODO: this home disagrees with the rc-kube compile-time Windows
+		// layout (C:\home\agent in internal/common/podlayout/runtime_windows.go);
+		// see the TODO there.
 		targetLayout = layout{home: "/home/agent", run: "/run/rc", executable: windowsExecutable, endpoint: `\\.\pipe\rc-kube`}
 	case Darwin:
 		run := path.Join(darwinHome, ".rc", "run")

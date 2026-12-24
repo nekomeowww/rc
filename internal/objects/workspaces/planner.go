@@ -26,7 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 

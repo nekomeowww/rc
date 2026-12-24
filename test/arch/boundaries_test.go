@@ -54,7 +54,6 @@ var zones = []zone{
 		Name: "common",
 		Prefixes: []string{
 			"internal/common",
-			"internal/lifecycle",
 			"internal/execution",
 			"internal/version",
 		},
@@ -359,12 +358,6 @@ var exceptions = []exception{
 		Reason: "rc-kube links the Pod exec client through internal/execution until it moves out of the wire contract",
 	},
 	{
-		Rule:   "P2",
-		From:   "internal/lifecycle",
-		To:     "os/exec",
-		Reason: "lifecycle.Run executes actions in the Pod and still lives with the lifecycle wire contract",
-	},
-	{
 		Rule:   "P8",
 		From:   "internal/rcctl/audit",
 		To:     "internal/managerconfig",
@@ -416,6 +409,13 @@ var exceptions = []exception{
 		To:       "internal/datad/gateway",
 		TestOnly: true,
 		Reason:   "Workspace controller tests read the access token Secret key the gateway owns",
+	},
+	{
+		Rule:     "P7",
+		From:     "internal/worktrees",
+		To:       "internal/rckube/actions",
+		TestOnly: true,
+		Reason:   "Worktree bootstrap tests run the rendered lifecycle actions with the rc-kube runner",
 	},
 }
 

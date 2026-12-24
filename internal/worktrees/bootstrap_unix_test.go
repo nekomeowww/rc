@@ -15,7 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 )
 
 // ROOT CAUSE:
@@ -71,7 +72,7 @@ func TestAction(t *testing.T) {
 
 		action := Action(branch, root)
 
-		err := lifecycle.Run(context.Background(), []lifecycle.Action{action}, nil, io.Discard, &stderr)
+		err := lifecycleactions.Run(context.Background(), []lifecycle.Action{action}, nil, io.Discard, &stderr)
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, stderr.String())
 		}

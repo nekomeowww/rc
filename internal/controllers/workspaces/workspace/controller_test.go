@@ -49,8 +49,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
-	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"

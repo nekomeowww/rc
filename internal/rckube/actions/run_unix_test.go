@@ -1,6 +1,6 @@
 //go:build !windows
 
-package lifecycle
+package actions
 
 import (
 	"bytes"
@@ -9,17 +9,19 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 )
 
 func TestActionsRoundTripAndRunInOrder(t *testing.T) {
 	t.Parallel()
-	actions := []Action{
+	actions := []lifecycle.Action{
 		{Command: []string{"printf", "command"}, WorkingDirectory: t.TempDir()},
 		{Script: "printf -- '-script'", WorkingDirectory: t.TempDir()},
 	}
-	encoded, err := Encode(actions)
+	encoded, err := lifecycle.Encode(actions)
 	require.NoError(t, err)
-	decoded, err := Decode(encoded)
+	decoded, err := lifecycle.Decode(encoded)
 	require.NoError(t, err)
 	assert.Equal(t, actions, decoded)
 

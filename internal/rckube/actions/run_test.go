@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package lifecycle
+package actions
 
 import (
 	"bytes"
@@ -22,13 +22,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 )
 
 func TestActionRequiresExactlyOneExecutableForm(t *testing.T) {
 	t.Parallel()
 
-	for _, action := range []Action{{}, {Command: []string{"true"}, Script: "true"}, {Command: []string{""}}} {
-		err := Run(context.Background(), []Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer))
+	for _, action := range []lifecycle.Action{{}, {Command: []string{"true"}, Script: "true"}, {Command: []string{""}}} {
+		err := Run(context.Background(), []lifecycle.Action{action}, nil, new(bytes.Buffer), new(bytes.Buffer))
 		assert.Error(t, err)
 	}
 }

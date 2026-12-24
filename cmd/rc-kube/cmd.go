@@ -31,9 +31,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/lifecycle"
+	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/filecopy"
@@ -213,7 +214,7 @@ func newLifecycleCommand() *cobra.Command {
 				return err
 			}
 
-			return lifecycle.Run(command.Context(), actions, command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
+			return lifecycleactions.Run(command.Context(), actions, command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
 		},
 	}
 	command.Flags().StringVar(&encodedActions, "actions", "", "Base64url-encoded lifecycle action list")

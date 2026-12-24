@@ -1,4 +1,4 @@
-package lifecycle
+package actions
 
 import (
 	"context"
@@ -9,18 +9,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 )
 
 func TestWindowsLifecyclePreservesUnicodeAndOrder(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
-	actions := []Action{
+	actions := []lifecycle.Action{
 		{Command: []string{"powershell.exe", "-NoProfile", "-Command", "[IO.File]::WriteAllText('result.txt', 'first')"}, WorkingDirectory: directory},
 		{Script: "[IO.File]::AppendAllText('result.txt', '-雪 $HOME')", WorkingDirectory: directory},
 	}
-	encoded, err := Encode(actions)
+	encoded, err := lifecycle.Encode(actions)
 	require.NoError(t, err)
-	decoded, err := Decode(encoded)
+	decoded, err := lifecycle.Decode(encoded)
 	require.NoError(t, err)
 	require.NoError(t, Run(context.Background(), decoded, nil, io.Discard, io.Discard))
 	data, err := os.ReadFile(filepath.Join(directory, "result.txt"))
@@ -31,7 +33,7 @@ func TestWindowsLifecyclePreservesUnicodeAndOrder(t *testing.T) {
 func TestWindowsLifecycleFailureStopsInitialization(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
-	actions := []Action{
+	actions := []lifecycle.Action{
 		{Script: "throw 'initialization failed'", WorkingDirectory: directory},
 		{Script: "[IO.File]::WriteAllText('unexpected', 'bad')", WorkingDirectory: directory},
 	}

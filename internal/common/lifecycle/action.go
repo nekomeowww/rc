@@ -14,19 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package lifecycle executes ordered Workspace runtime lifecycle actions.
+// Package lifecycle defines the wire form of ordered Workspace runtime
+// lifecycle actions: the Action type and its Pod command argument encoding.
 package lifecycle
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"os/exec"
-
-	"github.com/nekomeowww/rc/internal/common/podlayout"
 )
 
 const DefaultWorkingDirectory = "/workspace"
@@ -63,56 +58,4 @@ func Decode(encoded string) ([]Action, error) {
 	}
 
 	return actions, nil
-}
-
-// Run executes actions serially and stops at the first failure.
-func Run(ctx context.Context, actions []Action, stdin io.Reader, stdout, stderr io.Writer) error {
-	for index, action := range actions {
-		command, err := actionCommand(ctx, action)
-		if err != nil {
-			return fmt.Errorf("prepare lifecycle action %d: %w", index+1, err)
-		}
-
-		command.Stdin = stdin
-		command.Stdout = stdout
-
-		command.Stderr = stderr
-
-		err = command.Run()
-		if err != nil {
-			return fmt.Errorf("run lifecycle action %d: %w", index+1, err)
-		}
-	}
-
-	return nil
-}
-
-func actionCommand(ctx context.Context, action Action) (*exec.Cmd, error) {
-	hasCommand := len(action.Command) > 0
-
-	hasScript := action.Script != ""
-
-	if hasCommand == hasScript {
-		return nil, errors.New("exactly one of command or script must be set")
-	}
-
-	var command *exec.Cmd
-
-	if hasCommand {
-		if action.Command[0] == "" {
-			return nil, errors.New("command executable must not be empty")
-		}
-
-		command = exec.CommandContext(ctx, action.Command[0], action.Command[1:]...)
-	} else {
-		arguments := podlayout.Current().ScriptCommand(action.Script)
-		command = exec.CommandContext(ctx, arguments[0], arguments[1:]...)
-	}
-
-	command.Dir = action.WorkingDirectory
-	if command.Dir == "" {
-		command.Dir = podlayout.Current().Workspace
-	}
-
-	return command, nil
 }

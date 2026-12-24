@@ -27,9 +27,10 @@ import (
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/lifecycle"
+	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	rcservices "github.com/nekomeowww/rc/internal/services"
 )
@@ -120,7 +121,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 			return err
 		}
 
-		err = lifecycle.Run(command.Context(), actions, nil, command.OutOrStdout(), command.ErrOrStderr())
+		err = lifecycleactions.Run(command.Context(), actions, nil, command.OutOrStdout(), command.ErrOrStderr())
 		if err != nil {
 			return err
 		}

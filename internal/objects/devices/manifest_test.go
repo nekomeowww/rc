@@ -46,6 +46,30 @@ func TestWorkspaceManifest(t *testing.T) {
 		assert.Equal(t, []WorkspaceManifestEntry{entry}, manifest.Devices)
 	})
 
+	// ROOT CAUSE:
+	//
+	// Entries are keyed by Device name, but tokens by alias alone, and the
+	// attach did not check that another Device already used the alias. A
+	// second Device attached as "primary" replaced the first one's
+	// token-primary, and detaching either deleted the token the other
+	// needed.
+	//
+	// The attach now refuses an alias another Device holds.
+	t.Run("refuses an alias another Device holds", func(t *testing.T) {
+		t.Parallel()
+
+		data, _, err := AttachToWorkspaceManifest(nil, entry, "tok")
+		require.NoError(t, err)
+
+		other := entry
+		other.Name = "duo-2"
+
+		_, changed, err := AttachToWorkspaceManifest(data, other, "other-tok")
+		require.ErrorIs(t, err, ErrAliasInUse)
+		assert.False(t, changed)
+		assert.Equal(t, []byte("tok"), data["token-primary"], "the first Device keeps its token")
+	})
+
 	t.Run("reports no change when the entry and token are already attached", func(t *testing.T) {
 		t.Parallel()
 

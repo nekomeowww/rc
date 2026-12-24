@@ -60,23 +60,27 @@ func TestWorkspaceStatus(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
-		stale := fixture.workspace.DeepCopy()
-		fixture.setPodReady(t, "ready-runtime")
-		fixture.reconcile(t)
-		require.NotEqual(t, stale.ResourceVersion, fixture.workspace.ResourceVersion)
-		require.True(t, meta.IsStatusConditionTrue(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
 
-		fixture.reconciler.Client = interceptor.NewClient(fixture.client, interceptor.Funcs{
+		var lagging *workspacesv1alpha1.Workspace
+
+		fixture.reconciler = withClients(fixture.reconciler, interceptor.NewClient(fixture.client, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if ws, ok := obj.(*workspacesv1alpha1.Workspace); ok && key == client.ObjectKeyFromObject(stale) {
-					stale.DeepCopyInto(ws)
+				if ws, ok := obj.(*workspacesv1alpha1.Workspace); ok && lagging != nil && key == client.ObjectKeyFromObject(lagging) {
+					lagging.DeepCopyInto(ws)
 
 					return nil
 				}
 
 				return c.Get(ctx, key, obj, opts...)
 			},
-		})
+		}), fixture.client)
+		stale := fixture.workspace.DeepCopy()
+		fixture.setPodReady(t, "ready-runtime")
+		fixture.reconcile(t)
+		require.NotEqual(t, stale.ResourceVersion, fixture.workspace.ResourceVersion)
+		require.True(t, meta.IsStatusConditionTrue(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
+
+		lagging = stale
 		version := fixture.workspace.ResourceVersion
 		fixture.reconcile(t)
 		assert.Equal(t, version, fixture.workspace.ResourceVersion, "Ready must remain unchanged")
@@ -149,7 +153,7 @@ func TestWorkspaceStatus(t *testing.T) {
 		assert.Contains(t, blocked.Message, execution.Name)
 
 		writes := 0
-		fixture.reconciler.Client = countStatusWrites(fixture.client, &writes)
+		fixture.reconciler = withClients(fixture.reconciler, countStatusWrites(fixture.client, &writes), fixture.client)
 		fixture.reconcile(t)
 		assert.Zero(t, writes, "no patch while the blocker is unchanged")
 
@@ -440,8 +444,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
-		fixture.reconciler.Client = cachedCounter.Wrap(fixture.client)
-		fixture.reconciler.APIReader = liveCounter.Wrap(fixture.client)
+		fixture.reconciler = withClients(fixture.reconciler, cachedCounter.Wrap(fixture.client), liveCounter.Wrap(fixture.client))
 
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
 		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
@@ -470,8 +473,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 
 		counter := k8stest.NewCallCounter()
 		wrapped := counter.Wrap(fixture.client)
-		fixture.reconciler.Client = wrapped
-		fixture.reconciler.APIReader = wrapped
+		fixture.reconciler = withClients(fixture.reconciler, wrapped, wrapped)
 
 		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 		require.NoError(t, err)
@@ -491,8 +493,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 
 		counter := k8stest.NewCallCounter()
 		wrapped := counter.Wrap(fixture.client)
-		fixture.reconciler.Client = wrapped
-		fixture.reconciler.APIReader = wrapped
+		fixture.reconciler = withClients(fixture.reconciler, wrapped, wrapped)
 
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
 		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
@@ -755,8 +756,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		// Pass 3 (steady-state) must emit zero object writes, zero status writes, one live Workspace read, and zero requeue.
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
-		reconciler.Client = cachedCounter.Wrap(base)
-		reconciler.APIReader = liveCounter.Wrap(base)
+		reconciler = withClients(reconciler, cachedCounter.Wrap(base), liveCounter.Wrap(base))
 
 		res, err = reconciler.Reconcile(t.Context(), req)
 		require.NoError(t, err)
@@ -835,8 +835,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		// Step 4: Steady-state -> zero writes, zero live reads, zero requeue.
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
-		reconciler.Client = cachedCounter.Wrap(base)
-		reconciler.APIReader = liveCounter.Wrap(base)
+		reconciler = withClients(reconciler, cachedCounter.Wrap(base), liveCounter.Wrap(base))
 
 		res, err = reconciler.Reconcile(t.Context(), req)
 		require.NoError(t, err)
@@ -860,8 +859,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
-		fixture.reconciler.Client = cachedCounter.Wrap(staleCache)
-		fixture.reconciler.APIReader = liveCounter.Wrap(fixture.client)
+		fixture.reconciler = withClients(fixture.reconciler, cachedCounter.Wrap(staleCache), liveCounter.Wrap(fixture.client))
 
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
 		_, err := fixture.reconciler.Reconcile(fixture.ctx, req)
@@ -1027,8 +1025,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
 		liveGetsByKind := map[string]int{}
-		reconciler.Client = cachedCounter.Wrap(base)
-		reconciler.APIReader = interceptor.NewClient(liveCounter.Wrap(base), interceptor.Funcs{
+		reconciler = withClients(reconciler, cachedCounter.Wrap(base), interceptor.NewClient(liveCounter.Wrap(base), interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				gvk, err := apiutil.GVKForObject(obj, scheme)
 				require.NoError(t, err)
@@ -1037,7 +1034,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 
 				return c.Get(ctx, key, obj, opts...)
 			},
-		})
+		}))
 
 		res, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)

@@ -53,7 +53,8 @@ func TestActorPhaseTable(t *testing.T) {
 	t.Parallel()
 
 	r := NewReconciler(fake.NewClientBuilder().WithScheme(needyTestScheme(t)).Build(), needyTestScheme(t), needyTestConfig())
-	require.NoError(t, r.buildErr, "the phase table validates")
+	_, err := r.build()
+	require.NoError(t, err, "the phase table validates")
 }
 
 func TestActorConditions(t *testing.T) {

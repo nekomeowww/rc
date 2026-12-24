@@ -238,8 +238,7 @@ func TestRuntimeRecovery(t *testing.T) {
 			Finalizers:      []string{"test/mounted"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 		require.NoError(t, fixture.client.Create(fixture.ctx, helper))
 		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
-		fixture.reconciler.APIReader = fixture.client
-		fixture.reconciler.Client = &podListLagClient{Client: fixture.client}
+		fixture.reconciler = withClients(fixture.reconciler, &podListLagClient{Client: fixture.client}, fixture.client)
 		fixture.reconcile(t)
 		require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), new(corev1.Pod))), "cache absence cannot admit a runtime over an old mount")
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(helper), helper))
@@ -302,7 +301,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					fixture.reconcile(t)
 				}
 
-				fixture.reconciler.Client = interceptor.NewClient(fixture.client, faults)
+				fixture.reconciler = withClients(fixture.reconciler, interceptor.NewClient(fixture.client, faults), fixture.reconciler.APIReader)
 				_, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
 				require.ErrorIs(t, err, interrupted)
 				require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), new(corev1.Pod)), "failed write cannot bypass ordering")
@@ -563,7 +562,7 @@ func (cached *podListLagClient) List(ctx context.Context, list client.ObjectList
 func (fixture *runtimeRecoveryFixture) replacePodBeforeDelete(t *testing.T) {
 	t.Helper()
 
-	fixture.reconciler.Client = interceptor.NewClient(fixture.client, interceptor.Funcs{
+	fixture.reconciler = withClients(fixture.reconciler, interceptor.NewClient(fixture.client, interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			options := (&client.DeleteOptions{}).ApplyOptions(opts)
 			require.NotNil(t, options.Preconditions)
@@ -582,5 +581,5 @@ func (fixture *runtimeRecoveryFixture) replacePodBeforeDelete(t *testing.T) {
 			// Remove this emulation when fake Delete enforces UID preconditions.
 			return apierrors.NewConflict(corev1.Resource("pods"), obj.GetName(), errors.New("UID precondition failed"))
 		},
-	})
+	}), fixture.reconciler.APIReader)
 }

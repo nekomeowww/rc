@@ -124,7 +124,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 
-	_, err := r.ensureRunner()
+	_, err := r.build()
 	if err != nil {
 		return err
 	}

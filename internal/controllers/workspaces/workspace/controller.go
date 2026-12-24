@@ -22,7 +22,6 @@ package workspacectrl
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"sync"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -97,11 +96,9 @@ type WorkspaceReconciler struct {
 	metricsTracker   workspaceMetricsTracker
 	history          *workspaceobj.HistoryRetention
 
-	runnerMu sync.Mutex
-	runner   *reconcilex.Reconciler[*workspacesv1alpha1.Workspace]
-	// runnerClients records the clients runner was built with, so a test
-	// that swaps Client or APIReader gets a runner on the new ones.
-	runnerClients [2]any
+	buildOnce sync.Once
+	runner    *reconcilex.Reconciler[*workspacesv1alpha1.Workspace]
+	buildErr  error
 }
 
 // Conditions a Workspace publishes. Ready copies the first counted condition
@@ -149,7 +146,7 @@ var workspaceConditions = reconcilex.ConditionSet{
 
 // Reconcile runs one pass of the phase table over a Workspace.
 func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	runner, err := r.ensureRunner()
+	runner, err := r.build()
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -221,55 +218,28 @@ func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*works
 	}
 }
 
-// ensureRunner builds the reconcilex Reconciler once per pair of clients.
-// SetupWithManager calls it at startup, so a bad phase table fails there.
-func (r *WorkspaceReconciler) ensureRunner() (*reconcilex.Reconciler[*workspacesv1alpha1.Workspace], error) {
-	r.ensureCollaborators()
+// build makes the reconcilex Reconciler once, from the clients r holds at
+// that moment, so its expectations and stale-read guard live as long as r.
+// SetupWithManager calls it first, so a bad phase table fails setup; tests
+// that drive r without a manager build it on their first Reconcile and
+// build a new WorkspaceReconciler to change clients.
+func (r *WorkspaceReconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Workspace], error) {
+	r.buildOnce.Do(func() {
+		r.ensureCollaborators()
 
-	r.runnerMu.Lock()
-	defer r.runnerMu.Unlock()
-
-	clients := [2]any{r.Client, r.APIReader}
-	if r.runner != nil && sameClients(r.runnerClients, clients) {
-		return r.runner, nil
-	}
-
-	runner, err := reconcilex.New(
-		"workspaces-workspace",
-		r.kube(),
-		r.workspaceController(),
-		reconcilex.WithClock(r.clock),
-		reconcilex.WithEventRecorder(r.EventRecorder),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("build Workspace reconciler: %w", err)
-	}
-
-	r.runner, r.runnerClients = runner, clients
-
-	return runner, nil
-}
-
-// sameClients reports whether two client pairs are the same values. A client
-// whose value cannot be compared, such as a test interceptor, counts as
-// changed, so the runner starts over as after a manager restart.
-func sameClients(a, b [2]any) bool {
-	for i := range a {
-		x, y := reflect.ValueOf(a[i]), reflect.ValueOf(b[i])
-		if x.IsValid() != y.IsValid() {
-			return false
+		r.runner, r.buildErr = reconcilex.New(
+			"workspaces-workspace",
+			r.kube(),
+			r.workspaceController(),
+			reconcilex.WithClock(r.clock),
+			reconcilex.WithEventRecorder(r.EventRecorder),
+		)
+		if r.buildErr != nil {
+			r.buildErr = fmt.Errorf("build Workspace reconciler: %w", r.buildErr)
 		}
+	})
 
-		if !x.IsValid() {
-			continue
-		}
-
-		if !x.Comparable() || !y.Comparable() || !x.Equal(y) {
-			return false
-		}
-	}
-
-	return true
+	return r.runner, r.buildErr
 }
 
 func (r *WorkspaceReconciler) ensureCollaborators() {

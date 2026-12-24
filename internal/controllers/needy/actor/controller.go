@@ -21,6 +21,7 @@ package actorctrl
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -197,12 +198,14 @@ type Reconciler struct {
 	dialer        needy.Dialer
 	now           func() time.Time
 
-	inner    *reconcilex.Reconciler[*workspacesv1alpha1.Actor]
-	buildErr error
+	buildOnce sync.Once
+	inner     *reconcilex.Reconciler[*workspacesv1alpha1.Actor]
+	buildErr  error
 }
 
-// NewReconciler builds the Actor Reconciler and its phase table. A table that
-// does not validate is reported by Reconcile and SetupWithManager.
+// NewReconciler returns the Actor Reconciler. Its phase table is built once,
+// by SetupWithManager or, without a manager, by the first Reconcile; a table
+// that does not validate is reported there.
 func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needypod.Config, opts ...Option) *Reconciler {
 	r := &Reconciler{
 		Config: cfg,
@@ -218,8 +221,6 @@ func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needypod.Config,
 		}
 	}
 
-	r.build()
-
 	return r
 }
 
@@ -233,30 +234,31 @@ func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needypod.Config,
 
 // Reconcile runs one pass over the Actor named by req.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if r.buildErr != nil {
-		return ctrl.Result{}, r.buildErr
+	inner, err := r.build()
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	ctx, closeDaemons := withDaemonConns(ctx, r.dialer)
 	defer closeDaemons()
 
-	return r.inner.Reconcile(ctx, req)
+	return inner.Reconcile(ctx, req)
 }
 
 // SetupWithManager registers the field indexes and the controller.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.apiReader == nil {
 		r.apiReader = mgr.GetAPIReader()
-		r.build()
 	}
 
-	if r.buildErr != nil {
-		return r.buildErr
+	_, err := r.build()
+	if err != nil {
+		return err
 	}
 
 	ctx := context.Background()
 
-	err := executorWorkspaces.Register(ctx, mgr)
+	err = executorWorkspaces.Register(ctx, mgr)
 	if err != nil {
 		return err
 	}
@@ -288,22 +290,28 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *Reconciler) build() {
-	reader := r.apiReader
-	if reader == nil {
-		reader = r.client
-	}
+// build makes the reconcilex Reconciler once, so its expectations and
+// stale-read guard live as long as r.
+func (r *Reconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Actor], error) {
+	r.buildOnce.Do(func() {
+		reader := r.apiReader
+		if reader == nil {
+			reader = r.client
+		}
 
-	kube := reconcilex.NewKube(r.client, reconcilex.WithLiveReader(reader), reconcilex.WithScheme(r.scheme))
-	r.inner, r.buildErr = reconcilex.New("workspaces-actor", kube, reconcilex.Controller[*workspacesv1alpha1.Actor, *pass]{
-		Conditions:           conditions,
-		ConditionsOf:         func(a *workspacesv1alpha1.Actor) *[]metav1.Condition { return &a.Status.Conditions },
-		ObservedGenerationOf: func(a *workspacesv1alpha1.Actor) *int64 { return &a.Status.ObservedGeneration },
-		NewState:             r.newPass,
-		Phases:               phases,
-		Finalizer:            Finalizer,
-		Finalize:             r.finalize,
-	}, reconcilex.WithClock(funcClock(r.now)))
+		kube := reconcilex.NewKube(r.client, reconcilex.WithLiveReader(reader), reconcilex.WithScheme(r.scheme))
+		r.inner, r.buildErr = reconcilex.New("workspaces-actor", kube, reconcilex.Controller[*workspacesv1alpha1.Actor, *pass]{
+			Conditions:           conditions,
+			ConditionsOf:         func(a *workspacesv1alpha1.Actor) *[]metav1.Condition { return &a.Status.Conditions },
+			ObservedGenerationOf: func(a *workspacesv1alpha1.Actor) *int64 { return &a.Status.ObservedGeneration },
+			NewState:             r.newPass,
+			Phases:               phases,
+			Finalizer:            Finalizer,
+			Finalize:             r.finalize,
+		}, reconcilex.WithClock(funcClock(r.now)))
+	})
+
+	return r.inner, r.buildErr
 }
 
 func (r *Reconciler) config() needypod.Config {

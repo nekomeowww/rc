@@ -158,13 +158,12 @@ func newController(r *DeviceReconciler) reconcilex.Controller[*devicesv1alpha1.D
 			// runtime_ready.go: the Device Pod and its guest. Owns
 			// status.phase, status.runtimePodName, status.runtimePodIP,
 			// status.runtime, status.runningSince, status.suspendedAt, and
-			// status.lastActivityTime.
+			// status.lastActivityTime. Starting and running also wait for
+			// StorageReady, checked in runRuntime, because suspending must
+			// not: a terminating state PVC waits for the Pod to go.
 			{
-				Owns: devicesv1alpha1.DeviceConditionRuntimeReady,
-				Needs: []string{
-					devicesv1alpha1.DeviceConditionRuntimeResolved,
-					devicesv1alpha1.DeviceConditionStorageReady,
-				},
+				Owns:    devicesv1alpha1.DeviceConditionRuntimeReady,
+				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
 				Observe: observeRuntime,
 				Act:     runRuntime,
 				Blocked: runtimeBlocked,

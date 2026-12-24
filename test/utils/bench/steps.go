@@ -162,7 +162,7 @@ func (b *Bench) RunScenario(ctx context.Context, variant, prefix string, count, 
 // step at index measured.
 func (b *Bench) scenarioOp(steps []Step, measured int, workload Workload) operation {
 	return func(ctx context.Context, name string) (opResult, error) {
-		out := opResult{segments: map[string]float64{}}
+		out := opResult{segments: make(map[string]float64)}
 
 		for index, step := range steps {
 			started, predicate, err := b.write(ctx, step.Action, name, workload)
@@ -272,7 +272,7 @@ func (b *Bench) settle(ctx context.Context, action Action, name string, started 
 	}
 
 	settledAt := started.Add(elapsed)
-	out := opResult{elapsed: elapsed, segments: map[string]float64{}}
+	out := opResult{elapsed: elapsed, segments: make(map[string]float64)}
 
 	switch action {
 	case ActionCreate, ActionWake:
@@ -457,7 +457,7 @@ func (b *Bench) finishChecks(ctx context.Context, from checkpoint, result Varian
 	violations = append(violations, b.tracker.Violations()[from.tracker:]...)
 
 	for _, overlap := range b.pods.Overlaps()[from.overlaps:] {
-		violations = append(violations, fmt.Sprintf("%s had two runtime Pods at once: %s", overlap.Workspace, strings.Join(overlap.Pods, ", ")))
+		violations = append(violations, overlap.Workspace+" had two runtime Pods at once: "+strings.Join(overlap.Pods, ", "))
 	}
 
 	violations = append(violations, b.repeatedPodDeletes(result)...)

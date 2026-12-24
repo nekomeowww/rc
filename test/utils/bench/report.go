@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/samber/lo"
 )
 
 // Report is the full result of one benchmark run.
@@ -103,9 +105,9 @@ func sumFloats(values []float64) float64 {
 func (v *VariantResult) Summarize() {
 	var order []string
 
-	byPhase := map[string]*PhaseSummary{}
-	latencies := map[string][]float64{}
-	segments := map[string]map[string][]float64{}
+	byPhase := make(map[string]*PhaseSummary)
+	latencies := make(map[string][]float64)
+	segments := make(map[string]map[string][]float64)
 	total := PhaseSummary{Phase: "total"}
 
 	for _, phase := range v.Phases {
@@ -121,7 +123,7 @@ func (v *VariantResult) Summarize() {
 		latencies[phase.Phase] = append(latencies[phase.Phase], phase.Latencies...)
 
 		if segments[phase.Phase] == nil {
-			segments[phase.Phase] = map[string][]float64{}
+			segments[phase.Phase] = make(map[string][]float64)
 		}
 
 		for name, values := range phase.Segments {
@@ -139,7 +141,7 @@ func (v *VariantResult) Summarize() {
 
 		for segment, values := range segments[name] {
 			if summary.Segments == nil {
-				summary.Segments = map[string]Stats{}
+				summary.Segments = make(map[string]Stats)
 			}
 
 			summary.Segments[segment] = ComputeStats(values)
@@ -298,7 +300,7 @@ func writeControllerTable(out *strings.Builder, variant VariantResult) {
 
 	total := variant.Summary[len(variant.Summary)-1]
 
-	reconciles := map[string]float64{}
+	reconciles := make(map[string]float64, len(total.Metrics.Controllers))
 	for name, metrics := range total.Metrics.Controllers {
 		reconciles[name] = metrics.Reconciles
 	}
@@ -349,10 +351,7 @@ func writeRequestTable(out *strings.Builder, variant VariantResult) {
 }
 
 func formatCounts(values map[string]float64) string {
-	parts := make([]string, 0, len(values))
-	for _, key := range sortedKeys(values) {
-		parts = append(parts, fmt.Sprintf("`%s`=%.0f", key, values[key]))
-	}
+	parts := lo.Map(sortedKeys(values), func(key string, _ int) string { return fmt.Sprintf("`%s`=%.0f", key, values[key]) })
 
 	if len(parts) == 0 {
 		return "none"

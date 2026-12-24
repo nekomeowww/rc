@@ -491,7 +491,7 @@ func (b *Bench) runPhase(ctx context.Context, phase string, cycle int, names []s
 }
 
 func collectSegments(results []opResult) map[string][]float64 {
-	segments := map[string][]float64{}
+	segments := make(map[string][]float64)
 
 	for _, result := range results {
 		for name, value := range result.segments {

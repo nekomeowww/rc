@@ -17,6 +17,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	"golang.org/x/exp/collection/set"
 	"k8s.io/client-go/rest"
 )
 
@@ -70,7 +71,7 @@ func ParseFamilies(raw []byte) (Families, error) {
 // SumBy sums the counter or gauge samples of name grouped by the values of
 // labels, joined with a space. A missing family yields an empty map.
 func (f Families) SumBy(name string, labels ...string) map[string]float64 {
-	sums := map[string]float64{}
+	sums := make(map[string]float64)
 
 	family, ok := f[name]
 	if !ok {
@@ -95,7 +96,7 @@ func (f Families) SumBy(name string, labels ...string) map[string]float64 {
 
 // HistogramBy groups the histogram samples of name by the value of label.
 func (f Families) HistogramBy(name, label string) map[string]Histogram {
-	histograms := map[string]Histogram{}
+	histograms := make(map[string]Histogram)
 
 	family, ok := f[name]
 	if !ok {
@@ -287,7 +288,7 @@ type WindowMetrics struct {
 func (w WindowMetrics) Add(other WindowMetrics) WindowMetrics {
 	out := WindowMetrics{
 		Seconds:      w.Seconds + other.Seconds,
-		Controllers:  map[string]ControllerMetrics{},
+		Controllers:  make(map[string]ControllerMetrics),
 		ManagerREST:  addMaps(w.ManagerREST, other.ManagerREST),
 		APIServerAll: addMaps(w.APIServerAll, other.APIServerAll),
 	}
@@ -341,7 +342,7 @@ func (w WindowMetrics) ManagerRESTTotal() float64 {
 func DiffSnapshots(start, end Snapshot) WindowMetrics {
 	window := WindowMetrics{
 		Seconds:      end.At.Sub(start.At).Seconds(),
-		Controllers:  map[string]ControllerMetrics{},
+		Controllers:  make(map[string]ControllerMetrics),
 		ManagerREST:  subMaps(end.Manager.SumBy(metricRESTRequests, "method", "code"), start.Manager.SumBy(metricRESTRequests, "method", "code")),
 		APIServerAll: subMaps(end.APIServer.SumBy(metricAPIServerRequests, "verb", "resource"), start.APIServer.SumBy(metricAPIServerRequests, "verb", "resource")),
 	}
@@ -356,18 +357,18 @@ func DiffSnapshots(start, end Snapshot) WindowMetrics {
 	reconcileEnd := end.Manager.HistogramBy(metricReconcileTime, "controller")
 	waitEnd := end.Manager.HistogramBy(metricQueueDuration, "name")
 
-	controllers := map[string]bool{}
+	controllers := make(set.Set[string], len(results))
 	for key := range results {
-		controllers[strings.SplitN(key, " ", 2)[0]] = true
+		controllers.Insert(strings.SplitN(key, " ", 2)[0])
 	}
 
 	for name := range adds {
-		controllers[name] = true
+		controllers.Insert(name)
 	}
 
 	for name := range controllers {
 		metrics := ControllerMetrics{
-			ByResult:      map[string]float64{},
+			ByResult:      make(map[string]float64),
 			Errors:        errors[name],
 			ReconcileSec:  reconcileEnd[name].Sub(reconcileStart[name]),
 			QueueAdds:     adds[name],
@@ -395,7 +396,7 @@ func DiffSnapshots(start, end Snapshot) WindowMetrics {
 }
 
 func subMaps(end, start map[string]float64) map[string]float64 {
-	out := map[string]float64{}
+	out := make(map[string]float64)
 
 	for key, value := range end {
 		if diff := value - start[key]; diff != 0 {
@@ -407,7 +408,7 @@ func subMaps(end, start map[string]float64) map[string]float64 {
 }
 
 func addMaps(left, right map[string]float64) map[string]float64 {
-	out := map[string]float64{}
+	out := make(map[string]float64, len(left))
 	for key, value := range left {
 		out[key] += value
 	}

@@ -148,9 +148,9 @@ func (c AuditCounts) Add(other AuditCounts) AuditCounts {
 // needed.
 func CountAuditEvents(events []AuditEvent) AuditCounts {
 	counts := AuditCounts{
-		ByRequest:   map[string]float64{},
-		ByUserAgent: map[string]float64{},
-		Deletes:     map[string]float64{},
+		ByRequest:   make(map[string]float64),
+		ByUserAgent: make(map[string]float64),
+		Deletes:     make(map[string]float64),
 	}
 
 	for _, event := range events {

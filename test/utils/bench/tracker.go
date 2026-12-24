@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -34,7 +35,7 @@ type Predicate func(obj *unstructured.Unstructured) bool
 type Tracker struct {
 	mu         sync.Mutex
 	objects    map[string]*unstructured.Unstructured
-	waiters    map[*waiter]struct{}
+	waiters    set.Set[*waiter]
 	violations []string
 }
 
@@ -48,8 +49,8 @@ type waiter struct {
 // first sync. It stops when ctx ends.
 func StartTracker(ctx context.Context, client dynamic.Interface, namespace string) (*Tracker, error) {
 	tracker := &Tracker{
-		objects: map[string]*unstructured.Unstructured{},
-		waiters: map[*waiter]struct{}{},
+		objects: make(map[string]*unstructured.Unstructured),
+		waiters: make(set.Set[*waiter]),
 	}
 
 	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(client, 0, namespace, nil)
@@ -84,7 +85,7 @@ func (t *Tracker) Wait(ctx context.Context, name string, predicate Predicate) (t
 		return time.Now(), nil
 	}
 
-	t.waiters[waiting] = struct{}{}
+	t.waiters.Insert(waiting)
 	t.mu.Unlock()
 
 	select {
@@ -92,7 +93,7 @@ func (t *Tracker) Wait(ctx context.Context, name string, predicate Predicate) (t
 		return at, nil
 	case <-ctx.Done():
 		t.mu.Lock()
-		delete(t.waiters, waiting)
+		t.waiters.Delete(waiting)
 		last := t.objects[name]
 		t.mu.Unlock()
 
@@ -139,7 +140,7 @@ func (t *Tracker) observe(obj any, deleted bool) {
 		if waiting.name == workspace.GetName() && waiting.predicate(current) {
 			waiting.done <- now
 
-			delete(t.waiters, waiting)
+			t.waiters.Delete(waiting)
 		}
 	}
 }
@@ -170,7 +171,7 @@ const (
 //   - No condition may claim a generation newer than metadata.generation.
 func checkConditions(obj *unstructured.Unstructured) []string {
 	conditions, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	byType := map[string]map[string]any{}
+	byType := make(map[string]map[string]any)
 
 	var violations []string
 
@@ -195,7 +196,7 @@ func checkConditions(obj *unstructured.Unstructured) []string {
 	}
 
 	describe := func(format string, args ...any) string {
-		return fmt.Sprintf("%s rv=%s: ", obj.GetName(), obj.GetResourceVersion()) + fmt.Sprintf(format, args...)
+		return obj.GetName() + " rv=" + obj.GetResourceVersion() + ": " + fmt.Sprintf(format, args...)
 	}
 
 	if ready["status"] == statusTrue {

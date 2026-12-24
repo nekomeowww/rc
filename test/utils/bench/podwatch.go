@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
@@ -65,8 +66,8 @@ type PodWatch struct {
 // sync. It stops when ctx ends.
 func StartPodWatch(ctx context.Context, client kubernetes.Interface, namespace string) (*PodWatch, error) {
 	watch := &PodWatch{
-		records: map[string]*PodRecord{},
-		live:    map[string][]string{},
+		records: make(map[string]*PodRecord),
+		live:    make(map[string][]string),
 	}
 
 	factory := informers.NewSharedInformerFactoryWithOptions(client, 0, informers.WithNamespace(namespace),
@@ -194,10 +195,5 @@ func (w *PodWatch) observe(obj any, deleted bool) {
 }
 
 func (w *PodWatch) namesLocked(uids []string) []string {
-	names := make([]string, 0, len(uids))
-	for _, uid := range uids {
-		names = append(names, w.records[uid].Name+"("+uid+")")
-	}
-
-	return names
+	return lo.Map(uids, func(uid string, _ int) string { return w.records[uid].Name + "(" + uid + ")" })
 }

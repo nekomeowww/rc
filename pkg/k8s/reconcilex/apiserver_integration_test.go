@@ -38,10 +38,12 @@ import (
 // widgetCRD serves the Widget test kind with a status subresource, so the
 // API server bumps metadata.generation on spec changes only.
 func widgetCRD() *apiextensionsv1.CustomResourceDefinition {
+	const object = "object"
+
 	preserve := true
 
 	return &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.com"},
+		Name: "widgets.example.com",
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 			Group: widgetGV.Group,
 			Scope: apiextensionsv1.NamespaceScoped,
@@ -58,14 +60,14 @@ func widgetCRD() *apiextensionsv1.CustomResourceDefinition {
 					Storage: true,
 					Schema: &apiextensionsv1.CustomResourceValidation{
 						OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
-							Type: "object",
+							Type: object,
 							Properties: map[string]apiextensionsv1.JSONSchemaProps{
 								"spec": {
-									Type:                   "object",
+									Type:                   object,
 									XPreserveUnknownFields: &preserve,
 								},
 								"status": {
-									Type:                   "object",
+									Type:                   object,
 									XPreserveUnknownFields: &preserve,
 								},
 							},
@@ -117,7 +119,7 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 	reconcileName := func(t *testing.T, r *reconcilex.Reconciler[*Widget], name string) {
 		t.Helper()
 
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: testNamespace, Name: name}})
+		_, err := r.Reconcile(ctx, ctrl.Request{Namespace: testNamespace, Name: name})
 		require.NoError(t, err)
 	}
 	createWidget := func(t *testing.T, name, image string) {
@@ -145,7 +147,7 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 
 		c := widgetController()
 		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
-			Name: "Label",
+			Name: "NoopLabel",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				// The label is already there, so the API server changes nothing.
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels["a"] = "b" })

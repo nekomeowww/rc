@@ -113,9 +113,9 @@ func compareReady(a, b *corev1.Pod) int {
 }
 
 // deleteReplica deletes an idle warm Pod and then the Home and Docker PVCs
-// the pool still controls. Each delete is locked on the resourceVersion the
-// pass read, so a Workspace that claimed the Pod or a PVC between the read
-// and the delete keeps it. It reports whether the Pod is gone or going.
+// the pool still controls. The Pod delete is locked on the resourceVersion
+// the pass read, so a Workspace that claimed the Pod between the read and the
+// delete keeps it. It reports whether the Pod is gone or going.
 func (s *pass) deleteReplica(pod *corev1.Pod, reason string) (bool, error) {
 	pool := s.Object()
 
@@ -140,7 +140,13 @@ func (s *pass) deleteReplica(pod *corev1.Pod, reason string) (bool, error) {
 			continue
 		}
 
-		_, err = s.DeleteUnchanged(pvc)
+		// NOTICE: the PVC delete is locked on the UID only. A Workspace
+		// moves the PVCs only after it claimed their Pod, and the Pod delete
+		// above succeeded, so no claim can follow. A PVC binder can still
+		// update the PVC after the read; a resourceVersion lock would then
+		// skip it, and no later pass would find it again, because the
+		// terminating Pod is no longer listed.
+		err = s.Delete(pvc)
 		if err != nil {
 			return true, fmt.Errorf("delete warm PVC %s: %w", name, err)
 		}

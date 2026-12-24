@@ -484,7 +484,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		assert.Zero(t, snap.StatusWrites(), "steady-state suspended pass must skip no-op status writes")
 	})
 
-	t.Run("domain rejection via ConditionError flushes status once via Patch without Status Update", func(t *testing.T) {
+	t.Run("domain rejection via BlockedError flushes status once via Patch without Status Update", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)

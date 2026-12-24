@@ -110,7 +110,7 @@ func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDe
 // the workload (ADR 0016), decides the requested Features (Docker, GPU, Data
 // Plane identity) against its Capabilities and Feature Gates, merges its Pod
 // requirements with the workload's, and plans the home volume in one pure
-// pass. A rejection is a reconcilex.PermanentRejection; controllers that act
+// pass. A rejection is a *conditions.BlockedError; controllers that act
 // on a rejection use ResolveRuntimePlan.
 func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	plan, err := ResolveRuntimePlan(in)

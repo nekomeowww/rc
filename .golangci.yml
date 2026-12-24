@@ -180,6 +180,27 @@ linters:
             - disableChecksOnMethods
             - disableChecksOnTypes
             - disableChecksOnVariables
+        # An empty map or slice is built with make(...), not map[K]V{} or []T{}.
+        # Literals with elements and `var x []T` nil slices are not reported.
+        # TODO: enable both once the existing empty literals in non-test code
+        # are converted; the conversion is a separate pass.
+        - name: enforce-map-style
+          disabled: true
+          arguments:
+            - make
+        - name: enforce-slice-style
+          disabled: true
+          arguments:
+            - make
+    # No fmt for plain conversion. perfsprint reports single-verb calls
+    # (fmt.Sprintf("%d", n), fmt.Errorf("msg"), fmt.Sprintf("x-%s", s)). Format
+    # strings with several plain verbs are reviewed by alint
+    # design/go-strconv-over-fmt.
+    perfsprint:
+      integer-format: true
+      error-format: true
+      string-format: true
+      strconcat: true
     modernize:
       disable:
         - omitzero
@@ -205,6 +226,11 @@ linters:
       - linters:
           - noctx
         path: test/utils/
+      # Tests build expected values with literals freely.
+      - linters:
+          - revive
+        path: _test\.go$
+        text: "^enforce-(map|slice)-style:"
     paths:
       - third_party$
       - builtin$

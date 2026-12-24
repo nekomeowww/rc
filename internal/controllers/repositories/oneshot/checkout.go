@@ -35,11 +35,41 @@ import (
 // failure write a structured result. found is false when the Pods are gone,
 // for example after Job TTL cleanup.
 func CheckoutResult[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job) (repoobj.CheckoutResult, bool, error) {
-	pods, err := pass.List[corev1.PodList](client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name})
+	selector := []client.ListOption{client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}}
+
+	pods, err := pass.List[corev1.PodList](selector...)
 	if err != nil {
 		return repoobj.CheckoutResult{}, false, err
 	}
 
+	latest := latestCheckoutAttempt(pods, job)
+	if latest == nil && repoobj.JobFinished(job) {
+		// NOTICE: the Job and Pod informers deliver independently, so a
+		// finished Job can reach the cache before its terminated Pod. The
+		// result is recorded for good, so a missing one is confirmed outside
+		// the cache.
+		pods, err = pass.ListLive[corev1.PodList](selector...)
+		if err != nil {
+			return repoobj.CheckoutResult{}, false, err
+		}
+
+		latest = latestCheckoutAttempt(pods, job)
+	}
+
+	if latest == nil {
+		return repoobj.CheckoutResult{}, false, nil
+	}
+
+	if latest.ExitCode != 0 && latest.ExitCode != repoobj.RepositoryCheckoutExitSubmodules {
+		return repoobj.CheckoutResult{Diagnostic: repoobj.CheckoutDiagnostic(latest.Message)}, true, nil
+	}
+
+	return repoobj.ParseCheckoutResult(latest.Message), true, nil
+}
+
+// latestCheckoutAttempt returns the last terminated checkout container of
+// the Pods that job controls, or nil.
+func latestCheckoutAttempt(pods *corev1.PodList, job *batchv1.Job) *corev1.ContainerStateTerminated {
 	var latest *corev1.ContainerStateTerminated
 
 	for _, pod := range pods.Items {
@@ -55,15 +85,7 @@ func CheckoutResult[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job)
 		}
 	}
 
-	if latest == nil {
-		return repoobj.CheckoutResult{}, false, nil
-	}
-
-	if latest.ExitCode != 0 && latest.ExitCode != repoobj.RepositoryCheckoutExitSubmodules {
-		return repoobj.CheckoutResult{Diagnostic: repoobj.CheckoutDiagnostic(latest.Message)}, true, nil
-	}
-
-	return repoobj.ParseCheckoutResult(latest.Message), true, nil
+	return latest
 }
 
 // Credential reads only the Credential the Repository selects, or nil when it

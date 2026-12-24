@@ -701,3 +701,65 @@ func TestWriteAhead(t *testing.T) {
 		assert.Equal(t, repositorysyncctrl.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 	})
 }
+
+// completeSyncJob marks the sync's Job complete with a checkout Pod that
+// reports commit.
+func completeSyncJob(t *testing.T, c client.Client, request *repositoriesv1alpha1.RepositorySync, commit string) {
+	t.Helper()
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+
+	pod := &corev1.Pod{Name: testSyncPodName, Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: repoobj.RepositoryCheckoutContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: commit + "\n"}}}}}}
+	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
+	require.NoError(t, c.Create(t.Context(), pod))
+
+	completed := metav1.Now()
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	job.Status.CompletionTime = &completed
+	require.NoError(t, c.Status().Update(t.Context(), job))
+}
+
+// podlessCache is a cache that has not delivered any Pod yet.
+type podlessCache struct{ client.Client }
+
+func (c podlessCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.PodList); ok {
+		return nil
+	}
+
+	return c.Client.List(ctx, list, opts...)
+}
+
+// ROOT CAUSE:
+//
+// complete read the checkout result from the cached Pods. When the Job
+// informer delivered the completion before the Pod informer delivered the
+// terminated checkout container, the sync recorded ResultUnavailable and
+// failed for good, though the result existed.
+//
+// A missing result is now confirmed outside the cache before it fails the
+// sync.
+func TestSyncResultFromLaggingPodCache(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads the checkout result outside the cache before failing", func(t *testing.T) {
+		t.Parallel()
+
+		c, _, request := syncFixture(t)
+		reconcileSync(t, c, request)
+		commit := strings.Repeat("c", 40)
+		completeSyncJob(t, c, request, commit)
+
+		r, err := repositorysyncctrl.New(repotest.SplitKube(podlessCache{Client: c}, c), syncTestRunnerImage)
+		require.NoError(t, err)
+		_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+		require.NoError(t, err)
+
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+		succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+		require.NotNil(t, succeeded)
+		assert.Equal(t, metav1.ConditionTrue, succeeded.Status, "%s: %s", succeeded.Reason, succeeded.Message)
+		assert.Equal(t, commit, request.Status.Commit)
+	})
+}

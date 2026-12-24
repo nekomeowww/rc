@@ -44,7 +44,10 @@ set and its phase table. Then they read one function per phase to know how.
      message. The runner turns that into a condition status by polarity.
    - `Act` runs only when every condition in `Needs` is healthy. It makes the
      writes. It may return a newer observation (for example "Created Pod
-     demo"), or the zero `Observation` to keep the observed one.
+     demo"), or the zero `Observation` to keep the observed one. When `Act`
+     sets its owned condition itself, as it does to write that condition
+     ahead with `WriteAhead`, the zero `Observation` keeps the condition
+     `Act` set, also when `Act` then fails.
    - When a need is not healthy, `Act` does not run. A healthy observation
      stays healthy, so a running Pod is not reported as pending while another
      phase waits. An unhealthy observation becomes `ReasonBlocked` with the
@@ -87,7 +90,9 @@ See [`example_test.go`](example_test.go) for the whole controller.
    that this controller already wrote past, the pass ends at once. The watch
    event of that write starts the next pass.
 2. While the object is being deleted, runs `Finalize` instead of the phases,
-   and removes the finalizer once `Finalize` reports done.
+   and removes the finalizer once `Finalize` reports done. A kind that holds
+   no finalizer, but is kept by others (for example by foreground garbage
+   collection), can set `ObserveDeletion` to report why it still exists.
 3. Adds the finalizer, builds the pass state, and runs the phases in order.
 4. Derives `Ready`. It is True only when every counted condition is healthy,
    every counted condition observed the current generation, and every phase
@@ -116,7 +121,9 @@ A Ready object with nothing to do makes no writes and no requeue.
 | Write a record before the end | `pass.WriteAhead("adopted Pod")`, only when the fact cannot be found again from the cluster and a crash would lose it. Add a `NOTICE:` that names the crash. |
 
 A status write conflict ends the pass without an error and without a second
-patch. The watch event of the competing write starts the next pass.
+patch. The watch event of the competing write starts the next pass. A conflict
+of `PatchObject` or `WriteAhead` ends the pass the same way, in the phases and
+in `Finalize`.
 
 ## Migrating from Runner
 

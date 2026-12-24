@@ -78,17 +78,6 @@ labels:
       provenance and a bootstrap hint; ownership is still governed by
       OwnerReferences.
 
-  - name: workspaces.rc.ayaka.io/write-holder
-    const: LabelWorktreeLegacyWriteHolder
-    resources:
-      - Lease
-    internalOnly: true
-    stage: Alpha
-    deprecated: true
-    description: >-
-      Deprecated label naming the holder resource on a pre-holdset Worktree
-      write Lease.
-
 annotations:
   - name: repositories.rc.ayaka.io/access
     const: AnnotationRepositoryAccess

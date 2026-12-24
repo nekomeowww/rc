@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
@@ -321,6 +322,48 @@ func TestReconcilerErrors(t *testing.T) {
 		assert.Equal(t, reconcilex.ReasonReconcileError, ready.Reason)
 	})
 
+	// ROOT CAUSE:
+	//
+	// An Act that records its owned condition and writes it ahead, then
+	// fails, returned the zero Observation. runPhase then reported the
+	// Observe result from before the record, so the end of the pass replaced
+	// the written-ahead condition with a stale one.
+	//
+	// A zero Observation now keeps a condition that Act set itself.
+	t.Run("keeps a condition that Act wrote ahead when Act then fails", func(t *testing.T) {
+		t.Parallel()
+
+		createErr := apierrors.NewServiceUnavailable("etcd is down")
+		h := newHarness(t, interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+				return createErr
+			},
+		}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases[1].Act = func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:    condPodReady,
+				Status:  metav1.ConditionUnknown,
+				Reason:  "PodScheduled",
+				Message: "Pod is recorded before it is created",
+			})
+
+			err := s.WriteAhead("scheduled Pod")
+			if err != nil {
+				return reconcilex.Observation{}, err
+			}
+
+			_, err = startPod(s)
+
+			return reconcilex.Observation{}, err
+		}
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, createErr)
+		assert.Equal(t, "PodScheduled", condition(t, h.widget(), condPodReady).Reason)
+	})
+
 	t.Run("rejects an Observe step that returns no observation", func(t *testing.T) {
 		t.Parallel()
 
@@ -604,5 +647,72 @@ func TestReconcilerFinalizer(t *testing.T) {
 
 		err = h.client.Get(context.Background(), client.ObjectKeyFromObject(w), &Widget{})
 		assert.True(t, apierrors.IsNotFound(err))
+	})
+
+	// ROOT CAUSE:
+	//
+	// A Finalize step that patched the object with PatchObject and lost the
+	// optimistic lock returned the conflict to reconcileDeletion, which still
+	// wrote status. PatchObject had already changed metadata in memory, so
+	// the write failed with "metadata or spec changed in memory" and the pass
+	// went to backoff. The live path ends such a pass quietly.
+	//
+	// Deletion now ends a pass that conflicted the same way.
+	t.Run("ends a deleting pass quietly when Finalize loses an object patch", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWidget("w", "busybox")
+		w.Finalizers = []string{finalizer}
+		statusWrites := 0
+		h := newHarness(t, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if obj.GetLabels()["fence"] == "closed" {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "widgets"}, obj.GetName(), errors.New("stale"))
+				}
+
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				statusWrites++
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		}, w)
+		c := widgetController()
+		c.Finalizer = finalizer
+		c.Finalize = func(p *reconcilex.Pass[*Widget]) (bool, error) {
+			p.Object().Status.PodName = "closing"
+
+			err := p.PatchObject(func(w *Widget) { w.SetLabels(map[string]string{"fence": "closed"}) })
+
+			return false, err
+		}
+		r := h.reconciler(c)
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
+
+		result, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, result.RequeueAfter)
+		assert.Zero(t, statusWrites, "the competing write starts the next pass")
+	})
+
+	t.Run("reports deletion without holding a finalizer", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWidget("w", "busybox")
+		w.Finalizers = []string{"example.com/foreign"}
+		h := newHarness(t, interceptor.Funcs{}, w)
+		c := widgetController()
+		c.ObserveDeletion = func(p *reconcilex.Pass[*Widget]) error {
+			p.Object().Status.PodName = "deleting"
+			return nil
+		}
+		r := h.reconciler(c)
+
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, "deleting", h.widget().Status.PodName)
+		assert.Equal(t, []string{"example.com/foreign"}, h.widget().Finalizers, "the runner adds no finalizer while deleting")
 	})
 }

@@ -200,7 +200,7 @@ func TestLegacyReservationBlocksWritersUntilReleasedByKind(t *testing.T) {
 	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	workspace := &repositoriesv1alpha1.Worktree{Name: "consumer", UID: "consumer-uid"}
 	// An older controller encoded holders as role/uid/name tokens with one set mode.
-	lease := &coordinationv1.Lease{Name: leaseKey(repository).Name, Namespace: repository.Namespace, Annotations: map[string]string{
+	lease := &coordinationv1.Lease{Name: LeaseKey(repository).Name, Namespace: repository.Namespace, Annotations: map[string]string{
 		StateAnnotation: `{"mode":"mount","holders":{"workspace/consumer-uid/consumer":true}}`,
 	}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, lease).Build()

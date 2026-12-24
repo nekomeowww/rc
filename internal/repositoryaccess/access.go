@@ -160,15 +160,37 @@ func HeldBy(lease *coordinationv1.Lease, uid types.UID) (bool, error) {
 	return slices.ContainsFunc(current.Holders, func(h holdset.Holder) bool { return h.UID == uid }), nil
 }
 
-func leaseKey(repository *repositoriesv1alpha1.Repository) client.ObjectKey {
+// LeaseKey names the access Lease that holds the hold set of one Repository
+// incarnation.
+func LeaseKey(repository *repositoriesv1alpha1.Repository) client.ObjectKey {
 	sum := sha256.Sum256([]byte(string(repository.UID) + "/" + repository.Name))
 	return client.ObjectKey{Namespace: repository.Namespace, Name: "rc-repository-" + hex.EncodeToString(sum[:10])}
+}
+
+// Holds reports whether lease records the holder key. It reads only the
+// object passed in, so callers can pass a Lease from the informer cache to
+// skip a Release that has nothing to remove. A missing Lease holds nothing; a
+// reservation that cannot be decoded reports true, so the caller still
+// releases through the Gate.
+func Holds(lease *coordinationv1.Lease, key string) bool {
+	if lease == nil {
+		return false
+	}
+
+	state, err := Decode(lease)
+	if err != nil {
+		return true
+	}
+
+	_, held := state.Find(key)
+
+	return held
 }
 
 // Store returns the hold set of this Repository incarnation.
 func (g Gate) Store(repository *repositoriesv1alpha1.Repository) holdset.LeaseStore {
 	return holdset.LeaseStore{
-		Client: g.Client, Reader: g.Reader, Key: leaseKey(repository), Annotation: StateAnnotation, Decode: Decode,
+		Client: g.Client, Reader: g.Reader, Key: LeaseKey(repository), Annotation: StateAnnotation, Decode: Decode,
 		Labels:          map[string]string{gateLabel: "true"},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: repositoriesv1alpha1.SchemeGroupVersion.String(), Kind: "Repository", Name: repository.Name, UID: repository.UID}},
 	}

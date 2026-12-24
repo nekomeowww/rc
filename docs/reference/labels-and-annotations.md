@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **63** (**27** labels, **36** annotations) across **6** domains.
+Total registered keys: **62** (**26** labels, **36** annotations) across **6** domains.
 
 ## Configs
 
@@ -68,7 +68,6 @@ Total registered keys: **63** (**27** labels, **36** annotations) across **6** d
 | `repositories.rc.ayaka.io/worktree-uid` | `Job`, `Pod` | Yes | Alpha | — | Records the owning Worktree UID on Worktree bootstrap Jobs and Pods. |
 | `workspaces.rc.ayaka.io/eager-bootstrap` | `Worktree` | Yes | Alpha | `true` | Opts a generated Worktree into a standalone bootstrap Job instead of deferred initialization inside the consuming Workspace Pod. |
 | `workspaces.rc.ayaka.io/generated-for` | `Worktree` | No | Alpha | — | Records the Workspace name for which a Worktree was generated as checkout provenance and a bootstrap hint; ownership is still governed by OwnerReferences. |
-| `workspaces.rc.ayaka.io/write-holder` _(deprecated)_ | `Lease` | Yes | Alpha | — | Deprecated label naming the holder resource on a pre-holdset Worktree write Lease. |
 
 ### Annotations
 

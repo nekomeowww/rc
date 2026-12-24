@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,7 +67,8 @@ func WithEventRecorder(recorder events.EventRecorder) Option {
 //  1. Reads the object from the cache. A resourceVersion this controller
 //     already wrote past ends the pass at once.
 //  2. While the object is being deleted, runs Finalize and removes the
-//     finalizer once it reports done.
+//     finalizer once it reports done. Without a finalizer to hold, it runs
+//     ObserveDeletion when the controller sets it.
 //  3. Otherwise adds the finalizer, builds the pass state, and runs the
 //     phases in order. A phase error ends the pass.
 //  4. Derives Ready, and sets status.observedGeneration after a complete
@@ -85,6 +87,7 @@ type Reconciler[T client.Object] struct {
 	observedGenerationOf func(T) *int64
 	finalizer            string
 	finalize             func(*Pass[T]) (bool, error)
+	observeDeletion      func(*Pass[T]) error
 	runPhases            func(*Pass[T]) error
 
 	exp    expectations
@@ -122,6 +125,7 @@ func New[T client.Object, S any](name string, kube *Kube, ctl Controller[T, S], 
 		observedGenerationOf: ctl.ObservedGenerationOf,
 		finalizer:            ctl.Finalizer,
 		finalize:             ctl.Finalize,
+		observeDeletion:      ctl.ObserveDeletion,
 	}
 	r.runPhases = func(p *Pass[T]) error {
 		return runTable(p, r.conditions, r.conditionsOf(p.obj), ctl)
@@ -185,15 +189,8 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 		passErr = r.runPhases(pass)
 	}
 
-	if _, conflict := errors.AsType[*statusConflictError](passErr); conflict {
-		// NOTICE: a conflict means another write moved the object on. Its
-		// watch event starts the next pass, so writing again from this stale
-		// snapshot would only conflict a second time.
-		if isOnlyConflict(passErr) {
-			return ctrl.Result{}, nil
-		}
-
-		return ctrl.Result{}, passErr
+	if conflict, err := endOnConflict(passErr); conflict {
+		return ctrl.Result{}, err
 	}
 
 	conds := r.conditionsOf(pass.obj)
@@ -209,10 +206,18 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 
 func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 	if r.finalizer == "" || !controllerutil.ContainsFinalizer(pass.obj, r.finalizer) {
-		return ctrl.Result{}, nil
+		if r.observeDeletion == nil {
+			return ctrl.Result{}, nil
+		}
+
+		return r.finish(pass, r.observeDeletion(pass))
 	}
 
 	done, err := r.finalize(pass)
+	if conflict, conflictErr := endOnConflict(err); conflict {
+		return ctrl.Result{}, conflictErr
+	}
+
 	if err != nil || !done {
 		return r.finish(pass, err)
 	}
@@ -228,6 +233,24 @@ func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 	default:
 		return ctrl.Result{}, fmt.Errorf("remove finalizer %s: %w", r.finalizer, err)
 	}
+}
+
+// endOnConflict reports whether passErr is a lost optimistic lock of
+// PatchObject or WriteAhead, which ends the pass without a status write, and
+// the error the pass returns then.
+func endOnConflict(passErr error) (bool, error) {
+	if _, conflict := errors.AsType[*statusConflictError](passErr); !conflict {
+		return false, nil
+	}
+
+	// NOTICE: a conflict means another write moved the object on. Its
+	// watch event starts the next pass, so writing again from this stale
+	// snapshot would only conflict a second time.
+	if isOnlyConflict(passErr) {
+		return true, nil
+	}
+
+	return true, passErr
 }
 
 // finish writes status, emits Events, and maps the pass to a result.
@@ -312,9 +335,17 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 	}
 
 	if phase.Act != nil {
+		before := ownedCondition(*conds, phase.Owns)
+
 		o, err := phase.Act(state)
-		if !o.IsZero() {
+
+		switch {
+		case !o.IsZero():
 			observed = o
+		case !equality.Semantic.DeepEqual(before, ownedCondition(*conds, phase.Owns)):
+			// Act set its owned condition itself, typically to write it
+			// ahead. The observation from before Act is older than it.
+			observed = Observation{}
 		}
 
 		if err != nil {
@@ -326,6 +357,19 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 	}
 
 	report(observed)
+
+	return nil
+}
+
+// ownedCondition returns a copy of the condition named owns, or nil.
+func ownedCondition(conds []metav1.Condition, owns string) *metav1.Condition {
+	if owns == "" {
+		return nil
+	}
+
+	if c := meta.FindStatusCondition(conds, owns); c != nil {
+		return c.DeepCopy()
+	}
 
 	return nil
 }

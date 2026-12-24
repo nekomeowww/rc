@@ -44,36 +44,6 @@ import (
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
-const (
-	testSnapshotProvisionFailure = "ProvisioningFailed"
-	testVolSnapClass             = "csi-snapclass"
-	testVolSnapRestoreClass      = "fast-ssd"
-	testVolSnapFallbackClass     = "standard-ssd"
-	testVolSnapProvisioner       = "csi.example.com"
-	testVolSnapNamespace         = "snap-tenant"
-	testVolSnapImage             = "runner:snap-v1"
-	testVolSnapNode              = "snap-node-a"
-)
-
-func newVolumeSnapshotTestStore(t *testing.T, afterSuspended time.Duration) *managerconfig.Store {
-	t.Helper()
-
-	cfg := managerconfig.DefaultConfig()
-	cfg.StorageArchive.Format = managerconfig.ArchiveFormatVolumeSnapshot
-	cfg.StorageArchive.AfterSuspended = &metav1.Duration{Duration: afterSuspended}
-	cfg.StorageArchive.VolumeSnapshot = &managerconfig.VolumeSnapshotConfig{
-		SnapshotClassName:        testVolSnapClass,
-		KeepLatest:               ptr.To(2),
-		RestoreStorageClassName:  testVolSnapRestoreClass,
-		FallbackStorageClassName: testVolSnapFallbackClass,
-	}
-
-	store, err := managerconfig.NewStore(cfg, nil, "1")
-	require.NoError(t, err)
-
-	return store
-}
-
 func TestVolumeSnapshotArchive(t *testing.T) {
 	t.Parallel()
 

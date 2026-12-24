@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -28,10 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -600,19 +596,6 @@ func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes works
 	return workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, processes, workspaceobj.DefaultLifecycleTimeouts())
 }
 
-func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
-	return &workspacesv1alpha1.Workspace{
-		Name: "lifecycle", Namespace: testNamespace, UID: "lifecycle-uid", CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)), Finalizers: []string{workspaceFinalizer},
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DesiredState:         workspacesv1alpha1.WorkspaceDesiredStateRunning,
-			Image:                testRuntimeImage,
-			Storage:              &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
-			IdleTimeout:          &metav1.Duration{Duration: time.Hour},
-			DeleteAfterSuspended: &metav1.Duration{Duration: time.Hour},
-		},
-	}
-}
-
 func lifecycleClient(t *testing.T, objects ...client.Object) client.WithWatch {
 	t.Helper()
 
@@ -1163,144 +1146,6 @@ func (reader *stubActivityReader) LastActivity(ctx context.Context, _ processrun
 	_, reader.deadline = ctx.Deadline()
 
 	return reader.activity, reader.err
-}
-
-// runningWorkspace is Ready since readySince. Its Pod is a placeholder:
-// newRetentionTestClient replaces it with a real Ready runtime Pod.
-func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Workspace, *corev1.Pod) {
-	workspace := &workspacesv1alpha1.Workspace{
-		Name:              name,
-		Namespace:         testNamespace,
-		UID:               types.UID(name + "-uid"),
-		Finalizers:        []string{workspaceFinalizer},
-		CreationTimestamp: metav1.NewTime(readySince.Add(-time.Minute)),
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
-			Image:        testRuntimeImage,
-			Storage:      &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
-		},
-		Status: workspacesv1alpha1.WorkspaceStatus{
-			PodName: name,
-			Conditions: []metav1.Condition{
-				{
-					Type:               workspacesv1alpha1.WorkspaceConditionReady,
-					Status:             metav1.ConditionTrue,
-					Reason:             "Ready",
-					LastTransitionTime: metav1.NewTime(readySince),
-				},
-			},
-		},
-	}
-	pod := &corev1.Pod{
-		Name: name, Namespace: testNamespace,
-		Labels: map[string]string{placeholderPodLabel: testTrueValue},
-	}
-
-	return workspace, pod
-}
-
-func newRetentionTestClient(t *testing.T, objects ...client.Object) client.Client {
-	t.Helper()
-
-	scheme := newTestScheme(t)
-
-	// runningWorkspace returns a placeholder Pod; the real runtime Pod comes
-	// from startReadyRuntimes below.
-	objects = slices.DeleteFunc(slices.Clone(objects), isPlaceholderPod)
-
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
-		WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceExec{}, &workspacesv1alpha1.Actor{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).
-		WithObjects(objects...).
-		Build()
-
-	startReadyRuntimes(t, kubeClient, objects...)
-
-	return kubeClient
-}
-
-func isPlaceholderPod(obj client.Object) bool {
-	pod, ok := obj.(*corev1.Pod)
-
-	return ok && len(pod.OwnerReferences) == 0 && pod.Labels[placeholderPodLabel] == testTrueValue
-}
-
-const placeholderPodLabel = "test.example.com/placeholder"
-
-// startReadyRuntimes brings every Workspace whose status says Ready=True to a
-// real Ready runtime, the way a manager and kubelet would: the Workspace
-// controller creates the Home PVC and runtime Pod, and the test binds the PVC
-// and marks the Pod Ready between passes. It then moves Ready back to the
-// time the fixture recorded, so retention measures from it.
-func startReadyRuntimes(t *testing.T, kubeClient client.Client, objects ...client.Object) {
-	t.Helper()
-
-	ctx := context.Background()
-
-	for _, obj := range objects {
-		ws, ok := obj.(*workspacesv1alpha1.Workspace)
-		if !ok {
-			continue
-		}
-
-		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		if ready == nil || ready.Status != metav1.ConditionTrue {
-			continue
-		}
-
-		readySince := ready.LastTransitionTime
-		key := client.ObjectKeyFromObject(ws)
-		current := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kubeClient.Get(ctx, key, current))
-
-		// The runtime starts right at creation, so no retention deadline
-		// passes while it starts.
-		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(current.CreationTimestamp.Add(time.Second))})
-
-		for range 6 {
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			require.NoError(t, err)
-
-			claims := new(corev1.PersistentVolumeClaimList)
-			require.NoError(t, kubeClient.List(ctx, claims, client.InNamespace(ws.Namespace)))
-
-			for index := range claims.Items {
-				claim := &claims.Items[index]
-				claim.Status.Phase = corev1.ClaimBound
-				require.NoError(t, kubeClient.Status().Update(ctx, claim))
-			}
-
-			pods := new(corev1.PodList)
-			require.NoError(t, kubeClient.List(ctx, pods, client.InNamespace(ws.Namespace)))
-
-			for index := range pods.Items {
-				pod := &pods.Items[index]
-				pod.Status.Phase = corev1.PodRunning
-				pod.Status.Conditions = []corev1.PodCondition{
-					{
-						Type:   corev1.PodReady,
-						Status: corev1.ConditionTrue,
-					},
-				}
-				require.NoError(t, kubeClient.Status().Update(ctx, pod))
-			}
-
-			require.NoError(t, kubeClient.Get(ctx, key, current))
-
-			if meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) {
-				break
-			}
-		}
-
-		require.True(t, meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady), "Workspace %s must start: %+v", ws.Name, meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
-
-		meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).LastTransitionTime = readySince
-		current.Status.RunningSince = ws.Status.RunningSince
-		current.Status.LastActivityTime = ws.Status.LastActivityTime
-		current.Status.Lifecycle = ws.Status.Lifecycle
-		require.NoError(t, kubeClient.Status().Update(ctx, current))
-	}
 }
 
 func TestRetentionStatus(t *testing.T) {

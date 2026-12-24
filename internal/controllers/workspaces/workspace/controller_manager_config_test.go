@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -35,95 +34,6 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
-
-func resolveTestWorkspaceConfig(
-	tb testing.TB,
-	r *WorkspaceReconciler,
-	ctx context.Context,
-	ws *workspacesv1alpha1.Workspace,
-) workspaceobj.ReconciledManagerConfig {
-	tb.Helper()
-
-	cfg, err := r.resolveManagerConfig(ctx, ws)
-	require.NoError(tb, err)
-
-	return cfg
-}
-
-func resolveTestWarmPoolConfig(
-	tb testing.TB,
-	store *managerconfig.Store,
-	pool *workspacesv1alpha1.WorkspaceWarmPool,
-) workspaceobj.ReconciledManagerConfig {
-	tb.Helper()
-
-	target, err := store.ResolveForWarmPool(tb.Context(), pool, nil)
-	require.NoError(tb, err)
-
-	return workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{})
-}
-
-func newTestWorkspaceManagerConfig(
-	tb testing.TB,
-	ws *workspacesv1alpha1.Workspace,
-	mutate ...func(*managerconfig.ManagerConfig),
-) workspaceobj.ReconciledManagerConfig {
-	tb.Helper()
-
-	store := newTestManagerConfigStore(tb, mutate...)
-
-	target, err := store.ResolveForWorkspace(tb.Context(), ws, nil)
-	require.NoError(tb, err)
-
-	return workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{})
-}
-
-func withTestStorageArchive(archive storagearchive.Config) func(*managerconfig.ManagerConfig) {
-	return func(cfg *managerconfig.ManagerConfig) {
-		sa := managerconfig.StorageArchiveConfig{
-			ClusterName:       archive.ClusterName,
-			Bucket:            archive.DefaultBucket,
-			Region:            archive.DefaultRegion,
-			Endpoint:          archive.Endpoint,
-			AccessRoleARN:     archive.AccessRoleARN,
-			BlockArchiveImage: archive.BlockArchiveImage,
-			HoldImage:         archive.HoldImage,
-			Format:            archive.Format,
-			RestoreMode:       archive.RestoreMode,
-		}
-		if archive.DisableTLS {
-			sa.DisableTLS = new(true)
-		}
-		if archive.DefaultAfterSuspended != 0 {
-			sa.AfterSuspended = &metav1.Duration{Duration: archive.DefaultAfterSuspended}
-		}
-		if archive.SessionDuration != 0 {
-			sa.SessionDuration = &metav1.Duration{Duration: archive.SessionDuration}
-		}
-		if archive.RestoreParallel != 0 {
-			sa.RestoreParallel = new(archive.RestoreParallel)
-		}
-
-		kopia := managerconfig.KopiaConfig{
-			Image:     archive.KopiaImage,
-			Resources: archive.KopiaResources.DeepCopy(),
-			TmpfsSize: archive.KopiaTmpfsSize,
-			ExtraArgs: archive.KopiaExtraArgs,
-			ExtraEnvs: archive.KopiaExtraEnvs,
-		}
-		if archive.KopiaContentCacheMB != 0 {
-			kopia.ContentCacheMB = new(archive.KopiaContentCacheMB)
-		}
-		if archive.KopiaMetadataCacheMB != 0 {
-			kopia.MetadataCacheMB = new(archive.KopiaMetadataCacheMB)
-		}
-		if kopia.Image != "" || kopia.Resources != nil || kopia.ContentCacheMB != nil || kopia.MetadataCacheMB != nil || kopia.TmpfsSize != nil || len(kopia.ExtraArgs) > 0 || len(kopia.ExtraEnvs) > 0 {
-			sa.Kopia = &kopia
-		}
-
-		cfg.StorageArchive = sa
-	}
-}
 
 func TestManagerConfigRollout(t *testing.T) {
 	t.Parallel()

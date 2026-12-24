@@ -19,7 +19,6 @@ package workspacectrl
 import (
 	"maps"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,38 +67,6 @@ func upgradedFixture(t *testing.T) *runtimeRecoveryFixture {
 	fixture.restart()
 
 	return fixture
-}
-
-func (fixture *runtimeRecoveryFixture) startExecution(t *testing.T) *workspacesv1alpha1.WorkspaceExec {
-	t.Helper()
-
-	process := &workspacesv1alpha1.WorkspaceExec{
-		Name:      "agent",
-		Namespace: fixture.workspace.Namespace,
-		Spec: workspacesv1alpha1.WorkspaceExecSpec{
-			TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: fixture.workspace.Name},
-			Command:   []string{"/bin/agent"},
-		},
-	}
-	require.NoError(t, fixture.client.Create(fixture.ctx, process))
-
-	process.Status = workspacesv1alpha1.WorkspaceExecStatus{
-		Phase:          workspacesv1alpha1.WorkspaceExecPhaseRunning,
-		RuntimePodName: fixture.pod.Name,
-		RuntimePodUID:  string(fixture.pod.UID),
-	}
-	require.NoError(t, fixture.client.Status().Update(fixture.ctx, process))
-
-	return process
-}
-
-func (fixture *runtimeRecoveryFixture) endExecution(t *testing.T, process *workspacesv1alpha1.WorkspaceExec) {
-	t.Helper()
-
-	completed := metav1.NewTime(time.Now())
-	process.Status.Phase = workspacesv1alpha1.WorkspaceExecPhaseSucceeded
-	process.Status.CompletedAt = &completed
-	require.NoError(t, fixture.client.Status().Update(fixture.ctx, process))
 }
 
 func (fixture *runtimeRecoveryFixture) condition(t *testing.T, condType string) metav1.Condition {

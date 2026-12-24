@@ -42,15 +42,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-const (
-	testResizeWorkspaceName       = "resize-ws"
-	testResizeHomeClaimName       = "resize-ws-home"
-	testResizeRunnerImageRef      = "resize-runner:latest"
-	testResizeDockerImageRef      = "resize-docker:latest"
-	testResizeKataRuntimeClass    = "kata-clh-test"
-	testResizeNonKataRuntimeClass = "runc"
-)
-
 func TestWorkspacePodResize(t *testing.T) {
 	t.Parallel()
 

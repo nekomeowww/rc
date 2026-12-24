@@ -52,6 +52,34 @@ type secretLabelFixture struct {
 	liveGets   int
 }
 
+func (f *secretLabelFixture) reconcile(t *testing.T) reconcile.Result {
+	t.Helper()
+
+	result, err := f.reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)})
+	require.NoError(t, err)
+	require.NoError(t, f.client.Get(t.Context(), client.ObjectKeyFromObject(f.workspace), f.workspace))
+
+	return result
+}
+
+func (f *secretLabelFixture) dependencies(t *testing.T) *metav1.Condition {
+	t.Helper()
+
+	cond := meta.FindStatusCondition(f.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDependenciesReady)
+	require.NotNil(t, cond)
+
+	return cond
+}
+
+func (f *secretLabelFixture) secret(t *testing.T) *corev1.Secret {
+	t.Helper()
+
+	secret := new(corev1.Secret)
+	require.NoError(t, f.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: testUserSecret}, secret))
+
+	return secret
+}
+
 func newSecretLabelFixture(t *testing.T, objects ...client.Object) *secretLabelFixture {
 	t.Helper()
 
@@ -102,34 +130,6 @@ func newSecretLabelFixture(t *testing.T, objects ...client.Object) *secretLabelF
 	f.reconciler = &WorkspaceReconciler{Client: cached, APIReader: live, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 
 	return f
-}
-
-func (f *secretLabelFixture) reconcile(t *testing.T) reconcile.Result {
-	t.Helper()
-
-	result, err := f.reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(f.workspace)})
-	require.NoError(t, err)
-	require.NoError(t, f.client.Get(t.Context(), client.ObjectKeyFromObject(f.workspace), f.workspace))
-
-	return result
-}
-
-func (f *secretLabelFixture) dependencies(t *testing.T) *metav1.Condition {
-	t.Helper()
-
-	cond := meta.FindStatusCondition(f.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDependenciesReady)
-	require.NotNil(t, cond)
-
-	return cond
-}
-
-func (f *secretLabelFixture) secret(t *testing.T) *corev1.Secret {
-	t.Helper()
-
-	secret := new(corev1.Secret)
-	require.NoError(t, f.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: testUserSecret}, secret))
-
-	return secret
 }
 
 func TestLabelUserSecrets(t *testing.T) {

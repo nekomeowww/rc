@@ -20,19 +20,18 @@ import (
 	"context"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/workqueue"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -40,18 +39,10 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
-)
-
-const (
-	// testForeignOwnerAPIVersion and testForeignOwnerName name a controller
-	// other than rc that owns an object with a name rc derives.
-	testForeignOwnerAPIVersion = "apps/v1"
-	testForeignOwnerName       = "other-app"
-	testLateStorageClass       = "late"
-	testClaimEventKind         = "PersistentVolumeClaim"
-	testRuntimeContainerName   = "runtime"
 )
 
 func TestWorkspacesForRepositoryLease(t *testing.T) {
@@ -352,5 +343,81 @@ func TestWorkspacesForRuntimeDefinition(t *testing.T) {
 			{NamespacedName: client.ObjectKeyFromObject(skipped)},
 		}, r.workspacesForRuntimeDefinition(t.Context(), def))
 		assert.Zero(t, unscopedLists, "a definition that names its namespaces must not list every Workspace")
+	})
+}
+
+func TestRuntimeDefinitionWatchMapperUpdateUnion(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// EnqueueRequestsFromMapFunc only receives the new RuntimeDefinition object
+	// on Update events. When spec.match.namespaces narrowed from ["team-a", "team-b"]
+	// to ["team-a"], Workspaces and WarmPools in team-b were never re-enqueued
+	// and remained stuck on the previous definition.
+	//
+	// Using runtimeDefinitionWatchHandler unions old and new match namespaces on
+	// Update events so previously matched namespaces are re-enqueued.
+	const (
+		nsAlpha = "ns-alpha"
+		nsBeta  = "ns-beta"
+		nsGamma = "ns-gamma"
+	)
+
+	wsA := &workspacesv1alpha1.Workspace{Name: "ws-a", Namespace: nsAlpha}
+	wsB := &workspacesv1alpha1.Workspace{Name: "ws-b", Namespace: nsBeta}
+	wsC := &workspacesv1alpha1.Workspace{Name: "ws-c", Namespace: nsGamma}
+
+	kube := k8stest.NewFakeClientBuilder(t, wsA, wsB, wsC).Build()
+
+	oldDef := &configsv1alpha1.RuntimeDefinition{
+		Name: "sysbox-override",
+		Spec: configsv1alpha1.RuntimeDefinitionSpec{
+			Match: configsv1alpha1.RuntimeDefinitionMatch{
+				Namespaces: []string{nsAlpha, nsBeta},
+			},
+		},
+	}
+	newDef := &configsv1alpha1.RuntimeDefinition{
+		Name: "sysbox-override",
+		Spec: configsv1alpha1.RuntimeDefinitionSpec{
+			Match: configsv1alpha1.RuntimeDefinitionMatch{
+				Namespaces: []string{nsAlpha},
+			},
+		},
+	}
+
+	drainQueue := func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) []reconcile.Request {
+		var out []reconcile.Request
+
+		for q.Len() > 0 {
+			item, shutdown := q.Get()
+			if shutdown {
+				break
+			}
+
+			out = append(out, item)
+			q.Done(item)
+		}
+
+		return out
+	}
+
+	t.Run("workspace watch enqueues previously matched namespace when namespaces narrow", func(t *testing.T) {
+		t.Parallel()
+
+		r := &WorkspaceReconciler{Client: kube}
+
+		q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		defer q.ShutDown()
+
+		h := reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition)
+		h.Update(context.Background(), event.UpdateEvent{ObjectOld: oldDef, ObjectNew: newDef}, q)
+
+		reqs := drainQueue(q)
+		assert.ElementsMatch(t, []reconcile.Request{
+			{NamespacedName: client.ObjectKeyFromObject(wsA)},
+			{NamespacedName: client.ObjectKeyFromObject(wsB)},
+		}, reqs)
 	})
 }

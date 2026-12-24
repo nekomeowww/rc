@@ -180,13 +180,6 @@ func TestLXCFS(t *testing.T) {
 	})
 }
 
-const (
-	testLinuxImage        = "example/linux"
-	testWindowsExecutable = "rc-kube.exe"
-	testWindowsEndpoint   = `\\.\pipe\rc-kube`
-	testWindowsMount      = "code"
-)
-
 func TestWindowsRuntime(t *testing.T) {
 	t.Parallel()
 
@@ -342,36 +335,6 @@ func TestWindowsRuntime(t *testing.T) {
 	})
 }
 
-func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
-	t.Parallel()
-	requirements := require.New(t)
-	scheme := newTestScheme(t)
-	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
-	reconciler := &WorkspaceReconciler{
-		Client:    kube,
-		APIReader: kube,
-		Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
-			cfg.Runtime.RunnerImage = testLinuxImage
-			cfg.Runtime.WindowsRunnerImage = "example/windows"
-		}),
-	}
-	ws := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}}}
-	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, ws)
-	requirements.NoError(err)
-	assert.Equal(t, "example/windows", resolved.Image)
-
-	ws.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
-	_, err = resolveWorkspaceBase(context.Background(), reconciler, ws)
-	rej, ok := asRejection(err)
-	requirements.True(ok)
-	assert.Equal(t, "OSPlacementConflict", rej.Reason)
-
-	ws.Spec.NodeSelector = nil
-	ws.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{{Name: "source", Path: "source"}}
-	_, err = resolveWorkspaceBase(context.Background(), reconciler, ws)
-	requirements.NoError(err, "Windows mounts are resolved against their source PVCs")
-}
-
 func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	t.Parallel()
 
@@ -477,11 +440,6 @@ func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 		Value: "/opt/rc/envs/rust-env/.tools/rustup",
 	})
 }
-
-// testLinuxPlanFingerprint is the plan fingerprint of a minimal Linux
-// runtime. A change of it replaces every idle Linux runtime Pod, so a test
-// pins it.
-const testLinuxPlanFingerprint = "48ca6733e3387e5133d4ff267de598341c1766e8e141d5dba19fc9683ed135ba"
 
 func TestRCKubeInjection(t *testing.T) {
 	t.Parallel()

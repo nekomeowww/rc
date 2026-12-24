@@ -30,108 +30,12 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-const (
-	testEnvironmentNode      = "node"
-	testEnvironmentNodeMount = "/opt/rc/envs/node"
-	testEnvironmentNodeSub   = "opt/rc/envs/node"
-	testEnvironmentPyBin     = "/opt/rc/envs/py/bin"
-	testEnvironmentTools     = "tools"
-	testEnvironmentFedora    = "fedora-dev"
-	testEnvironmentVolume    = "rc-env-0"
-	testBlockEnvBridge       = "rc-mount-env-0"
-	testPrefixRevision       = "py-rev-3"
-	testPrefixEarlier        = "py-rev-2"
-	testToolsRevision        = "tools-rev-1"
-	testEnvToolsImage        = "registry.example.com/rc/env-tools:test"
-	testHomeRevision         = "ubuntu-dev-rev-1"
-	testCapturedImage        = "registry.example.com/envs/node@sha256:0123"
-	testAptEnvSpec           = `schemaVersion: envspec/v1
-platform:
-  os: linux
-  arch: amd64
-base:
-  image: registry.example.com/base:v1
-system:
-  packageManager: apt
-  packages:
-    - libgl1
-`
-	testReplayEnvSpec = `schemaVersion: envspec/v1
-platform:
-  arch: amd64
-base:
-  image: registry.example.com/base:v1
-overlays:
-  - name: tools
-    kind: pixi
-    files:
-      pixi.toml: "[workspace]\n"
-`
-	// testEscapingEnvSpec mounts its overlay in the directory of the tools
-	// environment.
-	testEscapingEnvSpec = `schemaVersion: envspec/v1
-platform:
-  arch: amd64
-base:
-  image: registry.example.com/base:v1
-overlays:
-  - name: tools
-    kind: pixi
-    mountPath: /opt/rc/envs/tools
-    files:
-      pixi.toml: "[workspace]\n"
-`
-)
-
 // environmentsFixture reconciles one Workspace against a fake API server.
 type environmentsFixture struct {
 	t          *testing.T
 	client     client.Client
 	reconciler *WorkspaceReconciler
 	key        types.NamespacedName
-}
-
-func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspace, objects ...client.Object) *environmentsFixture {
-	t.Helper()
-
-	scheme := newTestScheme(t)
-
-	for _, obj := range objects {
-		env, ok := obj.(*workspacesv1alpha1.WorkspaceEnvironment)
-		if !ok {
-			continue
-		}
-
-		for _, rev := range env.Status.Revisions {
-			if rev.VolumeClaimName != "" {
-				objects = append(objects, revisionPVC(t, scheme, env, rev.VolumeClaimName))
-			}
-		}
-	}
-
-	objects = append(objects, workspace)
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
-		WithStatusSubresource(objects...).
-		WithStatusSubresource(&corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
-		WithObjects(objects...).
-		Build()
-
-	return &environmentsFixture{
-		t:      t,
-		client: kubeClient,
-		reconciler: &WorkspaceReconciler{
-			Client:    kubeClient,
-			APIReader: kubeClient,
-			Scheme:    scheme,
-			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
-				cfg.Runtime.RCKubeImage = testRCKubeImage
-				cfg.Runtime.EnvToolsImage = testEnvToolsImage
-			}),
-		},
-		key: client.ObjectKeyFromObject(workspace),
-	}
 }
 
 func (f *environmentsFixture) reconcile() {
@@ -214,6 +118,49 @@ func (f *environmentsFixture) configMap() *corev1.ConfigMap {
 	return configMap
 }
 
+func newEnvironmentsFixture(t *testing.T, workspace *workspacesv1alpha1.Workspace, objects ...client.Object) *environmentsFixture {
+	t.Helper()
+
+	scheme := newTestScheme(t)
+
+	for _, obj := range objects {
+		env, ok := obj.(*workspacesv1alpha1.WorkspaceEnvironment)
+		if !ok {
+			continue
+		}
+
+		for _, rev := range env.Status.Revisions {
+			if rev.VolumeClaimName != "" {
+				objects = append(objects, revisionPVC(t, scheme, env, rev.VolumeClaimName))
+			}
+		}
+	}
+
+	objects = append(objects, workspace)
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
+		WithStatusSubresource(objects...).
+		WithStatusSubresource(&corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
+		WithObjects(objects...).
+		Build()
+
+	return &environmentsFixture{
+		t:      t,
+		client: kubeClient,
+		reconciler: &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.Runtime.RCKubeImage = testRCKubeImage
+				cfg.Runtime.EnvToolsImage = testEnvToolsImage
+			}),
+		},
+		key: client.ObjectKeyFromObject(workspace),
+	}
+}
+
 func environmentsWorkspace(entries ...workspacesv1alpha1.WorkspaceEnvironmentReference) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
 		Name: testWorkspaceName, Namespace: testNamespace, UID: types.UID("workspace-uid"),
@@ -263,16 +210,6 @@ func findPodVolume(pod *corev1.Pod, name string) *corev1.Volume {
 	for index := range pod.Spec.Volumes {
 		if pod.Spec.Volumes[index].Name == name {
 			return &pod.Spec.Volumes[index]
-		}
-	}
-
-	return nil
-}
-
-func findInitContainer(pod *corev1.Pod, name string) *corev1.Container {
-	for index := range pod.Spec.InitContainers {
-		if pod.Spec.InitContainers[index].Name == name {
-			return &pod.Spec.InitContainers[index]
 		}
 	}
 

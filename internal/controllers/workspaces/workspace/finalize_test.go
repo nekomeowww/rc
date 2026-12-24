@@ -28,7 +28,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
@@ -213,10 +212,6 @@ func TestFinalizeWorkspace(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, workspaceGone(t, fixture), "the finalizer is removed once the adopted Pod is gone")
 	})
-}
-
-func requestFor(ws *workspacesv1alpha1.Workspace) reconcile.Request {
-	return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
 }
 
 func TestFinalizeCallBudget(t *testing.T) {

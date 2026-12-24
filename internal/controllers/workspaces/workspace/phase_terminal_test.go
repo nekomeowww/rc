@@ -25,11 +25,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -443,56 +441,6 @@ func TestRuntimeRecovery(t *testing.T) {
 	})
 }
 
-// runtimeRecoveryFixture drives the real controller with API status subresources.
-type runtimeRecoveryFixture struct {
-	ctx        context.Context
-	client     client.WithWatch
-	reconciler *WorkspaceReconciler
-	workspace  *workspacesv1alpha1.Workspace
-	pod        *corev1.Pod
-}
-
-func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
-	t.Helper()
-
-	ctx := context.Background()
-	scheme := newTestScheme(t)
-
-	ws := &workspacesv1alpha1.Workspace{
-		Name: "recovery", Namespace: testNamespace, UID: "workspace-uid",
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning, Image: testRuntimeImage,
-			Storage: &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")},
-		},
-	}
-	home := &corev1.PersistentVolumeClaim{
-		Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
-		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
-	}
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(ws, &workspacesv1alpha1.WorkspaceExec{}, home, &corev1.Pod{}).
-		WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
-	fixture := &runtimeRecoveryFixture{ctx: ctx, client: kubeClient, workspace: ws}
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-	fixture.reconciler = reconciler
-	key := client.ObjectKeyFromObject(ws)
-	request := reconcile.Request{NamespacedName: key}
-	_, err := reconciler.Reconcile(ctx, request)
-	require.NoError(t, err)
-
-	pod := new(corev1.Pod)
-	require.NoError(t, kubeClient.Get(ctx, key, pod))
-	pod.UID = types.UID("original-runtime-uid")
-	require.NoError(t, kubeClient.Update(ctx, pod))
-
-	require.NoError(t, kubeClient.Get(ctx, key, ws))
-	require.NoError(t, kubeClient.Get(ctx, key, pod))
-
-	fixture.pod = pod
-
-	return fixture
-}
-
 // admitWriter records this Workspace as the writer of a new Ready Worktree.
 func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *repositoriesv1alpha1.Worktree {
 	t.Helper()
@@ -516,35 +464,6 @@ func (fixture *runtimeRecoveryFixture) holdsWriter(t *testing.T, worktree *repos
 	holder, found := state.Find(worktrees.WorkspaceHolder(fixture.workspace, worktrees.Write).Key())
 
 	return found && holder.Mode == worktrees.Write
-}
-
-// restart discards controller memory while preserving only API objects.
-func (fixture *runtimeRecoveryFixture) restart() {
-	fixture.reconciler = &WorkspaceReconciler{Client: fixture.client, APIReader: fixture.client, Scheme: fixture.reconciler.Scheme, Config: fixture.reconciler.Config}
-}
-
-func (fixture *runtimeRecoveryFixture) reconcile(t *testing.T) reconcile.Result {
-	t.Helper()
-
-	result, err := fixture.reconciler.Reconcile(fixture.ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)})
-	require.NoError(t, err)
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
-
-	return result
-}
-
-func (fixture *runtimeRecoveryFixture) setPodReady(t *testing.T, uid string) *corev1.Pod {
-	t.Helper()
-
-	pod := new(corev1.Pod)
-	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), pod))
-	pod.UID = types.UID(uid)
-	require.NoError(t, fixture.client.Update(fixture.ctx, pod))
-	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
-	require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
-	fixture.pod = pod
-
-	return pod
 }
 
 // podListLagClient simulates an informer that has not observed helper Pods yet.

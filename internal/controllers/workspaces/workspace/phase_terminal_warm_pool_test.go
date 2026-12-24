@@ -22,17 +22,15 @@ import (
 	"slices"
 	"testing"
 
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -47,19 +45,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-const (
-	testWarmWakeRunnerImage = "runner:latest"
-	testWarmWakeRCKubeImage = "rc-kube:latest"
-)
-
-func newWarmWakeTestScheme(t *testing.T) *runtime.Scheme {
-	t.Helper()
-
-	scheme := newTestScheme(t)
-
-	return scheme
-}
-
 type warmClaimFixture struct {
 	kube     client.WithWatch
 	config   *managerconfig.Store
@@ -67,6 +52,15 @@ type warmClaimFixture struct {
 	ws       *workspacesv1alpha1.Workspace
 	resolved *workspaceobj.ResolvedWorkspace
 	pods     []corev1.Pod
+}
+
+func (f warmClaimFixture) reconciler(writer client.Client) *WorkspaceReconciler {
+	return &WorkspaceReconciler{
+		Client:    writer,
+		APIReader: f.kube,
+		Scheme:    f.kube.Scheme(),
+		Config:    f.config,
+	}
 }
 
 func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
@@ -133,15 +127,6 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 	f.resolved = plannedWarmWorkspace(t, ws, platform, testRunnerImage, resolveTestWorkspaceConfig(t, f.reconciler(kube), t.Context(), ws))
 
 	return f
-}
-
-func (f warmClaimFixture) reconciler(writer client.Client) *WorkspaceReconciler {
-	return &WorkspaceReconciler{
-		Client:    writer,
-		APIReader: f.kube,
-		Scheme:    f.kube.Scheme(),
-		Config:    f.config,
-	}
 }
 
 func tryClaimWarmPool(
@@ -907,27 +892,4 @@ defaults:
 		require.NoError(t, f.kube.Get(t.Context(), client.ObjectKeyFromObject(pod), pod))
 		assert.True(t, metav1.IsControlledBy(pod, f.pool))
 	})
-}
-
-func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.ResolvedWorkspace {
-	t.Helper()
-
-	res := &workspaceobj.ResolvedWorkspace{
-		Runtime:       platform,
-		Image:         image,
-		ManagerConfig: cfg,
-	}
-	if ws.Spec.Storage != nil {
-		res.Storage = *ws.Spec.Storage.DeepCopy()
-	}
-
-	res.HomeVolume.Requested = cfg.HomeVolumeMode()
-	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil, false)
-	require.NoError(t, err)
-
-	res.RuntimeDef = plan
-
-	res.Storage.VolumeMode = new(plan.HomeVolume.Effective)
-
-	return res
 }

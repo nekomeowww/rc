@@ -151,20 +151,36 @@ func (e *expectations) forget(k expectationKey) {
 }
 
 // pending returns the object keys of kind gvk that still have an
-// expectation, so a List can read them through overlay.
-func (e *expectations) pending(gvk schema.GroupVersionKind) []client.ObjectKey {
+// expectation and that keep accepts, so a List can read them through
+// overlay. keep sees the child as this controller wrote it, or nil for a
+// delete; it must not modify it.
+func (e *expectations) pending(gvk schema.GroupVersionKind, keep func(key client.ObjectKey, written client.Object) bool) []client.ObjectKey {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	var keys []client.ObjectKey
 
-	for k := range e.entries {
-		if k.gvk == gvk {
+	for k, exp := range e.entries {
+		if k.gvk == gvk && keep(k.key, exp.written) {
 			keys = append(keys, k.key)
 		}
 	}
 
 	return keys
+}
+
+// hasPending reports whether any expectation of kind gvk is pending.
+func (e *expectations) hasPending(gvk schema.GroupVersionKind) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	for k := range e.entries {
+		if k.gvk == gvk {
+			return true
+		}
+	}
+
+	return false
 }
 
 // isDeleting reports whether this controller already deleted uid at k and

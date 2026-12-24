@@ -263,6 +263,41 @@ func TestPassList(t *testing.T) {
 		assert.Equal(t, 2, created, "the replicas the List missed still count")
 	})
 
+	// ROOT CAUSE:
+	//
+	// List read every pending expectation of the listed kind, across all
+	// parents, and filtered by namespace and labels only after confirming
+	// each unseen create with an uncached GET. A pass over one Widget made
+	// uncached reads for the replicas other Widgets created, and an error of
+	// such a read failed it.
+	//
+	// List now skips an expectation whose key is outside the listed
+	// namespace or whose written child does not match the label selector.
+	t.Run("reads no other parent's pending creates", func(t *testing.T) {
+		t.Parallel()
+
+		other := newWidget("a", "busybox")
+		other.Namespace = "other"
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), other, newWidget("c", "busybox"), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(2, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		_, err := r.Reconcile(context.Background(), ctrl.Request{Namespace: "other", Name: "a"})
+		require.NoError(t, err)
+		_, err = r.Reconcile(context.Background(), reconcileRequest("c"))
+		require.NoError(t, err)
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, h.calls.get("live-get"), "the pass over w reads no replica of a or c")
+	})
+
 	t.Run("creates a replacement once the cache shows a replica that left the selector", func(t *testing.T) {
 		t.Parallel()
 

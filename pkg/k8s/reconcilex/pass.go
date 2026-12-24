@@ -294,9 +294,7 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 	}
 
 	itemGVK := listGVK.GroupVersion().WithKind(strings.TrimSuffix(listGVK.Kind, "List"))
-
-	keys := p.exp.pending(itemGVK)
-	if len(keys) == 0 {
+	if !p.exp.hasPending(itemGVK) {
 		return nil
 	}
 
@@ -307,6 +305,31 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 
 	var listOpts client.ListOptions
 	listOpts.ApplyOptions(opts)
+
+	listed := make(map[client.ObjectKey]bool, len(items))
+	for _, item := range items {
+		if obj, ok := item.(client.Object); ok {
+			listed[client.ObjectKeyFromObject(obj)] = true
+		}
+	}
+
+	// Expectations are shared by every parent of this controller. Read only
+	// the ones this list can show, so a pass makes no read for the children
+	// of another parent.
+	keys := p.exp.pending(itemGVK, func(key client.ObjectKey, written client.Object) bool {
+		if listed[key] {
+			return true
+		}
+
+		if listOpts.Namespace != "" && key.Namespace != listOpts.Namespace {
+			return false
+		}
+
+		return written == nil || listMatches(&listOpts, written)
+	})
+	if len(keys) == 0 {
+		return nil
+	}
 
 	canAdd := listOpts.FieldSelector == nil || listOpts.FieldSelector.Empty()
 	changed := false

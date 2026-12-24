@@ -32,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -344,4 +345,41 @@ func (h *harness) drainEvents() []string {
 			return out
 		}
 	}
+}
+
+// sampleRuntimeDefinition returns an accepted RuntimeDefinition that matches
+// testRuntimeClass.
+func sampleRuntimeDefinition(name string) *configsv1alpha1.RuntimeDefinition {
+	return k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
+		Name:       name,
+		Generation: 1,
+		Spec: configsv1alpha1.RuntimeDefinitionSpec{
+			Match: configsv1alpha1.RuntimeDefinitionMatch{
+				RuntimeClasses: []string{
+					testRuntimeClass,
+				},
+			},
+		},
+	})
+}
+
+func gvisorDevice(name string) *devicesv1alpha1.Device {
+	dev := sampleDevice(name)
+	dev.Spec.RuntimeClassName = ptr.To(testRuntimeClass)
+
+	return dev
+}
+
+// runningDevice boots dev to Phase Running with an idle guest.
+func runningDevice(t *testing.T, h *harness, name string) *devicesv1alpha1.Device {
+	t.Helper()
+
+	h.mustReconcile(name)
+	h.markPodReady(h.device(name).Status.RuntimePodName, "10.0.0.50")
+	h.mustReconcile(name)
+
+	dev := h.device(name)
+	require.Equal(t, devicesv1alpha1.DevicePhaseRunning, dev.Status.Phase)
+
+	return dev
 }

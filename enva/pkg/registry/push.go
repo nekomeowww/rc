@@ -128,7 +128,7 @@ func (c *Client) AppendAndPush(ctx context.Context, req PushRequest) (string, er
 
 	if len(req.Labels) > 0 {
 		if cfg.Config.Labels == nil {
-			cfg.Config.Labels = map[string]string{}
+			cfg.Config.Labels = make(map[string]string)
 		}
 
 		maps.Copy(cfg.Config.Labels, req.Labels)

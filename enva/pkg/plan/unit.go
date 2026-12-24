@@ -107,11 +107,11 @@ func (u Unit) Validate() error {
 	}
 
 	if u.Kind == UnitKindTool && u.Name == "" {
-		return fmt.Errorf("unit %s has no name", u.ID())
+		return errors.New("unit " + u.ID() + " has no name")
 	}
 
 	if u.Kind == UnitKindTool && u.Version == "" && !u.ProjectScoped {
-		return fmt.Errorf("unit %s has no version and is not scoped to its project", u.ID())
+		return errors.New("unit " + u.ID() + " has no version and is not scoped to its project")
 	}
 
 	var errs []error

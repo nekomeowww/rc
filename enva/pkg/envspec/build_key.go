@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
+
 	"github.com/nekomeowww/rc/enva/pkg/encoding/jcs"
 )
 
@@ -245,13 +247,10 @@ func stripEnvLabels(env map[string]EnvValue) map[string]EnvValue {
 		return nil
 	}
 
-	out := make(map[string]EnvValue, len(env))
-	for k, v := range env {
-		out[k] = EnvValue{
+	return lo.MapValues(env, func(v EnvValue, _ string) EnvValue {
+		return EnvValue{
 			Type:  v.Type,
 			Value: v.Value,
 		}
-	}
-
-	return out
+	})
 }

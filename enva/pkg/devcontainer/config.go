@@ -3,6 +3,7 @@ package devcontainer
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -240,7 +241,7 @@ func parseOptionValue(raw any) (any, error) {
 	case json.Number:
 		s := v.String()
 		if strings.ContainsAny(s, ".eE") {
-			return nil, fmt.Errorf("%s is a float; only string, bool, or int64 are allowed", s)
+			return nil, errors.New(s + " is a float; only string, bool, or int64 are allowed")
 		}
 
 		n, err := strconv.ParseInt(s, 10, 64)

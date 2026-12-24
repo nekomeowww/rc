@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"deps.dev/util/semver"
+	"github.com/samber/lo"
 )
 
 // unbounded stands for "any number" in a version component. It is larger
@@ -127,12 +128,7 @@ func (v version) String() string {
 }
 
 func (v version) prefix(parts int) string {
-	out := make([]string, 0, parts)
-	for _, n := range v[:parts] {
-		out = append(out, strconv.Itoa(n))
-	}
-
-	return strings.Join(out, ".")
+	return strings.Join(lo.Map(v[:parts], func(n int, _ int) string { return strconv.Itoa(n) }), ".")
 }
 
 // widen returns the last release that shares the first parts components of

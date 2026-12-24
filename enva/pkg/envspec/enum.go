@@ -5,19 +5,15 @@ import (
 	"strings"
 
 	"github.com/invopop/jsonschema"
+	"github.com/samber/lo"
 )
 
 // enumSchema returns the JSON Schema of a string enumeration that accepts
 // exactly values.
 func enumSchema[T ~string](values []T) *jsonschema.Schema {
-	enum := make([]any, len(values))
-	for i, v := range values {
-		enum[i] = string(v)
-	}
-
 	return &jsonschema.Schema{
 		Type: "string",
-		Enum: enum,
+		Enum: lo.Map(values, func(v T, _ int) any { return string(v) }),
 	}
 }
 

@@ -61,7 +61,7 @@ func ReadEntries(r io.Reader) (map[string]string, error) {
 		_ = closer.Close()
 	}()
 
-	entries := map[string]string{}
+	entries := make(map[string]string)
 
 	for {
 		hdr, err := tarReader.Next()

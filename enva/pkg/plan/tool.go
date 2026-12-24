@@ -10,6 +10,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/mise"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/rust"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains/toolversions"
+	"golang.org/x/exp/collection/set"
 )
 
 // miseLockFile is the lockfile mise writes next to its configuration.
@@ -39,11 +40,11 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 		platform.OS.String(),
 		platform.OS.String() + "/" + platform.Arch.String(),
 	}
-	plugins := make(map[string]bool)
+	plugins := make(set.Set[string])
 
 	for _, r := range results.FilterByGroup(detect.GroupToolManager) {
 		for name := range r.Plugins {
-			plugins[name] = true
+			plugins.Insert(name)
 		}
 	}
 
@@ -51,7 +52,7 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 
 	var units []Unit
 
-	seen := make(map[string]bool)
+	seen := make(set.Set[string])
 
 	for _, res := range results.FilterByGroup(detect.GroupTool) {
 		if res.Ignored != "" {
@@ -69,13 +70,13 @@ func computeToolUnits(fsys fs.FS, dir string, results detect.Results, platform e
 			Dir:           dir,
 			Name:          res.Name,
 			Version:       res.Version,
-			ProjectScoped: res.ResolvedAtBuild || plugins[res.Name],
+			ProjectScoped: res.ResolvedAtBuild || plugins.Contains(res.Name),
 		}
-		if seen[unit.Tool()] {
+		if seen.Contains(unit.Tool()) {
 			continue
 		}
 
-		seen[unit.Tool()] = true
+		seen.Insert(unit.Tool())
 
 		var inputs []string
 

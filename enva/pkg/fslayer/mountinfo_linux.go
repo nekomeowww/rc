@@ -4,10 +4,10 @@ package fslayer
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/moby/sys/mountinfo"
+	"golang.org/x/exp/collection/set"
 )
 
 // MountPoints returns the mount points of this process's mount namespace,
@@ -30,15 +30,15 @@ func MountPoints() ([]string, error) {
 // mountPoints returns the mount points of infos, except the root, sorted
 // and without duplicates.
 func mountPoints(infos []*mountinfo.Info) []string {
-	seen := map[string]struct{}{}
+	seen := make(set.Set[string], len(infos))
 
 	for _, info := range infos {
 		if info.Mountpoint == "/" {
 			continue
 		}
 
-		seen[info.Mountpoint] = struct{}{}
+		seen.Insert(info.Mountpoint)
 	}
 
-	return slices.Sorted(maps.Keys(seen))
+	return slices.Sorted(seen.All())
 }

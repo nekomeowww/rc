@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+
+	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 )
 
 // Registry holds Detectors and runs them together.
@@ -118,10 +121,7 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 		)
 	})
 
-	out := make(Results, 0, len(found))
-	for _, f := range found {
-		out = append(out, f.Result)
-	}
+	out := Results(lo.Map(found, func(f ranked, _ int) Result { return f.Result }))
 
 	out.ignoreProvidedTools()
 
@@ -132,7 +132,7 @@ func (r *Registry) Run(ctx context.Context, fsys fs.FS) (Results, error) {
 // that the default environment of an overlay provides. See Run.
 func (rs Results) ignoreProvidedTools() {
 	providedBy := make(map[string]string)
-	managers := make(map[string]bool)
+	managers := make(set.Set[string])
 
 	for _, r := range rs {
 		switch r.Group {
@@ -147,14 +147,14 @@ func (rs Results) ignoreProvidedTools() {
 				}
 			}
 		case GroupToolManager:
-			managers[r.Detector] = true
+			managers.Insert(r.Detector)
 		case GroupTool:
 		}
 	}
 
 	for i, r := range rs {
 		overlay, ok := providedBy[r.Name]
-		if r.Group != GroupTool || !ok || managers[r.Detector] {
+		if r.Group != GroupTool || !ok || managers.Contains(r.Detector) {
 			continue
 		}
 

@@ -114,7 +114,7 @@ func NewSystemPlan(spec *envspec.EnvSpec, features []feature.Prepared, secrets m
 func featureInstallStep(pf feature.Prepared, users devcontainer.InstallUsers) step.Step {
 	return step.Step{
 		Name:   "install-feature-" + pf.ID(),
-		Script: fmt.Sprintf("cd %s && chmod +x ./install.sh && ./install.sh", shellescape.Quote(pf.Dir)),
+		Script: "cd " + shellescape.Quote(pf.Dir) + " && chmod +x ./install.sh && ./install.sh",
 		Env:    lo.Assign(users.Env(), pf.OptionEnv()),
 	}
 }

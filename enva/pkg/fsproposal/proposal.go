@@ -221,9 +221,7 @@ func (proposal *Proposal) declare(result detect.Result, dir string, o options) (
 	case detect.GroupOverlay:
 		prefix := path.Clean(o.prefix)
 		if o.prefix == "" || (dir != prefix && !strings.HasPrefix(dir, prefix+"/")) {
-			proposal.Warnings = append(proposal.Warnings, fmt.Sprintf(
-				"the %s project in %s needs a Prefix environment, which keeps overlays; its files are proposed as files",
-				result.Name, dir))
+			proposal.Warnings = append(proposal.Warnings, "the "+result.Name+" project in "+dir+" needs a Prefix environment, which keeps overlays; its files are proposed as files")
 
 			return Declaration{}, false
 		}

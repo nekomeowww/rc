@@ -53,7 +53,7 @@ func readXattrs(path string) (map[string]string, error) {
 		}
 
 		if out == nil {
-			out = map[string]string{}
+			out = make(map[string]string)
 		}
 
 		out[key] = value

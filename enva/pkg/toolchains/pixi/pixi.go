@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/exp/collection/set"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
 )
@@ -276,15 +277,15 @@ func decodePyProject(data []byte) (*manifest, toml.MetaData, error) {
 // provides returns, sorted, the tools the dependencies of features install
 // on linux-64, under the names the other detectors use.
 func provides(features []feature) []string {
-	tools := make(map[string]struct{})
+	tools := make(set.Set[string])
 
 	add := func(deps dependencies) {
 		for name := range deps.Dependencies {
-			tools[cmp.Or(toolNames[name], name)] = struct{}{}
+			tools.Insert(cmp.Or(toolNames[name], name))
 		}
 
 		for name := range deps.PypiDependencies {
-			tools[pypiSeparators.ReplaceAllString(strings.ToLower(name), "-")] = struct{}{}
+			tools.Insert(pypiSeparators.ReplaceAllString(strings.ToLower(name), "-"))
 		}
 	}
 	for _, f := range features {
@@ -299,5 +300,5 @@ func provides(features []feature) []string {
 		return nil
 	}
 
-	return slices.Sorted(maps.Keys(tools))
+	return slices.Sorted(tools.All())
 }

@@ -78,6 +78,9 @@ type Pass[T client.Object] struct {
 	before     T
 	generation int64
 	now        time.Time
+	// serial tells this pass from the earlier passes of the Reconciler, so
+	// expectations know which writes this pass made itself.
+	serial uint64
 
 	requeueAt  time.Time
 	events     []pendingEvent
@@ -144,9 +147,14 @@ func (p *Pass[T]) Eventf(related client.Object, eventType, reason, action, note 
 }
 
 // Get reads key from the cache and returns nil when it does not exist. It
-// reads this controller's own writes: a child created by Create that the
-// cache does not show yet is returned as created, and a child deleted by
-// Delete that the cache still shows is returned with a deletion timestamp.
+// reads this controller's own writes: a child created by Create in this pass
+// that the cache does not show yet is returned as created, and a child
+// deleted by Delete that the cache still shows is returned with a deletion
+// timestamp.
+//
+// A child an earlier pass created that the cache still does not show is
+// read once from the API server: someone else may have deleted it before
+// the cache saw it. That read happens only while the cache lags a create.
 func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 	obj := P(new(U))
 
@@ -166,12 +174,58 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, fmt.Errorf("get cached %T %s: %w", obj, key, err)
 	}
 
+	if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
+		return p.confirmCreate(expKey, key, obj)
+	}
+
 	seen, ok := p.exp.overlay(expKey, cached, p.now).(P)
 	if !ok {
 		return nil, nil
 	}
 
 	return seen, nil
+}
+
+// confirmCreate reads a created child the cache does not show from the API
+// server into obj, and records what it found.
+func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, key client.ObjectKey, obj P) (P, error) {
+	var zero P
+
+	err := p.kube.live.Get(p, key, obj)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			p.exp.confirmCreate(expKey, nil, p.serial)
+			return zero, nil
+		}
+
+		return zero, fmt.Errorf("confirm created %T %s: %w", obj, key, err)
+	}
+
+	p.exp.confirmCreate(expKey, obj, p.serial)
+
+	return obj, nil
+}
+
+// confirmListedCreate reads a created child that neither the list nor the
+// cache shows from the API server, and records what it found. It returns nil
+// when the child is gone.
+func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, error) {
+	created, err := p.kube.scheme.New(expKey.gvk)
+	if err != nil {
+		return nil, fmt.Errorf("new %s: %w", expKey.gvk, err)
+	}
+
+	obj, ok := created.(client.Object)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a client.Object", expKey.gvk)
+	}
+
+	confirmed, err := p.confirmCreate(expKey, expKey.key, obj)
+	if err != nil || confirmed == nil {
+		return nil, err
+	}
+
+	return confirmed, nil
 }
 
 // GetLive reads key from the API server, uncached, and returns nil when it
@@ -267,7 +321,18 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 			return err
 		}
 
-		seen := p.exp.overlay(expectationKey{gvk: itemGVK, key: key}, cached, p.now)
+		expKey := expectationKey{gvk: itemGVK, key: key}
+
+		var seen client.Object
+		if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
+			seen, err = p.confirmListedCreate(expKey)
+			if err != nil {
+				return err
+			}
+		} else {
+			seen = p.exp.overlay(expKey, cached, p.now)
+		}
+
 		if seen == cached {
 			// Unchanged, or marked as terminating in place.
 			continue
@@ -373,7 +438,7 @@ func (p *Pass[T]) Create(child client.Object) error {
 	}
 
 	expKey.key = client.ObjectKeyFromObject(child)
-	p.exp.expectCreate(expKey, child, p.now)
+	p.exp.expectCreate(expKey, child, p.serial, p.now)
 
 	return nil
 }

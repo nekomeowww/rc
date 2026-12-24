@@ -28,9 +28,10 @@ import (
 
 // Source: https://github.com/kubernetes/kubernetes/blob/v1.33.0/pkg/controller/controller_utils.go#L60-L70
 // Reference: ExpectationsTimeout of the Kubernetes controller manager.
-// NOTICE: an expectation that the cache never confirms, for example because
-// someone deleted a created child before the informer saw it, expires after
-// this long so the controller does not trust its own write forever.
+// NOTICE: an expectation that the cache never confirms expires after this
+// long so the controller does not trust its own write forever. A created
+// child that someone else deleted before the cache saw it does not wait for
+// this: the next pass confirms the create with an uncached read.
 const expectationTimeout = 5 * time.Minute
 
 type expectationKey struct {
@@ -45,6 +46,9 @@ type expectation struct {
 	// replaced is the resourceVersion an adoption wrote past. It is empty
 	// for a create: then any cached copy confirms the write.
 	replaced string
+	// pass is the serial of the pass that created written or last confirmed
+	// it from the API server. That pass trusts it without a read.
+	pass uint64
 	// deleted is the UID this controller deleted, or empty.
 	deleted types.UID
 	at      time.Time
@@ -54,18 +58,60 @@ type expectation struct {
 // deleted until the cache shows the write. Pass.Get and Pass.List read
 // through them, so a pass that starts before the informer catches up
 // neither creates a child twice, nor claims a second one, nor deletes one
-// twice.
+// twice. A create stays trusted without a read only in the pass that made
+// it; a later pass that still misses it in the cache reads it from the API
+// server (see unconfirmedCreate).
 type expectations struct {
 	mu      sync.Mutex
 	entries map[expectationKey]expectation
 }
 
-func (e *expectations) expectCreate(k expectationKey, obj client.Object, now time.Time) {
+func (e *expectations) expectCreate(k expectationKey, obj client.Object, pass uint64, now time.Time) {
 	written, _ := obj.DeepCopyObject().(client.Object)
 	e.put(k, expectation{
 		written: written,
+		pass:    pass,
 		at:      now,
 	})
+}
+
+// unconfirmedCreate reports whether k holds a create, made by a pass other
+// than pass, that the cache did not show (cached is nil) and that has not
+// expired. Only an uncached read can tell such a child from one someone else
+// deleted before the cache saw it.
+func (e *expectations) unconfirmedCreate(k expectationKey, cached client.Object, pass uint64, now time.Time) bool {
+	if cached != nil {
+		return false
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	exp, ok := e.entries[k]
+
+	return ok && exp.written != nil && exp.replaced == "" && exp.pass != pass && now.Sub(exp.at) <= expectationTimeout
+}
+
+// confirmCreate records that pass read the created child at k from the API
+// server, so the rest of pass trusts that copy while the cache still lags. A
+// nil live child is gone, and the expectation is dropped.
+func (e *expectations) confirmCreate(k expectationKey, live client.Object, pass uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	exp, ok := e.entries[k]
+	if !ok {
+		return
+	}
+
+	if live == nil {
+		delete(e.entries, k)
+		return
+	}
+
+	exp.written, _ = live.DeepCopyObject().(client.Object)
+	exp.pass = pass
+	e.entries[k] = exp
 }
 
 // expectAdopt remembers obj as this controller wrote it over the

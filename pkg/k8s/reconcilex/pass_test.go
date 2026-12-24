@@ -193,6 +193,37 @@ func TestPassList(t *testing.T) {
 		assert.Equal(t, 3, h.calls.get("create"))
 	})
 
+	// ROOT CAUSE:
+	//
+	// List read a pending create through the expectation overlay alone, so
+	// a replica someone else deleted before the cache saw it kept counting
+	// until the expectation expired, and the pool stayed short.
+	//
+	// A later pass now confirms such a create with one uncached read.
+	t.Run("forgets a listed replica that was deleted before the cache showed it", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(1, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 1, created)
+
+		require.NoError(t, h.client.Delete(context.Background(), &corev1.Pod{Namespace: testNamespace, Name: "w-replica-1"}))
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 2, created, "the deleted replica no longer counts")
+	})
+
 	t.Run("creates a replacement once the cache shows a replica that left the selector", func(t *testing.T) {
 		t.Parallel()
 

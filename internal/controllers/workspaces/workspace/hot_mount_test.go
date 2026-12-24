@@ -507,8 +507,7 @@ func TestHotMount(t *testing.T) {
 					return c.Create(ctx, obj, opts...)
 				},
 			})
-			fixture.reconciler.Client = wrapped
-			fixture.reconciler.APIReader = wrapped
+			fixture.reconciler = withClients(fixture.reconciler, wrapped, wrapped)
 
 			req := reconcile.Request{
 				NamespacedName: client.ObjectKeyFromObject(fixture.workspace),

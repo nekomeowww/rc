@@ -20,6 +20,7 @@ package dataplanesecrets
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/nekomeowww/xo"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -102,9 +104,15 @@ func ValidateExternal(secret *corev1.Secret, name, key string, retryAfter time.D
 }
 
 // UpsertGenerated ensures ws's auto-generated access token Secret exists with a
-// token of at least MinTokenSize bytes. On a converged steady-state pass it
-// performs a single cached GET and zero writes.
-func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (string, error) {
+// token of at least MinTokenSize bytes and carries the Secret cache label
+// metadata.LabelSecretConsumer, set to consumer when the key is absent. On a
+// converged steady-state pass it performs a single cached GET and zero
+// writes.
+//
+// A generated Secret that exists without the cache label is invisible to
+// the label-filtered cache, so its create fails with AlreadyExists; it is
+// then read once from the API server and labeled.
+func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, consumer string) (string, error) {
 	secretName := Name(ws.Name)
 
 	existing, err := FindOne(session, ws.Namespace, secretName)
@@ -112,21 +120,17 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 		return "", fmt.Errorf("get Data Plane token Secret %s: %w", secretName, err)
 	}
 
-	if existing != nil && len(existing.Data[DefaultTokenKey]) >= MinTokenSize {
+	if existing != nil && len(existing.Data[DefaultTokenKey]) >= MinTokenSize && hasConsumer(existing) {
 		return secretName, nil
-	}
-
-	rawToken := xo.RandomHashString(MinTokenSize)
-	data := map[string][]byte{
-		DefaultTokenKey: []byte(rawToken),
 	}
 
 	if existing == nil {
 		secret := &corev1.Secret{
 			Name:      secretName,
 			Namespace: ws.Namespace,
+			Labels:    withConsumer(nil, consumer),
 			Type:      corev1.SecretTypeOpaque,
-			Data:      data,
+			Data:      newTokenData(),
 		}
 
 		err = controllerutil.SetControllerReference(ws, secret, session.Kube().Scheme())
@@ -135,24 +139,67 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 		}
 
 		err = session.Kube().Client().Create(session, secret)
-		if err != nil && !apierrors.IsAlreadyExists(err) {
+		if err == nil {
+			return secretName, nil
+		}
+
+		if !apierrors.IsAlreadyExists(err) {
 			return "", fmt.Errorf("create Data Plane token Secret %s: %w", secretName, err)
 		}
 
-		return secretName, nil
+		// NOTICE: uncached read. The Secret exists but the label-filtered
+		// cache does not show it, so it has no cache label yet. This read
+		// happens once, before the Secret is labeled.
+		existing = new(corev1.Secret)
+
+		err = session.Kube().LiveReader().Get(session, client.ObjectKeyFromObject(secret), existing)
+		if err != nil {
+			return "", fmt.Errorf("get live Data Plane token Secret %s: %w", secretName, err)
+		}
 	}
 
-	existing.Data = data
+	next := existing.DeepCopy()
+	next.Labels = withConsumer(next.Labels, consumer)
 
-	err = controllerutil.SetControllerReference(ws, existing, session.Kube().Scheme())
+	if len(next.Data[DefaultTokenKey]) < MinTokenSize {
+		next.Data = newTokenData()
+	}
+
+	err = controllerutil.SetControllerReference(ws, next, session.Kube().Scheme())
 	if err != nil {
 		return "", fmt.Errorf("set controller reference on Data Plane token Secret: %w", err)
 	}
 
-	err = session.Kube().Client().Update(session, existing)
+	err = session.Kube().Client().Update(session, next)
 	if err != nil {
 		return "", fmt.Errorf("update Data Plane token Secret %s: %w", secretName, err)
 	}
 
 	return secretName, nil
+}
+
+func newTokenData() map[string][]byte {
+	return map[string][]byte{
+		DefaultTokenKey: []byte(xo.RandomHashString(MinTokenSize)),
+	}
+}
+
+func hasConsumer(secret *corev1.Secret) bool {
+	_, ok := secret.Labels[metadata.LabelSecretConsumer]
+	return ok
+}
+
+// withConsumer returns a copy of objectLabels with
+// metadata.LabelSecretConsumer set to consumer when the key is absent.
+func withConsumer(objectLabels map[string]string, consumer string) map[string]string {
+	next := maps.Clone(objectLabels)
+	if next == nil {
+		next = map[string]string{}
+	}
+
+	if _, ok := next[metadata.LabelSecretConsumer]; !ok {
+		next[metadata.LabelSecretConsumer] = consumer
+	}
+
+	return next
 }

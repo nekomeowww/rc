@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -248,9 +249,22 @@ func (s *pass) ownWarmCompanions(pod *corev1.Pod) error {
 		return nil
 	}
 
-	sec, err := s.Get[corev1.Secret](client.ObjectKey{Namespace: dev.Namespace, Name: name})
+	key := client.ObjectKey{Namespace: dev.Namespace, Name: name}
+
+	sec, err := s.Get[corev1.Secret](key)
 	if err != nil {
 		return fmt.Errorf("get warm internal token Secret %s: %w", name, err)
+	}
+
+	if sec == nil {
+		// NOTICE: uncached read before the adoption. The warm pool labels
+		// the token Secret at creation, so a miss is cache lag or a Secret
+		// created before the label-filtered cache, which the adoption below
+		// labels. It runs only on a cache miss, never in steady state.
+		sec, err = s.GetLive[corev1.Secret](key)
+		if err != nil {
+			return fmt.Errorf("get live warm internal token Secret %s: %w", name, err)
+		}
 	}
 
 	return ownWarmCompanion(s, pod, sec, "Secret")
@@ -278,6 +292,11 @@ func ownWarmCompanion[P interface {
 
 		labels[deviceobj.LabelWarmPoolState] = deviceobj.WarmPoolStateClaimed
 		labels[deviceobj.LabelDeviceName] = dev.Name
+
+		if _, isSecret := any(o).(*corev1.Secret); isSecret {
+			labels = configobj.WithCacheLabel(labels, configobj.SecretConsumerDevices)
+		}
+
 		o.SetLabels(labels)
 	})
 	if err != nil {

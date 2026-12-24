@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -86,8 +87,9 @@ type Reconciler[T client.Object] struct {
 	finalize             func(*Pass[T]) (bool, error)
 	runPhases            func(*Pass[T]) error
 
-	exp   expectations
-	stale staleGuard
+	exp    expectations
+	stale  staleGuard
+	passes atomic.Uint64
 }
 
 // New checks c and returns its Reconciler. name identifies the controller in
@@ -161,6 +163,7 @@ func (r *Reconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		before:     before,
 		generation: obj.GetGeneration(),
 		now:        r.clock.Now(),
+		serial:     r.passes.Add(1),
 	}
 	defer func() { r.stale.record(req.NamespacedName, p.superseded) }()
 

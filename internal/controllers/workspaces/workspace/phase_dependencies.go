@@ -17,10 +17,27 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const reasonDependenciesResolved = "Resolved"
+
+// missingSecretRecheck is how long a Workspace waits before it looks for a
+// missing referenced Secret again with an uncached read.
+//
+// NOTICE: the manager caches only Secrets that carry
+// metadata.LabelSecretConsumer. A user Secret created later without that
+// label makes no watch event, so it is a system the controller cannot
+// watch. The recheck runs only while a referenced Secret is missing.
+const missingSecretRecheck = time.Minute
 
 // observeDependencies resolves, from the cache, the ConfigMaps, Secrets,
 // services, Repositories, and Worktrees the runtime Pod uses. A missing or
@@ -37,4 +54,66 @@ func observeDependencies(state *workspaceState) (reconcilex.Observation, error) 
 	}
 
 	return reconcilex.Healthy(reasonDependenciesResolved, "Workspace dependencies are available"), nil
+}
+
+// labelUserSecrets labels the user Secrets the Workspace reads from the cache
+// (workspaceobj.CachedUserSecretNames), so the label-filtered Secret cache
+// holds them and their changes wake the Workspace.
+//
+// NOTICE: rc labels these user Secrets instead of reading them live, as the
+// Actor and WorkspaceExec controllers do. Those read a Secret's value once,
+// right before a start. A Workspace checks that its Secrets exist on every
+// pass and must wake when one appears or changes, so a live read would cost
+// an uncached GET per Secret per pass and give no watch. The label costs one
+// uncached GET and one PATCH per Secret, once. It touches only metadata.labels,
+// is added only when the key is absent (a value another rc domain set is
+// kept), and carries an optimistic lock.
+func labelUserSecrets(state *workspaceState) (reconcilex.Observation, error) {
+	var labeled, missing []string
+
+	for _, name := range workspaceobj.CachedUserSecretNames(state.raw()) {
+		key := client.ObjectKey{Namespace: state.raw().Namespace, Name: name}
+
+		secret, err := state.Get[corev1.Secret](key)
+		if err != nil {
+			return reconcilex.Observation{}, err
+		}
+
+		if secret == nil {
+			// NOTICE: uncached read. The label-filtered cache cannot show a
+			// Secret that has no label yet, so this read is the only way to
+			// find it before labeling it. It runs only while the Secret is
+			// missing from the cache, never in steady state.
+			secret, err = state.GetLive[corev1.Secret](key)
+			if err != nil {
+				return reconcilex.Observation{}, err
+			}
+
+			if secret == nil {
+				missing = append(missing, name)
+				continue
+			}
+
+			if !configobj.HasCacheLabel(secret) {
+				labeled = append(labeled, name)
+			}
+		}
+
+		err = configobj.LabelSecretForCache(state, state.Kube().Client(), secret, configobj.SecretConsumerWorkspaces)
+		if err != nil {
+			return reconcilex.Observation{}, reconcilex.Fail(workspaceobj.ReasonSecretNotLabeled, err)
+		}
+	}
+
+	if len(missing) > 0 {
+		// NOTICE: see missingSecretRecheck. A new unlabeled Secret makes no
+		// event in a label-filtered cache.
+		state.RequeueAt(state.Now().Add(missingSecretRecheck))
+	}
+
+	if len(labeled) > 0 {
+		return reconcilex.Unhealthy(workspaceobj.ReasonSecretLabeled, "Added label %s to Secret %s; waiting for the cache to show it", metadata.LabelSecretConsumer, labeled[0]), nil
+	}
+
+	return reconcilex.Observation{}, nil
 }

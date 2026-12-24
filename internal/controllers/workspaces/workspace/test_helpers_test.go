@@ -106,6 +106,28 @@ func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment
 	})
 }
 
+// withClients returns a new WorkspaceReconciler with the configuration of r
+// on other clients. A reconciler builds its runner once, so a test that
+// changes clients starts a new one, as a manager restart would: the new one
+// has no expectations or stale-read records.
+func withClients(r *WorkspaceReconciler, cached client.Client, live client.Reader) *WorkspaceReconciler {
+	return &WorkspaceReconciler{
+		Client:               cached,
+		APIReader:            live,
+		Scheme:               r.Scheme,
+		StorageArchive:       r.StorageArchive,
+		StorageArchiveClient: r.StorageArchiveClient,
+		Metrics:              r.Metrics,
+		Clock:                r.Clock,
+		Config:               r.Config,
+		RolloutMetrics:       r.RolloutMetrics,
+		ConfigReloadEvents:   r.ConfigReloadEvents,
+		EventRecorder:        r.EventRecorder,
+		History:              r.History,
+		Activity:             r.Activity,
+	}
+}
+
 func newTestSession(ctx context.Context, r *WorkspaceReconciler) reconcilex.Session {
 	return reconcilex.NewSession(ctx, r.kube())
 }

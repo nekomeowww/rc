@@ -198,8 +198,6 @@ func (f *environmentsFixture) start() *corev1.Pod {
 	home.Status.Phase = corev1.ClaimBound
 	require.NoError(f.t, f.client.Status().Update(context.Background(), home))
 	f.reconcile()
-	// The Pod's create event starts the pass that observes it in the cache.
-	f.reconcile()
 
 	pod := new(corev1.Pod)
 	require.NoError(f.t, f.client.Get(context.Background(), f.key, pod), "create the runtime Pod")

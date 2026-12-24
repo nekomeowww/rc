@@ -32,6 +32,8 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
@@ -277,6 +279,7 @@ func TestDeviceWarmPoolReconciler(t *testing.T) {
 
 		var sec corev1.Secret
 		require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: secName}, &sec))
+		assert.Equal(t, configobj.SecretConsumerDevices, sec.Labels[metadata.LabelSecretConsumer], "the label-filtered cache must hold the warm token Secret")
 		sec.OwnerReferences = nil
 		require.NoError(t, controllerutil.SetControllerReference(dev, &sec, fakeClient.Scheme()))
 		require.NoError(t, fakeClient.Update(ctx, &sec))

@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -137,7 +138,9 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 		ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
 			Name:      tokenSecretName,
 			Namespace: pool.Namespace,
-			Labels:    labels,
+			// The pool reads this Secret back through the label-filtered
+			// cache when it recycles the replica.
+			Labels: configobj.WithCacheLabel(labels, configobj.SecretConsumerDevices),
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{

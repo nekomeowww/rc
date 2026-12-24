@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
@@ -319,6 +320,48 @@ func TestReconcilerErrors(t *testing.T) {
 		ready := condition(t, h.widget(), condReady)
 		assert.Equal(t, metav1.ConditionUnknown, ready.Status)
 		assert.Equal(t, reconcilex.ReasonReconcileError, ready.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// An Act that records its owned condition and writes it ahead, then
+	// fails, returned the zero Observation. runPhase then reported the
+	// Observe result from before the record, so the end of the pass replaced
+	// the written-ahead condition with a stale one.
+	//
+	// A zero Observation now keeps a condition that Act set itself.
+	t.Run("keeps a condition that Act wrote ahead when Act then fails", func(t *testing.T) {
+		t.Parallel()
+
+		createErr := apierrors.NewServiceUnavailable("etcd is down")
+		h := newHarness(t, interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+				return createErr
+			},
+		}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases[1].Act = func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:    condPodReady,
+				Status:  metav1.ConditionUnknown,
+				Reason:  "PodScheduled",
+				Message: "Pod is recorded before it is created",
+			})
+
+			err := s.WriteAhead("scheduled Pod")
+			if err != nil {
+				return reconcilex.Observation{}, err
+			}
+
+			_, err = startPod(s)
+
+			return reconcilex.Observation{}, err
+		}
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, createErr)
+		assert.Equal(t, "PodScheduled", condition(t, h.widget(), condPodReady).Reason)
 	})
 
 	t.Run("rejects an Observe step that returns no observation", func(t *testing.T) {

@@ -44,7 +44,10 @@ set and its phase table. Then they read one function per phase to know how.
      message. The runner turns that into a condition status by polarity.
    - `Act` runs only when every condition in `Needs` is healthy. It makes the
      writes. It may return a newer observation (for example "Created Pod
-     demo"), or the zero `Observation` to keep the observed one.
+     demo"), or the zero `Observation` to keep the observed one. When `Act`
+     sets its owned condition itself, as it does to write that condition
+     ahead with `WriteAhead`, the zero `Observation` keeps the condition
+     `Act` set, also when `Act` then fails.
    - When a need is not healthy, `Act` does not run. A healthy observation
      stays healthy, so a running Pod is not reported as pending while another
      phase waits. An unhealthy observation becomes `ReasonBlocked` with the

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -316,9 +317,17 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 	}
 
 	if phase.Act != nil {
+		before := ownedCondition(*conds, phase.Owns)
+
 		o, err := phase.Act(state)
-		if !o.IsZero() {
+
+		switch {
+		case !o.IsZero():
 			observed = o
+		case !equality.Semantic.DeepEqual(before, ownedCondition(*conds, phase.Owns)):
+			// Act set its owned condition itself, typically to write it
+			// ahead. The observation from before Act is older than it.
+			observed = Observation{}
 		}
 
 		if err != nil {
@@ -330,6 +339,19 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 	}
 
 	report(observed)
+
+	return nil
+}
+
+// ownedCondition returns a copy of the condition named owns, or nil.
+func ownedCondition(conds []metav1.Condition, owns string) *metav1.Condition {
+	if owns == "" {
+		return nil
+	}
+
+	if c := meta.FindStatusCondition(conds, owns); c != nil {
+		return c.DeepCopy()
+	}
 
 	return nil
 }

@@ -33,7 +33,9 @@ import (
 //     condition even while another phase waits.
 //   - Act runs only when every condition in Needs is healthy. It makes the
 //     writes. It may return a newer Observation, which replaces the observed
-//     one, or the zero Observation to keep it.
+//     one, or the zero Observation to keep it. When Act sets its owned
+//     condition itself, as it does to write that condition ahead, the zero
+//     Observation keeps the condition Act set, also when Act fails.
 //
 // When a need is not healthy, Act does not run. If the observation is not
 // healthy either, the condition reports ReasonBlocked and names the need, or

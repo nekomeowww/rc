@@ -59,18 +59,11 @@ func observeCheckout(req *pass) (reconcilex.Observation, error) {
 }
 
 // checkedOut reports a recorded checkout. The checkout runs once per
-// Worktree, so the result stays after the bootstrap Job is deleted.
+// Worktree, so the result stays after the bootstrap Job is deleted. A
+// Worktree that lost the record runs the Job again, which skips a volume it
+// already checked out (see repoobj.WorktreeBootstrapScript).
 func checkedOut(worktree *repositoriesv1alpha1.Worktree) bool {
-	condition := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
-	if condition != nil {
-		return condition.Status == metav1.ConditionTrue
-	}
-
-	// TODO: Worktrees checked out before CheckoutReady existed record only
-	// Ready=True. Without this, their deleted bootstrap Job would run again
-	// in a populated volume. Remove once v1alpha1 Worktrees created before
-	// the reconcile redesign are gone.
-	return meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+	return meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
 }
 
 // reconcileCheckout runs the bootstrap Job once and records its result. A

@@ -358,7 +358,7 @@ var _ = Describe("Worktree Controller", func() {
 		testHome := filepath.Join(temporaryDirectory, "home")
 		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
 
-		command := exec.Command("sh", "-ceu", repoobj.WorktreeBootstrapScript, "worktree-bootstrap", "false", repoobj.GitCheckoutSubcommand, "--detach", target)
+		command := exec.Command("sh", "-ceu", repoobj.WorktreeBootstrapScript, "worktree-bootstrap", "uid-test", "false", repoobj.GitCheckoutSubcommand, "--detach", target)
 		command.Dir = stableRoot
 
 		command.Env = append(os.Environ(), "HOME="+testHome)
@@ -391,7 +391,7 @@ var _ = Describe("Worktree Controller", func() {
 		testHome := filepath.Join(temporaryDirectory, "home")
 		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
 
-		command := exec.Command("sh", "-ceu", repoobj.WorktreeBootstrapScript, "worktree-bootstrap", "true", repoobj.GitCheckoutSubcommand, "-b", "isolated")
+		command := exec.Command("sh", "-ceu", repoobj.WorktreeBootstrapScript, "worktree-bootstrap", "uid-test", "true", repoobj.GitCheckoutSubcommand, "-b", "isolated")
 		command.Dir = repositoryRoot
 
 		command.Env = append(os.Environ(), "HOME="+testHome)
@@ -418,7 +418,7 @@ var _ = Describe("Worktree Controller", func() {
 		testHome := filepath.Join(temporaryDirectory, "home")
 		Expect(os.Mkdir(testHome, 0o700)).To(Succeed())
 
-		command := exec.Command("sh", "-ceu", repoobj.WorktreeBootstrapScript, "worktree-bootstrap", "false", repoobj.GitCheckoutSubcommand, "--orphan", "isolated", "HEAD")
+		command := exec.Command("sh", "-ceu", repoobj.WorktreeBootstrapScript, "worktree-bootstrap", "uid-test", "false", repoobj.GitCheckoutSubcommand, "--orphan", "isolated", "HEAD")
 		command.Dir = repositoryRoot
 
 		command.Env = append(os.Environ(), "HOME="+testHome)

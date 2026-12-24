@@ -329,15 +329,7 @@ func TestCheckoutReady(t *testing.T) {
 		assert.Empty(t, jobs.Items, "the checkout never runs twice")
 	})
 
-	// ROOT CAUSE:
-	//
-	// Worktrees checked out before CheckoutReady existed record only
-	// Ready=True, and their bootstrap Job has expired. Reading the missing
-	// CheckoutReady as "not checked out" would run the checkout again in a
-	// populated volume.
-	//
-	// A recorded Ready=True without CheckoutReady counts as checked out.
-	t.Run("treats Ready from before CheckoutReady as checked out", func(t *testing.T) {
+	t.Run("runs the bootstrap Job again when the checkout record is lost", func(t *testing.T) {
 		t.Parallel()
 
 		repository, source := phaseRepository(t)
@@ -346,12 +338,11 @@ func TestCheckoutReady(t *testing.T) {
 		kube := repotest.FakeBuilder(t, repository, source, claim, worktree).Build()
 		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
 
-		current := currentWorktree(t, kube, worktree)
-		assert.True(t, meta.IsStatusConditionTrue(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady))
-
-		jobs := new(batchv1.JobList)
-		require.NoError(t, kube.List(t.Context(), jobs))
-		assert.Empty(t, jobs.Items)
+		// The Job skips a volume this Worktree already checked out, so running
+		// it again is safe; Ready alone is not a checkout record.
+		job := new(batchv1.Job)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}, job))
+		assert.Contains(t, job.Spec.Template.Spec.Containers[0].Args, string(worktree.UID))
 	})
 }
 

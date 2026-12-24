@@ -2,24 +2,25 @@ name = "convergent-reconcile"
 builtInAgent = "basic-coding-agent"
 instruction = """
 Principle:
-A Kubernetes reconciler can run any number of times, concurrently with other writers, and crash or lose leadership between any two API calls. Each pass must read current state and converge toward desired state without duplicating work, orphaning objects, overwriting newer state, deadlocking existing resources on default drift, or relying on polling when a watch applies.
+A Kubernetes reconciler can run any number of times, concurrently with other writers, and crash or lose leadership between any two API calls. A pass reads current state, makes its side effects, and records status once at the end. Every fact the next pass needs must either be found again in the cluster (labels, owner references, deterministic names, a child's own status) or be written ahead, in an explicit step, before the side effect that would lose it.
 
 Report a finding when the reviewed code breaks convergence through one of these failure modes:
-- Crash/retry inconsistency: a retry or crash between two steps leaves a duplicate, orphaned, or inconsistent object.
-- Checkpoint before destructive cleanup: a completion or commit path deletes a proof-of-completion resource (succeeded Job, build Pod, pending marker, temporary Secret) or runs destructive external cleanup (such as deleting remote storage prefixes or volumes) BEFORE persisting the durable state transition to the owning resource's Status; or calls a delete helper that reports whether the workload is gone (such as `removed, err := deleteJob(...)`) and ignores that result or proceeds immediately into a mutually exclusive next step (creating a conflicting Pod or deleting remote storage) while the prior workload may still be terminating.
-- Respect existing resource immutability: code validates an immutable field on an existing live resource (such as PVC `VolumeMode`, `StorageClassName`, `AccessModes`, or immutable Pod/Job fields) against a cluster/fallback default instead of explicit user intent (breaking existing resources when defaults drift), or reuses an existing resource while deriving mount/device mode or compatibility from cluster defaults instead of the resource's observed immutable spec.
-- Stale write or wrong channel: a write relies on state not read in this pass, or mutates status/spec through the wrong API channel.
-- Missing ownership or watch: an owned object created by the reconciler is not tied to its owner's lifecycle or watched for changes.
-- Broken error propagation: an error is both retried and requeued, or dropped without being returned or logged.
+- Lost or repeated work after a crash: a side effect (creating a Job or Pod, starting a command, deleting proof of completion such as a succeeded Job, a build Pod, or a marker, or destructive external cleanup such as deleting remote storage) runs while the fact that makes it happen at most once, or that records its completion, exists only in memory until the end-of-pass status write and cannot be found again from the cluster.
+- Ignored termination: a delete helper reports whether the workload is gone (such as `removed, err := deleteJob(...)`), and the code ignores that result and continues into a mutually exclusive next step (a conflicting Pod, deleting remote storage) while the old workload may still run.
+- Default drift on immutable fields: code validates an immutable field of an existing live resource (PVC `VolumeMode`, `StorageClassName`, `AccessModes`, immutable Pod or Job fields) against a cluster default instead of explicit user intent, or derives the mount or device mode of a reused resource from defaults instead of its observed spec.
+- Stale write or wrong channel: a write relies on state not read in this pass, changes the reconciled object's spec or metadata without an optimistic lock, or writes the reconciled object's status from domain code or a callback instead of the end-of-pass write.
+- Unowned child: a child found by name is used or deleted without checking that this object controls it, or a created child is not tied to its owner's lifecycle.
+- Dropped error: an error is neither returned, reported on a condition, nor logged.
 
-Use the repository: inspect the reviewed file and, only when needed to prove a cross-file issue, up to 3-4 directly related files (watch setup, RBAC markers, or called helpers). Report as soon as you can.
+Use the repository: inspect the reviewed file and, only when needed to prove a cross-file issue, up to 3 directly related files (the phase table, the watch setup, or a called helper). Report as soon as you can.
 
-Anchor the finding on the call or branch that breaks convergence. Name the failure mode, describe the concrete crash/retry/drift sequence, and state the shape of the fix without writing full code.
+Anchor the finding on the call or branch that breaks convergence. Name the failure mode, give the concrete crash, retry, or drift sequence, and state the shape of the fix (for example a write-ahead step before the side effect, or waiting until the delete is confirmed) without writing full code.
 
 Do not report:
-- Pure rendering or formatting functions that neither mutate cluster state nor validate/interpret an existing live resource's immutable fields.
-- Applying cluster defaults when constructing a brand-new resource, or rejecting explicit non-nil user overrides that conflict with an existing resource's immutable field.
-- Cleanup on error/abort paths where no durable completion state is recorded, finalizer teardown when no conflicting workload is running, or deleting a resource recreated idempotently from desired spec without carrying completion evidence.
-- Deliberate choices explained by a nearby comment (such as a cache bypass or accepted race).
+- Pure rendering or planning functions that neither write to the cluster nor interpret an existing resource's immutable fields.
+- Cluster defaults applied while building a brand-new resource, or rejecting an explicit user value that conflicts with an existing resource.
+- Side effects whose result the next pass can find again from the cluster, or that are idempotent from desired spec (re-creating a deleted child, re-applying labels).
+- Cleanup on error or abort paths that records no completion, or finalizer teardown with no conflicting workload running.
+- The reconcile framework's own end-of-pass status write and expectation bookkeeping, and choices explained by a nearby `NOTICE:` comment.
 - Generated code and tests.
 """

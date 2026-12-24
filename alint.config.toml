@@ -32,11 +32,14 @@ safety = "./.alint/safety"
 "safety/secret-handling" = "error"
 "safety/no-private-data" = "error"
 
-# Controllers and object reconcilers: reconciliation must converge.
+# Controllers, the domain and model helpers their phases call, and the
+# phase-table runner: reconciliation must converge, and every timed requeue,
+# uncached read, and write-ahead record names its reason (ADR 0017).
 [[config.group]]
 files = [
   "internal/controllers/**/*.go",
   "internal/objects/**/*.go",
+  "internal/models/**/*.go",
 ]
 ignores = [
   "**/*_test.go",
@@ -47,6 +50,20 @@ k8s = "./.alint/k8s"
 
 [config.group.rules]
 "k8s/convergent-reconcile" = "warn"
+"k8s/watch-cache-exceptions" = "warn"
+
+# Phase tables and their steps live only in controller packages.
+[[config.group]]
+files = ["internal/controllers/**/*.go"]
+ignores = [
+  "**/*_test.go",
+]
+
+[config.group.plugins]
+k8s = "./.alint/k8s"
+
+[config.group.rules]
+"k8s/phase-contract" = "warn"
 
 # Tests: tests that can fail, and private data.
 [[config.group]]

@@ -1,55 +1,98 @@
 package fixtures
 
-import "context"
+import "errors"
 
-type GoodArchiveState string
+// Minimal stand-ins for a phase-table reconcile framework: phases change
+// status in memory and the framework writes it once, at the end of a pass.
+type GoodObservation struct{ Reason, Message string }
 
-const (
-	GoodArchiveStateRestoring GoodArchiveState = "Restoring"
-	GoodArchiveStateActive    GoodArchiveState = "Active"
-)
+type GoodPass[T any] struct{ obj T }
 
-type GoodWorkspace struct {
-	Name       string
-	State      GoodArchiveState
-	SnapshotID string
+func (p *GoodPass[T]) Object() T                                             { return p.obj }
+func (p *GoodPass[T]) Create(child any) error                                { return nil }
+func (p *GoodPass[T]) DeleteAndConfirmGone(child any) (gone bool, err error) { return true, nil }
+func (p *GoodPass[T]) WriteAhead(record string) error                        { return nil }
+
+type GoodJob struct {
+	Name      string
+	Succeeded bool
+	Snapshot  string
 }
 
-type GoodArchiveReconciler struct {
-	deleteJob    func(ctx context.Context, name string) (removed bool, err error)
-	deletePrefix func(ctx context.Context, prefix string) error
-	updateStatus func(ctx context.Context, ws *GoodWorkspace) error
-	createPod    func(ctx context.Context, ws *GoodWorkspace) error
+type GoodPod struct{ Name string }
+
+type GoodArchiveStatus struct {
+	State            string
+	RestoredSnapshot string
 }
 
-func (r *GoodArchiveReconciler) completeRestoreJob(ctx context.Context, ws *GoodWorkspace, jobName string) (requeue bool, err error) {
-	// Checkpoint durable state before deleting the proof-of-completion Job.
-	if ws.State != GoodArchiveStateActive {
-		ws.State = GoodArchiveStateActive
-		if err := r.updateStatus(ctx, ws); err != nil {
-			return false, err
+type GoodArchive struct {
+	Name   string
+	Status GoodArchiveStatus
+}
+
+type goodArchivePass struct {
+	*GoodPass[*GoodArchive]
+	restoreJob *GoodJob
+	pushJob    *GoodJob
+}
+
+var errGoodNoRestoreJob = errors.New("no restore Job")
+
+// finishRestore is the Act step of the Restored phase.
+func finishGoodRestore(s *goodArchivePass) (GoodObservation, error) {
+	archive := s.Object()
+
+	if archive.Status.State != "Active" {
+		if s.restoreJob == nil {
+			return GoodObservation{}, errGoodNoRestoreJob
+		}
+
+		if !s.restoreJob.Succeeded {
+			return GoodObservation{Reason: "Restoring"}, nil
+		}
+
+		archive.Status.State = "Active"
+		archive.Status.RestoredSnapshot = s.restoreJob.Snapshot
+
+		// NOTICE: the succeeded restore Job is the only proof of the restore.
+		// A crash between deleting it and the end of the pass would restore
+		// again, so the result is written ahead.
+		err := s.WriteAhead("restored snapshot")
+		if err != nil {
+			return GoodObservation{}, err
 		}
 	}
 
-	removed, err := r.deleteJob(ctx, jobName)
-	if err != nil {
-		return false, err
-	}
-	if !removed {
-		return true, nil
+	// The restore Job watch wakes the next pass once the Job is gone, so the
+	// Pod never starts beside a restore that is still terminating.
+	if s.restoreJob != nil {
+		gone, err := s.DeleteAndConfirmGone(s.restoreJob)
+		if err != nil {
+			return GoodObservation{}, err
+		}
+
+		if !gone {
+			return GoodObservation{Reason: "WaitingForRestoreJob"}, nil
+		}
 	}
 
-	return false, r.createPod(ctx, ws)
+	return GoodObservation{Reason: "Active"}, s.Create(&GoodPod{Name: archive.Name})
 }
 
-func (r *GoodArchiveReconciler) cleanupArchive(ctx context.Context, ws *GoodWorkspace, pushJobName string) (requeue bool, err error) {
-	removed, err := r.deleteJob(ctx, pushJobName)
-	if err != nil {
-		return false, err
-	}
-	if !removed {
-		return true, nil
+// cleanupGoodArchive is the Act step of a housekeeping phase. The push Job
+// watch wakes the next pass once the Job is gone.
+func cleanupGoodArchive(s *goodArchivePass, deletePrefix func(prefix string) error) (GoodObservation, error) {
+	if s.pushJob != nil {
+		gone, err := s.DeleteAndConfirmGone(s.pushJob)
+		if err != nil {
+			return GoodObservation{}, err
+		}
+
+		if !gone {
+			return GoodObservation{Reason: "WaitingForPushJob"}, nil
+		}
 	}
 
-	return false, r.deletePrefix(ctx, ws.Name)
+	return GoodObservation{}, deletePrefix(s.Object().Name)
 }

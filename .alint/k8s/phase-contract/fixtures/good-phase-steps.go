@@ -1,0 +1,87 @@
+package fixtures
+
+// Minimal stand-ins for a phase-table reconcile framework and a domain
+// package that renders Pods.
+type GoodObservation struct{ Reason, Message string }
+
+type GoodCondition struct{ Type, Status, Reason string }
+
+type GoodPhase[S any] struct {
+	Owns    string
+	Needs   []string
+	Observe func(S) (GoodObservation, error)
+	Act     func(S) (GoodObservation, error)
+}
+
+type GoodImage struct{ Ref, Digest string }
+
+type GoodPod struct {
+	Name  string
+	Image string
+}
+
+type GoodWidgetStatus struct {
+	Conditions []GoodCondition
+	PodName    string
+}
+
+type GoodWidget struct {
+	Name   string
+	Image  string
+	Status GoodWidgetStatus
+}
+
+type goodPass struct {
+	widget *GoodWidget
+	image  *GoodImage // set by observeGoodImage when the image resolves
+	pod    *GoodPod   // the cached Pod, read once per pass
+}
+
+func (p *goodPass) Object() *GoodWidget    { return p.widget }
+func (p *goodPass) Create(child any) error { return nil }
+
+func resolveGoodImage(ref string) (*GoodImage, error) { return &GoodImage{Ref: ref}, nil }
+
+// renderPod belongs to a domain package. It takes plain values.
+func renderPod(name string, image *GoodImage) *GoodPod {
+	return &GoodPod{Name: name, Image: image.Digest}
+}
+
+var goodPhases = []GoodPhase[*goodPass]{
+	{Owns: "ImageResolved", Observe: observeGoodImage},
+	{Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observeGoodPod, Act: startGoodPod},
+}
+
+func observeGoodImage(s *goodPass) (GoodObservation, error) {
+	image, err := resolveGoodImage(s.Object().Image)
+	if err != nil {
+		return GoodObservation{Reason: "ImageUnresolved", Message: err.Error()}, nil
+	}
+
+	s.image = image
+
+	return GoodObservation{Reason: "Resolved"}, nil
+}
+
+func observeGoodPod(s *goodPass) (GoodObservation, error) {
+	if s.pod == nil {
+		return GoodObservation{Reason: "PodMissing"}, nil
+	}
+
+	return GoodObservation{Reason: "Running"}, nil
+}
+
+// startGoodPod runs only when ImageResolved is healthy, so s.image is set.
+func startGoodPod(s *goodPass) (GoodObservation, error) {
+	widget := s.Object()
+	desired := renderPod(widget.Name, s.image)
+
+	err := s.Create(desired)
+	if err != nil {
+		return GoodObservation{}, err
+	}
+
+	widget.Status.PodName = desired.Name
+
+	return GoodObservation{Reason: "Starting"}, nil
+}

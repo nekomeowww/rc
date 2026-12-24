@@ -139,6 +139,9 @@ type pass struct {
 	holder      string
 	// repository is the referenced Repository from the cache, or nil.
 	repository *repositoriesv1alpha1.Repository
+	// terminalPersisted reports a terminal result read at the start of the
+	// pass, so it is persisted and not only written in memory by this pass.
+	terminalPersisted bool
 }
 
 func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerImage string) (*pass, error) {
@@ -149,16 +152,19 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerIma
 		return nil, err
 	}
 
+	record := oneshot.Record{
+		JobName:     &request.Status.JobName,
+		CompletedAt: &request.Status.CompletedAt,
+		Conditions:  &request.Status.Conditions,
+	}
+
 	return &pass{
-		Pass:        p,
-		runnerImage: runnerImage,
-		record: oneshot.Record{
-			JobName:     &request.Status.JobName,
-			CompletedAt: &request.Status.CompletedAt,
-			Conditions:  &request.Status.Conditions,
-		},
-		holder:     repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write).Key(),
-		repository: repository,
+		Pass:              p,
+		runnerImage:       runnerImage,
+		record:            record,
+		holder:            repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write).Key(),
+		repository:        repository,
+		terminalPersisted: record.Terminal() != nil,
 	}, nil
 }
 

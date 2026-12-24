@@ -28,7 +28,10 @@ import (
 // Pods have stopped, then deletes the sync when its retention ends. The
 // retention clock starts at completedAt, so it survives manager restarts.
 func retire(req *pass) (reconcilex.Observation, error) {
-	if req.record.Terminal() == nil {
+	// NOTICE: retirement may delete the sync, and the deletion changes its
+	// resourceVersion, so the status write of this pass would conflict and
+	// lose a result this pass recorded. Only a persisted result retires.
+	if !req.terminalPersisted {
 		return reconcilex.Observation{}, nil
 	}
 

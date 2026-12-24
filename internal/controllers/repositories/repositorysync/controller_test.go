@@ -720,6 +720,59 @@ func completeSyncJob(t *testing.T, c client.Client, request *repositoriesv1alpha
 	require.NoError(t, c.Status().Update(t.Context(), job))
 }
 
+func storageReady(t *testing.T, c client.Client, repository *repositoriesv1alpha1.Repository) *metav1.Condition {
+	t.Helper()
+
+	current := new(repositoriesv1alpha1.Repository)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), current))
+
+	condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+	require.NotNil(t, condition)
+
+	return condition
+}
+
+// ROOT CAUSE:
+//
+// With ttlSecondsAfterFinished 0, the pass that recorded a successful result
+// also retired the sync and deleted it. The deletion changed the
+// resourceVersion, so the status write at the end of the pass conflicted and
+// the result was lost. The next pass found a deleting sync with a Job name
+// and no terminal result, and finalize marked the Repository SyncFailed.
+//
+// Retirement now waits for a terminal result that was read at the start of
+// the pass, so it is persisted before the sync can be deleted.
+func TestSyncZeroRetention(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps a successful result when a zero retention deletes the sync", func(t *testing.T) {
+		t.Parallel()
+
+		c, repository, request := syncFixture(t)
+		request.Spec.TTLSecondsAfterFinished = new(int32(0))
+		require.NoError(t, c.Update(t.Context(), request))
+		reconcileSync(t, c, request)
+		completeSyncJob(t, c, request, strings.Repeat("a", 40))
+
+		for range 6 {
+			err := c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))
+			if apierrors.IsNotFound(err) {
+				break
+			}
+
+			require.NoError(t, err)
+
+			r, err := repositorysyncctrl.New(repotest.Kube(c), syncTestRunnerImage)
+			require.NoError(t, err)
+			_, _ = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+		}
+
+		require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))))
+		ready := storageReady(t, c, repository)
+		assert.Equal(t, metav1.ConditionTrue, ready.Status, "a successful sync must not fail the Repository: %s %s", ready.Reason, ready.Message)
+	})
+}
+
 // podlessCache is a cache that has not delivered any Pod yet.
 type podlessCache struct{ client.Client }
 

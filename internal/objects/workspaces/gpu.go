@@ -178,7 +178,7 @@ func buildWorkspaceGPUTemplate(
 
 // ResolveResources returns spec.resources with spec.gpu added to both the
 // requests and the limits under names. Without spec.gpu it returns
-// spec.resources unchanged, so the runtime topology hash stays the same.
+// spec.resources unchanged, so the runtime plan fingerprint stays the same.
 func ResolveResources(spec workspacesv1alpha1.WorkspaceSpec, names GPUResourceNames) corev1.ResourceRequirements {
 	added := extendedGPUResources(spec.GPU, names)
 	if len(added) == 0 {

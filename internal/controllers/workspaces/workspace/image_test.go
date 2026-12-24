@@ -263,7 +263,7 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 	assert.Equal(t, corev1.PullIfNotPresent, pod.Spec.Containers[0].ImagePullPolicy)
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "regcred"}}, pod.Spec.ImagePullSecrets)
 
-	hashWithPullOpts := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation]
+	hashWithPullOpts := pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation]
 	require.NotEmpty(t, hashWithPullOpts)
 
 	workspaceDefault := workspace.DeepCopy()
@@ -274,5 +274,5 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, defaultPod.Spec.Containers[0].ImagePullPolicy)
 	assert.Empty(t, defaultPod.Spec.ImagePullSecrets)
-	assert.NotEqual(t, hashWithPullOpts, defaultPod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "topology hash should reflect pull policy/secret changes")
+	assert.NotEqual(t, hashWithPullOpts, defaultPod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "plan fingerprint should reflect pull policy/secret changes")
 }

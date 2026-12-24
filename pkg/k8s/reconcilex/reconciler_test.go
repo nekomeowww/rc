@@ -747,3 +747,101 @@ func TestReconcilerFinalizer(t *testing.T) {
 		assert.Equal(t, []string{"example.com/foreign"}, h.widget().Finalizers, "the runner adds no finalizer while deleting")
 	})
 }
+
+func TestReconcilerUndeclaredConditions(t *testing.T) {
+	t.Parallel()
+
+	const (
+		condDegraded        = "Degraded"
+		condDeletionBlocked = "DeletionBlocked"
+	)
+
+	withStale := func(types ...string) *Widget {
+		w := newWidget("w", "busybox")
+		for _, condType := range types {
+			w.Status.Conditions = append(w.Status.Conditions, metav1.Condition{
+				Type:               condType,
+				Status:             metav1.ConditionFalse,
+				Reason:             "AsExpected",
+				LastTransitionTime: metav1.Now(),
+			})
+		}
+
+		return w
+	}
+
+	// ROOT CAUSE:
+	//
+	// The runner wrote back every condition it found on the object. A
+	// condition that an older controller version set, such as a Workspace's
+	// Degraded=False from before the condition set changed, stayed in status
+	// forever although nothing declares or updates it.
+	//
+	// The runner now removes every condition that is neither Ready, a
+	// declared type, nor a retained type when it writes status.
+	t.Run("removes a condition the condition set does not declare", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, withStale(condDegraded), runningPod("busybox"))
+		r := h.reconciler(widgetController())
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		w := h.widget()
+		assert.Nil(t, meta.FindStatusCondition(w.Status.Conditions, condDegraded))
+		assert.Equal(t, metav1.ConditionTrue, condition(t, w, condReady).Status)
+
+		writes := h.calls.writes()
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, writes, h.calls.writes(), "a pass after the cleanup writes nothing")
+	})
+
+	t.Run("keeps a retained condition that no phase owns", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, withStale(condDegraded, condDeletionBlocked), runningPod("busybox"))
+		c := widgetController()
+		c.Conditions.Retained = []string{condDeletionBlocked}
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		w := h.widget()
+		assert.Nil(t, meta.FindStatusCondition(w.Status.Conditions, condDegraded))
+		assert.Equal(t, metav1.ConditionFalse, condition(t, w, condDeletionBlocked).Status)
+	})
+
+	t.Run("removes an undeclared condition while the object is deleting", func(t *testing.T) {
+		t.Parallel()
+
+		const finalizer = "example.com/cleanup"
+
+		w := withStale(condDegraded)
+		w.Finalizers = []string{finalizer}
+		h := newHarness(t, interceptor.Funcs{}, w)
+		c := widgetController()
+		c.Finalizer = finalizer
+		c.Finalize = func(*reconcilex.Pass[*Widget]) (bool, error) { return false, nil }
+		r := h.reconciler(c)
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Nil(t, meta.FindStatusCondition(h.widget().Status.Conditions, condDegraded))
+	})
+
+	t.Run("rejects a retained condition that is also declared", func(t *testing.T) {
+		t.Parallel()
+
+		c := widgetController()
+		c.Conditions.Retained = []string{condOutdated, condReady}
+
+		err := c.Validate()
+		require.Error(t, err)
+		require.ErrorContains(t, err, "Outdated is declared and retained")
+		assert.ErrorContains(t, err, "Ready is derived and must not be retained")
+	})
+}

@@ -485,12 +485,12 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 	runtime, docker, archive := &effective.Runtime, &effective.Docker, &effective.StorageArchive
 	// NOTICE: HomeVolumeMode intentionally evaluates into a local variable instead
 	// of writing back to effective.Defaults.Workspace.Storage.VolumeMode.
-	// Root cause: RuntimeConfigHash hashes effective.Defaults to detect Pod-bound
-	// config drift, whereas home PVC VolumeMode is creation-bound and immutable
-	// once a Workspace's home PVC exists. Writing the rollout back to effective
-	// would change RuntimeConfigHash on homeVolumeMode ramps/toggles and falsely
-	// mark running Workspaces Outdated=True even though recreating their Pod
-	// cannot alter an existing PVC. Consumers read the decision from
+	// Root cause: RuntimeConfigHash hashes effective.Defaults to find the
+	// Workspaces a hot reload affects, whereas home PVC VolumeMode is
+	// creation-bound and immutable once a Workspace's home PVC exists. Writing
+	// the rollout back to effective would change RuntimeConfigHash on
+	// homeVolumeMode ramps/toggles and enqueue every Workspace although
+	// recreating their Pod cannot alter an existing PVC. Consumers read the decision from
 	// ResolvedRollouts.HomeVolumeMode (surfaced via ResolvedHomeConfig.HomeVolumeMode);
 	// WarmPool hashes it directly in WarmRuntimeHash so idle warm Pods recycle.
 	// Reference: `docs/design/manager-configmap-rollouts-and-hardening-spec.md` (Section 4.3).

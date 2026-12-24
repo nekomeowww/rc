@@ -19,7 +19,6 @@ package workspacectrl
 import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -60,9 +59,6 @@ func observeOutdated(state *workspaceState) (reconcilex.Observation, error) {
 
 	case plan.ImageChangePending():
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonImageChangePending, "Workspace moves to image %s at its next start", plan.DesiredImage), nil
-
-	case plan.ManagerConfigOutdated:
-		return reconcilex.Unhealthy(workspaceobj.ReasonManagerConfigChanged, "Manager runtime defaults changed; updated settings apply at the next start"), nil
 
 	case plan.Environment == "":
 		return reconcilex.Healthy(reasonCurrent, "Workspace uses its desired image"), nil

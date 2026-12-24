@@ -270,6 +270,15 @@ Instead, changes propagate along two paths:
 1. **Immediate (no Pod restart needed)**:
    - `lifecycle.workspaceStartTimeout`, `temporaryWorkspaceStartTimeout`, `temporaryWorkspaceCleanupDelay`: `WorkspaceRetentionReconciler` picks up the new deadlines on its next reconcile.
    - `storageArchive.afterSuspended`, `kopiaImage`, `restoreParallel`, `kopiaResources`: takes effect on the next archive/restore job.
+> **Migration notice (reconcile redesign, ADR 0016):** the
+> `workspaces.rc.ayaka.io/runtime-config-hash` annotation and the
+> `ManagerConfigChanged` reason are removed. A manager default change applies
+> to the next runtime Pod and no longer makes a running Workspace `Outdated`;
+> only a Workspace Plan change does. The topology hash is now the plan
+> fingerprint in the `workspaces.rc.ayaka.io/plan-fingerprint` Pod annotation,
+> and a Pod without it adopts the current plan. `RuntimeConfigHash` remains
+> only to decide which Workspaces a hot reload enqueues.
+
 2. **Pod-affecting changes (`Outdated` condition)**:
    - When `runtime.rcKubeImage`, `runtime.runnerImage` (for Workspaces without explicit `spec.image`), `docker.*`, or `dataPlane.*` change, `WorkspaceReconciler` compares the running Pod's recorded `rc-kube` image / `workspaces.rc.ayaka.io/runtime-config-hash` annotation against the new `Snapshot.RuntimeConfigHash`.
    - If they differ, `WorkspaceReconciler` sets the existing `Outdated` condition (`WorkspaceConditionOutdated`) to `Status: "True"` with reason `ManagerConfigChanged` (or `RuntimeImageOutdated` when `rc-kube` image changed).

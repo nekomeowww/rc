@@ -81,6 +81,15 @@ rules:
 
 ### 3.3 `RuntimeConfigHash` vs. `workspaceTopologyHash` Boundary (Amends Base Section 6)
 
+> **Migration notice (reconcile redesign, ADR 0016):** the
+> `workspaces.rc.ayaka.io/runtime-config-hash` annotation and the
+> `ManagerConfigChanged` reason are removed. A manager default change applies
+> to the next runtime Pod and no longer makes a running Workspace `Outdated`;
+> only a Workspace Plan change does. The topology hash is now the plan
+> fingerprint in the `workspaces.rc.ayaka.io/plan-fingerprint` Pod annotation,
+> and a Pod without it adopts the current plan. `RuntimeConfigHash` remains
+> only to decide which Workspaces a hot reload enqueues.
+
 **Problem:** Including hot-reloadable manager defaults directly inside `workspaceTopologyHash` causes idle running Pods to be recreated en masse whenever the ConfigMap is edited.
 
 **Amendment:** Separate the two hashes cleanly:

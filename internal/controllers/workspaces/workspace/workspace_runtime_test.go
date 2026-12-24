@@ -101,22 +101,22 @@ func TestLXCFS(t *testing.T) {
 		}
 	})
 
-	t.Run("changes the topology hash", func(t *testing.T) {
+	t.Run("changes the plan fingerprint", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{}
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
 
-		baseHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+		baseHash, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 		require.NoError(t, err)
-		// An empty directory keeps the hash of a runtime without LXCFS, so it
-		// does not replace existing runtime Pods.
-		assert.Equal(t, testLinuxTopologyHash, baseHash)
+		// An empty directory keeps the fingerprint of a runtime without
+		// LXCFS, so it does not replace existing runtime Pods.
+		assert.Equal(t, testLinuxPlanFingerprint, baseHash)
 
 		resolved.LXCFSDir = testLXCFSDir
-		lxcfsHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+		lxcfsHash, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 		require.NoError(t, err)
-		assert.NotEqual(t, baseHash, lxcfsHash, "enabling LXCFS changes the Pod volumes and the topology")
+		assert.NotEqual(t, baseHash, lxcfsHash, "enabling LXCFS changes the Pod volumes and the plan")
 	})
 
 	t.Run("rolls an idle runtime when enabled", func(t *testing.T) {
@@ -478,19 +478,15 @@ func TestPrefixEnvironmentEditorSetsToolDataDirEnv(t *testing.T) {
 	})
 }
 
-const (
-	// testLinuxTopologyHash is the topology hash of a minimal Linux runtime
-	// that runs the injected rc-kube.
-	testLinuxTopologyHash = "f816a5923eb4dc023db2c9887a5e065fb11cc57ecb2eb29a59a44540c5297008"
-	// testImageRCKubeTopologyHash is the hash of the same runtime when it ran
-	// the rc-kube of its image.
-	testImageRCKubeTopologyHash = "965105d34b7fc53be3e718b27fe1284cdbc1097ae9a87b9d8edca936d5241004"
-)
+// testLinuxPlanFingerprint is the plan fingerprint of a minimal Linux
+// runtime. A change of it replaces every idle Linux runtime Pod, so a test
+// pins it.
+const testLinuxPlanFingerprint = "48ca6733e3387e5133d4ff267de598341c1766e8e141d5dba19fc9683ed135ba"
 
 func TestRCKubeInjection(t *testing.T) {
 	t.Parallel()
 
-	t.Run("changes the topology hash", func(t *testing.T) {
+	t.Run("keeps the plan fingerprint", func(t *testing.T) {
 		t.Parallel()
 
 		for _, test := range []struct {
@@ -499,19 +495,19 @@ func TestRCKubeInjection(t *testing.T) {
 			hash string
 		}{
 			{
-				name: "LinuxMovesToTheInjectedRCKubeOnce",
+				name: "Linux",
 				os:   corev1.Linux,
-				hash: testLinuxTopologyHash,
+				hash: testLinuxPlanFingerprint,
 			},
 			{
-				name: "WindowsIsUnchanged",
+				name: "Windows",
 				os:   corev1.Windows,
-				hash: "5a31319d94b56870d6257c8024469736996bc43f9e696acca959a46a7abfa61b",
+				hash: "11f691ec10d12904534242a2af37f3a4cbb6b376455ad20dec5eebe8eb6d25b0",
 			},
 			{
-				name: "DarwinIsUnchanged",
+				name: "Darwin",
 				os:   rcplatform.Darwin,
-				hash: "e94864668b1789240ba822b3113994947a909c42ba790c7d830ff9beaca7f845",
+				hash: "f37a6fe88e1cc34c772e2c7472c7fcb040e057b2c2be69d9febf49ad600eee66",
 			},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -523,16 +519,12 @@ func TestRCKubeInjection(t *testing.T) {
 				ws := &workspacesv1alpha1.Workspace{}
 				resolved := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testRunnerImage}
 
-				hash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+				hash, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 				require.NoError(t, err)
 				assert.Equal(t, test.hash, hash)
 
-				if test.os == corev1.Linux {
-					assert.NotEqual(t, testImageRCKubeTopologyHash, hash, "replace a runtime that runs the rc-kube of its image")
-				}
-
 				resolved.RCKubeImage = "registry.example.com/rc/rc-kube:9.9.9"
-				changed, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+				changed, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 				require.NoError(t, err)
 				assert.Equal(t, hash, changed, "a new controller version does not replace running Pods")
 			})

@@ -77,7 +77,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
     cannot keep compute forever.
 14. As a Workspace operator, I want the Data Plane to be opt-in per Workspace,
     so that a Workspace without it keeps its current Pod, security posture, and
-    topology hash.
+    plan fingerprint.
 15. As a Workspace operator, I want every request except `GET /health` to need
     the Workspace access token, so that nobody can reach files or processes
     anonymously.
@@ -264,7 +264,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
   3. **Controller (envtest)**:
      - Enabling the Data Plane adds the port, the certificate volume, and the
        listener argument.
-     - A Workspace without it is unchanged, including its topology hash.
+     - A Workspace without it is unchanged, including its plan fingerprint.
      - Token generation and the blocking conditions.
      - Certificate issue and rotation with the internal CA.
      - The editor rejection.

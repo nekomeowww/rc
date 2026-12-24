@@ -353,7 +353,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 			UID:        "adopted-replace-uid",
 			Finalizers: []string{"example.com/hold-terminating"},
 			Annotations: map[string]string{
-				workspaceobj.WorkspaceTopologyAnnotation: "stale-topology",
+				workspaceobj.WorkspacePlanFingerprintAnnotation: "stale-topology",
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{

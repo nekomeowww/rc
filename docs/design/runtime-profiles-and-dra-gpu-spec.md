@@ -164,7 +164,7 @@ func ComputePodClaimsHash(podClaims []corev1.PodResourceClaim) (string, error)
 
 - `NonResizableResources(req corev1.ResourceRequirements) corev1.ResourceRequirements` MUST deep-clone `req.Claims` onto the returned struct.
 - `ResizableOnlyResources(req corev1.ResourceRequirements) corev1.ResourceRequirements` continues to carry only `cpu` and `memory` (no `Claims`, since Kubernetes `pod.Spec.Resources` does not accept `Claims`).
-- `EqualResources` / resize diff checks MUST ignore `Claims` (claim changes are handled via topology hash Pod replacement, not `pods/resize`).
+- `EqualResources` / resize diff checks MUST ignore `Claims` (claim changes are handled via plan fingerprint Pod replacement, not `pods/resize`).
 
 ---
 

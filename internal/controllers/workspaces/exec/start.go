@@ -111,7 +111,7 @@ func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Obser
 // makes the Workspace the controller owner of the WorkspaceExec. A closed
 // fence ends the execution and returns its observation.
 func (r *WorkspaceExecReconciler) admitExecution(pass *execPass, workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (reconcilex.Observation, error) {
-	err := workspacesmodel.AdmitExecution(pass, pass.Kube().Client(), pass.Kube().LiveReader(), workspace, current)
+	err := workspacesmodel.AdmitExecution(pass, pass.Kube().LiveReader(), workspace, current)
 	if err != nil {
 		if errors.Is(err, workspacesmodel.ErrAdmissionClosed) || errors.Is(err, workspacesmodel.ErrAdmissionOwnerChanged) || apierrors.IsNotFound(err) {
 			return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseFailed, "WorkspaceAdmissionRejected", err.Error()), nil

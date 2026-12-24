@@ -355,7 +355,7 @@ func TestRuntimeRecovery(t *testing.T) {
 				case "finalize":
 					require.NoError(t, c.Delete(ctx, ws))
 				case "replace":
-					pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = "obsolete"
+					pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation] = "obsolete"
 					require.NoError(t, c.Update(ctx, pod))
 				case loseWriter:
 					tree := &repositoriesv1alpha1.Worktree{
@@ -392,7 +392,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					resolved := &workspaceobj.ResolvedWorkspace{
 						WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
 					}
-					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], fixture.reconciler.hotMounter)
+					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], fixture.reconciler.hotMounter)
 				} else {
 					_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				}

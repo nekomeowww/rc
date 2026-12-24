@@ -54,13 +54,17 @@ import (
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
 // Conditions is the condition set of a Repository. SubmodulesReady and
-// DeletionBlocked are recorded results outside the set: a checkout Job sets
+// DeletionBlocked are retained results that no phase owns: a checkout Job sets
 // SubmodulesReady, and only a deleting Repository reports DeletionBlocked.
 var Conditions = reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.RepositoryConditionReady,
 	ReadyReason: reasonRepositoryReady,
 	Types: []reconcilex.ConditionType{
 		{Name: repositoriesv1alpha1.RepositoryConditionStorageReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
+	},
+	Retained: []string{
+		repositoriesv1alpha1.RepositoryConditionSubmodulesReady,
+		repositoriesv1alpha1.RepositoryConditionDeletionBlocked,
 	},
 }
 

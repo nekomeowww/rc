@@ -144,11 +144,12 @@ func IsOwnedBy(pod *corev1.Pod, ws *workspacesv1alpha1.Workspace) bool {
 	return pod != nil && ws != nil && metav1.IsControlledBy(pod, ws)
 }
 
-// Topology returns the topology hash annotation recorded on pod.
-func Topology(pod *corev1.Pod) string {
+// PlanFingerprint returns the plan fingerprint recorded on pod, or "" when
+// pod has none.
+func PlanFingerprint(pod *corev1.Pod) string {
 	if pod == nil {
 		return ""
 	}
 
-	return pod.Annotations[workspacesv1alpha1.WorkspaceTopologyAnnotation]
+	return pod.Annotations[workspacesv1alpha1.WorkspacePlanFingerprintAnnotation]
 }

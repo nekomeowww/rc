@@ -239,6 +239,39 @@ func TestRetentionLifecycle(t *testing.T) {
 		})
 	})
 
+	// ROOT CAUSE:
+	//
+	// The WorkspaceExec finalizer wrote status.lastExecutionCompletedAt on the
+	// Workspace, a second writer of Workspace status whose optimistic lock
+	// lost to this controller's own status writes again and again.
+	//
+	// This controller now records the idle clock from the executions it
+	// observes, including deleting ones; the finalizer waits for that record.
+	t.Run("records the completion of a deleting execution as the idle clock", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+		completed := metav1.NewTime(now.Add(-10 * time.Minute))
+		workspace := lifecycleWorkspace(now)
+		process := lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseSucceeded)
+		process.Finalizers = []string{execctrl.Finalizer}
+		process.Status.CompletedAt = &completed
+		kubeClient := lifecycleClient(t, workspace, process)
+		require.NoError(t, kubeClient.Delete(context.Background(), process))
+
+		persisted, _ := reconcileLifecycle(t, kubeClient, now)
+		require.NotNil(t, persisted.Status.LastExecutionCompletedAt)
+		assert.True(t, persisted.Status.LastExecutionCompletedAt.Equal(&completed))
+
+		older := lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhaseSucceeded)
+		older.Name = "older"
+		older.Status.CompletedAt = &metav1.Time{Time: completed.Add(-time.Hour)}
+		require.NoError(t, kubeClient.Create(context.Background(), older))
+
+		persisted, _ = reconcileLifecycle(t, kubeClient, now)
+		assert.True(t, persisted.Status.LastExecutionCompletedAt.Equal(&completed), "the idle clock never moves back")
+	})
+
 	t.Run("blocks every stage on active executions", func(t *testing.T) {
 		t.Parallel()
 

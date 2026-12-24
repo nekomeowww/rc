@@ -21,6 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -31,6 +32,7 @@ import (
 // priority, update policy, content, and whether it is accepted.
 type Definition struct {
 	Name         string
+	UID          types.UID
 	Generation   int64
 	Priority     int32
 	UpdatePolicy configsv1alpha1.RuntimeDefinitionUpdatePolicy
@@ -54,6 +56,7 @@ func NewDefinitions(defs []configsv1alpha1.RuntimeDefinition) []Definition {
 		item := &defs[i]
 		def := Definition{
 			Name:         item.Name,
+			UID:          item.UID,
 			Generation:   item.Generation,
 			Priority:     item.Spec.Priority,
 			UpdatePolicy: item.Spec.EffectiveUpdatePolicy(),

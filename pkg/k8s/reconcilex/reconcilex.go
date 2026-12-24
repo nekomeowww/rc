@@ -14,15 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package reconcilex runs controller-runtime reconcilers as a table of
-// phases that own conditions, free of project-specific CRD coupling.
-//
-// A controller declares a ConditionSet and a Controller phase table, and New
-// turns it into a Reconciler. Each pass reads from the cache, runs every
-// phase's Observe step, runs an Act step only when the conditions it needs
-// are healthy, derives Ready, and writes status once at the end. Pass gives
-// phases typed Kubernetes access that reads the controller's own writes.
-// See the package example and README.md.
 package reconcilex
 
 import (

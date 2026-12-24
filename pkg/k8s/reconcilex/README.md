@@ -1,150 +1,414 @@
 # reconcilex
 
 `reconcilex` runs a controller-runtime reconciler as a table of phases. Each
-phase owns at most one condition. The rules come from
+phase owns at most one status condition, `Ready` is derived from the others,
+status is written once per pass, and a pass reads its own writes while the
+informer cache lags. The design and its reasons are in
 [ADR 0017](../../../docs/adr/0017-reconcile-with-watches-cache-and-one-status-write.md).
 
 A maintainer reads two things to know what a controller does: its condition
 set and its phase table. Then they read one function per phase to know how.
 
-## Write a controller
+```go
+import "github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+```
 
-1. Declare the conditions. `Ready` is derived, never owned. List a condition
-   before the conditions that need it, because `Ready` copies the first one
-   that is not healthy.
+The package is part of this module and imports no `internal/` package. The API
+reference and the runnable examples are in the Go documentation:
+`go doc -all ./pkg/k8s/reconcilex` and `go doc -ex ./pkg/k8s/reconcilex`.
 
-   ```go
-   var conditions = &reconcilex.ConditionSet{
-       Ready:       "Ready",
-       ReadyReason: "Ready",
-       Types: []*reconcilex.ConditionType{
-           {Name: "ImageResolved", CountsTowardReady: true},
-           {Name: "PodReady", CountsTowardReady: true},
-           // Outdated=True is unhealthy. It does not hold Ready back.
-           {Name: "Outdated", Polarity: reconcilex.FalseIsHealthy},
-       },
-   }
-   ```
+## Quick start
 
-   Polarity (which status is healthy) and `CountsTowardReady` are separate.
+A Widget needs an image and runs one Pod. Its controller declares three
+conditions and three phases.
 
-   When the runner writes status, it removes every condition that is neither
-   `Ready`, in `Types`, nor in `Retained`, so a condition that an older
-   version of the controller wrote does not stay forever. List in `Retained`
-   a condition that no phase owns but that must stay, for example one that
-   the finalize hook sets or one another controller writes on this object.
+```go
+conditions := &reconcilex.ConditionSet{
+    Ready:       "Ready",
+    ReadyReason: "Ready",
+    // Ready copies the first counted condition that is not healthy, in this
+    // order, so list a condition before the conditions that need it.
+    Types: []*reconcilex.ConditionType{
+        {Name: "ImageResolved", CountsTowardReady: true},
+        {Name: "PodReady", CountsTowardReady: true},
+        // Outdated=True is unhealthy. It does not hold Ready back.
+        {Name: "Outdated", Polarity: reconcilex.FalseIsHealthy},
+    },
+}
 
-2. Write the phase table. A phase has an `Observe` step and an `Act` step.
+widgets := reconcilex.NewController(
+    conditions,
+    func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+    newPass, // builds the state that the phases of one pass share
+    []*reconcilex.Phase[*pass]{
+        {Owns: "ImageResolved", Observe: observeImage},
+        {Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observePod, Act: startPod},
+        {Owns: "Outdated", Observe: observeOutdated},
+    },
+    reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
+)
 
-   ```go
-   phases := []*reconcilex.Phase[*pass]{
-       {Owns: "ImageResolved", Observe: observeImage},
-       {Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observePod, Act: startPod},
-       {Owns: "Outdated", Observe: observeOutdated},
-       {Name: "PruneHistory", Act: pruneHistory}, // housekeeping: owns nothing
-   }
-   ```
+kube := reconcilex.NewKube(mgr.GetClient(),
+    reconcilex.WithLiveReader(mgr.GetAPIReader()),
+    reconcilex.WithScheme(mgr.GetScheme()),
+)
 
-   - `Observe` always runs. It reads only from the cache and returns
-     `reconcilex.Healthy`, `Unhealthy`, or `Unknown` with a reason and a
-     message. The runner turns that into a condition status by polarity.
-   - `Act` runs only when every condition in `Needs` is healthy. It makes the
-     writes. It may return a newer observation (for example "Created Pod
-     demo"), or the zero `Observation` to keep the observed one. When `Act`
-     sets its owned condition itself, as it does to write that condition
-     ahead with `WriteAhead`, the zero `Observation` keeps the condition
-     `Act` set, also when `Act` then fails.
-   - When a need is not healthy, `Act` does not run. A healthy observation
-     stays healthy, so a running Pod is not reported as pending while another
-     phase waits. An unhealthy observation becomes `ReasonBlocked` with the
-     message `Waiting for <Need>: <its message>`. Set `Blocked` to report
-     something else.
-   - A need must be owned by an earlier phase, so the table reads top to
-     bottom and cannot have cycles.
+// New checks the table, so a phase that needs an unknown condition fails
+// when the manager starts, not during a pass.
+r, err := reconcilex.New("widget", kube, widgets)
+```
 
-3. Build the Controller with `NewController`, and the reconciler from it once,
-   at setup. `NewController` takes the required parts as parameters, so leaving
-   one out does not compile; the optional hooks are options. `New` checks the
-   table and fails when a condition has no owner or two owners, a need names
-   an unknown or later condition, or a phase is malformed.
+The pass state usually embeds the `*reconcilex.Pass` and holds what several
+phases observe:
 
-   ```go
-   widgets := reconcilex.NewController(
-       conditions,
-       func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
-       newPass,
-       phases,
-       reconcilex.WithFinalizer("example.com/cleanup", cleanup),
-       reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
-   )
+```go
+type pass struct {
+    *reconcilex.Pass[*Widget]
+    pod *corev1.Pod // nil when there is no Pod
+}
 
-   r, err := reconcilex.New("widget", kube, widgets, reconcilex.WithClock(clk), reconcilex.WithEventRecorder(recorder))
-   ```
+func newPass(p *reconcilex.Pass[*Widget]) (*pass, error) {
+    pod, err := p.Get[corev1.Pod](p.Key())
+    if err != nil {
+        return nil, err
+    }
 
-   | Hook | Required | Purpose |
-   | --- | --- | --- |
-   | conditions | yes | The condition vocabulary. |
-   | conditionsOf | yes | Returns the object's `status.conditions` slice. |
-   | newState | yes | Builds the state the phases of one pass share. |
-   | phases | yes | The phase table, run top to bottom. |
-   | `WithFinalizer` | no | Adds the finalizer and runs cleanup while the object is deleted. |
-   | `WithObservedGeneration` | no | Sets `status.observedGeneration` after a complete pass. |
-   | `WithObserveDeletion` | no | Reports why an object kept by others still exists. |
+    return &pass{Pass: p, pod: pod}, nil
+}
+```
 
-   `newState` usually embeds the `*reconcilex.Pass` and holds what several
-   phases observe:
+[`example_test.go`](example_test.go) has the whole controller as the package
+`Example`, and one example for each option and Pass method. Run them with
+`go test -run Example ./pkg/k8s/reconcilex/`.
 
-   ```go
-   type pass struct {
-       *reconcilex.Pass[*Widget]
-       pod *corev1.Pod // nil when there is no Pod
-   }
-   ```
+| Part | Required | Purpose |
+| --- | --- | --- |
+| conditions | yes | The condition vocabulary. |
+| conditionsOf | yes | Returns the object's `status.conditions` slice. |
+| newState | yes | Builds the state the phases of one pass share. |
+| phases | yes | The phase table, run top to bottom. |
+| `WithObservedGeneration` | no, but recommended | Sets `status.observedGeneration` after a complete pass. |
+| `WithFinalizer` | no | Adds the finalizer and runs cleanup while the object is deleted. |
+| `WithObserveDeletion` | no | Reports why an object that others hold still exists. |
 
-See [`example_test.go`](example_test.go) for the whole controller.
+## Concepts
 
-## What one pass does
+### The reconciled object and its children
+
+The reconciled object is the object a Reconciler is for, such as a Widget. A
+child is an object that a pass creates or claims with the reconciled object as
+its controller owner, such as the Widget's Pod. The owner reference lets the
+garbage collector delete the child with its owner, and lets a watch on the
+child start a pass for the owner.
+
+### A pass
+
+A pass is one `Reconcile` call. From start to end it:
 
 1. Reads the object from the cache. If the cache returns a resourceVersion
-   that this controller already wrote past, the pass ends at once. The watch
+   that this controller already wrote past, the pass ends at once; the watch
    event of that write starts the next pass.
-2. While the object is being deleted, runs the `WithFinalizer` hook instead
-   of the phases, and removes the finalizer once it reports done. A kind that holds
-   no finalizer, but is kept by others (for example by foreground garbage
-   collection), can set `WithObserveDeletion` to report why it still exists.
-3. Adds the finalizer, builds the pass state, and runs the phases in order.
-4. Derives `Ready`. It is True only when every counted condition is healthy,
-   every counted condition observed the current generation, and every phase
-   ran. Otherwise it copies the first counted condition that is not healthy.
-5. Writes status once, with an optimistic lock, and only when it changed.
-   Then it emits the Events queued with `Pass.Eventf`.
+2. While the object is being deleted, runs the `WithFinalizer` cleanup instead
+   of the phases, and removes the finalizer once the cleanup reports done. An
+   object that this controller holds no finalizer on, but that others keep,
+   runs `WithObserveDeletion` if it is set and is skipped otherwise.
+3. Adds the finalizer, builds the pass state with `newState`, and runs the
+   phases in order.
+4. Derives `Ready`.
+5. Writes status once, and only when it changed. Then it emits the Events the
+   phases queued with `Pass.Eventf`.
 6. Returns the earliest `Pass.RequeueAt` deadline, or the error.
 
 A Ready object with nothing to do makes no writes and no requeue.
+
+### A phase: Observe and Act
+
+A phase is one row of the table. It owns at most one condition.
+
+- `Observe` always runs. It reads only, from the cache, and returns
+  `reconcilex.Healthy`, `Unhealthy`, or `Unknown` with a reason and a message.
+  The condition set turns that into a condition status by polarity.
+- `Act` runs only when every condition in `Needs` is healthy. It makes the
+  writes. It may return a newer observation (for example "Created Pod demo"),
+  or the zero `Observation` to keep the observed one.
+- When a need is not healthy, `Act` does not run. A healthy observation stays
+  healthy, so a running Pod is not reported as pending while another phase
+  waits. An unhealthy observation becomes `ReasonBlocked` with the message
+  `Waiting for <Need>: <its message>`. Set `Blocked` to report something else.
+- A need must be owned by an earlier phase, so the table reads top to bottom
+  and cannot have cycles.
+- A phase with no `Owns` is housekeeping (for example history pruning). It sets
+  `Name` and `Act` only.
+
+A Phase is a row of code in the controller table, not a `status.phase` value.
+reconcilex writes no phase field; it reports state with conditions, as the
+Kubernetes API conventions ask.
+
+**One phase error ends the pass.** When `Observe` or `Act` returns an error,
+the later phases do not run, not even their `Observe` step. Status is still
+written, `Ready` is Unknown with `ReconcileError`, and the error goes to the
+work queue with backoff. An unhealthy need is a wait, not an error, and does
+not stop the later phases. On the first pass over a new object, the conditions
+of the phases after the error are therefore not written yet.
+
+**The pass state.** `newState` builds the state `S` once per pass, and every
+phase reads and writes it. A value that an `Act` writes into `S` and a later
+`Observe` reads must be declared through `Needs` on that later phase, so the
+table shows the dependency. Values that `newState` fills before any phase runs,
+such as the cached Pod above, need no declaration.
+
+### Condition ownership and the derived Ready
+
+Every declared condition has exactly one owning phase, and `Ready` is never
+owned. At the end of the pass, `Ready` is True only when every condition that
+counts toward Ready is healthy, every one of them observed the current
+generation, and every phase ran. Otherwise `Ready` copies the reason and
+message of the first counted condition that is not healthy.
+
+That order is the order of `ConditionSet.Types`, not the order of the phase
+table. `Validate` does not check the two against each other, so list a
+condition in `Types` before the conditions whose phases need it.
+
+Polarity (which status is healthy) and `CountsTowardReady` are separate:
+`Outdated` with `FalseIsHealthy` is unhealthy when True and need not hold Ready
+back, while `Degraded` can count.
+
+**Undeclared conditions are removed.** On every status write, also while the
+object is deleted, the runner removes each condition that is neither `Ready`,
+in `Types`, nor in `Retained`, without a log line. A condition that an older
+version of the controller wrote does not stay forever, but a condition removed
+from `Types` in a new release also disappears from every object, and clients
+that read it see it go. List in `Retained` a condition that no phase owns but
+that must stay, for example one the finalize hook sets or one another
+controller writes on this object.
+
+**Set `WithObservedGeneration`** when the kind has `status.observedGeneration`.
+Without it the field is never set, and tools such as kstatus fall back to the
+conditions alone, which look healthy even when no controller is running. Each
+condition still carries its own `observedGeneration` either way.
+
+### A pass reads its own writes
+
+The informer cache lags the API server. Right after `Create`, the cache may
+not show the new child, so a phase that reads it back would see nothing and
+create it again. The Reconciler therefore remembers each create, adoption, and
+delete it made (these records are called expectations, as in the
+kube-controller-manager) until the cache shows it, for at most five minutes.
+
+`Pass.Get` and `Pass.List` overlay these records on the cache: a child this
+controller created is returned as created, and a child it deleted is returned
+as terminating. A pass after the creating one confirms a create that the cache
+still does not show with one uncached read, so a child that someone else
+deleted early is forgotten instead of being trusted until the record expires.
+
+Writes made through `pass.Kube().Client()` bypass these records.
+
+### Status is written once per pass
+
+Phases change status in memory, on `pass.Object()`. The runner patches the
+status subresource once at the end, with an optimistic lock, and only when it
+changed. Metadata and spec of the reconciled object change only through
+`PatchObject`; changing them in memory any other way fails the status write.
+`WriteAhead` is the one way to write status before the end.
+
+A conflict ends the pass without an error and without a second patch. The
+watch event of the competing write starts the next pass. A conflict of
+`PatchObject` or `WriteAhead` ends the pass the same way.
+
+### Watches and RequeueAt
+
+A pass starts from a watch event: of the object, of its children, or of
+anything mapped to it with `NewWatchHandler` and `FieldIndex`. Wait for
+everything you can watch with a watch. `RequeueAt` is only for a real deadline,
+such as an idle timeout or a grace period, or for a system that cannot be
+watched. Put a `NOTICE:` comment at the call that names which one.
+
+### Cached and live reads
+
+`Get` and `List` read the informer cache: cheap, possibly behind, and overlaid
+with the controller's own writes. `GetLive` and `ListLive` read the API server
+and are only for the moment right before an irreversible act.
+
+Live means uncached: the read goes to the API server through the reader that
+controller-runtime calls the API reader (`mgr.GetAPIReader()`). Pass that
+reader with `WithLiveReader`; without it, live reads use the cache.
+
+## Pass vocabulary
+
+Every method below is on `*reconcilex.Pass[T]`, which `newState` receives and
+usually embeds.
+
+| Method | What it does | Use it when | Do not use it when |
+| --- | --- | --- | --- |
+| `Get[U](key)` | Reads from the cache; nil when missing; shows this controller's own creates, adoptions, and deletes. | You read a child or any cached object. | You must see the API server's copy right before an irreversible act. Use `GetLive`. |
+| `GetLive[U](key)` | Reads from the API server; nil when missing. | Right before an irreversible act. Add a `NOTICE:`. | Routine reads. Each call is an API request. |
+| `List[L](opts...)` | Lists from the cache with the same overlay, filtered by namespace and label selector. | You count children, for example to scale up or down. | You need a field selector to find a child created in this pass: with a field selector, `List` does not add creates the cache lacks. |
+| `ListLive[L](opts...)` | Lists from the API server. | As `GetLive`. | Routine counts. |
+| `Create(child)` | Sets the controller owner, creates the child, and remembers it. | You create a child. | The child cannot carry an owner reference, such as a cluster-scoped child of a namespaced object. |
+| `Delete(child)` | Deletes with a UID precondition; a missing child is not an error; remembers the delete. | You delete a child you control. Check `metav1.IsControlledBy` first for a child found by name. | Another controller can claim the child. Use `DeleteUnchanged`. |
+| `DeleteUnchanged(child)` | Deletes with UID and resourceVersion preconditions; reports `false` without an error when the child changed. | A child another controller can claim between your read and your delete, such as a warm Pod. | The child has no resourceVersion: it always counts as changed. |
+| `Adopt(child, mutate)` | Makes the reconciled object the controller of a child another owner made, applies `mutate`, and updates it with an optimistic lock. | You claim a child from a pool. On a conflict, try the next candidate. | Other owner references on the child must survive. |
+| `Apply(actual, desired)` | Creates `desired` when `actual` is nil; otherwise merges labels, annotations, and the controller owner into the child and patches only when they changed. | You keep a child's labels, annotations, and owner in line. | You expect spec to follow `desired`. |
+| `PatchObject(mutate)` | Patches metadata or spec of the reconciled object now, with an optimistic lock. | You add a label or change spec of the reconciled object. | You change status (the runner writes it) or a child. |
+| `WriteAhead(record)` | Writes status now. | A fact that the cluster cannot show again would be lost by a crash between two side effects. Add a `NOTICE:`. | The fact can be found again through labels, owner references, or deterministic names. |
+| `RequeueAt(deadline)` | Asks for another pass at `deadline`; the earliest one wins; a past deadline is ignored. | A real deadline, or a system that cannot be watched. Add a `NOTICE:`. | Anything a watch reports. |
+| `Eventf(related, type, reason, action, note, args...)` | Queues an Event. It is emitted after the status write succeeds or when status did not change, and dropped when the write fails or conflicts. | You tell users about a decision that status records. | You want a debug log. |
+
+### Names that a Kubernetes reader can misread
+
+**`Apply`.** Apply is not server-side apply. It sends no apply configuration
+and no field manager. It syncs only the labels, annotations, and controller
+owner of an existing child, and never its spec. It adds and overwrites labels
+and annotations but never removes one. (controller-runtime's
+[`client.Writer.Apply`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/interfaces.go#L64-L67)
+is server-side apply; the closest upstream helper to this `Apply` is
+[`controllerutil.CreateOrPatch`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/controller/controllerutil/controllerutil.go#L355-L369).)
+A change to the spec of a child, such as a Pod's containers, is a replace that
+the phase runs on purpose.
+
+**`Adopt`.** Adopt takes a child from another owner. This is not upstream
+adoption: a Kubernetes controller adopts only orphans that match its selector
+and never takes an object that another controller owns. Adopt removes every
+owner reference of child, also those that are not the controller, and writes
+the child with an Update. (Upstream:
+[`ClaimObject`](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/controller_ref_manager.go#L54-L74)
+adopts orphans and ignores objects "owned by someone else";
+[`AdoptPod`](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/controller_ref_manager.go#L222-L234)
+is rejected when another controller reference exists.) The update is the
+claim's write-ahead record: its owner reference and labels let a pass that
+crashed right after it find the child again.
+
+**`WriteAhead`.** WriteAhead writes only status, not metadata or spec, and only
+the status as it stands now. The name comes from a write-ahead record: a note
+that is stored before the next side effect so that a crash between the two does
+not lose it. It is not a Kubernetes term.
+
+**`GetLive`, `ListLive`, `WithLiveReader`.** Live means uncached: the read goes
+to the API server through the reader that controller-runtime calls the API
+reader (`mgr.GetAPIReader()`). Pass that reader with WithLiveReader; without
+it, live reads use the cache. (controller-runtime:
+[`GetAPIReader`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cluster/cluster.go#L70-L73),
+and "a live lookup" in
+[`CacheOptions.DisableFor`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/client.go#L89-L91).)
+
+**`Phase`.** A Phase is a row of code in the controller table, not a
+`status.phase` value. reconcilex writes no phase field; it reports state with
+conditions, as the Kubernetes API conventions ask
+([api-conventions](https://github.com/kubernetes/community/blob/fe52063599ddeecef8f13aaa405d5d382e87ba49/contributors/devel/sig-architecture/api-conventions.md#L496-L507):
+"The pattern of using `phase` is deprecated").
+
+`PatchObject` means what it says: a merge patch with an optimistic lock
+([`MergeFromWithOptimisticLock`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/patch.go#L59-L67)).
+Two details: it always patches the reconciled object, never a child, and
+`mutate` runs twice, once on the copy the patch is computed from and once on the
+object the phases see, so it must make the same change both times.
+
+### Short examples
+
+```go
+// Get: nil means the child does not exist.
+pod, err := s.Get[corev1.Pod](s.Key())
+
+// GetLive: right before an irreversible act.
+// NOTICE: a second Pod would mount the ReadWriteOnce volume twice.
+pod, err := s.GetLive[corev1.Pod](s.Key())
+
+// List: count replicas, including creates the cache does not show yet.
+pods, err := s.List[corev1.PodList](client.InNamespace(w.Namespace), client.MatchingLabels{"example.com/replica-of": w.Name})
+
+// ListLive: as GetLive, for a list.
+pods, err := s.ListLive[corev1.PodList](client.InNamespace(w.Namespace))
+
+// Create: the reconciled object becomes the controller owner.
+err := s.Create(&corev1.Pod{Namespace: w.Namespace, Name: w.Name, Spec: spec})
+
+// Delete: preconditioned on the UID, so a replacement with the same name stays.
+err := s.Delete(pod)
+
+// DeleteUnchanged: a claim between the read and the delete wins.
+gone, err := s.DeleteUnchanged(warmPod)
+
+// Adopt: take a warm Pod from the pool; on a conflict, try the next one.
+err := s.Adopt(&idle.Items[i], func(pod *corev1.Pod) { pod.Labels["example.com/state"] = "claimed" })
+
+// Apply: keep labels, annotations, and the owner; never spec.
+svc, err := s.Apply(existing, desired)
+
+// PatchObject: metadata or spec of the reconciled object.
+err := s.PatchObject(func(w *Widget) { w.Labels["example.com/managed"] = "true" })
+
+// WriteAhead: record a fact the cluster cannot show again.
+// NOTICE: a crash between the snapshot and the delete would lose its name.
+err := s.WriteAhead("snapshot name")
+
+// RequeueAt: a real deadline.
+// NOTICE: the idle timeout is a deadline no watch reports.
+s.RequeueAt(lastActive.Add(idleTimeout))
+
+// Eventf: emitted only after status records the decision.
+s.Eventf(pod, corev1.EventTypeNormal, "Created", "Create", "Created Pod %s", pod.Name)
+```
 
 ## Rules for phases
 
 | Need | Use |
 | --- | --- |
-| Read a child | `pass.Get[corev1.Pod](key)`. It returns nil when the child does not exist. It reads this controller's own writes: a child it created that the cache does not show yet is returned, and a child it deleted is returned as terminating. A pass after the one that created the child confirms it with one uncached read while the cache still does not show it, so a child someone else deleted early is not trusted. |
-| Count children | `pass.List[corev1.PodList](opts...)`. It reads this controller's own creates, adoptions, and deletes as `Get` does, so a scale-up that counts from it never creates the same replica twice while the cache lags. |
-| Claim a child another owner made | `pass.Adopt(child, mutate)`. One update, locked on the resourceVersion the pass read, replaces the owner with the reconciled object and applies `mutate` (for example a state label). It is the claim's write-ahead record. A competing claim gets a conflict. |
-| Delete a child another controller can claim | `pass.DeleteUnchanged(child)`. It also preconditions on the resourceVersion, so a claim between the read and the delete wins. |
-| Read before an irreversible act | `pass.GetLive` or `pass.ListLive`, with a `NOTICE:` that names the act. |
-| Create, update, or delete a child | `pass.Create`, `pass.Apply`, `pass.Delete`. They set the controller owner, record expectations, and precondition deletes on the UID. Check `metav1.IsControlledBy` before you use or delete a child found by name. |
 | Report a status field | Set it on `pass.Object()`. The runner writes it at the end. |
-| Change metadata or spec of the object | `pass.PatchObject(func(obj T) { ... })`. Changing them in memory any other way is an error. |
-| Wait for a deadline | `pass.RequeueAt(deadline)`, with a `NOTICE:` that names the deadline or the system that cannot be watched. Wait for everything else with a watch. |
 | Fail with a reason | `return reconcilex.Observation{}, reconcilex.Fail("PodCreateFailed", err)`. The condition shows the reason and the error still backs off. |
 | Fail without a reason | Return the error. The pass ends, status is still written, and `Ready` is never True after it. |
-| Write a record before the end | `pass.WriteAhead("adopted Pod")`, only when the fact cannot be found again from the cluster and a crash would lose it. Add a `NOTICE:` that names the crash. |
+| Keep a condition `Act` set itself | Return the zero `Observation`; it keeps the condition `Act` set, also when `Act` then fails. |
+| Change metadata or spec of the object | `pass.PatchObject`. Changing them in memory any other way is an error. |
 
-A status write conflict ends the pass without an error and without a second
-patch. The watch event of the competing write starts the next pass. A conflict
-of `PatchObject` or `WriteAhead` ends the pass the same way, in the phases and
-in the finalize hook.
+## Testing a controller built on reconcilex
 
-## Domain helpers
+Phases are plain functions of the pass state, and `ConditionSet.DeriveReady`
+is pure, so both can be tested without a cluster. To test whole passes, use
+controller-runtime's fake client with
+[`interceptor.Funcs`](https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/client/interceptor)
+to model a lagging cache or a failing API call, as
+[`widget_test.go`](widget_test.go) does. Behavior that depends on how the API
+server assigns resourceVersions belongs in an envtest test, as in
+[`apiserver_integration_test.go`](apiserver_integration_test.go)
+(`make test-integration-run`).
+
+## Related designs
+
+- **Kubernetes API conventions and design principles.** Level-based behavior,
+  conditions keyed by type, polarity, a top-level `Ready`, and a missing
+  condition meaning Unknown come from the
+  [API conventions](https://github.com/kubernetes/community/blob/fe52063599ddeecef8f13aaa405d5d382e87ba49/contributors/devel/sig-architecture/api-conventions.md#L370-L424),
+  which also deprecate `phase`
+  ([#L496-L507](https://github.com/kubernetes/community/blob/fe52063599ddeecef8f13aaa405d5d382e87ba49/contributors/devel/sig-architecture/api-conventions.md#L496-L507)).
+  `Observe` rebuilds status from the cluster on every pass, as the
+  [design principles](https://github.com/kubernetes/design-proposals-archive/blob/acc25e14ca83dfda4f66d8cb1f1b491f26e78ffe/architecture/principles.md#L15-L39)
+  ask; `WriteAhead` is the documented exception.
+- **Knative `apis.ConditionSet`.** Declared conditions and a derived "happy"
+  condition that copies an unhappy dependent
+  ([condition_set.go](https://github.com/knative/pkg/blob/5c420018d910964bb56a53dbf92667b4a0e1e7d6/apis/condition_set.go#L282-L411)).
+  Knative recomputes it on every `Mark` call, so the result depends on call
+  order; reconcilex derives Ready once per pass, in `Types` order, and adds
+  ownership, `Needs`, and polarity.
+- **Crossplane `ExternalClient`.** `Observe` must not write, and
+  `Create`/`Update`/`Delete` follow
+  ([managed reconciler](https://github.com/crossplane/crossplane-runtime/blob/e1c8433bd2cd652f5156df30ff769a1b12f0a7e7/pkg/reconciler/managed/reconciler.go#L387-L421));
+  its `external-create-pending` annotation
+  ([#L1479-L1487](https://github.com/crossplane/crossplane-runtime/blob/e1c8433bd2cd652f5156df30ff769a1b12f0a7e7/pkg/reconciler/managed/reconciler.go#L1479-L1487))
+  is a write-ahead record like `WriteAhead`. Crossplane drives one external
+  resource from one central `Reconcile`; reconcilex has a table of phases.
+- **Cluster API v1beta2 conditions and kstatus.** An opt-in summary, negative
+  polarity per type, and missing conditions counted as Unknown
+  ([proposal](https://github.com/kubernetes-sigs/cluster-api/blob/ff81afa93c4171f09666235c8ea4b16b5c0f8657/docs/proposals/20240916-improve-status-in-CAPI-resources.md#L176-L268),
+  [summary.go](https://github.com/kubernetes-sigs/cluster-api/blob/ff81afa93c4171f09666235c8ea4b16b5c0f8657/util/conditions/summary.go#L51-L60)).
+  Cluster API merges the message of every issue; reconcilex copies only the
+  first. [kstatus](https://github.com/kubernetes-sigs/cli-utils/blob/acf3906ab512ccc5cdac483585ae96c320ff6f2b/pkg/kstatus/README.md#L25-L70)
+  reads `Ready` with `status.observedGeneration`, which is why
+  `WithObservedGeneration` is recommended.
+- **controller-runtime.** Read all the state, then write; expect a stale cache
+  ([FAQ](https://github.com/kubernetes-sigs/controller-runtime/blob/2d47743cb31c055d319b7d84e71babc85a0b52e6/FAQ.md#L11-L43)).
+  controller-runtime prescribes no structure inside `Reconcile`; reconcilex is
+  one.
+
+## In this repository
 
 Domain and model packages never import `reconcilex` for its pass and never
 receive the `Pass`. A phase calls them with plain values and, when they read or

@@ -186,15 +186,8 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 		passErr = r.runPhases(pass)
 	}
 
-	if _, conflict := errors.AsType[*statusConflictError](passErr); conflict {
-		// NOTICE: a conflict means another write moved the object on. Its
-		// watch event starts the next pass, so writing again from this stale
-		// snapshot would only conflict a second time.
-		if isOnlyConflict(passErr) {
-			return ctrl.Result{}, nil
-		}
-
-		return ctrl.Result{}, passErr
+	if conflict, err := endOnConflict(passErr); conflict {
+		return ctrl.Result{}, err
 	}
 
 	conds := r.conditionsOf(pass.obj)
@@ -218,6 +211,10 @@ func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 	}
 
 	done, err := r.finalize(pass)
+	if conflict, conflictErr := endOnConflict(err); conflict {
+		return ctrl.Result{}, conflictErr
+	}
+
 	if err != nil || !done {
 		return r.finish(pass, err)
 	}
@@ -233,6 +230,24 @@ func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 	default:
 		return ctrl.Result{}, fmt.Errorf("remove finalizer %s: %w", r.finalizer, err)
 	}
+}
+
+// endOnConflict reports whether passErr is a lost optimistic lock of
+// PatchObject or WriteAhead, which ends the pass without a status write, and
+// the error the pass returns then.
+func endOnConflict(passErr error) (bool, error) {
+	if _, conflict := errors.AsType[*statusConflictError](passErr); !conflict {
+		return false, nil
+	}
+
+	// NOTICE: a conflict means another write moved the object on. Its
+	// watch event starts the next pass, so writing again from this stale
+	// snapshot would only conflict a second time.
+	if isOnlyConflict(passErr) {
+		return true, nil
+	}
+
+	return true, passErr
 }
 
 // finish writes status, emits Events, and maps the pass to a result.

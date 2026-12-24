@@ -609,6 +609,52 @@ func TestReconcilerFinalizer(t *testing.T) {
 		assert.True(t, apierrors.IsNotFound(err))
 	})
 
+	// ROOT CAUSE:
+	//
+	// A Finalize step that patched the object with PatchObject and lost the
+	// optimistic lock returned the conflict to reconcileDeletion, which still
+	// wrote status. PatchObject had already changed metadata in memory, so
+	// the write failed with "metadata or spec changed in memory" and the pass
+	// went to backoff. The live path ends such a pass quietly.
+	//
+	// Deletion now ends a pass that conflicted the same way.
+	t.Run("ends a deleting pass quietly when Finalize loses an object patch", func(t *testing.T) {
+		t.Parallel()
+
+		w := newWidget("w", "busybox")
+		w.Finalizers = []string{finalizer}
+		statusWrites := 0
+		h := newHarness(t, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if obj.GetLabels()["fence"] == "closed" {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "widgets"}, obj.GetName(), errors.New("stale"))
+				}
+
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				statusWrites++
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		}, w)
+		c := widgetController()
+		c.Finalizer = finalizer
+		c.Finalize = func(p *reconcilex.Pass[*Widget]) (bool, error) {
+			p.Object().Status.PodName = "closing"
+
+			err := p.PatchObject(func(w *Widget) { w.SetLabels(map[string]string{"fence": "closed"}) })
+
+			return false, err
+		}
+		r := h.reconciler(c)
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
+
+		result, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, result.RequeueAfter)
+		assert.Zero(t, statusWrites, "the competing write starts the next pass")
+	})
+
 	t.Run("reports deletion without holding a finalizer", func(t *testing.T) {
 		t.Parallel()
 

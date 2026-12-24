@@ -118,7 +118,9 @@ A Ready object with nothing to do makes no writes and no requeue.
 | Write a record before the end | `pass.WriteAhead("adopted Pod")`, only when the fact cannot be found again from the cluster and a crash would lose it. Add a `NOTICE:` that names the crash. |
 
 A status write conflict ends the pass without an error and without a second
-patch. The watch event of the competing write starts the next pass.
+patch. The watch event of the competing write starts the next pass. A conflict
+of `PatchObject` or `WriteAhead` ends the pass the same way, in the phases and
+in `Finalize`.
 
 ## Migrating from Runner
 

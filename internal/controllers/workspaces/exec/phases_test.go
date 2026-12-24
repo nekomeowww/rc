@@ -146,6 +146,8 @@ func newExecFixture(t *testing.T, wrap func(client.WithWatch) client.WithWatch, 
 		},
 		clock: clocktesting.NewFakeClock(now),
 	}
+	f.pod.OwnerReferences = controlledByWorkspace(f.workspace)
+
 	for _, opt := range opts {
 		opt(f)
 	}
@@ -559,5 +561,43 @@ func TestWorkspaceExecEnvSecret(t *testing.T) {
 		f.reconcile(t)
 		err = f.base.Get(f.ctx, client.ObjectKeyFromObject(secret), new(corev1.Secret))
 		assert.True(t, apierrors.IsNotFound(err), "the persisted Running phase releases the Secret: %v", err)
+	})
+}
+
+func TestWorkspaceExecTargetOwnership(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// observeWorkspaceTarget accepted any Pod named by the Workspace's
+	// status.podName. When the runtime Pod was gone and an unrelated Pod with
+	// the same name appeared before the Workspace status caught up, the
+	// execution claimed that Pod's UID, and the live UID check before Start
+	// confirmed the unrelated Pod itself. The command and its credentials
+	// went to a Pod the Workspace does not own.
+	//
+	// The target Pod must now be controlled by the target Workspace, as the
+	// Environment editor Pod already must be by its Environment.
+	t.Run("does not start in a Pod the Workspace does not control", func(t *testing.T) {
+		t.Parallel()
+
+		f := newExecFixture(t, nil)
+		require.NoError(t, f.base.Delete(f.ctx, f.pod))
+		unrelated := &corev1.Pod{
+			Name:      f.pod.Name,
+			Namespace: f.pod.Namespace,
+			UID:       "unrelated-pod-uid",
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+			},
+		}
+		require.NoError(t, f.base.Create(f.ctx, unrelated))
+
+		f.reconcile(t)
+
+		got := f.get(t)
+		assert.Zero(t, f.runtime.starts, "never start in a Pod the Workspace does not control")
+		assert.Empty(t, got.Status.RuntimePodUID)
+		requireCondition(t, got, ConditionTargetReady, metav1.ConditionFalse, ReasonTargetNotReady)
 	})
 }

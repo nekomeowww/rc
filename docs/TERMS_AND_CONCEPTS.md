@@ -281,8 +281,11 @@ material is not part of the Agent Home.
 ## Runtimes, Capabilities, and Features
 
 See the [runtime profiles design](design/runtime-profiles-and-dra-gpu.md).
-Resolved Runtime, Feature, and Feature Gate are **proposed** terms from the
-Workspace refactor design and have no API yet.
+[ADR 0016](adr/0016-resolve-one-runtime-definition-per-workload.md) decides
+how one Runtime Definition is resolved per workload. Feature and Feature Gate
+are **proposed** terms without their own API yet; the resolver models today's
+Features (Docker, GPU, Data Plane identity) and the
+`docker.allowUnsafeDefaultRuntime` gate.
 
 ### Runtime Definition
 
@@ -295,9 +298,10 @@ candidates for one workload; exactly one applies.
 
 ### Resolved Runtime
 
-**Proposed.** The runtime settings that apply to one Workspace or Device: the
-applied Runtime Definition combined with the workload's own scheduling
-requirements.
+The runtime settings that apply to one Workspace or Device: the applied
+Runtime Definition combined with the workload's own scheduling requirements.
+Its summary is published in `status.runtime`: the applied definition, the
+fingerprint of the plan, the enabled Features, and the skipped definitions.
 
 *Avoid*: runtime target, runtime plan.
 

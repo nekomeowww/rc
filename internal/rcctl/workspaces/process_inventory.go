@@ -248,7 +248,7 @@ func (inventory *ProcessInventory) targets(ctx context.Context, request Inventor
 		}
 
 		machines = append(machines, InventoryTarget{Namespace: workspace.Namespace, Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name})
-		pods = append(pods, workspace.Status.RuntimePodName)
+		pods = append(pods, workspace.Status.PodName)
 	}
 
 	if request.Workspace == "" {

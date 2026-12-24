@@ -21,10 +21,7 @@ import (
 	"strings"
 
 	"github.com/spf13/pflag"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/labels"
-	"sigs.k8s.io/yaml"
 
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
@@ -34,8 +31,6 @@ type DockerOptions struct {
 	RuntimeClass              string
 	AllowUnsafeDefaultRuntime bool
 	DinDImage                 string
-	NodeSelector              string
-	Tolerations               string
 	StorageClass              string
 	StorageVolumeMode         string
 	DefaultStorage            string
@@ -53,10 +48,6 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 		"Allow spec.docker without a VM RuntimeClass. Intended only for local development clusters such as kind.")
 	fs.StringVar(&o.DinDImage, "docker-dind-image", workspaceobj.DefaultDockerDinDImage,
 		"Docker-in-Docker sidecar image for Workspaces that enable spec.docker.")
-	fs.StringVar(&o.NodeSelector, "docker-node-selector", "",
-		"Node selector for Workspaces that enable spec.docker, as key=value pairs separated by commas.")
-	fs.StringVar(&o.Tolerations, "docker-tolerations", "",
-		"Tolerations for Workspaces that enable spec.docker, as a JSON or YAML list of Kubernetes tolerations.")
 	fs.StringVar(&o.StorageClass, "docker-storage-class", "",
 		"StorageClass for /var/lib/docker volumes (used for ephemeral Generic Ephemeral Volumes "+
 			"and as default for spec.docker.volume). Empty falls back to guest tmpfs for ephemeral storage.")
@@ -72,21 +63,10 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 
 // Build validates the Docker flags and returns a DockerConfig.
 func (o *DockerOptions) Build() (workspaceobj.DockerConfig, error) {
-	selector, err := labels.ConvertSelectorToLabelsMap(o.NodeSelector)
-	if err != nil {
-		return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-node-selector: %w", err)
-	}
-
-	var parsedTolerations []corev1.Toleration
-	if strings.TrimSpace(o.Tolerations) != "" {
-		err := yaml.UnmarshalStrict([]byte(o.Tolerations), &parsedTolerations)
-		if err != nil {
-			return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-tolerations: %w", err)
-		}
-	}
-
 	var parsedStorage resource.Quantity
 	if strings.TrimSpace(o.DefaultStorage) != "" {
+		var err error
+
 		parsedStorage, err = resource.ParseQuantity(o.DefaultStorage)
 		if err != nil {
 			return workspaceobj.DockerConfig{}, fmt.Errorf("--docker-default-storage: %w", err)
@@ -110,8 +90,6 @@ func (o *DockerOptions) Build() (workspaceobj.DockerConfig, error) {
 		RuntimeClass:              o.RuntimeClass,
 		AllowUnsafeDefaultRuntime: o.AllowUnsafeDefaultRuntime,
 		DinDImage:                 o.DinDImage,
-		NodeSelector:              selector,
-		Tolerations:               parsedTolerations,
 		StorageClass:              o.StorageClass,
 		StorageVolumeMode:         volumeMode,
 		DefaultStorage:            parsedStorage,

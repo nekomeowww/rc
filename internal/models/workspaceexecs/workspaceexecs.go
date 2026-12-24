@@ -19,6 +19,7 @@ limitations under the License.
 package workspaceexecs
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -67,10 +68,11 @@ func ExtractPodNames(object client.Object) []string {
 	return []string{exec.Status.RuntimePodName}
 }
 
-// ReadTarget fetches process's target object from the live APIReader and
-// verifies controller UID ownership so same-name replacements are rejected.
-// A nil object means the original target is gone.
-func ReadTarget(session reconcilex.Session, process *workspacesv1alpha1.WorkspaceExec) (client.Object, error) {
+// ReadTarget fetches process's target object through reader and verifies
+// controller UID ownership so same-name replacements are rejected. A nil
+// object means the original target is gone. Callers that act on the result
+// irreversibly pass an uncached reader.
+func ReadTarget(ctx context.Context, reader client.Reader, process *workspacesv1alpha1.WorkspaceExec) (client.Object, error) {
 	var target client.Object
 
 	switch process.Spec.TargetRef.Kind {
@@ -87,7 +89,7 @@ func ReadTarget(session reconcilex.Session, process *workspacesv1alpha1.Workspac
 		Name:      process.Spec.TargetRef.Name,
 	}
 
-	err := session.Kube().LiveReader().Get(session, key, target)
+	err := reader.Get(ctx, key, target)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil

@@ -1,0 +1,11 @@
+apiVersion: devices.rc.ayaka.io/v1alpha1
+kind: Device
+metadata:
+  name: golden
+  namespace: team-a
+  uid: 00000000-0000-0000-0000-000000000003
+spec:
+  definitionRef:
+    name: phone-sim
+  gpu:
+    count: 1

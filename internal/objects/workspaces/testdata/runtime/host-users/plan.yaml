@@ -33,6 +33,12 @@ homeVolume:
 hostUsers: false
 lxcfsDir: /var/lib/lxcfs
 placement: {}
+resolution:
+  action: Create
+  runtime:
+    definition:
+      name: user-namespaces
+    fingerprint: b939e92f4b1f979dc928a146733133b22511c1e09b225a35e151bbf925de886a
 resourcePlan:
   resources: {}
 useBlockDocker: false

@@ -103,7 +103,7 @@ func plannedWarmWorkspace(
 
 	resolved.HomeVolume.Requested = cfg.HomeVolumeMode()
 
-	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, resolved, nil)
+	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, resolved, nil, false)
 	require.NoError(tb, err)
 	require.NotNil(tb, plan)
 
@@ -1271,7 +1271,7 @@ rollouts:
 
 			ctx := t.Context()
 			customRC := "custom-vm"
-			rd := &configsv1alpha1.RuntimeDefinition{
+			rd := k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 				Name: "custom-vm-dind",
 				Spec: configsv1alpha1.RuntimeDefinitionSpec{
 					Match: configsv1alpha1.RuntimeDefinitionMatch{
@@ -1283,7 +1283,7 @@ rollouts:
 						},
 					},
 				},
-			}
+			})
 			pool := &workspacesv1alpha1.WorkspaceWarmPool{
 				Name:       "pool-custom-dind",
 				Namespace:  testNamespace,
@@ -1367,7 +1367,7 @@ rollouts:
 			})
 			res.ManagerConfig = cfg
 
-			plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
+			plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil, false)
 			require.NoError(t, err)
 			require.NotNil(t, plan)
 

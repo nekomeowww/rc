@@ -62,7 +62,7 @@ const (
 // EnvSpec has not built a revision yet.
 const EnvironmentReasonAwaitingBuild = "AwaitingBuild"
 
-// Reasons of the DraftReady condition of a WorkspaceEnvironment while it
+// Reasons of the Committed condition of a WorkspaceEnvironment while it
 // commits its draft.
 const (
 	// EnvironmentReasonNoDraft means a commit found no draft.
@@ -85,7 +85,7 @@ const (
 	EnvironmentReasonEnvSpecConflict = "EnvSpecConflict"
 )
 
-// environmentCommitRejections are the DraftReady reasons with which a
+// environmentCommitRejections are the Committed reasons with which a
 // commit stops until the user acts.
 var environmentCommitRejections = []string{
 	EnvironmentReasonNoDraft,
@@ -99,7 +99,7 @@ var environmentCommitRejections = []string{
 	EnvironmentReasonEnvSpecConflict,
 }
 
-// IsEnvironmentCommitRejection reports whether reason, a DraftReady reason,
+// IsEnvironmentCommitRejection reports whether reason, a Committed reason,
 // rejects a commit, so a client waiting for the commit stops.
 func IsEnvironmentCommitRejection(reason string) bool {
 	return slices.Contains(environmentCommitRejections, reason)

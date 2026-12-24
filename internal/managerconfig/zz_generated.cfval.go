@@ -97,8 +97,6 @@ var fieldsDockerConfig = struct {
 	RuntimeClass              cfv.Field[DockerConfig, string]
 	AllowUnsafeDefaultRuntime cfv.Field[DockerConfig, bool]
 	DinDImage                 cfv.Field[DockerConfig, string]
-	NodeSelector              cfv.Field[DockerConfig, map[string]string]
-	Tolerations               cfv.Field[DockerConfig, []corev1.Toleration]
 	StorageClass              cfv.Field[DockerConfig, string]
 	StorageVolumeMode         cfv.Field[DockerConfig, string]
 	DefaultStorage            cfv.Field[DockerConfig, resource.Quantity]
@@ -108,8 +106,6 @@ var fieldsDockerConfig = struct {
 	RuntimeClass:              cfvalutils.NonEmpty("runtimeClass", func(c DockerConfig) string { return c.RuntimeClass }),
 	AllowUnsafeDefaultRuntime: cfvalutils.Optional("allowUnsafeDefaultRuntime", func(c DockerConfig) *bool { return c.AllowUnsafeDefaultRuntime }),
 	DinDImage:                 cfvalutils.NonEmpty("dindImage", func(c DockerConfig) string { return c.DinDImage }),
-	NodeSelector:              cfvalutils.Map("nodeSelector", func(c DockerConfig) map[string]string { return c.NodeSelector }),
-	Tolerations:               cfvalutils.Slice("tolerations", func(c DockerConfig) []corev1.Toleration { return c.Tolerations }),
 	StorageClass:              cfvalutils.NonEmpty("storageClass", func(c DockerConfig) string { return c.StorageClass }),
 	StorageVolumeMode:         cfvalutils.NonEmpty("storageVolumeMode", func(c DockerConfig) string { return c.StorageVolumeMode }),
 	DefaultStorage:            cfvalutils.Optional("defaultStorage", func(c DockerConfig) *resource.Quantity { return c.DefaultStorage }),
@@ -123,8 +119,6 @@ func resolveDockerConfig[S any](layers cfval.Resolver[S, DockerConfig]) DockerCo
 		RuntimeClass:              layers.Resolve(fields.RuntimeClass).ToValue(),
 		AllowUnsafeDefaultRuntime: layers.Resolve(fields.AllowUnsafeDefaultRuntime).ToPtr(),
 		DinDImage:                 layers.Resolve(fields.DinDImage).ToValue(),
-		NodeSelector:              layers.Resolve(fields.NodeSelector).Map(maps.Clone[map[string]string]).ToValue(),
-		Tolerations:               layers.Resolve(fields.Tolerations).Map(cloneObjects).ToValue(),
 		StorageClass:              layers.Resolve(fields.StorageClass).ToValue(),
 		StorageVolumeMode:         layers.Resolve(fields.StorageVolumeMode).ToValue(),
 		DefaultStorage:            layers.Resolve(fields.DefaultStorage).Map(resource.Quantity.DeepCopy).ToPtr(),
@@ -138,8 +132,6 @@ func cloneDockerConfig(in DockerConfig) DockerConfig {
 	if in.AllowUnsafeDefaultRuntime != nil {
 		out.AllowUnsafeDefaultRuntime = new(*in.AllowUnsafeDefaultRuntime)
 	}
-	out.NodeSelector = maps.Clone[map[string]string](in.NodeSelector)
-	out.Tolerations = cloneObjects(in.Tolerations)
 	if in.DefaultStorage != nil {
 		out.DefaultStorage = new(resource.Quantity.DeepCopy(*in.DefaultStorage))
 	}

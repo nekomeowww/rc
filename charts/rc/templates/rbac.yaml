@@ -90,6 +90,7 @@ rules:
     resources:
       - agentcredentials/status
       - credentials/status
+      - runtimedefinitions/status
     verbs:
       - get
       - patch

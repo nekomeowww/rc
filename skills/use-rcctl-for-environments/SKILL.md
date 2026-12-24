@@ -48,7 +48,7 @@ Omit `--image` when possible so the environment tracks the controller's default 
 
 - On slow CSI StorageClasses (note that rc requires clone-capable `Immediate` StorageClasses and rejects `WaitForFirstConsumer`), PVC provisioning or cloning can take longer than the default `--wait=true` timeout. Do not delete/recreate in a loop or switch to a non-cloneable StorageClass — pass `--wait=false` and monitor with `rcctl env get`, `rcctl env logs --follow`, and `kubectl get pvc`.
 
-Read [references/envspec.md](references/envspec.md) when writing or debugging `envspec/v1` files, overlays (`pixi`/`proto`/`mise`), `system` capture (`spec.distribution.image`), or failed `Built` / `DraftReady` conditions.
+Read [references/envspec.md](references/envspec.md) when writing or debugging `envspec/v1` files, overlays (`pixi`/`proto`/`mise`), `system` capture (`spec.distribution.image`), or failed `Built` / `Committed` conditions.
 
 ### 3. Capture an interactive setup (edit & commit)
 

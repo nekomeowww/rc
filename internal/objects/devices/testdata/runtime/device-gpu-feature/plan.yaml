@@ -1,0 +1,31 @@
+action: Create
+definition:
+  capabilities:
+    docker:
+      disabled: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          rebuild: {}
+      gpu:
+        nvproxy: {}
+      memory:
+        resizeBehavior:
+          rebuild: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+runtime:
+  features:
+  - mode: NVProxy
+    name: gpu
+  fingerprint: c82f3393eb78987189a02465e58c674ed16af61cbf6da12bc62556cb3a12dbc1
+runtimeClassName: gvisor

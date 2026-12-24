@@ -182,7 +182,7 @@ func projectRC(res *Resource, object client.Object) {
 			res.storage(opts.Status.HomeVolumeClaimName)
 		}
 
-		res.reference("v1", podKind, opts.Status.RuntimePodName, runtimeRelation)
+		res.reference("v1", podKind, opts.Status.PodName, runtimeRelation)
 
 		for _, mount := range opts.Spec.Mounts {
 			if mount.WorktreeRef != nil {

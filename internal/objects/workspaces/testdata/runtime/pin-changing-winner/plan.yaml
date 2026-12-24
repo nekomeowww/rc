@@ -1,0 +1,48 @@
+definition:
+  capabilities:
+    docker:
+      unsafePrivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: true
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    nodeSelector:
+      pool.example.com/name: new
+dockerUnprivileged: false
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+lxcfsDir: /var/lib/lxcfs
+placement:
+  nodeSelector:
+    pool.example.com/name: new
+resolution:
+  action: Pin
+  runtime:
+    definition:
+      generation: 1
+      name: new-pool
+    fingerprint: 21a1b81406de5e0d7bc45935c44c363edddc16d51b722303fd89723c0d79b4f3
+resourcePlan:
+  resources: {}
+useBlockDocker: false
+useLxcfs: true

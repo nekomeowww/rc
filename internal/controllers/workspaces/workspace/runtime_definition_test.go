@@ -90,7 +90,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				},
 			}
 
-			kube := k8stest.NewFakeClientBuilder(t, ws).
+			kube := k8stest.NewFakeClientBuilder(t, ws).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithStatusSubresource(ws).
 				Build()
 
@@ -160,7 +160,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
 				WithStatusSubresource(ws, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -241,7 +241,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws, homePVC).
 				WithStatusSubresource(ws, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -270,7 +270,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			ctx := context.Background()
 			customRC := "custom-vm"
-			rd := &configsv1alpha1.RuntimeDefinition{
+			rd := k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 				Name: "custom-vm-dind",
 				Spec: configsv1alpha1.RuntimeDefinitionSpec{
 					Match: configsv1alpha1.RuntimeDefinitionMatch{
@@ -282,7 +282,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 						},
 					},
 				},
-			}
+			})
 			ws := &workspacesv1alpha1.Workspace{
 				Name:       "ws-custom-dind",
 				Namespace:  testNamespace,
@@ -318,7 +318,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, rd, ws, homePVC).
 				WithStatusSubresource(ws, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -396,7 +396,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws).
 				WithStatusSubresource(ws).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -427,7 +427,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			ctx := context.Background()
 			customRC := "gvisor-fs-only"
-			rd := &configsv1alpha1.RuntimeDefinition{
+			rd := k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 				Name: "gvisor-fs-only",
 				Spec: configsv1alpha1.RuntimeDefinitionSpec{
 					Match: configsv1alpha1.RuntimeDefinitionMatch{
@@ -439,7 +439,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 						},
 					},
 				},
-			}
+			})
 			ws := &workspacesv1alpha1.Workspace{
 				Name:       "ws-gvisor-default-fallback",
 				Namespace:  testNamespace,
@@ -457,7 +457,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, rd, ws).
 				WithStatusSubresource(ws).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -497,7 +497,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				},
 			}
 
-			kube := k8stest.NewFakeClientBuilder(t, ws).
+			kube := k8stest.NewFakeClientBuilder(t, ws).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithStatusSubresource(ws).
 				Build()
 
@@ -545,7 +545,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 
 			kube := k8stest.NewFakeClientBuilder(t, ws).
 				WithStatusSubresource(ws).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 
 			r := &WorkspaceReconciler{
@@ -584,7 +584,7 @@ func TestWorkspaceRuntimeDefinition(t *testing.T) {
 				},
 			}
 
-			kube := k8stest.NewFakeClientBuilder(t, pool).
+			kube := k8stest.NewFakeClientBuilder(t, pool).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithStatusSubresource(pool).
 				Build()
 
@@ -736,7 +736,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 
 	assert.NotEqual(t, h1, h2, "changing defaultRuntimeClassName must invalidate warm pool template hash")
 
-	plan3, err := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput([]configsv1alpha1.RuntimeDefinition{
+	plan3, err := workspaceobj.PlanRuntimeDefinition(cfg2.RuntimeInput(k8stest.AcceptRuntimeDefinitions([]configsv1alpha1.RuntimeDefinition{
 		{
 			Name: "sysbox-lxcfs",
 			Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -750,7 +750,7 @@ func TestWarmPoolTemplateHashIncludesRuntimeDefaults(t *testing.T) {
 				},
 			},
 		},
-	}))
+	}...)))
 	require.NoError(t, err)
 
 	h3, err := workspaceobj.WarmPoolTemplateHash(pool, cfg2, plan3)

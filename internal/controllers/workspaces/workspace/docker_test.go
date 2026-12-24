@@ -18,7 +18,6 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"testing"
 	"time"
 
@@ -40,6 +39,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -64,7 +64,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		return resolved
 	}
 
-	t.Run("rejects when controller has no Docker RuntimeClass", func(t *testing.T) {
+	t.Run("rejects Docker on the default runtime without the unsafe Feature Gate", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
@@ -82,16 +82,12 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 
 		resolved := newBaseResolved(t, r, ws)
-		resolved.RuntimeDef = new(workspaceobj.PlannedRuntimeDefinition)
 
-		err := (&workspace.Workspace{
-			Raw:  ws,
-			Plan: resolved,
-		}).SyncDocker(newTestSession(context.Background(), r))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		err := resolved.ResolveRuntime(ws, nil, nil, false)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
-		assert.Equal(t, workspaceobj.ReasonDockerUnavailable, rej.Reason)
-		assert.Contains(t, rej.Message, "--docker-runtime-class")
+		assert.Equal(t, runtimedefinition.ReasonFeatureGateRefused, rej.Reason)
+		assert.Equal(t, `spec.docker: Feature Gate docker.allowUnsafeDefaultRuntime does not allow docker mode UnsafePrivileged, the mode RuntimeClass "" provides`, rej.Message)
 	})
 
 	t.Run("rejects incompatible spec.runtimeClassName", func(t *testing.T) {
@@ -116,8 +112,8 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 
 		resolved := newBaseResolved(t, r, ws)
-		err := resolved.ResolveRuntime(ws, nil, nil)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		err := resolved.ResolveRuntime(ws, nil, nil, false)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 	})
@@ -139,33 +135,22 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
 
-		const testKVMKey = "example.com/kvm"
-
 		r := &WorkspaceReconciler{
 			Client:    fakeClient,
 			APIReader: fakeClient,
 			Scheme:    scheme,
 			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
 				cfg.Docker.RuntimeClass = "kata-runtime"
-				cfg.Docker.NodeSelector = map[string]string{testKVMKey: testTrueValue}
-				cfg.Docker.Tolerations = []corev1.Toleration{
-					{
-						Key:      testKVMKey,
-						Operator: corev1.TolerationOpEqual,
-						Value:    testTrueValue,
-						Effect:   corev1.TaintEffectNoSchedule,
-					},
-				}
 			}),
 		}
 
 		resolved := newBaseResolved(t, r, ws)
-		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
+		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil, false))
 		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(newTestSession(context.Background(), r))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
 		assert.Empty(t, resolved.LXCFSDir, "skips LXCFS on Kata/KVM nodes")
@@ -178,7 +163,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		require.NoError(t, fakeClient.Status().Update(context.Background(), pvc))
 
 		resolved = newBaseResolved(t, r, ws)
-		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil))
+		require.NoError(t, resolved.ResolveRuntime(ws, nil, nil, false))
 		require.NoError(t, (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
@@ -189,10 +174,8 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		assert.Empty(t, resolved.LXCFSDir)
 	})
 
-	t.Run("ControllerNodeSelectorOverridesWorkspaceAndPropagatesToArchive", func(t *testing.T) {
+	t.Run("ArchivePlacementKeepsWorkspacePlacementWithoutRuntimeClass", func(t *testing.T) {
 		t.Parallel()
-
-		const testKVMKey = "example.com/kvm"
 
 		ws := &workspacesv1alpha1.Workspace{
 			Name:      "ws-4",
@@ -208,38 +191,14 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 
 		mgrCfg := newTestWorkspaceManagerConfig(t, ws, func(cfg *managerconfig.ManagerConfig) {
 			cfg.Docker.RuntimeClass = "kata-clh-runtime-rs"
-			cfg.Docker.NodeSelector = map[string]string{"example.com/pool": "kvm"}
-			cfg.Docker.Tolerations = []corev1.Toleration{
-				{
-					Key:      testKVMKey,
-					Operator: corev1.TolerationOpEqual,
-					Value:    testTrueValue,
-					Effect:   corev1.TaintEffectNoSchedule,
-				},
-			}
 		})
 		placement := mgrCfg.ArchivePlacement(ws, nil)
 		assert.Nil(t, placement.RuntimeClassName)
-		assert.Equal(t, "kvm", placement.NodeSelector["example.com/pool"])
-		assert.Equal(t, "zone-a", placement.NodeSelector["example.com/zone"])
-		require.Len(t, placement.Tolerations, 1)
-		assert.Equal(t, testKVMKey, placement.Tolerations[0].Key)
+		assert.Equal(t, ws.Spec.NodeSelector, placement.NodeSelector)
+		assert.Empty(t, placement.Tolerations)
 
 		hold := storagearchive.BuildHoldPod(ws, "ws-4-home", false, storagearchive.Config{}, placement)
-		assert.Equal(t, "kvm", hold.Spec.NodeSelector["example.com/pool"])
-		assert.Equal(t, []corev1.Toleration{
-			placement.Tolerations[0],
-			{
-				Key:      corev1.TaintNodeUnschedulable,
-				Operator: corev1.TolerationOpExists,
-				Effect:   corev1.TaintEffectNoSchedule,
-			},
-			{
-				Key:      storagearchive.KarpenterDisruptedKey,
-				Operator: corev1.TolerationOpExists,
-				Effect:   corev1.TaintEffectNoSchedule,
-			},
-		}, hold.Spec.Tolerations)
+		assert.Equal(t, "standard", hold.Spec.NodeSelector["example.com/pool"])
 		assert.Nil(t, hold.Spec.RuntimeClassName, "Hold Pod stays on default container runtime")
 	})
 }
@@ -278,7 +237,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				UID:       "docker-leak-ws-uid",
 				Status: workspacesv1alpha1.WorkspaceStatus{
 					// Cleared by suspend.
-					RuntimePodName: "",
+					PodName: "",
 				},
 			}
 
@@ -333,7 +292,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 					},
 				},
 				Status: workspacesv1alpha1.WorkspaceStatus{
-					RuntimePodName: "",
+					PodName: "",
 				},
 			}
 
@@ -632,7 +591,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			Raw:  ws,
 			Plan: resolved,
 		}).SyncDocker(session)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
 		assert.Zero(t, rej.RequeueAfter, "provisioning Docker PVC waits on Owned PVC watch without polling")
@@ -698,7 +657,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			fc := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, dockerPVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithObjects(ws, homePVC, dockerPVC).
 				Build()
 
@@ -757,8 +716,12 @@ func TestDockerVolumeClaim(t *testing.T) {
 			require.NoError(t, fc.Delete(context.Background(), holdPod))
 
 			r.Clock = testingclock.NewFakeClock(now.Add(2 * time.Hour))
-			_, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
-			require.NoError(t, err)
+			// One pass records Archived; the pass its status write starts
+			// deletes the volumes.
+			for range 2 {
+				_, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+				require.NoError(t, err)
+			}
 
 			err = fc.Get(context.Background(), client.ObjectKeyFromObject(dockerPVC), new(corev1.PersistentVolumeClaim))
 			assert.True(t, apierrors.IsNotFound(err), "ephemeral docker PVC must be deleted when archiving completes")
@@ -802,7 +765,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			fc := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, dockerPVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithObjects(ws, homePVC, dockerPVC).
 				Build()
 

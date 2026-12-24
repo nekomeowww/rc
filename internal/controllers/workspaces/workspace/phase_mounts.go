@@ -1,0 +1,54 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspacectrl
+
+import (
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+const reasonMounted = "Mounted"
+
+// observeMounts reports the Worktree hot mounts. Only a running Linux
+// runtime has them; syncMounts reports their state once the runtime is
+// ready.
+func observeMounts(state *workspaceState) (reconcilex.Observation, error) {
+	if !state.planned {
+		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
+	}
+
+	if !state.ws.IsLinux() || len(state.ws.Plan.HotMounts) == 0 {
+		return reconcilex.Healthy(reasonMounted, "Workspace has no hot Worktree mounts"), nil
+	}
+
+	return reconcilex.Unknown(workspaceobj.ReasonMounting, "Hot Worktree mounts are starting"), nil
+}
+
+// syncMounts admits the Worktree mounts, converges the hot-mount helper Pods,
+// and releases Worktrees the Workspace no longer mounts.
+func syncMounts(state *workspaceState) (reconcilex.Observation, error) {
+	if !state.ws.IsLinux() {
+		return reconcilex.Observation{}, nil
+	}
+
+	err := state.ws.SyncLinuxHotMounts(state.session, state.r.hotMounter, state.active())
+	if err != nil {
+		return state.blocked(err)
+	}
+
+	return reconcilex.Healthy(reasonMounted, "Worktree mounts are ready"), nil
+}

@@ -51,9 +51,14 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
+	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
+	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
-	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
+	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
+	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
+	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
+	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
 	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
@@ -66,6 +71,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -353,18 +359,16 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 
 	return []reconcilex.Registration{
 		{
-			Name: "agentcredential",
-			Setup: (&configscontroller.AgentCredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  agentcredentialctrl.Name,
+			Setup: agentcredentialctrl.SetupWithManager,
 		},
 		{
-			Name: "credential",
-			Setup: (&configscontroller.CredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  credentialctrl.Name,
+			Setup: credentialctrl.SetupWithManager,
+		},
+		{
+			Name:  runtimedefinitionctrl.Name,
+			Setup: runtimedefinitionctrl.SetupWithManager,
 		},
 		{
 			Name: "repositories-repository",
@@ -395,6 +399,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
 				PodLogs:   environmentctrl.NewPodLogReader(deps.clientset),
+				History:   deps.processRuntime,
 				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
@@ -409,6 +414,9 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Config:               cfgRuntime.store,
 				RolloutMetrics:       cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents:   cfgRuntime.reloadEvents,
+				EventRecorder:        mgr.GetEventRecorder("workspaces-workspace"),
+				History:              deps.processRuntime,
+				Activity:             deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
@@ -423,7 +431,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-devicedefinition",
-			Setup: (&devicescontroller.DeviceDefinitionReconciler{
+			Setup: (&devicedefinitionctrl.DeviceDefinitionReconciler{
 				Client:   mgr.GetClient(),
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorder("devices-devicedefinition"),
@@ -431,7 +439,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-device",
-			Setup: (&devicescontroller.DeviceReconciler{
+			Setup: (&devicectrl.DeviceReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
@@ -447,22 +455,6 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Scheme:    mgr.GetScheme(),
 				Recorder:  mgr.GetEventRecorder("devices-warmpool"),
 				Config:    cfgRuntime.store,
-			}).SetupWithManager,
-		},
-		{
-			Name: "workspaces-workspace-retention",
-			Setup: (&workspacectrl.WorkspaceRetentionReconciler{
-				Client:   mgr.GetClient(),
-				History:  deps.processRuntime,
-				Activity: deps.processRuntime,
-				Config:   cfgRuntime.store,
-			}).SetupWithManager,
-		},
-		{
-			Name: "workspaces-environment-retention",
-			Setup: (&environmentctrl.WorkspaceEnvironmentRetentionReconciler{
-				Client:  mgr.GetClient(),
-				History: deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
@@ -486,20 +478,20 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "workspaces-actor",
-			Setup: needycontroller.NewActorReconciler(
+			Setup: actorctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needycontroller.Config{},
-				needycontroller.WithActorManagerConfig(cfgRuntime.store),
+				needypod.Config{},
+				actorctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
 		{
 			Name: "workspaces-needy",
-			Setup: needycontroller.NewReconciler(
+			Setup: daemonctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needycontroller.Config{},
-				needycontroller.WithManagerConfig(cfgRuntime.store),
+				needypod.Config{},
+				daemonctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
 		reconcilex.RegisterIf(cfgRuntime.watchConfigMap, "rc-manager-config", (&managerconfig.ConfigMapReconciler{

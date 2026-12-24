@@ -10,6 +10,14 @@ spec:
   pod:
     nodeSelector:
       pool.example.com/owner: beta
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 0
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"
 ---
 apiVersion: configs.rc.ayaka.io/v1alpha1
 kind: RuntimeDefinition
@@ -23,3 +31,11 @@ spec:
   pod:
     nodeSelector:
       pool.example.com/owner: alpha
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 0
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

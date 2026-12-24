@@ -31,8 +31,8 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -47,7 +47,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		in := managerconfig.DeviceInput{
 			Device:     new(devicesv1alpha1.Device),
 			Definition: def,
-			RuntimeDefinitions: []configsv1alpha1.RuntimeDefinition{
+			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions([]configsv1alpha1.RuntimeDefinition{
 				{
 					Name: "placement",
 					Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -55,7 +55,7 @@ func TestPlanDeviceRuntime(t *testing.T) {
 						Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"tier": "fast"}},
 					},
 				},
-			},
+			}...),
 		}
 		base, err := deviceobj.PlanRuntime(nil, in)
 		require.NoError(t, err)
@@ -124,9 +124,9 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		_, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{})
 		require.Error(t, err)
 
-		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		rejection, ok := errors.AsType[*deviceobj.Rejection](err)
 		require.True(t, ok)
-		assert.Equal(t, deviceobj.ReasonDefinitionNotFound, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonDefinitionNotFound, rejection.Reason)
 	})
 
 	t.Run("rejects cross-driver override with DriverMismatch", func(t *testing.T) {
@@ -147,9 +147,9 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		})
 		require.Error(t, err)
 
-		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		rejection, ok := errors.AsType[*deviceobj.Rejection](err)
 		require.True(t, ok)
-		assert.Equal(t, deviceobj.ReasonDriverMismatch, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonDriverMismatch, rejection.Reason)
 	})
 
 	t.Run("rejects duplicate endpoint port and reserved internal port", func(t *testing.T) {
@@ -173,9 +173,9 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		})
 		require.Error(t, err)
 
-		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		rejection, ok := errors.AsType[*deviceobj.Rejection](err)
 		require.True(t, ok)
-		assert.Equal(t, deviceobj.ReasonInvalidDriverConfig, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonInvalidDriverConfig, rejection.Reason)
 	})
 
 	t.Run("does not reject existing PVC on default VolumeMode drift", func(t *testing.T) {
@@ -195,9 +195,9 @@ func TestPlanDeviceRuntime(t *testing.T) {
 			Device:     new(devicesv1alpha1.Device),
 		})
 		require.Error(t, err)
-		condErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		rejection, ok := errors.AsType[*deviceobj.Rejection](err)
 		require.True(t, ok)
-		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, condErr.Reason)
+		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, rejection.Reason)
 
 		// Existing Device with an already-provisioned PVC tolerates default drift.
 		plan, err := deviceobj.PlanRuntime(nil, managerconfig.DeviceInput{
@@ -223,9 +223,9 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		})
 		require.Error(t, err)
 
-		explicitCondErr, ok := errors.AsType[*reconcilex.ConditionError](err)
+		explicitRejection, ok := errors.AsType[*deviceobj.Rejection](err)
 		require.True(t, ok)
-		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, explicitCondErr.Reason)
+		assert.Equal(t, deviceobj.ReasonUnsupportedVolumeMode, explicitRejection.Reason)
 	})
 }
 

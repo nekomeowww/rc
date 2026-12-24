@@ -41,7 +41,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
-	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 )
 
@@ -148,7 +147,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
 			WithObjects(sc, fallbackSC, ws, homePVC, runtimePod).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -208,8 +207,12 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		require.NoError(t, unstructured.SetNestedField(snap.Object, true, "status", "readyToUse"))
 		require.NoError(t, cli.Update(ctx, &snap))
 
-		_, err = reconciler.Reconcile(ctx, req)
-		require.NoError(t, err)
+		// One pass records Archived; the pass its status write starts
+		// deletes the Home PVC.
+		for range 2 {
+			_, err = reconciler.Reconcile(ctx, req)
+			require.NoError(t, err)
+		}
 
 		require.NoError(t, cli.Get(ctx, req.NamespacedName, current))
 		require.NotNil(t, current.Status.StorageArchive)
@@ -261,10 +264,10 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		assert.Empty(t, secrets.Items, "VolumeSnapshot wake must not mint any S3 STS credentials Secret")
 
 		// Pass 7: While runtime Pod is not ready and WFFC VolumeSnapshot PVC is still unbound with fallback configured,
-		// syncRunningPod polls at DefaultDependencyRequeue so ProvisioningFailed events trigger fallback promptly.
+		// the pass does not poll: the ProvisioningFailed Event watch starts the fallback pass.
 		res, err = reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.DefaultDependencyRequeue, res.RequeueAfter)
+		assert.Zero(t, res.RequeueAfter)
 
 		// ROOT CAUSE:
 		// Provisioning warnings stopped reconciliation before Suspend could
@@ -359,7 +362,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -440,7 +443,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -472,7 +475,10 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			require.NoError(t, unstructured.SetNestedField(failed.Object, "snapshot class invalid", "status", "error", "message"))
 			require.NoError(t, cli.Update(ctx, &failed))
 
-			// Controller checkpoints ArchiveFailed, deletes errored VolumeSnapshot, and backs off.
+			// One pass records ArchiveFailed; the pass its status write
+			// starts deletes the errored VolumeSnapshot and backs off.
+			_, err = reconciler.Reconcile(ctx, req)
+			require.NoError(t, err)
 			res, err := reconciler.Reconcile(ctx, req)
 			require.NoError(t, err)
 			assert.Equal(t, wantDelay, res.RequeueAfter, "attempt %d backoff must follow exponential schedule", i+1)
@@ -545,7 +551,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -651,7 +657,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(primarySC, plainSC, ws, failedPVC, failEvent).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -735,7 +741,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
 			WithObjects(sc, ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		store, err := managerconfig.NewStore(cfg, nil, "1")
@@ -840,7 +846,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC, staleSnap).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -923,7 +929,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, oldSnap).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -1023,7 +1029,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, pendingPVC, snap).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -1062,7 +1068,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		assert.Empty(t, snaps.Items, "owned VolumeSnapshot must be deleted once pending PVC is gone")
 	})
 
-	t.Run("polls immediate-binding VolumeSnapshot restore PVC when fallbackStorageClassName is configured", func(t *testing.T) {
+	t.Run("waits on Events for an immediate-binding VolumeSnapshot restore PVC when fallbackStorageClassName is configured", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := context.Background()
@@ -1125,7 +1131,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(primarySC, ws, pendingPVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -1138,6 +1144,6 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 
 		res, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
 		require.NoError(t, err)
-		assert.Equal(t, workspaceobj.DefaultDependencyRequeue, res.RequeueAfter, "immediate-binding VolumeSnapshot restore with fallbackStorageClassName must poll for ProvisioningFailed events")
+		assert.Zero(t, res.RequeueAfter, "the ProvisioningFailed Event watch starts the fallback pass instead of a poll")
 	})
 }

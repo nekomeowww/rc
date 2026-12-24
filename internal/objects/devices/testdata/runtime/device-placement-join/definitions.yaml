@@ -1,0 +1,40 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: sysbox-pool
+  generation: 4
+spec:
+  match:
+    runtimeClasses:
+      - sysbox-*
+  pod:
+    nodeSelector:
+      pool.example.com/name: sysbox
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 4
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"
+---
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: broken-when
+spec:
+  priority: 50
+  match:
+    when: "labels["
+status:
+  conditions:
+    - type: Accepted
+      status: "False"
+      observedGeneration: 0
+      reason: Invalid
+      message: |-
+        spec.match.when: Invalid value: "labels[": compile CEL expression: ERROR: <input>:1:8: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', '?', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+         | labels[
+         | .......^
+      lastTransitionTime: "2026-01-01T00:00:00Z"

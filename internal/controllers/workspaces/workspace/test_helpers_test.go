@@ -18,6 +18,7 @@ package workspacectrl
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -33,6 +35,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -107,6 +110,22 @@ func newTestSession(ctx context.Context, r *WorkspaceReconciler) reconcilex.Sess
 	return reconcilex.NewSession(ctx, r.kube())
 }
 
+// newTestDomainWorkspace wraps ws for a direct domain call, with its current
+// status as the recorded status of the pass.
+func newTestDomainWorkspace(ws *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) *workspace.Workspace {
+	return &workspace.Workspace{
+		Raw:      ws,
+		Plan:     resolved,
+		Recorded: ws.Status.DeepCopy(),
+	}
+}
+
+// recordTestArchiveStatus stands in for the status write between two passes:
+// the archive status the last call planned becomes the recorded status.
+func recordTestArchiveStatus(ws *workspace.Workspace) {
+	ws.Recorded.StorageArchive = ws.Plan.StorageArchiveStatus.DeepCopy()
+}
+
 type recordingProcessRuntime struct {
 	startedTarget  processruntime.Target
 	startedRequest processruntime.StartRequest
@@ -133,4 +152,59 @@ func (processRuntime *recordingProcessRuntime) Stop(_ context.Context, target pr
 	processRuntime.stoppedID = id
 
 	return processRuntime.stopState, nil
+}
+
+// withRetentionDefaults fills the collaborators a retention test does not
+// care about, so a test can build the reconciler from its clients alone.
+func withRetentionDefaults(t *testing.T, r *WorkspaceReconciler) *WorkspaceReconciler {
+	t.Helper()
+
+	if r.Config == nil {
+		r.Config = newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Needy.Image = "registry.example.com/needy:test"
+		})
+	}
+
+	if r.Scheme == nil {
+		r.Scheme = newTestScheme(t)
+	}
+
+	return r
+}
+
+const worktreeHolderIndexName = workspace.WorktreeHolderIndex
+
+const (
+	// testHoldFinalizer keeps a test object terminating.
+	testHoldFinalizer = "example.com/hold"
+	// testGatewayConfigMap names the data plane gateway ConfigMap of tests.
+	testGatewayConfigMap = "gateway"
+
+	stageStatus   = "status"
+	actionSuspend = "suspend"
+)
+
+func newWorktreeIndexObject() client.Object { return new(repositoriesv1alpha1.Worktree) }
+
+func worktreeHolderNames(obj client.Object) []string {
+	worktree, ok := obj.(*repositoriesv1alpha1.Worktree)
+	if !ok {
+		return nil
+	}
+
+	return workspace.WorktreeHolderIndexValues(worktree)
+}
+
+// asRejection returns the condition a domain call blocked on, whether it
+// returned a workspace BlockedError or a ConditionError of a shared model.
+func asRejection(err error) (*reconcilex.ConditionError, bool) {
+	if blocker, ok := workspaceobj.AsBlockedError(err); ok {
+		return &reconcilex.ConditionError{
+			Reason:       blocker.Reason,
+			Message:      blocker.Message,
+			RequeueAfter: blocker.RetryAfter,
+		}, true
+	}
+
+	return stderrors.AsType[*reconcilex.ConditionError](err)
 }

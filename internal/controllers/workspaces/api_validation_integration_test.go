@@ -39,6 +39,7 @@ import (
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -218,6 +219,8 @@ var _ = Describe("Workspace lifecycle API", func() {
 			Name:      "executor",
 			Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:       testRuntimeImage,
+				Storage:     &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				IdleTimeout: &metav1.Duration{Duration: time.Minute},
 				Needy:       &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}},
 			},
@@ -230,30 +233,31 @@ var _ = Describe("Workspace lifecycle API", func() {
 
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		Expect(k8sClient.Create(ctx, actor)).To(Succeed())
+		// The needy controller provisions the executor Secret.
+		Expect(k8sClient.Create(ctx, &corev1.Secret{Name: needypod.ExecutorSecretName(workspace.Name), Namespace: namespace.Name})).To(Succeed())
 
-		now := time.Now()
-		workspace.Status.Conditions = []metav1.Condition{
-			{
-				Type:               workspacesv1alpha1.WorkspaceConditionReady,
-				Status:             metav1.ConditionTrue,
-				Reason:             workspaceobj.ReasonWorkspaceReady,
-				LastTransitionTime: metav1.NewTime(now),
-				ObservedGeneration: workspace.Generation,
-			},
-		}
-		Expect(k8sClient.Status().Update(ctx, workspace)).To(Succeed())
+		// The runtime starts and turns Ready at now; the owner reconciler
+		// below runs after the idle timeout.
+		now := time.Now().Truncate(time.Second)
+		startWorkspaceRuntime(&workspacectrl.WorkspaceReconciler{
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Config:    mustTestManagerConfigStore(withTestNeedyImage),
+			Clock:     testingclock.NewFakeClock(now),
+		}, client.ObjectKeyFromObject(workspace))
 
 		session := reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient)))
 
 		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(clientErr).NotTo(HaveOccurred())
 
-		acquireLeaseOnUpdate := true
+		acquireLeaseOnPatch := true
 		intercepted := interceptor.NewClient(watchedClient, interceptor.Funcs{
-			Update: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
-				if acquireLeaseOnUpdate {
+			Patch: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if acquireLeaseOnPatch {
 					if _, ok := object.(*workspacesv1alpha1.Workspace); ok {
-						acquireLeaseOnUpdate = false
+						acquireLeaseOnPatch = false
 						current := new(workspacesv1alpha1.Workspace)
 						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
 
@@ -264,17 +268,21 @@ var _ = Describe("Workspace lifecycle API", func() {
 					}
 				}
 
-				return kubeClient.Update(ctx, object, opts...)
+				return kubeClient.Patch(ctx, object, patch, opts...)
 			},
 		})
 
-		owner := &workspacectrl.WorkspaceRetentionReconciler{
+		owner := &workspacectrl.WorkspaceReconciler{
 			Client:    intercepted,
 			APIReader: k8sClient,
-			Clock:     testingclock.NewFakePassiveClock(now.Add(2 * time.Minute)),
+			Scheme:    k8sClient.Scheme(),
+			Config:    mustTestManagerConfigStore(withTestNeedyImage),
+			Clock:     testingclock.NewFakeClock(now.Add(2 * time.Minute)),
 		}
 		_, err := owner.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "a concurrent lease invalidates the idle decision")
+		Expect(err).NotTo(HaveOccurred(), "a conflict ends the pass without an error")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		Expect(workspace.Spec.DesiredState).NotTo(Equal(workspacesv1alpha1.WorkspaceDesiredStateSuspended), "a concurrent lease invalidates the idle decision")
 		Expect(workspacesmodel.ReleaseExecutorLease(session, client.ObjectKeyFromObject(workspace), actor.UID)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 

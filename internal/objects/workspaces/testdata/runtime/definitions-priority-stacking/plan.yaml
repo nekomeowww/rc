@@ -13,7 +13,7 @@ definition:
           inPlace: {}
     storage:
       lxcfs:
-        supported: false
+        supported: true
       volume:
         modes:
         - Filesystem
@@ -35,6 +35,7 @@ homeVolume:
   effective: Filesystem
   requested: Filesystem
   requestedSource: Builtin
+lxcfsDir: /var/lib/lxcfs
 placement:
   nodeSelector:
     pool.example.com/tier: high
@@ -42,7 +43,13 @@ placement:
   - effect: NoSchedule
     key: pool.example.com/high
     operator: Exists
+resolution:
+  action: Create
+  runtime:
+    definition:
+      name: aa-high-priority
+    fingerprint: ae1f533d9e70b294767b65bebff4a5739f9fb1ef752d0e1794b74686d1765762
 resourcePlan:
   resources: {}
 useBlockDocker: false
-useLxcfs: false
+useLxcfs: true

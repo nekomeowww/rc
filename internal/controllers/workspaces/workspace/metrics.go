@@ -31,6 +31,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // RegisterWorkspaceMetricsObserver registers an OpenTelemetry observable gauge
@@ -122,9 +123,6 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 		}
 
 		return metrics.WorkspacePhaseSuspended
-	}
-	if meta.IsStatusConditionTrue(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded) {
-		return metrics.WorkspacePhaseDegraded
 	}
 	if ready == nil {
 		return metrics.WorkspacePhasePending
@@ -282,6 +280,39 @@ func captureWorkspaceStatusSnapshot(ws *workspacesv1alpha1.Workspace) workspaceS
 	}
 
 	return snap
+}
+
+// recordMetrics records the lifecycle transition this pass makes. It runs
+// last, after retention projected the Ready condition the runner writes.
+//
+// NOTICE: a pass whose status write conflicts has recorded a transition
+// that the next pass makes again. The tracker keeps start and suspend
+// durations from being counted twice; a repeated failure reason is counted
+// once per generation.
+func (r *WorkspaceReconciler) recordMetrics(state *workspaceState) (reconcilex.Observation, error) {
+	if r.Metrics == nil {
+		return reconcilex.Observation{}, nil
+	}
+
+	raw := state.raw()
+	before := captureWorkspaceStatusSnapshot(&workspacesv1alpha1.Workspace{Status: *state.ws.Recorded})
+	after := captureWorkspaceStatusSnapshot(raw)
+
+	if after.ready == nil || before.equal(after) {
+		return reconcilex.Observation{}, nil
+	}
+
+	r.recordWorkspaceTransition(state, state.Key(), before, raw, after.ready.Status, after.ready.Reason, state.Generation(), state.Now())
+
+	return reconcilex.Observation{}, nil
+}
+
+func (s workspaceStatusSnapshot) equal(other workspaceStatusSnapshot) bool {
+	sameReady := (s.ready == nil) == (other.ready == nil) &&
+		(s.ready == nil || (s.ready.Status == other.ready.Status && s.ready.Reason == other.ready.Reason))
+
+	return sameReady && s.observedGeneration == other.observedGeneration &&
+		s.suspendedAt.Equal(other.suspendedAt) && s.runningSince.Equal(other.runningSince)
 }
 
 func (r *WorkspaceReconciler) recordWorkspaceTransition(

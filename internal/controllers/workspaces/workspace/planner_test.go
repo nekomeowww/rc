@@ -17,7 +17,6 @@ limitations under the License.
 package workspacectrl
 
 import (
-	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +28,6 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -78,7 +76,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		}
 
 		_, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "UnsupportedOS", rej.Reason)
 		assert.Zero(t, rej.RequeueAfter)
@@ -97,7 +95,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		}
 
 		_, err := workspaceobj.PlanPlatform(ws, newTestWorkspaceManagerConfig(t, ws, baseMutate))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "OSPlacementConflict", rej.Reason)
 		assert.Zero(t, rej.RequeueAfter)
@@ -193,7 +191,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 			cfg := newTestWorkspaceManagerConfig(t, ws, baseMutate, tc.policyOverride)
 			_, err := workspaceobj.PlanPlatform(ws, cfg)
-			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			rej, ok := asRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
 			assert.Zero(t, rej.RequeueAfter)
@@ -302,7 +300,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 			cfg := newTestWorkspaceManagerConfig(t, ws, baseMutate, tc.policyOverride)
 			_, err := workspaceobj.PlanPlatform(ws, cfg)
-			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			rej, ok := asRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
 			assert.Zero(t, rej.RequeueAfter)
@@ -348,7 +346,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		resolved := &workspaceobj.ResolvedWorkspace{}
 
 		err := workspaceobj.PlanBlankWorkspace(ws, resolved)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "StorageRequired", rej.Reason)
 		assert.Zero(t, rej.RequeueAfter)

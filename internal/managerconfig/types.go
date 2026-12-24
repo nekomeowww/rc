@@ -131,16 +131,14 @@ type LifecycleConfig struct {
 
 // DockerConfig configures cluster-level Docker-in-Docker sidecar behavior.
 type DockerConfig struct {
-	RuntimeClass              string              `json:"runtimeClass,omitempty"`
-	AllowUnsafeDefaultRuntime *bool               `json:"allowUnsafeDefaultRuntime,omitempty"`
-	DinDImage                 string              `json:"dindImage,omitempty"`
-	NodeSelector              map[string]string   `cfval:"atomic"                             json:"nodeSelector,omitempty"`
-	Tolerations               []corev1.Toleration `cfval:"clone=cloneObjects"                 json:"tolerations,omitempty"`
-	StorageClass              string              `json:"storageClass,omitempty"`
-	StorageVolumeMode         string              `json:"storageVolumeMode,omitempty"`
-	DefaultStorage            *resource.Quantity  `cfval:"atomic"                             json:"defaultStorage,omitempty"`
-	RegistryMirror            string              `json:"registryMirror,omitempty"`
-	Lazy                      *bool               `json:"lazy,omitempty"`
+	RuntimeClass              string             `json:"runtimeClass,omitempty"`
+	AllowUnsafeDefaultRuntime *bool              `json:"allowUnsafeDefaultRuntime,omitempty"`
+	DinDImage                 string             `json:"dindImage,omitempty"`
+	StorageClass              string             `json:"storageClass,omitempty"`
+	StorageVolumeMode         string             `json:"storageVolumeMode,omitempty"`
+	DefaultStorage            *resource.Quantity `cfval:"atomic"                             json:"defaultStorage,omitempty"`
+	RegistryMirror            string             `json:"registryMirror,omitempty"`
+	Lazy                      *bool              `json:"lazy,omitempty"`
 }
 
 func (c DockerConfig) allowsDefaultEnabled() bool {

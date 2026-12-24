@@ -46,22 +46,27 @@ func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
 	t.Parallel()
 
 	for _, test := range []struct {
-		name      string
-		mode      storagev1.VolumeBindingMode
-		wantPod   bool
-		wantState string
+		name    string
+		mode    storagev1.VolumeBindingMode
+		wantPod bool
+		// A WaitForFirstConsumer home is ready for the runtime Pod that binds
+		// it, so StorageReady is True while it waits.
+		wantStatus metav1.ConditionStatus
+		wantState  string
 	}{
 		{
-			name:      "WaitForFirstConsumerCreatesRuntimePod",
-			mode:      storagev1.VolumeBindingWaitForFirstConsumer,
-			wantPod:   true,
-			wantState: "WaitingForFirstConsumer",
+			name:       "WaitForFirstConsumerCreatesRuntimePod",
+			mode:       storagev1.VolumeBindingWaitForFirstConsumer,
+			wantPod:    true,
+			wantStatus: metav1.ConditionTrue,
+			wantState:  "WaitingForFirstConsumer",
 		},
 		{
-			name:      "ImmediateWaitsForBound",
-			mode:      storagev1.VolumeBindingImmediate,
-			wantPod:   false,
-			wantState: "Provisioning",
+			name:       "ImmediateWaitsForBound",
+			mode:       storagev1.VolumeBindingImmediate,
+			wantPod:    false,
+			wantStatus: metav1.ConditionFalse,
+			wantState:  "Provisioning",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -90,7 +95,7 @@ func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 				WithStatusSubresource(workspace, &corev1.PersistentVolumeClaim{}).
 				WithObjects(class, workspace).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				Build()
 			reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 			key := client.ObjectKeyFromObject(workspace)
@@ -123,7 +128,7 @@ func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
 			requirements.NoError(kubeClient.Get(ctx, key, workspace))
 			storage := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.ConditionStorageReady)
 			requirements.NotNil(storage)
-			requirements.Equal(metav1.ConditionFalse, storage.Status)
+			requirements.Equal(test.wantStatus, storage.Status)
 			requirements.Equal(test.wantState, storage.Reason)
 		})
 	}
@@ -181,7 +186,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 				WithStatusSubresource(workspace, home).
 				WithObjects(workspace, home).
 				Build()
@@ -223,7 +228,9 @@ func TestVolumeClaimExpansion(t *testing.T) {
 			require.NoError(t, kubeClient.Get(ctx, key, updatedWorkspace))
 			require.NotNil(t, updatedWorkspace.Status.HomeStorageCapacity)
 			assert.Equal(t, resource.MustParse("50Gi"), *updatedWorkspace.Status.HomeStorageCapacity)
-			assert.Nil(t, meta.FindStatusCondition(updatedWorkspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing))
+			resizing = meta.FindStatusCondition(updatedWorkspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing)
+			require.NotNil(t, resizing)
+			assert.Equal(t, metav1.ConditionFalse, resizing.Status)
 		})
 
 		t.Run("reports ShrinkUnsupported without modifying PVC when desired size is smaller", func(t *testing.T) {
@@ -303,7 +310,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 			WithIndex(&workspacesv1alpha1.Workspace{}, environmentctrl.ReferenceIndexField, func(object client.Object) []string {
 				ws, _ := object.(*workspacesv1alpha1.Workspace)
 				return environmentctrl.ExtractWorkspaceReferences(ws)

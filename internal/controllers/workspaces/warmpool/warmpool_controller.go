@@ -39,12 +39,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
@@ -95,7 +95,7 @@ func (r *WorkspaceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
 			reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.warmPoolsForRuntimeDefinition),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+			builder.WithPredicates(runtimedefinitionctrl.ResolverInputChanged()),
 		)
 	if r.ConfigReloadEvents != nil {
 		ctrlBuilder = ctrlBuilder.WatchesRawSource(source.Channel(r.ConfigReloadEvents, &handler.EnqueueRequestForObject{}))
@@ -285,9 +285,6 @@ func createWarmPod(
 	}
 
 	dockerEnabled := cfg.DockerEnabled().ToValue()
-	if dockerEnabled && !cfg.Docker.IsEnabled() && !rtPlan.AllowsDockerWithoutFlag() {
-		return fmt.Errorf("warm pool %s requested docker but cluster docker is disabled", pool.Name)
-	}
 
 	// NOTICE: 8 base32 chars (40 bits) keeps warm Pod names short while avoiding
 	// collisions at normal pool churn rates.

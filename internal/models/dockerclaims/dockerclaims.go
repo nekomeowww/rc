@@ -19,6 +19,7 @@ limitations under the License.
 package dockerclaims
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -68,11 +69,21 @@ func FindOneLive(s reconcilex.Session, namespace, name string) (*corev1.Persiste
 
 // FindAdoptedWarmLiveOf locates a non-terminating ephemeral Docker PVC adopted
 // from a WarmPool Pod (either via label or the legacy "<runtimePodName>-docker"
-// naming convention). It returns (nil, nil) when none exists.
+// naming convention) through the live APIReader. It returns (nil, nil) when
+// none exists.
 func FindAdoptedWarmLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
+	return findAdoptedWarm(session, session.Kube().LiveReader(), ws)
+}
+
+// FindAdoptedWarmOf is FindAdoptedWarmLiveOf reading the informer cache.
+func FindAdoptedWarmOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
+	return findAdoptedWarm(session, session.Kube().Client(), ws)
+}
+
+func findAdoptedWarm(ctx context.Context, reader client.Reader, ws *workspacesv1alpha1.Workspace) (*corev1.PersistentVolumeClaim, error) {
 	claims := new(corev1.PersistentVolumeClaimList)
 
-	err := session.Kube().LiveReader().List(session, claims, client.InNamespace(ws.Namespace), client.MatchingLabels{
+	err := reader.List(ctx, claims, client.InNamespace(ws.Namespace), client.MatchingLabels{
 		workspacesv1alpha1.WorkspaceManagedByLabel:  ws.Name,
 		workspacesv1alpha1.WorkspaceVolumeRoleLabel: workspacesv1alpha1.WorkspaceVolumeRoleEphemeralDocker,
 	})
@@ -88,16 +99,22 @@ func FindAdoptedWarmLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Wo
 		}
 	}
 
-	if ws.Status.RuntimePodName == "" || ws.Status.RuntimePodName == ws.Name {
+	if ws.Status.PodName == "" || ws.Status.PodName == ws.Name {
 		return nil, nil
 	}
 
-	claim, err := FindOneLive(session, ws.Namespace, ws.Status.RuntimePodName+"-docker")
+	claim := new(corev1.PersistentVolumeClaim)
+
+	err = reader.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: ws.Status.PodName + "-docker"}, claim)
 	if err != nil {
-		return nil, fmt.Errorf("get adopted warm Docker PVC %s-docker: %w", ws.Status.RuntimePodName, err)
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("get adopted warm Docker PVC %s-docker: %w", ws.Status.PodName, err)
 	}
 
-	if claim == nil || IsTerminating(claim) || !IsOwnedBy(claim, ws) {
+	if IsTerminating(claim) || !IsOwnedBy(claim, ws) {
 		return nil, nil
 	}
 
@@ -149,8 +166,8 @@ func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 	}
 
 	candidates := []string{EphemeralName(ws.Name)}
-	if ws.Status.RuntimePodName != "" && ws.Status.RuntimePodName != ws.Name {
-		candidates = append(candidates, ws.Status.RuntimePodName+"-docker")
+	if ws.Status.PodName != "" && ws.Status.PodName != ws.Name {
+		candidates = append(candidates, ws.Status.PodName+"-docker")
 	}
 
 	for _, claimName := range candidates {

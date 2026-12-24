@@ -1,5 +1,15 @@
 # Runtime Definitions, Sysbox DinD, and Kubernetes DRA GPU Support
 
+> **Migration notice (ADR 0016):** RuntimeDefinitions no longer stack.
+> Exactly one definition, the selecting one with the highest priority, applies
+> to a workload; a tie at the top fails resolution. Its Pod requirements
+> combine with the workload's by one rule per field, and conflicts fail
+> resolution. Manager config `docker.nodeSelector` and `docker.tolerations`
+> (and their flags) are removed; express them as a RuntimeDefinition. Resize
+> behavior comes only from Capabilities. See
+> [ADR 0016](../adr/0016-resolve-one-runtime-definition-per-workload.md).
+> The sections below describe the design before that decision.
+
 ## Context
 
 `rc` originally assumed a narrow set of runtime pairings:

@@ -24,8 +24,9 @@ import (
 //
 // Retention can update the idle deadline after the runtime Pod is deleted
 // but before the runtime controller publishes Stopping. The stale patch
-// surfaced as a reconcile error. Requeue from a new read without repeating
-// the deletion or creating a replacement Pod.
+// surfaced as a reconcile error. The conflict now ends the pass without an
+// error or a requeue: the competing write's event starts a pass from a new
+// read, which neither repeats the deletion nor creates a replacement Pod.
 func TestWorkspaceSuspendStatusConflict(t *testing.T) {
 	t.Parallel()
 
@@ -48,10 +49,10 @@ func TestWorkspaceSuspendStatusConflict(t *testing.T) {
 			ws.Spec.IdleTimeout = &metav1.Duration{Duration: 15 * time.Minute}
 			require.NoError(t, f.client.Update(f.ctx, ws))
 			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
-			retention := &WorkspaceRetentionReconciler{
+			retention := withRetentionDefaults(t, &WorkspaceReconciler{
 				Client: f.client, APIReader: f.client,
 				Clock: clocktesting.NewFakeClock(ready.LastTransitionTime.Add(16 * time.Minute)),
-			}
+			})
 			_, err := retention.Reconcile(f.ctx, req)
 			require.NoError(t, err)
 			require.NoError(t, f.client.Get(f.ctx, req.NamespacedName, ws))
@@ -92,7 +93,7 @@ func TestWorkspaceSuspendStatusConflict(t *testing.T) {
 			result, err := f.reconciler.Reconcile(f.ctx, req)
 			require.NoError(t, err)
 			if interleave {
-				require.Positive(t, result.RequeueAfter)
+				require.Zero(t, result.RequeueAfter, "the competing write's event starts the next pass")
 
 				current := new(workspacesv1alpha1.Workspace)
 				require.NoError(t, f.client.Get(f.ctx, req.NamespacedName, current))

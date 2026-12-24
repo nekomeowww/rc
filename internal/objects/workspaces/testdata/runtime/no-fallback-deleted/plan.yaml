@@ -1,0 +1,4 @@
+error:
+  message: the applied RuntimeDefinition "retired-pool" was deleted; rc does not fall
+    back to another RuntimeDefinition
+  reason: AppliedRuntimeDefinitionUnavailable

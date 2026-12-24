@@ -289,7 +289,7 @@ globalDefault: false
 			Expect(err).NotTo(HaveOccurred())
 
 			Eventually(func(g Gomega) {
-				pod := workspaceField(g, workspaceNamespace, workspaceName, "{.status.runtimePodName}")
+				pod := workspaceField(g, workspaceNamespace, workspaceName, "{.status.podName}")
 				uid, err := utils.GetJSONPath(workspaceNamespace, "pod", pod, "{.metadata.uid}")
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(uid).NotTo(Equal(podUID))
@@ -394,7 +394,7 @@ func workspaceExecField(g Gomega, name, jsonPath string) string {
 
 func runtimePodName(ns, name string) string {
 	GinkgoHelper()
-	pod := workspaceText(ns, name, "{.status.runtimePodName}")
+	pod := workspaceText(ns, name, "{.status.podName}")
 	Expect(pod).NotTo(BeEmpty())
 	return pod
 }
@@ -421,7 +421,7 @@ func podAnnotation(ns, name, escapedKey string) string {
 }
 
 func podMap(g Gomega, ns, name, jsonPath string) map[string]string {
-	pod := workspaceField(g, ns, name, "{.status.runtimePodName}")
+	pod := workspaceField(g, ns, name, "{.status.podName}")
 	output, err := utils.GetJSONPath(ns, "pod", pod, jsonPath)
 	g.Expect(err).NotTo(HaveOccurred())
 	values := map[string]string{}
@@ -435,7 +435,7 @@ func podMap(g Gomega, ns, name, jsonPath string) map[string]string {
 // the same bridge the controller uses. The runner image has no rc-kube, so
 // this also checks that the controller injected one.
 func runtimeProcesses(g Gomega, ns, name string) []processEntry {
-	pod := workspaceField(g, ns, name, "{.status.runtimePodName}")
+	pod := workspaceField(g, ns, name, "{.status.podName}")
 	output, err := utils.Kubectl("exec", pod, "-n", ns, "-c", "rc-kube", "--", "/opt/rc/bin/rc-kube", "process", "list")
 	g.Expect(err).NotTo(HaveOccurred())
 	entries := []processEntry{}

@@ -32,6 +32,17 @@ const (
 	AnnotationWarmPoolPVC                 = metadata.AnnotationDeviceWarmPoolPVC
 	AnnotationWarmPoolInternalTokenSecret = metadata.AnnotationDeviceWarmPoolInternalTokenSecret
 
+	LabelDeviceDefinition   = metadata.LabelDeviceDefinition
+	LabelWarmPoolState      = metadata.LabelDeviceWarmPoolState
+	LabelWorkspaceDevices   = metadata.LabelDeviceWorkspace
+	AnnotationPoolKeyDigest = metadata.AnnotationDevicePoolKeyDigest
+
+	// WarmPoolStateAvailable marks a warm replica that a Device may claim.
+	WarmPoolStateAvailable = "available"
+	// WarmPoolStateClaimed marks a warm replica, and its companions, that a
+	// Device claimed.
+	WarmPoolStateClaimed = "claimed"
+
 	WorkspaceDevicesManifestKey = "manifest.json"
 
 	maxPortNameLength = 15
@@ -95,3 +106,6 @@ func WarmReplicaPVCName(poolName, suffix string) string {
 func WarmReplicaTokenSecretName(poolName, suffix string) string {
 	return k8sutils.FormatDNS1123LabelWithHash("rc-dwp-"+poolName, "-"+suffix+"-internal-token")
 }
+
+// kindDeviceWarmPool is the Kind of DeviceWarmPool owners.
+const kindDeviceWarmPool = "DeviceWarmPool"

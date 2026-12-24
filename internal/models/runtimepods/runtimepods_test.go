@@ -63,7 +63,7 @@ func TestRuntimePods(t *testing.T) {
 			Name:      "ws-1",
 			Namespace: testNamespace,
 			UID:       "ws-1-uid",
-			Status:    workspacesv1alpha1.WorkspaceStatus{RuntimePodName: adoptedPod},
+			Status:    workspacesv1alpha1.WorkspaceStatus{PodName: adoptedPod},
 		}
 		cachedPod := &corev1.Pod{
 			Name:        adoptedPod,

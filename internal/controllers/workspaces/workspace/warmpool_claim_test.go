@@ -96,7 +96,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 	}
 	kube := k8stest.NewFakeClientBuilder(t, pool, ws).
 		WithStatusSubresource(pool).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 		Build()
 	poolController := warmpoolctrl.WorkspaceWarmPoolReconciler{
 		Client:    kube,
@@ -151,9 +151,27 @@ func tryClaimWarmPool(
 ) (bool, error) {
 	t.Helper()
 
-	wsCtx := newTestWorkspaceContext(t, ctx, r, ws)
+	claim, err := (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(newTestSession(ctx, r))
+	if err != nil || claim == nil {
+		return false, err
+	}
 
-	return (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(wsCtx, commitWarmPoolClaimStatus(wsCtx, ws, resolved))
+	// Stands in for the status write at the end of the pass, which publishes
+	// what the ClaimWarmPod phase recorded.
+	before := ws.DeepCopy()
+	ws.Status.PodName = claim.PodName
+	ws.Status.HomeVolumeClaimName = claim.HomeClaimName
+
+	if ws.Status.RuntimeImage == "" {
+		ws.Status.RuntimeImage = resolved.Image
+	}
+
+	err = r.Client.Status().Patch(ctx, ws, client.MergeFrom(before))
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 func TestWarmPoolClaim(t *testing.T) {
@@ -198,7 +216,7 @@ func TestWarmPoolClaim(t *testing.T) {
 					t.Helper()
 
 					pod := &f.pods[0]
-					pod.Finalizers = []string{"example.com/hold"}
+					pod.Finalizers = []string{testHoldFinalizer}
 					require.NoError(t, f.kube.Update(t.Context(), pod))
 					require.NoError(t, f.kube.Delete(t.Context(), pod))
 				},
@@ -213,14 +231,14 @@ func TestWarmPoolClaim(t *testing.T) {
 
 					f.ws.Labels = map[string]string{"tier": "scheduled"}
 					cfg := resolveTestWorkspaceConfig(t, f.reconciler(f.kube), t.Context(), f.ws)
-					def := configsv1alpha1.RuntimeDefinition{
+					def := *k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 						Name: "scheduled-runtime",
 						Spec: configsv1alpha1.RuntimeDefinitionSpec{
 							Match: configsv1alpha1.RuntimeDefinitionMatch{Labels: map[string]string{"tier": "scheduled"}},
 							Pod:   &runtimedef.PodRequirements{NodeSelector: map[string]string{"storage": "ssd"}},
 						},
-					}
-					plan, err := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def})
+					})
+					plan, err := cfg.PlanRuntimeDefinitionForWorkspace(f.ws, f.resolved, []configsv1alpha1.RuntimeDefinition{def}, false)
 					require.NoError(t, err)
 					require.Equal(t, "ssd", plan.Placement.NodeSelector["storage"])
 
@@ -338,7 +356,7 @@ func TestWarmPoolClaim(t *testing.T) {
 
 				key := client.ObjectKeyFromObject(f.ws)
 				check.NoError(f.kube.Get(ctx, key, f.ws))
-				check.Empty(f.ws.Status.RuntimePodName)
+				check.Empty(f.ws.Status.PodName)
 				check.Empty(f.ws.Status.HomeVolumeClaimName)
 
 				pods := new(corev1.PodList)
@@ -366,7 +384,7 @@ func TestWarmPoolClaim(t *testing.T) {
 				check.NoError(err)
 				check.True(claimed)
 				check.NoError(f.kube.Get(ctx, key, f.ws))
-				verify.Equal(first.Name, f.ws.Status.RuntimePodName)
+				verify.Equal(first.Name, f.ws.Status.PodName)
 				verify.Equal(home.Name, f.ws.Status.HomeVolumeClaimName)
 				verify.Equal(testRunnerImage, f.ws.Status.RuntimeImage)
 				check.NoError(f.kube.Get(ctx, homeKey, home))
@@ -467,11 +485,11 @@ func TestWarmPoolClaim(t *testing.T) {
 				check.True(apierrors.IsConflict(staleWrite), "both workspaces must have selected the same pod")
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(f.ws), f.ws))
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(winner), winner))
-				verify.Equal(contested, winner.Status.RuntimePodName)
+				verify.Equal(contested, winner.Status.PodName)
 
 				if tc.replicas == 1 {
 					verify.False(claimed)
-					verify.Empty(f.ws.Status.RuntimePodName)
+					verify.Empty(f.ws.Status.PodName)
 					verify.Empty(f.ws.Status.HomeVolumeClaimName)
 				} else {
 					verify.True(claimed)
@@ -488,7 +506,7 @@ func TestWarmPoolClaim(t *testing.T) {
 
 					check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 					verify.True(metav1.IsControlledBy(pod, owner))
-					verify.Equal(pod.Name, owner.Status.RuntimePodName)
+					verify.Equal(pod.Name, owner.Status.PodName)
 
 					home := new(corev1.PersistentVolumeClaim)
 					check.NoError(f.kube.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: workspaceobj.PodHomeClaimName(pod)}, home))
@@ -577,7 +595,7 @@ defaults:
 				check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 
 				if tc.wantWarm {
-					verify.Equal(pod.Name, f.ws.Status.RuntimePodName)
+					verify.Equal(pod.Name, f.ws.Status.PodName)
 					verify.Equal(warm.Name, home.Name)
 					verify.True(metav1.IsControlledBy(pod, f.ws))
 
@@ -646,7 +664,7 @@ defaults:
 			check.True(claimed)
 			assert.Equal(t, []string{workspaceobj.PodHomeClaimName(first), home.Name}, homeReads)
 			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(f.ws), f.ws))
-			assert.Equal(t, second.Name, f.ws.Status.RuntimePodName)
+			assert.Equal(t, second.Name, f.ws.Status.PodName)
 			assert.Equal(t, home.Name, f.ws.Status.HomeVolumeClaimName)
 			check.NoError(f.kube.Get(ctx, client.ObjectKeyFromObject(first), first))
 			assert.True(t, metav1.IsControlledBy(first, f.pool))
@@ -792,7 +810,7 @@ func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platfo
 	}
 
 	res.HomeVolume.Requested = cfg.HomeVolumeMode()
-	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil)
+	plan, err := cfg.PlanRuntimeDefinitionForWorkspace(ws, res, nil, false)
 	require.NoError(t, err)
 
 	res.RuntimeDef = plan

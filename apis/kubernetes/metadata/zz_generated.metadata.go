@@ -4,6 +4,14 @@ package metadata
 
 // Kubernetes label keys owned by rc.
 const (
+	// LabelSecretConsumer: Marks a Secret that rc reads through its informer
+	// cache, and names the domain that reads it. The Credential and
+	// AgentCredential controllers add it to the Secrets they reference, and the
+	// needy controllers add it to the Secrets they create. rcctl adds it to the
+	// environment Secret of a WorkspaceExec. The manager may restrict its Secret
+	// cache to Secrets that carry this key, so a Secret without it is invisible to
+	// cached reads.
+	LabelSecretConsumer = "rc.ayaka.io/secret-consumer"
 	// LabelDeviceDefinition: Identifies the DeviceDefinition backing a Device or
 	// DeviceWarmPool sub-resource.
 	LabelDeviceDefinition = "devices.rc.ayaka.io/definition"
@@ -223,6 +231,15 @@ func AllAnnotations() []Instance {
 }
 
 var allLabels = []Instance{
+	{
+		Description: "Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. rcctl adds it to the environment Secret of a WorkspaceExec. The manager may restrict its Secret cache to Secrets that carry this key, so a Secret without it is invisible to cached reads.",
+		Group:       "configs",
+		Kind:        KindLabel,
+		Name:        LabelSecretConsumer,
+		Resources:   []string{"Secret"},
+		Stage:       StageAlpha,
+		Values:      []string{"credentials", "needy", "workspaceexec"},
+	},
 	{
 		Description: "Identifies the DeviceDefinition backing a Device or DeviceWarmPool sub-resource.",
 		Group:       "devices",

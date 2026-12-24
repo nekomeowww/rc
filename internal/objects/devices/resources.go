@@ -26,7 +26,6 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
@@ -65,7 +64,7 @@ func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDevi
 
 	plan, err := resourceclaim.PlanForPod(input)
 	if err != nil {
-		return resourceclaim.PodPlan{}, nil, reconcilex.PermanentRejection(ReasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
+		return resourceclaim.PodPlan{}, nil, reject(ReasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
 	}
 
 	return plan, tmpl, nil
@@ -73,7 +72,7 @@ func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDevi
 
 func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceGPU, dra managerconfig.GPUDRAConfig) (*resourcev1.ResourceClaimTemplate, error) {
 	if dra.DeviceClassName == "" {
-		return nil, reconcilex.PermanentRejection(
+		return nil, reject(
 			reasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
 		)
@@ -84,7 +83,7 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 	kind, label := "Device", LabelDeviceName
 	if in.WarmPool != nil {
 		target = &in.WarmPool.ObjectMeta
-		kind, label = "DeviceWarmPool", LabelWarmPoolName
+		kind, label = kindDeviceWarmPool, LabelWarmPoolName
 	} else {
 		target = &in.Device.ObjectMeta
 	}
@@ -113,7 +112,7 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 		Labels: map[string]string{label: target.Name},
 	})
 	if err != nil {
-		return nil, reconcilex.PermanentRejection(reasonDRAPlanInvalid, err.Error())
+		return nil, reject(reasonDRAPlanInvalid, err.Error())
 	}
 
 	return tmpl, nil

@@ -2,7 +2,7 @@ metadata:
   annotations:
     workspaces.rc.ayaka.io/runtime-config-hash: 6b71e9c3e1037cad
     workspaces.rc.ayaka.io/runtime-policy: platform-v3
-    workspaces.rc.ayaka.io/topology: f01e9729d191cb32e69dedd5bd879bdf6732ccd4ca500143897bf914a5c53d90
+    workspaces.rc.ayaka.io/topology: 4700bbe3fca5dadb85a33f905b8aa28fd8cc6a1c59d47efd9863b5940d9fa7ff
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -61,6 +61,30 @@ spec:
     - mountPath: /mnt/rc/worktrees
       mountPropagation: HostToContainer
       name: hot-worktree-roots
+    - mountPath: /proc/cpuinfo
+      name: lxcfs-proc-cpuinfo
+      readOnly: true
+    - mountPath: /proc/meminfo
+      name: lxcfs-proc-meminfo
+      readOnly: true
+    - mountPath: /proc/stat
+      name: lxcfs-proc-stat
+      readOnly: true
+    - mountPath: /proc/uptime
+      name: lxcfs-proc-uptime
+      readOnly: true
+    - mountPath: /proc/loadavg
+      name: lxcfs-proc-loadavg
+      readOnly: true
+    - mountPath: /proc/diskstats
+      name: lxcfs-proc-diskstats
+      readOnly: true
+    - mountPath: /proc/swaps
+      name: lxcfs-proc-swaps
+      readOnly: true
+    - mountPath: /sys/devices/system/cpu/online
+      name: lxcfs-sys-devices-system-cpu-online
+      readOnly: true
     - mountPath: /run/rc
       name: rc-runtime
     - mountPath: /opt/rc/bin
@@ -102,6 +126,38 @@ spec:
       path: /var/lib/rc/hot-mounts/team-a/00000000-0000-0000-0000-000000000001/roots
       type: DirectoryOrCreate
     name: hot-worktree-roots
+  - hostPath:
+      path: /var/lib/lxcfs/proc/cpuinfo
+      type: File
+    name: lxcfs-proc-cpuinfo
+  - hostPath:
+      path: /var/lib/lxcfs/proc/meminfo
+      type: File
+    name: lxcfs-proc-meminfo
+  - hostPath:
+      path: /var/lib/lxcfs/proc/stat
+      type: File
+    name: lxcfs-proc-stat
+  - hostPath:
+      path: /var/lib/lxcfs/proc/uptime
+      type: File
+    name: lxcfs-proc-uptime
+  - hostPath:
+      path: /var/lib/lxcfs/proc/loadavg
+      type: File
+    name: lxcfs-proc-loadavg
+  - hostPath:
+      path: /var/lib/lxcfs/proc/diskstats
+      type: File
+    name: lxcfs-proc-diskstats
+  - hostPath:
+      path: /var/lib/lxcfs/proc/swaps
+      type: File
+    name: lxcfs-proc-swaps
+  - hostPath:
+      path: /var/lib/lxcfs/sys/devices/system/cpu/online
+      type: File
+    name: lxcfs-sys-devices-system-cpu-online
   - emptyDir:
       medium: Memory
       sizeLimit: 64Mi

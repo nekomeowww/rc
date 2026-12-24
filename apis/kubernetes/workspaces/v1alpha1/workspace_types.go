@@ -23,6 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // WorkspaceDesiredState controls whether a runtime Pod should exist.
@@ -38,12 +40,30 @@ const (
 	WorkspaceDesiredStateSuspended                   WorkspaceDesiredState    = "Suspended"
 	WorkspaceRetentionPolicyRetain                   WorkspaceRetentionPolicy = "Retain"
 	WorkspaceRetentionPolicyDeleteAfterProcessesExit WorkspaceRetentionPolicy = "DeleteAfterProcessesExit"
-	WorkspaceConditionDegraded                                                = "Degraded"
 	WorkspaceConditionReady                                                   = ConditionReady
 	WorkspaceConditionOutdated                                                = ConditionOutdated
 	WorkspaceConditionStorageReady                                            = ConditionStorageReady
 	WorkspaceConditionResourcesResizing                                       = ConditionResourcesResizing
 	WorkspaceConditionStorageResizing                                         = ConditionStorageResizing
+	// WorkspaceConditionRuntimeResolved reports whether the Workspace resolves
+	// to one Workspace Plan: its platform, Environments, image, and exactly one
+	// RuntimeDefinition (ADR 0016). A running Workspace Pod keeps running when
+	// it becomes False, so it does not count toward Ready.
+	WorkspaceConditionRuntimeResolved = "RuntimeResolved"
+	// WorkspaceConditionDependenciesReady reports whether every object the
+	// Workspace Plan mounts or reads exists and is ready: Worktrees,
+	// Repositories, ConfigMaps, Secrets, credentials, and services.
+	WorkspaceConditionDependenciesReady = "DependenciesReady"
+	// WorkspaceConditionSuspended is True while desiredState is Suspended. Its
+	// reason tells whether suspension has finished (Suspended) or is still
+	// stopping the Workspace Pod or archiving the home volume.
+	WorkspaceConditionSuspended = "Suspended"
+	// WorkspaceConditionRuntimeReady reports whether the Workspace Pod runs and
+	// is ready.
+	WorkspaceConditionRuntimeReady = "RuntimeReady"
+	// WorkspaceConditionMountsReady reports whether every Linux Worktree hot
+	// mount runs in the Workspace Pod.
+	WorkspaceConditionMountsReady = "MountsReady"
 	// WorkspaceConditionDeletionBlocked is True only while the Workspace is
 	// deleting and its cleanup finalizer waits; the reason names the first blocker.
 	WorkspaceConditionDeletionBlocked = "DeletionBlocked"
@@ -68,7 +88,7 @@ const (
 	// controller is replacing it.
 	WorkspaceReasonRuntimeMissing = "RuntimeMissing"
 	// WorkspaceReasonRuntimeTerminal means the runtime Pod reached Succeeded or
-	// Failed. The Degraded reason tells which (RuntimeCompleted or RuntimeFailed).
+	// Failed. The RuntimeReady message tells which, and why.
 	WorkspaceReasonRuntimeTerminal = "RuntimeTerminal"
 	// WorkspaceReasonWaitingForExecutions means deletion waits for this
 	// Workspace's WorkspaceExecs to stop and be removed.
@@ -86,12 +106,18 @@ const (
 	WorkspaceReasonInvalidAccessToken = "InvalidAccessToken"
 )
 
-// Outdated reasons published for a blank Workspace.
+// Outdated reasons published for a Workspace.
 const (
 	// WorkspaceReasonImageChangePending means the runtime Pod uses an image
 	// other than the desired image: spec.image, or the controller's base image
 	// when spec.image is empty. The next runtime Pod uses the desired image.
 	WorkspaceReasonImageChangePending = "ImageChangePending"
+	// WorkspaceReasonRuntimeDefinitionAdvanced means the Workspace Plan
+	// fingerprint differs from the one the Workspace Pod was created from,
+	// because the applied RuntimeDefinition or a Feature Gate changed. Under
+	// updatePolicy ReplaceWhenIdle the controller replaces the Pod when no
+	// process is active; under Pin it keeps the Pod.
+	WorkspaceReasonRuntimeDefinitionAdvanced = "RuntimeDefinitionAdvanced"
 )
 
 // Reasons recorded in status.lifecycle.lastAutomaticSuspendReason.
@@ -761,9 +787,15 @@ type WorkspaceStatus struct {
 	// +optional
 	DockerVolumeClaimName string `json:"dockerVolumeClaimName,omitempty"`
 
-	// runtimePodName is the active runtime Pod when desiredState is Running.
+	// podName is the active Workspace Pod when desiredState is Running.
 	// +optional
-	RuntimePodName string `json:"runtimePodName,omitempty"`
+	PodName string `json:"podName,omitempty"`
+
+	// runtime is the Resolved Runtime the Workspace Pod was created from: the
+	// applied RuntimeDefinition, the Workspace Plan fingerprint, the enabled
+	// Features, and the RuntimeDefinitions that were skipped.
+	// +optional
+	Runtime *runtimedef.ResolvedRuntime `json:"runtime,omitempty"`
 
 	// allocatedResources are the CPU, memory, and extended resources currently
 	// allocated to the active runtime container by the kubelet.
@@ -798,7 +830,7 @@ type WorkspaceStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=".spec.desiredState"
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".status.runtimeImage"
-// +kubebuilder:printcolumn:name="Pod",type=string,JSONPath=".status.runtimePodName"
+// +kubebuilder:printcolumn:name="Pod",type=string,JSONPath=".status.podName"
 // +kubebuilder:printcolumn:name="Active",type=integer,JSONPath=".status.lifecycle.activeExecutions"
 // +kubebuilder:printcolumn:name="Suspend-At",type=date,JSONPath=".status.lifecycle.idleSuspendAt",priority=1
 // +kubebuilder:printcolumn:name="Delete-At",type=date,JSONPath=".status.lifecycle.deleteAt",priority=1

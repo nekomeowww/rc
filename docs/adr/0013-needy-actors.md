@@ -168,7 +168,7 @@ bridges additionally require Node.js in the daemon image. The configured Linux
 Workspace runner image must provide Python 3 and `/usr/lib/openssh/sftp-server`.
 The sample uses the manager's configured runner image; it does not prescribe
 an unverified published needy image. Evidence level: local [fake-client](../../internal/controllers/workspaces/executor_actor_test.go) and
-[profile-schema regression tests](../../internal/controllers/needy/smoke_sample_test.go) only; no Firecracker, Kata, storage, or network
+[profile-schema regression tests](../../internal/controllers/needy/actor/smoke_sample_test.go) only; no Firecracker, Kata, storage, or network
 execution is claimed by this sample.
 
 ## Consequences

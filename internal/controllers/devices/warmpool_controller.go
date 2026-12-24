@@ -19,6 +19,7 @@ package devices
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -41,6 +42,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -109,7 +111,7 @@ func (r *DeviceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
 			runtimeDefinitionWatch[*devicesv1alpha1.DeviceWarmPoolList](mgr.GetClient()),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+			builder.WithPredicates(runtimedefinitionctrl.ResolverInputChanged()),
 		).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},
@@ -197,6 +199,10 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*device
 		RuntimeDefinitions: runtimeDefs.Items,
 		StaticRCKubeImage:  r.RCKubeImage,
 	})
+	if rejection, ok := errors.AsType[*deviceobj.Rejection](err); ok {
+		return reconcilex.PermanentRejection(rejection.Reason, rejection.Message)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -314,7 +320,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 	pool := ctx.Object()
 	kube := ctx.Kube()
 
-	suffix, err := generateRandomHex(4)
+	suffix, err := deviceobj.RandomHex(4)
 	if err != nil {
 		return nil, fmt.Errorf("generate warm replica suffix: %w", err)
 	}
@@ -329,7 +335,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		labelDeviceDefinition:       plan.DefinitionName,
 	}
 
-	token, err := generateRandomHex(24)
+	token, err := deviceobj.RandomHex(deviceobj.TokenBytes)
 	if err != nil {
 		return nil, fmt.Errorf("generate internal token: %w", err)
 	}

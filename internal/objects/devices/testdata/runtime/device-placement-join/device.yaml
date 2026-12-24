@@ -1,0 +1,12 @@
+apiVersion: devices.rc.ayaka.io/v1alpha1
+kind: Device
+metadata:
+  name: golden
+  namespace: team-a
+  uid: 00000000-0000-0000-0000-000000000002
+spec:
+  definitionRef:
+    name: phone-sim
+  pod:
+    nodeSelector:
+      zone.example.com/name: zone-a

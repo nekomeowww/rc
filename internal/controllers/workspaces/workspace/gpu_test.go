@@ -2,7 +2,6 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,7 +20,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // testGPUResources stands in for a HAMi install configured with its own
@@ -126,7 +124,7 @@ func TestUnschedulableRuntimePodIsReported(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
 	assert.Equal(t, workspacesv1alpha1.WorkspaceReasonUnschedulable, ready.Reason)
 	assert.Contains(t, ready.Message, schedulerMessage, "carry the scheduler's explanation")
-	assert.Equal(t, pod.Name, fixture.workspace.Status.RuntimePodName, "the Pod exists while it waits for a node")
+	assert.Equal(t, pod.Name, fixture.workspace.Status.PodName, "the Pod exists while it waits for a node")
 
 	pod.Status.Conditions[0].Status = corev1.ConditionTrue
 	pod.Status.Conditions[0].Reason = ""
@@ -325,7 +323,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				GPUPlan: gpuPlan,
 			},
 		}).SyncGPUClaims(newTestSession(context.Background(), reconciler))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
 	})
@@ -410,7 +408,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 				GPUPlan: gpuPlan,
 			},
 		}).SyncGPUClaims(newTestSession(context.Background(), reconciler))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Positive(t, rej.RequeueAfter)
 		assert.Equal(t, workspaceobj.ReasonDRATemplateFailed, rej.Reason)
@@ -430,7 +428,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		_, err := workspaceobj.PlanGPU(wsMissingClass, managerconfig.GPUConfig{
 			Mode: managerconfig.GPUModeDRA,
 		})
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Zero(t, rej.RequeueAfter)
 		assert.Equal(t, workspaceobj.ReasonDRAPlanInvalid, rej.Reason)
@@ -450,7 +448,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			Mode: managerconfig.GPUModeDRA,
 			DRA:  &managerconfig.GPUDRAConfig{DeviceClassName: testDRADeviceClass},
 		})
-		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok = asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspaceobj.ReasonDRAPlanInvalid, rej.Reason)
 		assert.Contains(t, rej.Message, "conflicts with synthesized claim")

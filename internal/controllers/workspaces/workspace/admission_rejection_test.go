@@ -77,7 +77,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 	base := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
 		WithObjects(objects...).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 		Build()
 	fixture := &admissionFixture{
 		ctx:       context.Background(),
@@ -156,7 +156,7 @@ func TestAdmissionRejection(t *testing.T) {
 		assert.Equal(t, fixture.workspace.Generation, fixture.workspace.Status.ObservedGeneration)
 		assert.Equal(t, admissionRetryInitial, result.RequeueAfter)
 		assert.Equal(t, 1, fixture.creates)
-		assert.Empty(t, fixture.workspace.Status.RuntimePodName, "no runtime Pod was created")
+		assert.Empty(t, fixture.workspace.Status.PodName, "no runtime Pod was created")
 
 		// An unrelated event inside the backoff does not repeat the create.
 		fixture.clock.Step(2 * time.Second)
@@ -280,7 +280,7 @@ func TestAdmissionRejection(t *testing.T) {
 
 		err := fixture.reconciler.hotMounter.Sync(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 
-		rej, ok := errors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, rej.Reason)
 		assert.Contains(t, rej.Message, "Hot Worktree mount rejected Pod was rejected by the API server")

@@ -59,10 +59,10 @@ import (
 	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
 	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
 	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
-	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
 	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
 	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
+	worktreectrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktree"
 	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
@@ -382,12 +382,8 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			},
 		},
 		{
-			Name: "repositories-worktree",
-			Setup: (&repositoriescontroller.WorktreeReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Name:  "repositories-worktree",
+			Setup: func(manager ctrl.Manager) error { return worktreectrl.SetupWithManager(manager, deps.runnerImage) },
 		},
 		{
 			Name: "workspaces-workspaceenvironment",

@@ -63,9 +63,6 @@ const (
 	// was generated as checkout provenance and a bootstrap hint; ownership is
 	// still governed by OwnerReferences.
 	LabelWorktreeGeneratedFor = "workspaces.rc.ayaka.io/generated-for"
-	// LabelWorktreeLegacyWriteHolder: Deprecated label naming the holder resource
-	// on a pre-holdset Worktree write Lease.
-	LabelWorktreeLegacyWriteHolder = "workspaces.rc.ayaka.io/write-holder"
 	// LabelWorkspaceDataPlane: Marks Workspace runtime Pods that have the data
 	// plane enabled, used by workload identity selectors such as SPIRE
 	// ClusterSPIFFEID.
@@ -378,16 +375,6 @@ var allLabels = []Instance{
 		Name:        LabelWorktreeGeneratedFor,
 		Resources:   []string{"Worktree"},
 		Stage:       StageAlpha,
-	},
-	{
-		Deprecated:   true,
-		Description:  "Deprecated label naming the holder resource on a pre-holdset Worktree write Lease.",
-		Group:        "repositories",
-		InternalOnly: true,
-		Kind:         KindLabel,
-		Name:         LabelWorktreeLegacyWriteHolder,
-		Resources:    []string{"Lease"},
-		Stage:        StageAlpha,
 	},
 	{
 		Description: "Marks Workspace runtime Pods that have the data plane enabled, used by workload identity selectors such as SPIRE ClusterSPIFFEID.",

@@ -1,6 +1,6 @@
 //go:build ownershipgc
 
-package repositories
+package worktreectrl
 
 import (
 	"context"
@@ -68,7 +68,7 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 				current := new(repositoriesv1alpha1.Worktree)
 				return kube.Get(ctx, client.ObjectKeyFromObject(worktree), current) == nil && !current.DeletionTimestamp.IsZero()
 			}, 20*time.Second, 100*time.Millisecond)
-			r := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+			r := newReconciler(t, kube, kube)
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 			result, err := reconcileOwnershipGC(ctx, r, req)
 			require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestLivePVCDeletionWithRealAPI(t *testing.T) {
 		defer cancel()
 		require.NoError(t, client.IgnoreNotFound(kube.Delete(cleanupCtx, ns)))
 	})
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ns.Name, Finalizers: []string{worktreeDeletionFinalizer}}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "absent-parent"}, Branch: "feature"}}
+	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ns.Name, Finalizers: []string{worktrees.DeletionFinalizer}}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "absent-parent"}, Branch: "feature"}}
 	require.NoError(t, kube.Create(ctx, worktree))
 	worktree.Status.VolumeClaimName = worktree.Name
 	require.NoError(t, kube.Status().Update(ctx, worktree))
@@ -152,7 +152,7 @@ func TestLivePVCDeletionWithRealAPI(t *testing.T) {
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, kube.Scheme()))
 	require.NoError(t, kube.Create(ctx, claim))
 	require.NoError(t, kube.Delete(ctx, claim))
-	r := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: kube.Scheme()}
+	r := newReconciler(t, kube, kube)
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 	_, err := reconcileOwnershipGC(ctx, r, req)
 	require.NoError(t, err)
@@ -180,7 +180,7 @@ func TestLivePVCDeletionWithRealAPI(t *testing.T) {
 // reconcileOwnershipGC emulates the controller queue's retries for resourceVersion
 // conflicts with Kubernetes GC/PVC protection. These tests drive reconcilers by
 // hand; all other errors and non-convergence still fail the boundary assertions.
-func reconcileOwnershipGC(ctx context.Context, r *WorktreeReconciler, req ctrl.Request) (ctrl.Result, error) {
+func reconcileOwnershipGC(ctx context.Context, r *Reconciler, req ctrl.Request) (ctrl.Result, error) {
 	var result ctrl.Result
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var err error

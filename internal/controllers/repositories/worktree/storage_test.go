@@ -1,4 +1,4 @@
-package repositories
+package worktreectrl
 
 import (
 	"context"
@@ -73,7 +73,8 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 // The Job TTL could erase the only checkout result before the Worktree status
 // write succeeded. A restart then retried checkout -b on an existing branch.
 // Returning a TTL write error also skipped publishing InUse on every retry.
-// Record the result first and keep publishing usage while cleanup retries.
+// Record the result first, expire the Job only on a later pass, and keep
+// publishing status while the TTL write fails.
 // Reference: https://github.com/nekomeowww/rc/issues/35
 func TestWorktreeBootstrapJobRetention(t *testing.T) {
 	t.Parallel()
@@ -84,7 +85,7 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 		reason  string
 	}{
 		{name: "preserves a successful checkout", outcome: batchv1.JobComplete, reason: "WorktreeReady"},
-		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: worktreeBootstrapFailedReason},
+		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: reasonBootstrapFailed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,7 +93,7 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 			ctx := t.Context()
 			c, _, _, worktree := cloneStorageFixture(t)
 			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
-			r := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			r := newReconciler(t, c, c)
 			_, err := r.Reconcile(ctx, req)
 			require.NoError(t, err)
 
@@ -112,7 +113,7 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 			require.NoError(t, c.Status().Update(ctx, job))
 
 			statusFailure := errors.New("interrupted status write")
-			r.Client = interceptor.NewClient(c, interceptor.Funcs{
+			failingStatus := interceptor.NewClient(c, interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if wt, ok := obj.(*repositoriesv1alpha1.Worktree); ok {
 						ready := meta.FindStatusCondition(wt.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
@@ -124,7 +125,7 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 					return cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
 				},
 			})
-			_, err = r.Reconcile(ctx, req)
+			_, err = newReconciler(t, failingStatus, c).Reconcile(ctx, req)
 			require.ErrorIs(t, err, statusFailure)
 			require.NoError(t, c.Get(ctx, jobKey, job))
 			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
@@ -137,33 +138,42 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 			require.NoError(t, c.Create(ctx, pod))
 
 			ttlFailure := errors.New("interrupted TTL write")
-			r.Client = interceptor.NewClient(c, interceptor.Funcs{
-				Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			failingTTL := newReconciler(t, interceptor.NewClient(c, interceptor.Funcs{
+				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if _, ok := obj.(*batchv1.Job); ok {
 						return ttlFailure
 					}
 
-					return cl.Update(ctx, obj, opts...)
+					return cl.Patch(ctx, obj, patch, opts...)
 				},
-			})
-			_, err = r.Reconcile(ctx, req)
-			require.ErrorIs(t, err, ttlFailure)
+			}), c)
+
+			// The result is recorded before the Job may expire.
+			_, err = failingTTL.Reconcile(ctx, req)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
+			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, tt.reason, ready.Reason)
+
+			// A failed TTL write keeps the recorded result and InUse current.
+			_, err = failingTTL.Reconcile(ctx, req)
+			require.NoError(t, err)
 			require.NoError(t, c.Get(ctx, jobKey, job))
 			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
 			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
-			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+			ready = meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 			require.NotNil(t, ready)
 			assert.Equal(t, tt.reason, ready.Reason)
 			assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
 
 			require.NoError(t, c.Delete(ctx, pod))
-			_, err = r.Reconcile(ctx, req)
-			require.ErrorIs(t, err, ttlFailure)
+			_, err = failingTTL.Reconcile(ctx, req)
+			require.NoError(t, err)
 			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
 			assert.True(t, meta.IsStatusConditionFalse(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
 
-			r = &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
-			_, err = r.Reconcile(ctx, req)
+			_, err = newReconciler(t, c, c).Reconcile(ctx, req)
 			require.NoError(t, err)
 			require.NoError(t, c.Get(ctx, jobKey, job))
 			require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
@@ -204,7 +214,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 					return kubeClient.SubResource(subresource).Patch(ctx, object, patch, opts...)
 				},
 			})
-			first := &WorktreeReconciler{Client: failingClient, APIReader: failingClient, Scheme: c.Scheme()}
+			first := newReconciler(t, failingClient, failingClient)
 			_, err := first.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.ErrorIs(t, err, stoppedBeforeStatus)
 			require.Equal(t, 1, statusWrites)
@@ -225,7 +235,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			claim.Status.Phase = phase
 			require.NoError(t, c.Status().Update(ctx, claim))
 
-			restarted := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			restarted := newReconciler(t, c, c)
 			for range 2 {
 				_, err = restarted.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				require.NoError(t, err)
@@ -259,19 +269,31 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			replacement := source.DeepCopy()
 			replacement.Name, replacement.ResourceVersion = cloneStorageTestReplacement, ""
 			require.NoError(t, c.Create(ctx, replacement))
+			// The cache serves the Worktree from before its claim was recorded
+			// once, as a cache that lags after a restart does.
+			staleReads := 0
 			cached := interceptor.NewClient(c, interceptor.Funcs{
 				Get: func(ctx context.Context, kubeClient client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
-					if result, ok := object.(*repositoriesv1alpha1.Worktree); ok {
+					if result, ok := object.(*repositoriesv1alpha1.Worktree); ok && staleReads == 0 {
+						staleReads++
+
 						stale.DeepCopyInto(result)
+
 						return nil
 					}
 
 					return kubeClient.Get(ctx, key, object, opts...)
 				},
+				Create: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+					_, isClaim := object.(*corev1.PersistentVolumeClaim)
+					require.False(t, isClaim, "a deleted child must never be cloned again")
+
+					return kubeClient.Create(ctx, object, opts...)
+				},
 			})
 
-			restarted = &WorktreeReconciler{Client: cached, APIReader: c, Scheme: c.Scheme()}
-			for range 3 {
+			restarted = newReconciler(t, cached, c)
+			for range 4 {
 				_, err = restarted.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				require.NoError(t, err)
 			}
@@ -346,7 +368,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 				require.NoError(t, c.Create(ctx, repository))
 			}
 
-			r := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			r := newReconciler(t, c, c)
 			key := client.ObjectKeyFromObject(worktree)
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.NoError(t, err)
@@ -401,7 +423,7 @@ func TestWorktreeCloneLargerThanSourceExpandsAfterBind(t *testing.T) {
 	worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
 	require.NoError(t, c.Update(ctx, worktree))
 	key := client.ObjectKeyFromObject(worktree)
-	reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+	reconciler := newReconciler(t, c, c)
 	claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
 	reconcileReason := func() string {
 		t.Helper()
@@ -475,7 +497,7 @@ func TestWorktreeCloneExpansionWaitsForCapacityOrReportsResizeErrors(t *testing.
 			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
 			require.NoError(t, c.Update(ctx, worktree))
 			key := client.ObjectKeyFromObject(worktree)
-			reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			reconciler := newReconciler(t, c, c)
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.NoError(t, err)
 
@@ -517,7 +539,7 @@ func TestWorktreeCloneLargerThanSourceWithoutExpansionRequestsTheFullSize(t *tes
 
 			worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("80Gi")}
 			require.NoError(t, c.Update(ctx, worktree))
-			reconciler := &WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme()}
+			reconciler := newReconciler(t, c, c)
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 			require.NoError(t, err)
 

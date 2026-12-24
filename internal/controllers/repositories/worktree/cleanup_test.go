@@ -1,4 +1,4 @@
-package repositories
+package worktreectrl
 
 import (
 	"context"
@@ -27,7 +27,6 @@ import (
 	workspace "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -62,7 +61,7 @@ func ownershipStorage(t *testing.T) (*repositoriesv1alpha1.Repository, *reposito
 
 	repository := &repositoriesv1alpha1.Repository{Name: "ownership-parent", Namespace: ownershipNamespace, Spec: repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}}, Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: "ownership-parent"}}
 	claimName := volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0)
-	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Finalizers: []string{worktreeDeletionFinalizer}, Labels: map[string]string{worktrees.GeneratedForLabel: ownershipWorkspaceName}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: claimName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}, {Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Finalizers: []string{worktrees.DeletionFinalizer}, Labels: map[string]string{worktrees.GeneratedForLabel: ownershipWorkspaceName}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: claimName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}, {Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue}}}}
 	claim := repoobj.WorktreeVolumeClaim(worktree, claimName, repository.Name, worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, ownershipScheme(t)))
 	claim.Status.Phase = corev1.ClaimBound
@@ -78,7 +77,7 @@ func TestDirectLiveWorktreePVCDeletionConverges(t *testing.T) {
 	scheme := ownershipScheme(t)
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(repository, worktree, claim).Build()
 	require.NoError(t, kube.Delete(ctx, claim))
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	r := newReconciler(t, kube, kube)
 	// ROOT CAUSE: the live Worktree path skipped terminating PVCs in
 	// EnsureVolumeProtection and kept reporting Ready, with no finalizer owner
 	// ever releasing the storage guard. A delete must fence use and converge.
@@ -103,7 +102,7 @@ func TestDirectPVCDeletionWaitsForConsumerAndNeverReclones(t *testing.T) {
 	// The Repository is intentionally absent. Storage cleanup must remain reachable.
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, pod).Build()
 	require.NoError(t, kube.Delete(ctx, claim))
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	r := newReconciler(t, kube, kube)
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 	_, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
@@ -138,7 +137,7 @@ func TestDirectPVCDeletionIgnoresUnadmittedDesiredMount(t *testing.T) {
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, consumer).Build()
 	require.NoError(t, kube.Delete(ctx, claim))
 
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	r := newReconciler(t, kube, kube)
 	for range 3 {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 		require.NoError(t, err)
@@ -168,18 +167,15 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 
 	now := metav1.Now()
 	consumer := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, DeletionTimestamp: &now, Finalizers: []string{metav1.FinalizerDeleteDependents}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
-	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
 	kube := indexedFake(scheme).WithObjects(consumer, worktree).Build()
-	r := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	r := newReconciler(t, kube, kube)
 	// ROOT CAUSE: foreground GC waits for the dependent's finalizer, while
 	// the finalizer counted its deleting owner as a live reference forever.
-	blockers, err := r.cleanupReferenceBlockers(context.Background(), worktree)
-	require.NoError(t, err)
-	assert.Empty(t, blockers)
-
-	result, err := reconcilex.ResultFromError(r.reconcileDelete(context.Background(), worktree))
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
+	assert.True(t, apierrors.IsNotFound(kube.Get(t.Context(), client.ObjectKeyFromObject(worktree), new(repositoriesv1alpha1.Worktree))))
 }
 
 func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
@@ -194,24 +190,33 @@ func TestWorktreeGCWaitsForRuntimeCleanupAndWriterThenFinishes(t *testing.T) {
 
 	now := metav1.Now()
 	owner := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.WorkspaceCleanupFinalizer, metav1.FinalizerDeleteDependents}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
-	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
+	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
 	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "independent-writer", UID: "independent-writer-uid", Mode: worktrees.Write}
+	exec := &repositoriesv1alpha1.WorktreeExec{Name: writer.Name, Namespace: ownershipNamespace, UID: writer.UID}
 	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
-	kube := indexedFake(scheme).WithObjects(owner, worktree).Build()
-	r := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-	blockers, err := r.cleanupReferenceBlockers(ctx, worktree)
-	require.NoError(t, err)
-	assert.Equal(t, []string{owner.Name}, blockers, "runtime teardown still protects read-only and hot mounts")
-	owner.Finalizers = []string{metav1.FinalizerDeleteDependents}
-	require.NoError(t, kube.Update(ctx, owner))
-	result, err := reconcilex.ResultFromError(r.reconcileDelete(ctx, worktree))
-	require.NoError(t, err)
-	assert.Positive(t, result.RequeueAfter, "an independent writer must still finish")
-	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, client.ObjectKeyFromObject(worktree), worktree.UID, writer.Key()))
-	result, err = reconcilex.ResultFromError(r.reconcileDelete(ctx, worktree))
+	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(owner, worktree, exec).Build()
+	r := newReconciler(t, kube, kube)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+
+	// The Worktree controller waits for watch events, never for a timer.
+	result, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
-	require.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(worktree), new(repositoriesv1alpha1.Worktree))))
+	blocked := deletionBlocked(t, kube, worktree)
+	require.NotNil(t, blocked)
+	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, blocked.Reason, "an independent writer must still finish")
+
+	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, client.ObjectKeyFromObject(worktree), worktree.UID, writer.Key()))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	blocked = deletionBlocked(t, kube, worktree)
+	require.NotNil(t, blocked)
+	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForMounts, blocked.Reason, "runtime teardown still protects read-only and hot mounts")
+	assert.Contains(t, blocked.Message, owner.Name)
+
+	owner.Finalizers = []string{metav1.FinalizerDeleteDependents}
+	require.NoError(t, kube.Update(ctx, owner))
+	reconcileUntilGone(t, r, kube, req)
 }
 
 func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
@@ -224,7 +229,7 @@ func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
 	injected := false
 	kube := indexedFake(ownershipScheme(t)).WithObjects(worktree).WithInterceptorFuncs(interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if current, ok := obj.(*repositoriesv1alpha1.Worktree); ok && !controllerutil.ContainsFinalizer(current, worktreeDeletionFinalizer) {
+			if current, ok := obj.(*repositoriesv1alpha1.Worktree); ok && !controllerutil.ContainsFinalizer(current, worktrees.DeletionFinalizer) {
 				// ROOT CAUSE: real foreground GC can finish deletion between the final
 				// GET and PATCH. NotFound means cleanup already converged, not failure.
 				injected = true
@@ -237,7 +242,7 @@ func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: kube.Scheme()}
+	r := newReconciler(t, kube, kube)
 	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.True(t, injected)
@@ -245,10 +250,9 @@ func TestWorktreeDeletionFinishesWhenGCRacesFinalizerPatch(t *testing.T) {
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(worktree), new(repositoriesv1alpha1.Worktree))))
 }
 
-// Formerly TestWorktreeCleanupRetriesWhenDeletionLeaseDisappears. The deletion
-// Lease is gone; its premise is now the fence: a writer whose admission commits
-// while cleanup closes the Worktree keeps deletion waiting, and a deletion
-// Lease left by an older rcctl never stops cleanup from finishing.
+// TestWorktreeCleanupWaitsForWriterAdmittedDuringClose checks the fence: a
+// writer whose admission commits while cleanup closes the Worktree keeps
+// deletion waiting.
 func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
 	t.Parallel()
 
@@ -256,11 +260,10 @@ func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
 	_, worktree, _ := ownershipStorage(t)
 	now := metav1.Now()
 	worktree.DeletionTimestamp = &now
-	deletionHolder := worktrees.LegacyDeletionHolder(worktree)
-	legacy := &coordinationv1.Lease{Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Spec: coordinationv1.LeaseSpec{HolderIdentity: &deletionHolder}}
 	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "racing-exec", UID: "racing-exec-uid", Mode: worktrees.Write}
+	exec := &repositoriesv1alpha1.WorktreeExec{Name: writer.Name, Namespace: worktree.Namespace, UID: writer.UID}
 	injected := false
-	kube := indexedFake(ownershipScheme(t)).WithObjects(worktree, legacy).WithInterceptorFuncs(interceptor.Funcs{
+	kube := indexedFake(ownershipScheme(t)).WithStatusSubresource(worktree).WithObjects(worktree, exec).WithInterceptorFuncs(interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*repositoriesv1alpha1.Worktree); ok && !injected {
 				// ROOT CAUSE: a writer admitted between the fence's read and its write
@@ -276,17 +279,25 @@ func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: kube.Scheme()}
+	r := newReconciler(t, kube, kube)
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+
+	// The close loses its compare-and-swap. The competing write wakes the
+	// next pass, so this one ends without a requeue.
 	result, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
 	assert.True(t, injected)
-	assert.Positive(t, result.RequeueAfter)
-	require.NoError(t, kube.Get(ctx, req.NamespacedName, worktree))
-	assert.Contains(t, worktree.Finalizers, worktreeDeletionFinalizer)
-	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, req.NamespacedName, worktree.UID, writer.Key()))
+	assert.Zero(t, result.RequeueAfter)
+
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, req.NamespacedName, new(repositoriesv1alpha1.Worktree))))
-	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(legacy), new(coordinationv1.Lease))), "the old deletion protocol's Lease is removed")
+	require.NoError(t, kube.Get(ctx, req.NamespacedName, worktree))
+	assert.Contains(t, worktree.Finalizers, worktrees.DeletionFinalizer)
+	assert.True(t, worktrees.MountsClosed(worktree))
+	blocked := deletionBlocked(t, kube, worktree)
+	require.NotNil(t, blocked)
+	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, blocked.Reason)
+
+	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, req.NamespacedName, worktree.UID, writer.Key()))
+	reconcileUntilGone(t, r, kube, req)
 }

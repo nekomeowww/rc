@@ -1,4 +1,4 @@
-package repositories
+package worktreectrl
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 	kube := indexedFake(scheme).WithStatusSubresource(worktree, &workspacesv1alpha1.Workspace{}, &corev1.PersistentVolumeClaim{}).WithObjects(worktree).WithInterceptorFuncs(interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			wt, ok := obj.(*repositoriesv1alpha1.Worktree)
-			if ok && !controllerutil.ContainsFinalizer(wt, worktreeDeletionFinalizer) && !inserted {
+			if ok && !controllerutil.ContainsFinalizer(wt, worktrees.DeletionFinalizer) && !inserted {
 				inserted = true
 				token := false
 				workspace := &workspacesv1alpha1.Workspace{Name: "late-consumer", Namespace: ownershipNamespace, UID: "late-consumer-uid", Spec: workspacesv1alpha1.WorkspaceSpec{Image: ownershipRunnerImage, Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")}, AutomountServiceAccountToken: &token, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, Path: ownershipWorktreeName, ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
@@ -61,7 +61,7 @@ func TestMountInsertedAfterFinalDeletionListIsNeverAdmitted(t *testing.T) {
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	r := newReconciler(t, kube, kube)
 	// ROOT CAUSE: inserting after both mount lists bypassed the finalizer check,
 	// and Workspace resolution accepted the still-Ready deleting Worktree.
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
@@ -126,10 +126,11 @@ func TestExecAdmittedBeforeCloseKeepsCleanupWaiting(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(exec), new(batchv1.Job)), "the admitted exec created its Job")
 	require.NoError(t, kube.Delete(ctx, worktree))
-	cleanup := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	cleanup := newReconciler(t, kube, kube)
 	result, err := cleanup.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
-	assert.Positive(t, result.RequeueAfter)
+	// The exec's release changes the Worktree, which wakes the next pass.
+	assert.Zero(t, result.RequeueAfter)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	condition := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
 	require.NotNil(t, condition)

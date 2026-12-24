@@ -1,6 +1,6 @@
 //go:build integration
 
-package repositories
+package worktreectrl
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
 
@@ -46,8 +47,7 @@ var _ = Describe("Worktree PVC watch", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		r := &WorktreeReconciler{Client: mgr.GetClient(), Scheme: scheme, RunnerImage: syncTestRunnerImage}
-		Expect(r.SetupWithManager(mgr)).To(Succeed())
+		Expect(SetupWithManager(mgr, testRunnerImage)).To(Succeed())
 
 		managerCtx, stop := context.WithCancel(ctx)
 
@@ -77,7 +77,8 @@ var _ = Describe("Worktree PVC watch", func() {
 		}
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
 		key := client.ObjectKeyFromObject(worktree)
-		Eventually(func() []ctrl.Request { return r.worktreesForClaim(ctx, source) }, time.Second*10).Should(Equal([]ctrl.Request{{NamespacedName: key}}))
+		sourceWorktrees := repoindex.ForClaim(mgr.GetClient(), repoindex.CloningWorktrees)
+		Eventually(func() []ctrl.Request { return sourceWorktrees(ctx, source) }, time.Second*10).Should(Equal([]ctrl.Request{{NamespacedName: key}}))
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key, worktree)).To(Succeed())
 			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
@@ -126,8 +127,7 @@ var _ = Describe("Worktree clone expansion", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		r := &WorktreeReconciler{Client: mgr.GetClient(), Scheme: scheme, RunnerImage: syncTestRunnerImage}
-		Expect(r.SetupWithManager(mgr)).To(Succeed())
+		Expect(SetupWithManager(mgr, testRunnerImage)).To(Succeed())
 
 		managerCtx, stop := context.WithCancel(ctx)
 

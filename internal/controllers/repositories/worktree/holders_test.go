@@ -1,4 +1,4 @@
-package repositories
+package worktreectrl
 
 import (
 	"testing"
@@ -52,20 +52,20 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: "orphaned-data", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
-	kube := indexedFake(scheme).WithStatusSubresource(pod).WithObjects(worktree, live, pod).Build()
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	kube := indexedFake(scheme).WithStatusSubresource(pod, worktree).WithObjects(worktree, claim, live, pod).Build()
+	r := newReconciler(t, kube, kube)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 
-	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
+	_, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	assert.False(t, changed)
 	assert.Len(t, holdersOf(t, kube, worktree).Holders, 2, "an owner-less holder stays while a Pod still uses the volume")
 
+	// The pass labelled the Pod, so update the current object.
+	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 	pod.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, kube.Status().Update(ctx, pod))
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	changed, err = r.reconcileWorktreeHolders(ctx, worktree)
+	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	assert.True(t, changed)
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1, "a live owner is never swept")
 	assert.Equal(t, reader.Key(), state.Holders[0].Key())
@@ -85,7 +85,7 @@ func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
 	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(worktree).Build()
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	r := newReconciler(t, kube, kube)
 
 	for range 2 {
 		_, err := r.Reconcile(ctx, request)
@@ -102,9 +102,13 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
 	workspace := writingWorkspace(worktree)
-	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(worktree, workspace).Build()
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
+	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(worktree, claim, workspace).Build()
+	r := newReconciler(t, kube, kube)
 	key := client.ObjectKeyFromObject(worktree)
+	reconcile := func() {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+	}
 	inUse := func() *metav1.Condition {
 		current := new(repositoriesv1alpha1.Worktree)
 		require.NoError(t, kube.Get(ctx, key, current))
@@ -113,7 +117,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 		return meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse)
 	}
 
-	require.NoError(t, r.publishUsage(ctx, key))
+	reconcile()
 
 	condition := inUse()
 	require.NotNil(t, condition)
@@ -122,14 +126,14 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	assert.Empty(t, worktree.Status.UsedBy)
 	version := worktree.ResourceVersion
 
-	require.NoError(t, r.publishUsage(ctx, key))
+	reconcile()
 	inUse()
 	assert.Equal(t, version, worktree.ResourceVersion, "status is written only on change")
 
 	result, err := (worktrees.MountAccess{Client: kube, Reader: kube}).Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Write))
 	require.NoError(t, err)
 	require.True(t, result.Admitted)
-	require.NoError(t, r.publishUsage(ctx, key))
+	reconcile()
 
 	condition = inUse()
 	assert.Equal(t, metav1.ConditionTrue, condition.Status)
@@ -146,7 +150,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	require.NoError(t, kube.Create(ctx, pod))
-	require.NoError(t, r.publishUsage(ctx, key))
+	reconcile()
 
 	condition = inUse()
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonPodConsumer, condition.Reason)

@@ -1,6 +1,6 @@
 //go:build integration
 
-package repositories
+package worktreectrl
 
 import (
 	"context"
@@ -76,7 +76,7 @@ var _ = Describe("Worktree Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
 
 		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
-		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := newReconciler(GinkgoT(), k8sClient, k8sClient)
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -168,7 +168,7 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
 
-		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := newReconciler(GinkgoT(), k8sClient, k8sClient)
 		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -225,9 +225,11 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, worktree)).To(Succeed()) })
 
-		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: runnerImage}
+		reconciler, err := New(reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())), runnerImage)
+		Expect(err).NotTo(HaveOccurred())
+
 		key := types.NamespacedName{Name: worktreeName, Namespace: testNamespace}
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
 		claim := new(corev1.PersistentVolumeClaim)
@@ -307,8 +309,11 @@ var _ = Describe("Worktree Controller", func() {
 		Expect(persisted.Status.VolumeClaimName).To(Equal(claim.Name))
 		Expect(persisted.Status.WorktreePath).To(Equal(repoobj.WorkerMountPath))
 
+		// The Job expires only on a pass that reads the recorded result.
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), job)).To(Succeed())
-		Expect(job.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(worktreeBootstrapJobTTLSeconds)))
+		Expect(job.Spec.TTLSecondsAfterFinished).To(HaveValue(Equal(bootstrapJobTTLSeconds)))
 
 		// Kubernetes deletes the completed bootstrap Job after its TTL. The
 		// Worktree Ready condition is the durable record that initialization
@@ -446,7 +451,7 @@ var _ = Describe("Worktree Controller", func() {
 			Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "pending"},
 		}
 		Expect(k8sClient.Create(ctx, worktree)).To(Succeed())
-		reconciler := &WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := newReconciler(GinkgoT(), k8sClient, k8sClient)
 		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 		_, err := reconciler.Reconcile(ctx, request)
 		Expect(err).NotTo(HaveOccurred())
@@ -463,9 +468,10 @@ var _ = Describe("Worktree Controller", func() {
 		for range 2 {
 			result, err := reconciler.Reconcile(ctx, request)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			// The claim's events wake the next pass; nothing polls it.
+			Expect(result.RequeueAfter).To(BeZero())
 			Expect(k8sClient.Get(ctx, request.NamespacedName, worktree)).To(Succeed())
-			Expect(worktree.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+			Expect(worktree.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
 
 			busy, err := gate.Busy(ctx, repository, "another-writer")
 			Expect(err).NotTo(HaveOccurred())
@@ -474,8 +480,12 @@ var _ = Describe("Worktree Controller", func() {
 
 		claim.Status.Phase = corev1.ClaimBound
 		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
-		_, err = reconciler.Reconcile(ctx, request)
-		Expect(err).NotTo(HaveOccurred())
+		// One pass clears DeletionBlocked, the next removes the finalizer.
+		for range 2 {
+			_, err = reconciler.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, request.NamespacedName, worktree))).To(BeTrue())
 		busy, err := gate.Busy(ctx, repository, "another-writer")
 		Expect(err).NotTo(HaveOccurred())
@@ -490,7 +500,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
+			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
 		workspace := &workspacesv1alpha1.Workspace{
 			Name: testDeveloperName, Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -498,16 +508,17 @@ var _ = Describe("Worktree Controller", func() {
 			}}},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, workspace).Build()
-		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := newReconciler(GinkgoT(), client, client)
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: worktree.Name, Namespace: worktree.Namespace})
 
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		// The wait ends with a watch event, not a timer.
+		Expect(result.RequeueAfter).To(BeZero())
 
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
-		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+		Expect(persisted.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
 	})
 
 	It("keeps deletion protected while an active writer holds the Worktree", func() {
@@ -518,20 +529,23 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
+			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
 		writer := holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
 		Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
-		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-		reconciler := &WorktreeReconciler{Client: client, APIReader: client, Scheme: scheme, RunnerImage: testRunnerImage}
+		// The writer's owner exists, so its holder is not stale.
+		owner := &workspacesv1alpha1.Workspace{Name: writer.Name, Namespace: testNamespace, UID: writer.UID}
+		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, owner).Build()
+		reconciler := newReconciler(GinkgoT(), client, client)
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: worktree.Name, Namespace: worktree.Namespace})
 
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		// The wait ends with a watch event, not a timer.
+		Expect(result.RequeueAfter).To(BeZero())
 
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
-		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+		Expect(persisted.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
 	})
 
 	It("completes protected deletion once the closed Worktree has no holders", func() {
@@ -543,11 +557,11 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
+			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := newReconciler(GinkgoT(), kubeClient, kubeClient)
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: worktree.Name, Namespace: worktree.Namespace})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))
@@ -556,7 +570,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		err = kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)
 		if err == nil {
-			Expect(persisted.Finalizers).NotTo(ContainElement(worktreeDeletionFinalizer))
+			Expect(persisted.Finalizers).NotTo(ContainElement(worktrees.DeletionFinalizer))
 		} else {
 			Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		}
@@ -570,7 +584,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
+			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
 		workspace := &workspacesv1alpha1.Workspace{
 			Name: "racing-developer", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -579,35 +593,35 @@ var _ = Describe("Worktree Controller", func() {
 		}
 		baseClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		raceClient := &workspaceMountRaceClient{Client: baseClient, workspace: workspace}
-		reconciler := &WorktreeReconciler{Client: raceClient, APIReader: raceClient, Scheme: scheme, RunnerImage: testRunnerImage}
+		reconciler := newReconciler(GinkgoT(), raceClient, raceClient)
 
-		result, err := reconcilex.ResultFromError(reconciler.reconcileDelete(context.Background(), worktree))
+		result, err := reconciler.Reconcile(context.Background(), reconcile.Request{Name: worktree.Name, Namespace: worktree.Namespace})
 
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		// The wait ends with a watch event, not a timer.
+		Expect(result.RequeueAfter).To(BeZero())
 
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(baseClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
-		Expect(persisted.Finalizers).To(ContainElement(worktreeDeletionFinalizer))
+		Expect(persisted.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
 	})
 
-	It("maps Workspace changes back to the referenced Worktree", func() {
-		scheme := runtime.NewScheme()
-		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
-
-		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "watched-worktree", Namespace: testNamespace, UID: "watched-worktree-uid"}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
-		reconciler := &WorktreeReconciler{Client: kubeClient, APIReader: kubeClient}
-		workspace := &workspacesv1alpha1.Workspace{
-			Name: testDeveloperName, Namespace: testNamespace,
-			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
-				Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
-			}}},
+	It("maps Workspace changes back to the referenced Worktrees, before and after the change", func() {
+		mounting := func(name string) *workspacesv1alpha1.Workspace {
+			return &workspacesv1alpha1.Workspace{
+				Name: testDeveloperName, Namespace: testNamespace,
+				Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
+					Name: testMountName, Path: testMountName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: name},
+				}}},
+			}
 		}
-		request := reconcile.Request{Name: worktree.Name, Namespace: worktree.Namespace}
 
-		Expect(reconciler.worktreesForWorkspace(context.Background(), workspace)).To(ConsistOf(request))
+		// A deleting Worktree waits for the mount that was removed, so the old
+		// object of an update must wake it too.
+		Expect(worktreesOfWorkspaces(context.Background(), mounting("removed"), mounting("added"))).To(ConsistOf(
+			reconcile.Request{Name: "removed", Namespace: testNamespace},
+			reconcile.Request{Name: "added", Namespace: testNamespace},
+		))
 	})
 })
 

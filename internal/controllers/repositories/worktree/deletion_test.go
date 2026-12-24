@@ -1,4 +1,4 @@
-package repositories
+package worktreectrl
 
 import (
 	"testing"
@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -37,7 +36,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			kube, repository, _ := syncFixture(t)
 
 			worktree := &repositoriesv1alpha1.Worktree{
-				Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktreeDeletionFinalizer},
+				Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktrees.DeletionFinalizer},
 				Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}},
 			}
 			if scenario.recorded {
@@ -64,7 +63,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			}
 
 			require.NoError(t, kube.Delete(t.Context(), worktree))
-			reconciler := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: kube.Scheme()}
+			reconciler := newReconciler(t, kube, kube)
 			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 
 			// ROOT CAUSE:
@@ -74,26 +73,24 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			for range 2 {
 				result, err := reconciler.Reconcile(t.Context(), request)
 				require.NoError(t, err)
-				assert.Positive(t, result.RequeueAfter, "wait for the actual Pending clone")
+				// The claim's events wake the next pass; nothing polls it.
+				assert.Zero(t, result.RequeueAfter, "wait for the actual Pending clone")
 				busy, err := gate.Busy(t.Context(), repository, "other-writer")
 				require.NoError(t, err)
 				assert.True(t, busy, "retain the clone reservation while its PVC is Pending")
 
 				current := new(repositoriesv1alpha1.Worktree)
 				require.NoError(t, kube.Get(t.Context(), request.NamespacedName, current), "retain the deleting Worktree")
-				require.Contains(t, current.Finalizers, worktreeDeletionFinalizer)
+				require.Contains(t, current.Finalizers, worktrees.DeletionFinalizer)
 				require.Equal(t, worktree.Status.VolumeClaimName, current.Status.VolumeClaimName, "deletion must not replace a recorded legacy reference")
 			}
 
 			claim.Status.Phase = corev1.ClaimBound
 			require.NoError(t, kube.Status().Update(t.Context(), claim))
-			result, err := reconciler.Reconcile(t.Context(), request)
-			require.NoError(t, err)
-			assert.Zero(t, result.RequeueAfter)
+			reconcileUntilGone(t, reconciler, kube, request)
 			busy, err := gate.Busy(t.Context(), repository, "other-writer")
 			require.NoError(t, err)
 			assert.False(t, busy, "release the source reservation after clone completion")
-			require.True(t, apierrors.IsNotFound(kube.Get(t.Context(), request.NamespacedName, new(repositoriesv1alpha1.Worktree))), "remove the finalizer after clone completion")
 		})
 	}
 }

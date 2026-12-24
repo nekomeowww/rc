@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package repositories
+package worktreectrl
 
 import (
 	"testing"
@@ -45,7 +45,7 @@ func syncFixture(t *testing.T) (client.Client, *repositoriesv1alpha1.Repository,
 		Spec: repositoriesv1alpha1.RepositorySpec{
 			Remote:  repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://example.com/project.git"},
 			Ref:     "refs/heads/main",
-			Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: "csi", Size: resource.MustParse("1Gi")},
+			Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: csiClass, Size: resource.MustParse("1Gi")},
 		},
 		Status: repositoriesv1alpha1.RepositoryStatus{
 			ObservedGeneration: 1,
@@ -81,7 +81,7 @@ func TestExistingWorktreeRemainsReadyDuringSync(t *testing.T) {
 	}
 	require.NoError(t, c.Create(t.Context(), worktree))
 
-	claim := repoobj.WorktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktrees.Plan{StorageClassName: "csi", Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+	claim := repoobj.WorktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktrees.Plan{StorageClassName: csiClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
 	claim.Status.Phase = corev1.ClaimBound
 	require.NoError(t, c.Create(t.Context(), claim))
@@ -91,7 +91,7 @@ func TestExistingWorktreeRemainsReadyDuringSync(t *testing.T) {
 	_, err = syncs.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
 	require.NoError(t, err)
 
-	controller := WorktreeReconciler{Client: c, APIReader: c, Scheme: c.Scheme(), RunnerImage: repotest.RunnerImage}
+	controller := newReconciler(t, c, c)
 	_, err = controller.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(worktree), worktree))

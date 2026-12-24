@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package repositories
+package repositoryctrl
 
 import (
 	"context"
@@ -44,7 +44,10 @@ import (
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
 
-const repositoryTestRunnerImage = "ghcr.io/example/rc/runner:test"
+const (
+	repositoryTestRunnerImage = "ghcr.io/example/rc/runner:test"
+	testBackoffLimitMessage   = "Job has reached the specified backoff limit"
+)
 
 var _ = Describe("Repository Controller", func() {
 	It("creates and reports the parent PersistentVolumeClaim", func() {
@@ -65,8 +68,9 @@ var _ = Describe("Repository Controller", func() {
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
-		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		reconciler, err := New(repotest.Kube(k8sClient), repositoryTestRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
 		claim := new(corev1.PersistentVolumeClaim)
@@ -156,8 +160,9 @@ var _ = Describe("Repository Controller", func() {
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, repository)).To(Succeed()) })
 
-		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		reconciler, err := New(repotest.Kube(k8sClient), repositoryTestRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -242,11 +247,12 @@ var _ = Describe("Repository Controller", func() {
 				},
 			}
 		}
-		reconciler := &RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
+		reconciler, err := New(repotest.Kube(k8sClient), repositoryTestRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
 
 		previous := newRepository()
 		Expect(k8sClient.Create(ctx, previous)).To(Succeed())
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
 		claimKey := keyWithName("repository-" + repositoryName)
@@ -265,7 +271,8 @@ var _ = Describe("Repository Controller", func() {
 
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		// The claim's deletion event starts the next pass; there is no poll.
+		Expect(result.RequeueAfter).To(BeZero())
 
 		persisted := new(repositoriesv1alpha1.Repository)
 		Expect(k8sClient.Get(ctx, key, persisted)).To(Succeed())

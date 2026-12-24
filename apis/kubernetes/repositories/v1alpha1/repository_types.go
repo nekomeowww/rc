@@ -30,6 +30,12 @@ const (
 	// accept an exec request.
 	RepositoryConditionStorageReady = "StorageReady"
 
+	// RepositoryConditionReady summarizes the conditions that make a
+	// Repository usable. It is True when StorageReady is True for the
+	// current generation, and otherwise carries the reason of the first
+	// condition that is not.
+	RepositoryConditionReady = "Ready"
+
 	// RepositoryConditionSubmodulesReady reports whether the last checkout
 	// updated every submodule to its recorded commit. It is present only when
 	// submodules are enabled, and a False message names each failed path.

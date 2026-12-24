@@ -14,7 +14,6 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -70,40 +69,6 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 	state := holdersOf(t, kube, worktree)
 	require.Len(t, state.Holders, 1, "a live owner is never swept")
 	assert.Equal(t, reader.Key(), state.Holders[0].Key())
-}
-
-func TestRepositorySweepWaitsForParentConsumers(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	repository, _, _ := ownershipStorage(t)
-	repository.UID = "swept-parent-uid"
-	pod := &corev1.Pod{
-		Name: "orphaned-sync", Namespace: ownershipNamespace,
-		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: "swept-parent", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName}}}},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
-	}
-	kube := indexedFake(scheme).WithObjects(repository, pod).Build()
-	gate := repositoryaccess.Gate{Client: kube, Reader: kube}
-	gone := holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "force-deleted-sync", UID: "force-deleted-sync-uid", Mode: repositoryaccess.Write}
-	_, err := holdset.Update(ctx, gate.Store(repository), func(_ client.Object, state *holdset.State) (bool, error) {
-		state.Put(gone)
-		return true, nil
-	})
-	require.NoError(t, err)
-
-	r := RepositoryReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-
-	require.NoError(t, r.sweepRepositoryHolders(ctx, repository))
-	busy, err := gate.Busy(ctx, repository, "next-writer")
-	require.NoError(t, err)
-	assert.True(t, busy, "a Pod may still be writing for the deleted owner")
-	require.NoError(t, kube.Delete(ctx, pod))
-	require.NoError(t, r.sweepRepositoryHolders(ctx, repository))
-	busy, err = gate.Busy(ctx, repository, "next-writer")
-	require.NoError(t, err)
-	assert.False(t, busy, "a force-deleted owner no longer blocks writers")
 }
 
 func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
@@ -187,46 +152,4 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonPodConsumer, condition.Reason)
 	assert.Contains(t, condition.Message, pod.Name)
 	assert.Empty(t, worktree.Status.UsedBy)
-}
-
-func TestRepositoryStatusMirrorsAccessWithoutInvalidatingAdmission(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	repository, _, _ := ownershipStorage(t)
-	repository.UID, repository.Generation = "mirrored-parent-uid", 1
-	repository.Status.ObservedGeneration = 1
-	repository.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}
-	kube := indexedFake(scheme).WithStatusSubresource(repository).WithObjects(repository).Build()
-	gate := repositoryaccess.Gate{Client: kube, Reader: kube}
-	r := RepositoryReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-	key := client.ObjectKeyFromObject(repository)
-	captured := repository.DeepCopy()
-
-	first := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "first-clone", UID: "first-clone-uid", Mode: repositoryaccess.Clone}
-	admission, err := gate.Acquire(ctx, captured, first, true)
-	require.NoError(t, err)
-	require.Equal(t, repositoryaccess.Admitted, admission)
-	require.NoError(t, r.publishAccess(ctx, key))
-
-	current := new(repositoriesv1alpha1.Repository)
-	require.NoError(t, kube.Get(ctx, key, current))
-	require.NotNil(t, current.Status.Access)
-	assert.Equal(t, string(repositoryaccess.Clone), current.Status.Access.Mode)
-	require.Len(t, current.Status.Access.Holders, 1)
-	assert.Equal(t, "first-clone", current.Status.Access.Holders[0].Name)
-
-	// A consumer that captured the Repository before the mirror changed is
-	// still admitted: status.access is an output, never an admission input.
-	second := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "second-clone", UID: "second-clone-uid", Mode: repositoryaccess.Clone}
-	admission, err = gate.Acquire(ctx, captured, second, true)
-	require.NoError(t, err)
-	assert.Equal(t, repositoryaccess.Admitted, admission)
-
-	require.NoError(t, gate.Release(ctx, current, first.Key()))
-	require.NoError(t, gate.Release(ctx, current, second.Key()))
-	require.NoError(t, r.publishAccess(ctx, key))
-	require.NoError(t, kube.Get(ctx, key, current))
-	assert.Nil(t, current.Status.Access)
 }

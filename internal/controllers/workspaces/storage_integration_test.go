@@ -27,12 +27,14 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repositorycontrollers "github.com/nekomeowww/rc/internal/controllers/repositories"
+	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -209,7 +211,10 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 			Remote:  repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://example.test/repository.git"},
 			Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: isolationStorageClass, Size: resource.MustParse("1Gi")},
 		}}
-		controller = &repositorycontrollers.RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		repositories, err := repositoryctrl.New(reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())), testRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
+
+		controller = repositories
 	case isolationWorktree:
 		object = &repositoriesv1alpha1.Worktree{ObjectMeta: metadata, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "clone-source"}, Branch: isolationStorageClass}}
 		controller = &repositorycontrollers.WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}

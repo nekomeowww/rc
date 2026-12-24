@@ -8,15 +8,12 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -154,52 +151,4 @@ func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, deletionBlocked(t, kube, worktree), "storage deletion of a live Worktree is not Worktree deletion")
 	assert.True(t, worktrees.MountsClosed(worktree))
-}
-
-func TestRepositoryDeletionBlockedReportsGarbageCollectionWaits(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	repository := &repositoriesv1alpha1.Repository{
-		Name: statusParentName, Namespace: ownershipNamespace, UID: "parent-uid", Finalizers: []string{metav1.FinalizerDeleteDependents},
-		Spec:   repositoriesv1alpha1.RepositorySpec{Storage: repositoriesv1alpha1.RepositoryStorageSpec{Size: resource.MustParse("1Gi"), StorageClassName: ownershipStorageClass}},
-		Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: statusParentName},
-	}
-	claim := repoobj.ParentVolumeClaim(repository, statusParentName)
-	require.NoError(t, controllerutil.SetControllerReference(repository, claim, scheme))
-	claim.Finalizers = []string{"kubernetes.io/pvc-protection"}
-	pod := &corev1.Pod{
-		Name: "sync-pod", Namespace: ownershipNamespace,
-		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: repoobj.WorkerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: statusParentName}}}},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
-	}
-	kube := indexedFake(scheme).WithStatusSubresource(repository, claim, pod).WithObjects(repository, claim, pod).Build()
-	r := &RepositoryReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}
-	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repository)}
-	require.NoError(t, kube.Delete(ctx, repository))
-
-	result, err := r.Reconcile(ctx, request)
-	require.NoError(t, err)
-	assert.Positive(t, result.RequeueAfter)
-	condition := deletionBlocked(t, kube, repository)
-	require.NotNil(t, condition)
-	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForPods, condition.Reason)
-	assert.Contains(t, condition.Message, pod.Name)
-
-	require.NoError(t, kube.Delete(ctx, pod))
-	_, err = r.Reconcile(ctx, request)
-	require.NoError(t, err)
-	condition = deletionBlocked(t, kube, repository)
-	require.NotNil(t, condition)
-	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume, condition.Reason)
-
-	require.NoError(t, kube.Delete(ctx, claim))
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(claim), claim))
-	claim.Finalizers = nil
-	require.NoError(t, client.IgnoreNotFound(kube.Update(ctx, claim)))
-	result, err = r.Reconcile(ctx, request)
-	require.NoError(t, err)
-	assert.Zero(t, result.RequeueAfter)
-	assert.Nil(t, deletionBlocked(t, kube, repository))
 }

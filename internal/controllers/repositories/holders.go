@@ -255,38 +255,3 @@ func (r *WorktreeReconciler) sweepWorktreeHolders(ctx context.Context, worktree 
 
 	return len(removed) > 0, nil
 }
-
-// sweepRepositoryHolders removes Repository reservations whose owner is gone,
-// only while no Pod uses the parent volume and no pending clone reads it. A
-// kept stale holder makes the Repository busy, which requeues this sweep.
-func (r *RepositoryReconciler) sweepRepositoryHolders(ctx context.Context, repository *repositoriesv1alpha1.Repository) error {
-	gate := repositoryaccess.Gate{Client: r.Client, Reader: r.APIReader}
-	stopped, checked := false, false
-
-	removed, err := holdset.Sweep(ctx, gate.Store(repository), func(holder holdset.Holder) (bool, error) {
-		gone, err := holderOwnerGone(ctx, r.APIReader, repository.Namespace, holder)
-		if err != nil || !gone {
-			return false, err
-		}
-
-		if !checked {
-			stopped, err = gate.ConsumersStopped(ctx, repository)
-			if err != nil {
-				return false, err
-			}
-
-			checked = true
-		}
-
-		return stopped, nil
-	})
-	if err != nil {
-		return fmt.Errorf("sweep Repository holders: %w", err)
-	}
-
-	for _, holder := range removed {
-		logf.FromContext(ctx).Info("Removed stale Repository holder", "repository", repository.Name, "holder", holder.Kind+"/"+holder.Name, "mode", holder.Mode)
-	}
-
-	return nil
-}

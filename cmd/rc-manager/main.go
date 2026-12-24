@@ -60,6 +60,7 @@ import (
 	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
 	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
+	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
 	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
@@ -371,12 +372,8 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: runtimedefinitionctrl.SetupWithManager,
 		},
 		{
-			Name: "repositories-repository",
-			Setup: (&repositoriescontroller.RepositoryReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Name:  "repositories-repository",
+			Setup: func(manager ctrl.Manager) error { return repositoryctrl.SetupWithManager(manager, deps.runnerImage) },
 		},
 		{
 			Name: "repositories-repositoryexec",

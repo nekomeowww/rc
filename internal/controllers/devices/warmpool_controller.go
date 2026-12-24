@@ -19,6 +19,7 @@ package devices
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -197,6 +198,10 @@ func (r *DeviceWarmPoolReconciler) reconcilePool(ctx *reconcilex.Context[*device
 		RuntimeDefinitions: runtimeDefs.Items,
 		StaticRCKubeImage:  r.RCKubeImage,
 	})
+	if rejection, ok := errors.AsType[*deviceobj.Rejection](err); ok {
+		return reconcilex.PermanentRejection(rejection.Reason, rejection.Message)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -314,7 +319,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 	pool := ctx.Object()
 	kube := ctx.Kube()
 
-	suffix, err := generateRandomHex(4)
+	suffix, err := deviceobj.RandomHex(4)
 	if err != nil {
 		return nil, fmt.Errorf("generate warm replica suffix: %w", err)
 	}
@@ -329,7 +334,7 @@ func (r *DeviceWarmPoolReconciler) createWarmReplica(
 		labelDeviceDefinition:       plan.DefinitionName,
 	}
 
-	token, err := generateRandomHex(24)
+	token, err := deviceobj.RandomHex(deviceobj.TokenBytes)
 	if err != nil {
 		return nil, fmt.Errorf("generate internal token: %w", err)
 	}

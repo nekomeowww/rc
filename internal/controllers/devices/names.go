@@ -16,13 +16,12 @@ limitations under the License.
 
 package devices
 
-import "github.com/nekomeowww/rc/apis/kubernetes/metadata"
+import deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 
 const (
-	labelDeviceDefinition   = metadata.LabelDeviceDefinition
-	labelWarmPoolState      = metadata.LabelDeviceWarmPoolState
-	labelWorkspaceDevices   = metadata.LabelDeviceWorkspace
-	annotationPoolKeyDigest = metadata.AnnotationDevicePoolKeyDigest
-	warmPoolStateAvailable  = "available"
-	warmPoolStateClaimed    = "claimed"
+	labelDeviceDefinition   = deviceobj.LabelDeviceDefinition
+	labelWarmPoolState      = deviceobj.LabelWarmPoolState
+	annotationPoolKeyDigest = deviceobj.AnnotationPoolKeyDigest
+	warmPoolStateAvailable  = deviceobj.WarmPoolStateAvailable
+	warmPoolStateClaimed    = deviceobj.WarmPoolStateClaimed
 )

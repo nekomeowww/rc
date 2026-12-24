@@ -28,7 +28,6 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
@@ -49,11 +48,9 @@ type RuntimePlan struct {
 	// RuntimeDef holds the effective Capabilities and the merged Pod
 	// requirements of the resolved runtime.
 	RuntimeDef runtimedef.Definition
-	// Resolution is the resolver's decision, including the plan fingerprint.
-	//
-	// TODO: the Device controller does not record Resolution.Runtime() in
-	// status.runtime or act on its Action yet. Ticket T6 moves Devices onto
-	// the shared change-safety rules.
+	// Resolution is the resolver's decision: the plan fingerprint, the
+	// change-safety Action against WithCurrent, and the Resolved Runtime
+	// summary for status.runtime.
 	Resolution runtimedefinition.Decision
 
 	// Template names and ownership differ for otherwise compatible pool and Device Pods.
@@ -62,7 +59,31 @@ type RuntimePlan struct {
 	PoolKeyDigest      string
 }
 
-func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput) (*RuntimePlan, error) {
+// PlanOption configures PlanRuntime.
+type PlanOption func(*planOptions)
+
+type planOptions struct {
+	current runtimedefinition.Current
+}
+
+// WithCurrent passes what the Device has now, whether it has a Pod and the
+// Resolved Runtime it recorded, so the resolver can apply the ADR 0016
+// change-safety rules. Warm pool replicas leave it out.
+func WithCurrent(current runtimedefinition.Current) PlanOption {
+	return func(o *planOptions) {
+		o.current = current
+	}
+}
+
+// PlanRuntime resolves everything a Device or DeviceWarmPool replica needs to
+// build its Pod, in one pure pass. A spec that cannot be planned returns a
+// *Rejection; any other error is a programming or encoding failure.
+func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput, opts ...PlanOption) (*RuntimePlan, error) {
+	var o planOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	cfg, err := snapshot.Resolved().ForDevice(in)
 	if err != nil {
 		reason := ReasonInvalidDriverConfig
@@ -73,12 +94,12 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput)
 			reason = ReasonDriverMismatch
 		}
 
-		return nil, reconcilex.PermanentRejection(reason, err.Error())
+		return nil, reject(reason, err.Error())
 	}
 
-	decision := resolveRuntimeDefinition(in, cfg)
+	decision := resolveRuntimeDefinition(in, cfg, o.current)
 	if !decision.Resolved() {
-		return nil, reconcilex.PermanentRejection(decision.Rejection.Reason, decision.Rejection.String())
+		return nil, reject(decision.Rejection.Reason, decision.Rejection.String())
 	}
 
 	runtimeDef := decision.Plan.Definition
@@ -88,7 +109,7 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput)
 	existing := in.Device != nil && in.Device.Status.StateVolumeClaimName != ""
 	mode := cfg.VolumeMode
 	if mode.IsSet() && (!existing || mode.Source() == managerconfig.DeviceRequest) && !runtimeDef.SupportsVolumeMode(mode.ToValue()) {
-		return nil, reconcilex.PermanentRejection(
+		return nil, reject(
 			ReasonUnsupportedVolumeMode,
 			fmt.Sprintf("volumeMode %q is not supported by resolved RuntimeDefinition", mode.ToValue()),
 		)
@@ -117,35 +138,67 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput)
 
 // resolveRuntimeDefinition resolves the single RuntimeDefinition that
 // applies to a Device or DeviceWarmPool replica through the same resolver as
-// Workspaces.
-//
-// NOTICE: Devices request no Features yet, so their GPU requests are not
-// checked against the runtime's GPU Capability, as before ADR 0016. Ticket T6
-// decides which Features Devices request.
-func resolveRuntimeDefinition(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig) runtimedefinition.Decision {
+// Workspaces. Devices request only the gpu Feature, and only when they ask
+// for a GPU: they run no Docker daemon and mount no Data Plane identity.
+func resolveRuntimeDefinition(
+	in managerconfig.DeviceInput,
+	cfg *managerconfig.ResolvedDeviceConfig,
+	current runtimedefinition.Current,
+) runtimedefinition.Decision {
 	ctx := cfg.RuntimeContext
 	kind := "Device"
 	if in.Device == nil {
 		kind = kindDeviceWarmPool
 	}
 
+	spec := field.NewPath("spec")
+	workload := runtimedefinition.Workload{
+		Kind:              kind,
+		Namespace:         ctx.Namespace,
+		Name:              ctx.Name,
+		UID:               ctx.UID,
+		Labels:            ctx.Labels,
+		Annotations:       ctx.Annotations,
+		RuntimeClassName:  ctx.RuntimeClass,
+		HasGPU:            ctx.HasGPU,
+		HasResourceClaims: ctx.HasResourceClaims,
+		Scheduling:        cfg.Pod,
+		SchedulingPath:    spec.Child("pod"),
+	}
+
+	if ctx.HasGPU {
+		workload.Features = append(workload.Features, runtimedefinition.FeatureRequest{
+			Feature: runtimedef.FeatureGPU,
+			Modes:   gpuModes(cfg.GPUConfig),
+			Path:    spec.Child("gpu"),
+		})
+	}
+
 	return runtimedefinition.Resolve(runtimedefinition.Input{
-		Workload: runtimedefinition.Workload{
-			Kind:              kind,
-			Namespace:         ctx.Namespace,
-			Name:              ctx.Name,
-			UID:               ctx.UID,
-			Labels:            ctx.Labels,
-			Annotations:       ctx.Annotations,
-			RuntimeClassName:  ctx.RuntimeClass,
-			HasGPU:            ctx.HasGPU,
-			HasResourceClaims: ctx.HasResourceClaims,
-			Scheduling:        cfg.Pod,
-			SchedulingPath:    field.NewPath("spec", "pod"),
-		},
+		Workload:    workload,
 		Preset:      runtimedef.ResolveDefault(ctx.RuntimeClass),
 		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
+		Current:     current,
 	})
+}
+
+// gpuModes lists the GPU Capability modes the configured GPU path can serve:
+// a VFIO DRA driver needs VFIO passthrough, any other DRA driver needs host
+// device access, and device-plugin GPUs accept any mode. It matches the
+// Workspace rule in internal/objects/workspaces.
+func gpuModes(cfg *managerconfig.GPUConfig) []string {
+	if cfg == nil || cfg.Mode != managerconfig.GPUModeDRA {
+		return nil
+	}
+
+	if cfg.ResolveDRA("").DriverType == managerconfig.DRADriverTypeVFIO {
+		return []string{string(runtimedef.GPUModeVFIO)}
+	}
+
+	return []string{
+		string(runtimedef.GPUModeHostDevice),
+		string(runtimedef.GPUModeNVProxy),
+	}
 }
 
 // Pool keys are stored on Pods. Keep the serialized field order stable and

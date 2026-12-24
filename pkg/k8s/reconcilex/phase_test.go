@@ -289,40 +289,116 @@ func TestConditionSetDeriveReady(t *testing.T) {
 		}
 	}
 
-	t.Run("is True when every counted condition is healthy and the pass completed", func(t *testing.T) {
-		t.Parallel()
+	// Every row derives Ready from the widget condition set, in which
+	// ImageResolved and PodReady count toward Ready and Outdated does not.
+	cases := []struct {
+		name        string
+		conds       []metav1.Condition
+		generation  int64
+		complete    bool
+		passErr     error
+		wantStatus  metav1.ConditionStatus
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name: "is True when every counted condition is healthy and the pass completed",
+			conds: []metav1.Condition{
+				cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 2),
+				cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 2),
+			},
+			generation: 2,
+			complete:   true,
+			wantStatus: metav1.ConditionTrue,
+			wantReason: condReady,
+		},
+		{
+			name: "is Unknown while a counted condition is missing",
+			conds: []metav1.Condition{
+				cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
+			},
+			generation:  1,
+			complete:    true,
+			wantStatus:  metav1.ConditionUnknown,
+			wantReason:  reconcilex.ReasonNotObserved,
+			wantMessage: "Condition PodReady has not been observed",
+		},
+		{
+			name: "copies the first counted condition that is not healthy, in declaration order",
+			conds: []metav1.Condition{
+				cond(condPodReady, metav1.ConditionFalse, reasonPodPending, 1),
+				cond(condImageResolved, metav1.ConditionFalse, reasonNoImage, 1),
+			},
+			generation:  1,
+			complete:    true,
+			wantStatus:  metav1.ConditionFalse,
+			wantReason:  reasonNoImage,
+			wantMessage: reasonNoImage + " message",
+		},
+		{
+			name: "is Unknown when the first counted condition that is not healthy is Unknown",
+			conds: []metav1.Condition{
+				cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
+				cond(condPodReady, metav1.ConditionUnknown, reasonPodPending, 1),
+			},
+			generation:  1,
+			complete:    true,
+			wantStatus:  metav1.ConditionUnknown,
+			wantReason:  reasonPodPending,
+			wantMessage: reasonPodPending + " message",
+		},
+		{
+			name: "ignores an unhealthy condition that does not count toward Ready",
+			conds: []metav1.Condition{
+				cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
+				cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
+				cond(condOutdated, metav1.ConditionTrue, reasonImageMoved, 1),
+			},
+			generation: 1,
+			complete:   true,
+			wantStatus: metav1.ConditionTrue,
+			wantReason: condReady,
+		},
+		{
+			name: "is Unknown while a counted condition describes an older generation",
+			conds: []metav1.Condition{
+				cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 2),
+				cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
+			},
+			generation:  2,
+			complete:    true,
+			wantStatus:  metav1.ConditionUnknown,
+			wantReason:  reconcilex.ReasonNotObserved,
+			wantMessage: "Condition PodReady has not observed generation 2",
+		},
+		{
+			name: "is never True after a pass that did not finish",
+			conds: []metav1.Condition{
+				cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
+				cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
+			},
+			generation:  1,
+			complete:    false,
+			passErr:     assert.AnError,
+			wantStatus:  metav1.ConditionUnknown,
+			wantReason:  reconcilex.ReasonReconcileError,
+			wantMessage: "The last pass did not finish: " + assert.AnError.Error(),
+		},
+	}
 
-		ready := widgetConditions().DeriveReady([]metav1.Condition{
-			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 2),
-			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 2),
-		}, 2, true, nil)
-		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-		assert.Equal(t, condReady, ready.Reason)
-		assert.Equal(t, int64(2), ready.ObservedGeneration)
-	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("copies the first counted condition that is not healthy", func(t *testing.T) {
-		t.Parallel()
+			ready := widgetConditions().DeriveReady(tc.conds, tc.generation, tc.complete, tc.passErr)
 
-		ready := widgetConditions().DeriveReady([]metav1.Condition{
-			cond(condPodReady, metav1.ConditionFalse, reasonPodPending, 1),
-			cond(condImageResolved, metav1.ConditionFalse, reasonNoImage, 1),
-		}, 1, true, nil)
-		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, reasonNoImage, ready.Reason)
-		assert.Equal(t, reasonNoImage+" message", ready.Message)
-	})
-
-	t.Run("ignores an unhealthy condition that does not count toward Ready", func(t *testing.T) {
-		t.Parallel()
-
-		ready := widgetConditions().DeriveReady([]metav1.Condition{
-			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
-			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
-			cond(condOutdated, metav1.ConditionTrue, reasonImageMoved, 1),
-		}, 1, true, nil)
-		assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	})
+			assert.Equal(t, condReady, ready.Type)
+			assert.Equal(t, tc.wantStatus, ready.Status)
+			assert.Equal(t, tc.wantReason, ready.Reason)
+			assert.Equal(t, tc.wantMessage, ready.Message)
+			assert.Equal(t, tc.generation, ready.ObservedGeneration)
+		})
+	}
 
 	t.Run("counts a negative condition by its polarity", func(t *testing.T) {
 		t.Parallel()
@@ -341,28 +417,5 @@ func TestConditionSetDeriveReady(t *testing.T) {
 		degraded := set.DeriveReady([]metav1.Condition{cond("Degraded", metav1.ConditionTrue, "DiskFull", 1)}, 1, true, nil)
 		assert.Equal(t, metav1.ConditionFalse, degraded.Status)
 		assert.Equal(t, "DiskFull", degraded.Reason)
-	})
-
-	t.Run("is Unknown while a counted condition describes an older generation", func(t *testing.T) {
-		t.Parallel()
-
-		ready := widgetConditions().DeriveReady([]metav1.Condition{
-			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 2),
-			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
-		}, 2, true, nil)
-		assert.Equal(t, metav1.ConditionUnknown, ready.Status)
-		assert.Equal(t, reconcilex.ReasonNotObserved, ready.Reason)
-	})
-
-	t.Run("is never True after a pass that did not finish", func(t *testing.T) {
-		t.Parallel()
-
-		ready := widgetConditions().DeriveReady([]metav1.Condition{
-			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
-			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
-		}, 1, false, assert.AnError)
-		assert.Equal(t, metav1.ConditionUnknown, ready.Status)
-		assert.Equal(t, reconcilex.ReasonReconcileError, ready.Reason)
-		assert.Contains(t, ready.Message, assert.AnError.Error())
 	})
 }

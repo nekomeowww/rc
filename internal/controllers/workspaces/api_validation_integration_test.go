@@ -39,6 +39,7 @@ import (
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -218,6 +219,8 @@ var _ = Describe("Workspace lifecycle API", func() {
 			Name:      "executor",
 			Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:       testRuntimeImage,
+				Storage:     &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 				IdleTimeout: &metav1.Duration{Duration: time.Minute},
 				Needy:       &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}},
 			},
@@ -230,18 +233,19 @@ var _ = Describe("Workspace lifecycle API", func() {
 
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		Expect(k8sClient.Create(ctx, actor)).To(Succeed())
+		// The needy controller provisions the executor Secret.
+		Expect(k8sClient.Create(ctx, &corev1.Secret{Name: needypod.ExecutorSecretName(workspace.Name), Namespace: namespace.Name})).To(Succeed())
 
-		now := time.Now()
-		workspace.Status.Conditions = []metav1.Condition{
-			{
-				Type:               workspacesv1alpha1.WorkspaceConditionReady,
-				Status:             metav1.ConditionTrue,
-				Reason:             workspaceobj.ReasonWorkspaceReady,
-				LastTransitionTime: metav1.NewTime(now),
-				ObservedGeneration: workspace.Generation,
-			},
-		}
-		Expect(k8sClient.Status().Update(ctx, workspace)).To(Succeed())
+		// The runtime starts and turns Ready at now; the owner reconciler
+		// below runs after the idle timeout.
+		now := time.Now().Truncate(time.Second)
+		startWorkspaceRuntime(&workspacectrl.WorkspaceReconciler{
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Config:    mustTestManagerConfigStore(withTestNeedyImage),
+			Clock:     testingclock.NewFakeClock(now),
+		}, client.ObjectKeyFromObject(workspace))
 
 		session := reconcilex.NewSession(ctx, reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient)))
 
@@ -272,7 +276,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 			Client:    intercepted,
 			APIReader: k8sClient,
 			Scheme:    k8sClient.Scheme(),
-			Config:    mustTestManagerConfigStore(),
+			Config:    mustTestManagerConfigStore(withTestNeedyImage),
 			Clock:     testingclock.NewFakeClock(now.Add(2 * time.Minute)),
 		}
 		_, err := owner.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})

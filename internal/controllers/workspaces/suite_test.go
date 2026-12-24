@@ -20,26 +20,35 @@ package workspaces_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	// +kubebuilder:scaffold:imports
 )
@@ -81,6 +90,9 @@ var _ = BeforeSuite(func() {
 	err = workspacesv1alpha1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = repositoriesv1alpha1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:scheme
 
 	By("bootstrapping test environment")
@@ -100,10 +112,72 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cfg).NotTo(BeNil())
 
-	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	direct, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient).NotTo(BeNil())
+	Expect(direct).NotTo(BeNil())
+
+	k8sClient = withCacheIndexes(direct)
 })
+
+// cacheIndexedClient answers List calls that select by a manager cache field
+// index, which the API server does not know, by listing without the selector
+// and filtering with the index function. Other calls go to the API server.
+type cacheIndexedClient struct {
+	client.Client
+
+	indexes map[string]client.IndexerFunc
+}
+
+// withCacheIndexes registers the manager cache indexes the Workspace phase
+// table lists by on a direct client.
+func withCacheIndexes(direct client.Client) client.Client {
+	return cacheIndexedClient{
+		Client: direct,
+		indexes: map[string]client.IndexerFunc{
+			workspace.WorktreeHolderIndex: workspace.WorktreeHolderIndexValues,
+		},
+	}
+}
+
+func (c cacheIndexedClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	listOpts := new(client.ListOptions).ApplyOptions(opts)
+	if listOpts.FieldSelector == nil {
+		return c.Client.List(ctx, list, opts...)
+	}
+
+	requirements := listOpts.FieldSelector.Requirements()
+	if len(requirements) != 1 {
+		return c.Client.List(ctx, list, opts...)
+	}
+
+	extract, ok := c.indexes[requirements[0].Field]
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+
+	want := requirements[0].Value
+	listOpts.FieldSelector = nil
+
+	err := c.Client.List(ctx, list, listOpts)
+	if err != nil {
+		return err
+	}
+
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		return err
+	}
+
+	matched := make([]runtime.Object, 0, len(items))
+	for _, item := range items {
+		object, ok := item.(client.Object)
+		if ok && slices.Contains(extract(object), want) {
+			matched = append(matched, item)
+		}
+	}
+
+	return meta.SetList(list, matched)
+}
 
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")
@@ -197,4 +271,54 @@ func (r *recordingProcessRuntime) Stop(
 	r.stoppedID = id
 
 	return r.stopState, nil
+}
+
+// startWorkspaceRuntime reconciles the Workspace until its runtime is Ready,
+// binding its PVCs and readying its Pod the way a CSI driver and a kubelet
+// would. envtest runs neither.
+func startWorkspaceRuntime(reconciler reconcile.Reconciler, key types.NamespacedName) {
+	GinkgoHelper()
+
+	var ready *metav1.Condition
+
+	for range 8 {
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		claims := new(corev1.PersistentVolumeClaimList)
+		Expect(k8sClient.List(ctx, claims, client.InNamespace(key.Namespace))).To(Succeed())
+
+		for index := range claims.Items {
+			claim := &claims.Items[index]
+			if claim.Status.Phase != corev1.ClaimBound {
+				claim.Status.Phase = corev1.ClaimBound
+				Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+			}
+		}
+
+		pod := new(corev1.Pod)
+
+		err = k8sClient.Get(ctx, key, pod)
+		if err == nil && pod.Status.Phase != corev1.PodRunning {
+			pod.Status.Phase = corev1.PodRunning
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		}
+
+		current := new(workspacesv1alpha1.Workspace)
+		Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+
+		ready = meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		if ready != nil && ready.Status == metav1.ConditionTrue {
+			return
+		}
+	}
+
+	Fail(fmt.Sprintf("the Workspace runtime did not become Ready: %+v", ready))
+}
+
+// withTestNeedyImage configures the needy executor image an executor
+// Workspace needs.
+func withTestNeedyImage(cfg *managerconfig.ManagerConfig) {
+	cfg.Needy.Image = "registry.example.com/needy:test"
 }

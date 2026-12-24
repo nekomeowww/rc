@@ -991,12 +991,15 @@ func TestWorkspaceExecRetention(t *testing.T) {
 	t.Run("prunes a running supervisor hourly", func(t *testing.T) {
 		t.Parallel()
 
+		supervisorPodSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: workspaceobj.RuntimeContainerName}}}
+
 		scheme := workspacetest.NewScheme(t)
 
 		running := &corev1.Pod{
 			Name:      "runtime",
 			Namespace: testNamespace,
 			UID:       "history-runtime-uid",
+			Spec:      supervisorPodSpec,
 			Status: corev1.PodStatus{
 				Phase: corev1.PodRunning,
 			},
@@ -1042,6 +1045,7 @@ func TestWorkspaceExecRetention(t *testing.T) {
 			Name:      "replacement",
 			Namespace: testNamespace,
 			UID:       "replacement-uid",
+			Spec:      supervisorPodSpec,
 			Status: corev1.PodStatus{
 				Phase: corev1.PodRunning,
 			},

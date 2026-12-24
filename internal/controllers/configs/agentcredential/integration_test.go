@@ -24,6 +24,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -99,6 +101,19 @@ var _ = Describe("AgentCredential Controller", func() {
 				Name: agentSecretName,
 				Key:  agentSecretKey,
 			}))
+
+			// ROOT CAUSE:
+			//
+			// This spec checked only that the spec survived the pass, so a
+			// reconciler that returned without setting any condition passed.
+			//
+			// It now checks the outcome: the referenced Secret does not
+			// exist, so SecretsReady and Ready are False.
+			secretsReady := meta.FindStatusCondition(persisted.Status.Conditions, configsv1alpha1.CredentialConditionSecretsReady)
+			Expect(secretsReady).NotTo(BeNil())
+			Expect(secretsReady.Status).To(Equal(metav1.ConditionFalse))
+			Expect(secretsReady.Reason).To(Equal(configsv1alpha1.CredentialReasonSecretNotFound))
+			Expect(meta.IsStatusConditionFalse(persisted.Status.Conditions, configsv1alpha1.CredentialConditionReady)).To(BeTrue())
 		})
 	})
 

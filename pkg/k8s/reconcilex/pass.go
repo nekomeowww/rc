@@ -652,7 +652,13 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 		return patchErr
 	}
 
-	p.superseded = append(p.superseded, from)
+	// NOTICE: the API server answers a patch that changes nothing at the
+	// same resourceVersion. Recording that one would make the stale-read
+	// guard skip every pass over the current object.
+	if target.GetResourceVersion() != from {
+		p.superseded = append(p.superseded, from)
+	}
+
 	p.before = target
 
 	// Copy what the server set so the final status diff sees no metadata
@@ -713,7 +719,11 @@ func (p *Pass[T]) writeStatus() error {
 		return patchErr
 	}
 
-	p.superseded = append(p.superseded, from)
+	// NOTICE: see PatchObject; a status patch the API server normalizes to
+	// no change keeps the resourceVersion.
+	if p.obj.GetResourceVersion() != from {
+		p.superseded = append(p.superseded, from)
+	}
 
 	before, ok := p.obj.DeepCopyObject().(T)
 	if !ok {

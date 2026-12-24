@@ -29,7 +29,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/x86sim"
@@ -132,7 +132,7 @@ func BuildPod(
 	ports = append(ports,
 		corev1.ContainerPort{
 			Name:          "rc-internal",
-			ContainerPort: devicesv1.DefaultInternalLifecyclePort,
+			ContainerPort: podmanifest.DefaultInternalLifecyclePort,
 			Protocol:      corev1.ProtocolTCP,
 		},
 		corev1.ContainerPort{
@@ -167,7 +167,7 @@ func BuildPod(
 		},
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_INTERNAL_PORT",
-			Value: strconv.Itoa(int(devicesv1.DefaultInternalLifecyclePort)),
+			Value: strconv.Itoa(int(podmanifest.DefaultInternalLifecyclePort)),
 		},
 		corev1.EnvVar{
 			Name:  "RC_DEVICE_INTERNAL_TOKEN_FILE",
@@ -294,7 +294,7 @@ func buildServeDeviceCommand(plan *RuntimePlan, accessTokenSecretName string, pa
 		RcKubeMountPath + "/rc-kube",
 		"serve-device",
 		"--internal-listen",
-		fmt.Sprintf(":%d", devicesv1.DefaultInternalLifecyclePort),
+		fmt.Sprintf(":%d", podmanifest.DefaultInternalLifecyclePort),
 		"--internal-token-file",
 		internalTokenMountPath + "/" + InternalTokenSecretKey,
 		"--model",
@@ -344,7 +344,7 @@ func buildServeDeviceCommand(plan *RuntimePlan, accessTokenSecretName string, pa
 func BuildService(dev *devicesv1alpha1.Device, endpoints []devicedef.EndpointSpec) *corev1.Service {
 	svcPorts := make([]corev1.ServicePort, 0, len(endpoints))
 	for _, ep := range endpoints {
-		if ep.Port == devicesv1.DefaultInternalLifecyclePort {
+		if ep.Port == podmanifest.DefaultInternalLifecyclePort {
 			continue
 		}
 
@@ -379,7 +379,7 @@ func BuildEndpointStatuses(dev *devicesv1alpha1.Device, endpoints []devicedef.En
 	out := make([]devicesv1alpha1.DeviceEndpointStatus, 0, len(endpoints))
 
 	for _, ep := range endpoints {
-		if ep.Port == devicesv1.DefaultInternalLifecyclePort {
+		if ep.Port == podmanifest.DefaultInternalLifecyclePort {
 			continue
 		}
 

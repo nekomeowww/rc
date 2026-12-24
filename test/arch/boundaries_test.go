@@ -82,7 +82,6 @@ var zones = []zone{
 		Name: "datad-manager",
 		Prefixes: []string{
 			"internal/datad/gateway",
-			"internal/datad/grpc",
 		},
 	},
 	{
@@ -364,48 +363,6 @@ var exceptions = []exception{
 		From:   "internal/lifecycle",
 		To:     "os/exec",
 		Reason: "lifecycle.Run executes actions in the Pod and still lives with the lifecycle wire contract",
-	},
-	{
-		Rule:   "P4",
-		From:   "internal/datad/sandbox/device",
-		To:     "internal/datad/grpc/clients/devicesv1",
-		Reason: "the device server reads the lifecycle port constant from the manager-side gRPC client",
-	},
-	{
-		Rule:   "P7",
-		From:   "internal/objects/devices",
-		To:     "internal/datad/grpc/clients/devicesv1",
-		Reason: "the device Pod spec reads the lifecycle port constant from the manager-side gRPC client",
-	},
-	{
-		Rule:   "P7",
-		From:   "internal/controllers/devices/device",
-		To:     "internal/datad/grpc/clients/devicesv1",
-		Reason: "the device lifecycle gRPC client still lives under internal/datad",
-	},
-	{
-		Rule:   "B1",
-		From:   "cmd/rc-kube",
-		To:     "internal/datad/grpc/clients/devicesv1",
-		Reason: "the device server links the gRPC client only for the lifecycle port constant",
-	},
-	{
-		Rule:   "B1",
-		From:   "cmd/rc-kube",
-		To:     "internal/datad/grpc/interceptors",
-		Reason: "the device server links the gRPC client only for the lifecycle port constant",
-	},
-	{
-		Rule:   "B3",
-		From:   "cmd/rcctl",
-		To:     "internal/datad/grpc/clients/devicesv1",
-		Reason: "objects/devices links the gRPC client only for the lifecycle port constant",
-	},
-	{
-		Rule:   "B3",
-		From:   "cmd/rcctl",
-		To:     "internal/datad/grpc/interceptors",
-		Reason: "objects/devices links the gRPC client only for the lifecycle port constant",
 	},
 	{
 		Rule:   "P8",

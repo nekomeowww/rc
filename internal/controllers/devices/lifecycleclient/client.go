@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package devicesv1
+package lifecycleclient
 
 import (
 	"errors"
@@ -28,17 +28,10 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
-	"github.com/nekomeowww/rc/internal/datad/grpc/interceptors"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 )
 
-const (
-	// DefaultInternalLifecyclePort is the dedicated controller-only internal
-	// gRPC port served by rc-kube inside Device Pods. It is never advertised in
-	// Device.status.endpoints or exposed via the Workspace-facing Service.
-	DefaultInternalLifecyclePort = 44774
-
-	defaultClientTimeout = 10 * time.Second
-)
+const defaultClientTimeout = 10 * time.Second
 
 type options struct {
 	timeout  time.Duration
@@ -90,12 +83,12 @@ func NewClient(podIP, token string, callOpts ...CallOption) (*Client, error) {
 		opt(opts)
 	}
 
-	target := net.JoinHostPort(podIP, strconv.Itoa(DefaultInternalLifecyclePort))
+	target := net.JoinHostPort(podIP, strconv.Itoa(podmanifest.DefaultInternalLifecyclePort))
 
 	conn, err := grpc.NewClient(target, append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(interceptors.InvokeAuthorization(token)),
-		grpc.WithChainUnaryInterceptor(interceptors.InvokeTimeout(opts.timeout)),
+		grpc.WithChainUnaryInterceptor(invokeAuthorization(token)),
+		grpc.WithChainUnaryInterceptor(invokeTimeout(opts.timeout)),
 	}, opts.dialOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("dial device lifecycle %s: %w", target, err)

@@ -40,7 +40,7 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
-	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -85,7 +85,7 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		require.NotEmpty(t, updated.Status.Endpoints)
 
 		for _, ep := range updated.Status.Endpoints {
-			assert.NotEqual(t, int32(devicesv1.DefaultInternalLifecyclePort), ep.Port)
+			assert.NotEqual(t, int32(podmanifest.DefaultInternalLifecyclePort), ep.Port)
 			assert.False(t, ep.Ready)
 		}
 
@@ -94,7 +94,7 @@ func TestDeviceReconcilerColdBoot(t *testing.T) {
 		require.Len(t, svc.Spec.Ports, 2)
 
 		for _, port := range svc.Spec.Ports {
-			assert.NotEqual(t, int32(devicesv1.DefaultInternalLifecyclePort), port.Port)
+			assert.NotEqual(t, int32(podmanifest.DefaultInternalLifecyclePort), port.Port)
 		}
 
 		var wsSecret corev1.Secret

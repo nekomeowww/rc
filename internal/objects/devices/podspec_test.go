@@ -26,7 +26,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
@@ -87,7 +87,7 @@ func TestBuildDevicePod(t *testing.T) {
 		main := pod.Spec.Containers[0]
 		assert.Equal(t, DeviceRuntimeContainerName, main.Name)
 		require.Len(t, main.Ports, 4)
-		assert.Equal(t, int32(devicesv1.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
+		assert.Equal(t, int32(podmanifest.DefaultInternalLifecyclePort), main.Ports[0].ContainerPort)
 		assert.Equal(t, int32(DefaultHardwarePort), main.Ports[1].ContainerPort)
 		require.Len(t, main.EnvFrom, 1)
 		assert.Equal(t, "extra-env", main.EnvFrom[0].SecretRef.Name)

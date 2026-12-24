@@ -137,13 +137,13 @@ func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, claim *corev
 }
 
 // DeleteEphemeralOf deletes all Workspace-owned ephemeral Docker PVCs (both
-// labeled claims and legacy adopted warm-pod claims). NotFound errors are
-// ignored.
+// labeled claims and legacy adopted warm-pod claims). It reads the PVC cache:
+// a claim the cache has not seen yet is deleted by the pass its arrival
+// triggers. NotFound errors are ignored.
 func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) error {
-	deleted := map[string]struct{}{}
 	claims := new(corev1.PersistentVolumeClaimList)
 
-	err := session.Kube().LiveReader().List(session, claims, client.InNamespace(ws.Namespace), client.MatchingLabels{
+	err := session.Kube().Client().List(session, claims, client.InNamespace(ws.Namespace), client.MatchingLabels{
 		workspacesv1alpha1.WorkspaceManagedByLabel:  ws.Name,
 		workspacesv1alpha1.WorkspaceVolumeRoleLabel: workspacesv1alpha1.WorkspaceVolumeRoleEphemeralDocker,
 	})
@@ -151,42 +151,42 @@ func DeleteEphemeralOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 		return fmt.Errorf("list ephemeral Docker PVCs: %w", err)
 	}
 
+	candidates := map[string]*corev1.PersistentVolumeClaim{}
 	for i := range claims.Items {
-		claim := &claims.Items[i]
-		if !IsOwnedBy(claim, ws) {
-			continue
-		}
-
-		err = session.Kube().Client().Delete(session, claim)
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete ephemeral Docker PVC %s: %w", claim.Name, err)
-		}
-
-		deleted[claim.Name] = struct{}{}
+		candidates[claims.Items[i].Name] = &claims.Items[i]
 	}
 
-	candidates := []string{EphemeralName(ws.Name)}
+	legacyNames := []string{EphemeralName(ws.Name)}
 	if ws.Status.PodName != "" && ws.Status.PodName != ws.Name {
-		candidates = append(candidates, ws.Status.PodName+"-docker")
+		legacyNames = append(legacyNames, ws.Status.PodName+"-docker")
 	}
 
-	for _, claimName := range candidates {
-		if _, alreadyDeleted := deleted[claimName]; alreadyDeleted {
+	for _, claimName := range legacyNames {
+		if _, listed := candidates[claimName]; listed {
 			continue
 		}
 
-		claim, err := FindOneLive(session, ws.Namespace, claimName)
+		claim := new(corev1.PersistentVolumeClaim)
+
+		err = session.Kube().Client().Get(session, client.ObjectKey{Namespace: ws.Namespace, Name: claimName}, claim)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
 		}
 
-		if claim == nil || !IsOwnedBy(claim, ws) {
+		candidates[claimName] = claim
+	}
+
+	for name, claim := range candidates {
+		if !IsOwnedBy(claim, ws) || IsTerminating(claim) {
 			continue
 		}
 
 		err = session.Kube().Client().Delete(session, claim)
 		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete ephemeral Docker PVC %s: %w", claimName, err)
+			return fmt.Errorf("delete ephemeral Docker PVC %s: %w", name, err)
 		}
 	}
 

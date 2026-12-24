@@ -32,6 +32,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -148,6 +149,34 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		gotPersistent, err := dockerclaims.FindOneLive(s, testNamespace, persistent.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotPersistent, "persistent Docker PVC must not be deleted by DeleteEphemeralOf")
+	})
+
+	// ROOT CAUSE:
+	//
+	// DeleteEphemeralOf listed and fetched the ephemeral Docker PVCs live. It
+	// runs in every suspended pass, so each suspend cost a live PVC list and
+	// a live PVC GET per pass, also for a Workspace without Docker.
+	//
+	// It now reads the PVC cache. A PVC the cache has not seen yet triggers
+	// a new pass through the Owns watch when it arrives.
+	t.Run("reads nothing live", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		scheme := newTestScheme(t)
+		regular := dockerclaims.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
+		regular.OwnerReferences = []metav1.OwnerReference{ownerRef}
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, regular).Build()
+		live := k8stest.NewCallCounter()
+		s := newSession(scheme, cl, live.Wrap(cl))
+
+		require.NoError(t, dockerclaims.DeleteEphemeralOf(s, ws))
+		assert.Zero(t, live.Snapshot().Reads())
+
+		gotRegular, err := dockerclaims.FindOneLive(s, testNamespace, regular.Name)
+		require.NoError(t, err)
+		assert.Nil(t, gotRegular)
 	})
 
 	t.Run("creates PVC with controller reference and reads live", func(t *testing.T) {

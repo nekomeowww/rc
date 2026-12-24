@@ -64,9 +64,6 @@ var zones = []zone{
 		Prefixes: []string{
 			"internal/rckube",
 			"internal/runtime/rckube",
-			"internal/runtime/osprocess",
-			"internal/runtime/blockdev",
-			"internal/services",
 		},
 	},
 	{

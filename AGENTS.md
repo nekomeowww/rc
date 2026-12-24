@@ -19,8 +19,8 @@ internal/worktrees/*           Worktree ownership, mount access hold set, bootst
 internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle)
-internal/rckube/*              In-Pod rc-kube daemon (actions)
-internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, rckube, osprocess)
+internal/rckube/*              In-Pod rc-kube daemon (actions, osprocess)
+internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, rckube)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
 internal/execution/*           Workspace execution runtime, activation, and service specs
 internal/metrics/*             Manager-only OpenTelemetry metrics
@@ -66,6 +66,8 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/cdi/dind/nvidia` | Zero-CGo CNCF CDI spec generator for NVIDIA GPUs and HAMi-core vGPU propagation inside DinD sidecars | Generating `/etc/cdi/nvidia.yaml` for nested Docker containers |
 | `pkg/tlsmux` | Stdlib-only TLS termination, ALPN fast-path, `PeekedConn` byte-prefix routing, `ChanListener`, and `WithHTTPFallback` | Multiplexing multiple protocols (for example SSH + HTTPS) on one TLS port |
 | `pkg/echox` | Generic Echo v5 `Response` interface (`JSON[T]`, `NoContent`, `Bytes`), `Wrap` / `WrapWithErrorMapper`, and `Register` route/mux collector | Writing Echo v5 handlers or mounting Echo + ConnectRPC / `http.Handler` routes cleanly |
+| `pkg/opshttp` | Operational HTTP server for `/healthz`, `/debug/pprof/`, and `/metrics` on a dedicated listener | Serving probes and diagnostics without exec probes or sharing the data plane listener |
+| `pkg/blockdev` | ext4 format, mount, resize, and unmount helpers for raw Block PVC devices | Preparing a Block volume filesystem inside a Pod or microVM |
 | `pkg/syncx` | `Semaphore`, close-safe `Queue[T]`, and singleflight-coalesced `Poller[T]` | Limiting concurrency, bridging close-safe queues, or coalescing readiness polling |
 | `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
 | `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |

@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/runtime/blockdev"
+	"github.com/nekomeowww/rc/pkg/blockdev"
 )
 
 const testMountBlockDevice = "/dev/rc-block-home"

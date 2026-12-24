@@ -33,7 +33,7 @@ import (
 	"time"
 
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/runtime/osprocess"
+	"github.com/nekomeowww/rc/internal/rckube/osprocess"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.

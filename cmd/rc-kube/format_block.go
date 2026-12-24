@@ -22,7 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nekomeowww/rc/internal/runtime/blockdev"
+	"github.com/nekomeowww/rc/pkg/blockdev"
 )
 
 type formatBlockOptions struct {

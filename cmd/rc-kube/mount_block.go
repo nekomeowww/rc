@@ -25,8 +25,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nekomeowww/rc/internal/runtime/blockdev"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/pkg/blockdev"
 )
 
 type mountBlockOptions struct {

@@ -32,7 +32,7 @@ import (
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
-	rcservices "github.com/nekomeowww/rc/internal/services"
+	"github.com/nekomeowww/rc/pkg/opshttp"
 )
 
 // Supported `rc-kube serve` feature flag groups:
@@ -203,9 +203,9 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	supervisorServer := runtime.NewServer(supervisor)
 
 	if opts.supervisor.healthListen != "" {
-		opsServer := rcservices.New(
+		opsServer := opshttp.New(
 			opts.supervisor.healthListen,
-			rcservices.WithReadinessCheck(supervisorServer.Ready),
+			opshttp.WithReadinessCheck(supervisorServer.Ready),
 		)
 
 		addServer(opsServer.Start)

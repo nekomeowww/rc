@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package services hosts operational HTTP endpoints (such as /healthz,
+// Package opshttp hosts operational HTTP endpoints (such as /healthz,
 // /debug/pprof/, and /metrics) behind a single lightweight HTTP server.
-package services
+package opshttp
 
 import (
 	"context"

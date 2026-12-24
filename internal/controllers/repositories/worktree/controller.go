@@ -59,8 +59,8 @@ import (
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch
 
-// Conditions is the condition set of a Worktree. DeletionBlocked is outside
-// the set: only a deleting Worktree reports it.
+// Conditions is the condition set of a Worktree. DeletionBlocked is retained
+// and no phase owns it: only a deleting Worktree reports it.
 var Conditions = reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.WorktreeConditionReady,
 	ReadyReason: reasonWorktreeReady,
@@ -68,6 +68,9 @@ var Conditions = reconcilex.ConditionSet{
 		{Name: repositoriesv1alpha1.WorktreeConditionVolumeReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
 		{Name: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
 		{Name: repositoriesv1alpha1.WorktreeConditionInUse, Polarity: reconcilex.FalseIsHealthy},
+	},
+	Retained: []string{
+		repositoriesv1alpha1.WorktreeConditionDeletionBlocked,
 	},
 }
 

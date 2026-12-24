@@ -71,11 +71,11 @@ const (
 // environmentConditions is the condition vocabulary of a WorkspaceEnvironment. Ready is
 // derived: it is True when the current revision can be cloned.
 //
-// NOTICE: StorageResizing and ResourcesResizing are not in the set. Their
-// True means a resize is in progress and their False means it was refused,
-// so neither status is healthy, and they are present only during a resize.
-// The housekeeping phases ResizeStorage and ResizeEditor report them as
-// status fields.
+// NOTICE: StorageResizing and ResourcesResizing are retained, not declared.
+// Their True means a resize is in progress and their False means it was
+// refused, so neither status is healthy, and they are present only during a
+// resize. The housekeeping phases ResizeStorage and ResizeEditor report them
+// as status fields.
 var environmentConditions = reconcilex.ConditionSet{
 	Ready:       condReady,
 	ReadyReason: reasonEnvironmentReady,
@@ -88,6 +88,10 @@ var environmentConditions = reconcilex.ConditionSet{
 		// True is the warning: Workspaces refuse the current revision.
 		{Name: condSystemChangesNeedImage, Polarity: reconcilex.FalseIsHealthy},
 		{Name: condDraftReady},
+	},
+	Retained: []string{
+		workspacesv1alpha1.WorkspaceEnvironmentConditionStorageResizing,
+		workspacesv1alpha1.WorkspaceEnvironmentConditionResourcesResizing,
 	},
 }
 

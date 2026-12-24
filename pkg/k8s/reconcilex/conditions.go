@@ -79,6 +79,12 @@ type ConditionSet struct {
 	// Ready looks for the first condition that is not healthy, so list a
 	// condition before the conditions that need it.
 	Types []ConditionType
+	// Retained lists conditions that no phase owns but that must stay in
+	// status: one that Finalize sets, or one another controller writes on
+	// this object. When the runner writes status, it removes every condition
+	// that is neither Ready, in Types, nor in Retained, so a condition that an
+	// older controller version wrote does not stay forever.
+	Retained []string
 }
 
 // IsHealthy reports whether c is healthy for its declared polarity. An
@@ -199,7 +205,37 @@ func (s ConditionSet) validate() error {
 		seen[t.Name] = true
 	}
 
+	retained := map[string]bool{}
+	for _, name := range s.Retained {
+		switch {
+		case name == "":
+			errs = append(errs, errors.New("condition set: a retained condition has an empty name"))
+		case name == s.Ready:
+			errs = append(errs, fmt.Errorf("condition set: %s is derived and must not be retained", name))
+		case seen[name]:
+			errs = append(errs, fmt.Errorf("condition set: %s is declared and retained", name))
+		case retained[name]:
+			errs = append(errs, fmt.Errorf("condition set: %s is retained twice", name))
+		}
+
+		retained[name] = true
+	}
+
 	return errors.Join(errs...)
+}
+
+// removeUndeclared deletes from conds every condition that is neither Ready,
+// declared, nor retained.
+func (s ConditionSet) removeUndeclared(conds *[]metav1.Condition) {
+	*conds = slices.DeleteFunc(*conds, func(c metav1.Condition) bool {
+		if c.Type == s.Ready || slices.Contains(s.Retained, c.Type) {
+			return false
+		}
+
+		_, declared := s.find(c.Type)
+
+		return !declared
+	})
 }
 
 // build turns an observation of condType into a condition with the status

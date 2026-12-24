@@ -120,6 +120,10 @@ var workspaceConditions = reconcilex.ConditionSet{
 		{Name: workspacesv1alpha1.WorkspaceConditionResourcesResizing, Polarity: reconcilex.FalseIsHealthy},
 		{Name: workspacesv1alpha1.WorkspaceConditionStorageResizing, Polarity: reconcilex.FalseIsHealthy},
 	},
+	// The finalizer sets DeletionBlocked while it waits.
+	Retained: []string{
+		workspacesv1alpha1.WorkspaceConditionDeletionBlocked,
+	},
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch;create;update;patch;delete

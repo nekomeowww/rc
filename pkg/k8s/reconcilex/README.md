@@ -28,6 +28,12 @@ set and its phase table. Then they read one function per phase to know how.
 
    Polarity (which status is healthy) and `CountsTowardReady` are separate.
 
+   When the runner writes status, it removes every condition that is neither
+   `Ready`, in `Types`, nor in `Retained`, so a condition that an older
+   version of the controller wrote does not stay forever. List in `Retained`
+   a condition that no phase owns but that must stay, for example one that
+   `Finalize` sets or one another controller writes on this object.
+
 2. Write the phase table. A phase has an `Observe` step and an `Act` step.
 
    ```go

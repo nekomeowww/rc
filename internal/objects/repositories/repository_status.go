@@ -27,6 +27,13 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
+// StorageReady reasons that the Repository controller derives from the
+// RepositorySync that holds the Repository.
+const (
+	ReasonSyncRunning = "SyncRunning"
+	ReasonSyncFailed  = "SyncFailed"
+)
+
 // SetStorageReady records a checkout or sync result of generation on
 // repository and reports whether status changed. A result for another
 // generation changes nothing, so a late result cannot describe a newer spec.

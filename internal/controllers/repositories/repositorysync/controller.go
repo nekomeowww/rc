@@ -80,12 +80,14 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		},
 		Phases: []reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the checkout Job once, and
-			// records its result on the Repository and the sync. Owns
-			// status.jobName, repositoryUID, repositoryGeneration, commit,
+			// records its result on the sync. The Repository controller
+			// derives the Repository status from it. Owns status.jobName,
+			// repositoryUID, repositoryGeneration, commit, submoduleFailures,
 			// and completedAt.
 			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},
-			// retire.go: releases the Repository after a terminal result,
-			// then deletes the sync when its retention ends.
+			// retire.go: waits for the Repository controller to release the
+			// sync after a terminal result, then deletes the sync when its
+			// retention ends.
 			{Name: "Retire", Act: retire},
 		},
 		Finalizer: Finalizer,

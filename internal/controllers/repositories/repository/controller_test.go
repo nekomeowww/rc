@@ -216,7 +216,36 @@ func TestStorageReady(t *testing.T) {
 		assert.Empty(t, jobs.Items)
 	})
 
-	t.Run("leaves a running sync in charge of StorageReady", func(t *testing.T) {
+	t.Run("reports the sync that holds the Repository as running", func(t *testing.T) {
+		t.Parallel()
+
+		repository, claim, job := readyRepository(t)
+		sync := &repositoriesv1alpha1.RepositorySync{
+			Name: "refresh", Namespace: namespace, UID: "refresh-uid",
+			Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repoName}},
+			Status: repositoriesv1alpha1.RepositorySyncStatus{
+				JobName: "refresh", RepositoryUID: string(repository.UID), RepositoryGeneration: repository.Generation,
+				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "JobCreated", LastTransitionTime: metav1.Now()}},
+			},
+		}
+		c := repotest.FakeBuilder(t, repository, claim, job, sync).Build()
+		reserve(t, c, repository, repositoryaccess.Holder(repositoryaccess.KindRepositorySync, sync, repositoryaccess.Write))
+
+		r := newReconciler(t, c)
+		reconcileOnce(t, r)
+		reconcileOnce(t, r)
+
+		ready := condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, "SyncRunning", ready.Reason)
+		assert.Equal(t, metav1.ConditionFalse, condition(t, c, repositoriesv1alpha1.RepositoryConditionReady).Status)
+
+		busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		require.NoError(t, err)
+		assert.True(t, busy, "a running sync keeps its reservation")
+	})
+
+	t.Run("fails a sync that lost its reservation without a result", func(t *testing.T) {
 		t.Parallel()
 
 		repository, claim, job := readyRepository(t)
@@ -225,7 +254,7 @@ func TestStorageReady(t *testing.T) {
 		c := repotest.FakeBuilder(t, repository, claim, job).Build()
 
 		reconcileOnce(t, newReconciler(t, c))
-		assert.Equal(t, "SyncRunning", condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+		assert.Equal(t, "SyncFailed", condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 	})
 
 	t.Run("rejects a shrink of the parent volume", func(t *testing.T) {

@@ -100,7 +100,7 @@ func RetainJob[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job, seco
 // the request uses the parent volume any more.
 func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey, jobName string) (bool, error) {
 	if jobName != "" {
-		stopped, err := settleJob(pass, jobName)
+		stopped, err := SettleJob(pass, jobName)
 		if err != nil || !stopped {
 			return false, err
 		}
@@ -109,10 +109,10 @@ func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName
 	return true, ReleaseHolder(pass, repositoryName, holderKey)
 }
 
-// settleJob stops the request's Job while the request is being deleted, and
+// SettleJob stops the request's Job while the request is being deleted, and
 // otherwise hands a finished Job to Kubernetes retention. It reports whether
 // every Pod of the Job has stopped.
-func settleJob[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool, error) {
+func SettleJob[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool, error) {
 	job, err := pass.Get[batchv1.Job](client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: jobName})
 	if err != nil {
 		return false, err
@@ -134,6 +134,22 @@ func settleJob[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool,
 	}
 
 	return JobPodsStopped(pass, jobName)
+}
+
+// Held reports whether the cached access Lease of the current Repository
+// named repositoryName holds holderKey. A missing Repository holds nothing.
+func Held[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey string) (bool, error) {
+	repository, err := pass.Get[repositoriesv1alpha1.Repository](client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: repositoryName})
+	if err != nil || repository == nil {
+		return false, err
+	}
+
+	lease, err := pass.Get[coordinationv1.Lease](repositoryaccess.LeaseKey(repository))
+	if err != nil {
+		return false, err
+	}
+
+	return repositoryaccess.Holds(lease, holderKey), nil
 }
 
 // ReleaseHolder drops holderKey from the current Repository named

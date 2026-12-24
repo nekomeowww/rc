@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
@@ -86,10 +87,25 @@ var _ = Describe("RepositorySync retention", func() {
 		}}
 		Expect(k8sClient.Create(ctx, repository)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, repository))).To(Succeed()) })
+
 		repository.Status = repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: repository.Generation, VolumeClaimName: repository.Name, Conditions: []metav1.Condition{{
 			Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: "RepositoryReady", Message: "ready", ObservedGeneration: repository.Generation, LastTransitionTime: now,
 		}}}
 		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
+
+		// The bound parent volume and the completed bootstrap of a ready
+		// Repository.
+		claim := repoobj.ParentVolumeClaim(repository, repository.Name)
+		Expect(controllerutil.SetControllerReference(repository, claim, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		claim.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+
+		bootstrap := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), testRunnerImage, nil)
+		Expect(controllerutil.SetControllerReference(repository, bootstrap, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, bootstrap)).To(Succeed())
+		bootstrap.Status = completedJobStatus(now)
+		Expect(k8sClient.Status().Update(ctx, bootstrap)).To(Succeed())
 
 		request := &repositoriesv1alpha1.RepositorySync{Name: "sync-retention-zero-success", Namespace: testNamespace, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, TTLSecondsAfterFinished: new(int32(0))}}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
@@ -97,8 +113,14 @@ var _ = Describe("RepositorySync retention", func() {
 		r, err := New(repotest.Kube(k8sClient), testRunnerImage)
 		Expect(err).NotTo(HaveOccurred())
 
+		parent, err := repositoryctrl.New(repotest.Kube(k8sClient), testRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
+
+		// A sync pass, then the Repository pass its change starts in a manager.
 		reconcileRequest := func() {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = parent.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repository)})
 			Expect(err).NotTo(HaveOccurred())
 		}
 
@@ -119,18 +141,10 @@ var _ = Describe("RepositorySync retention", func() {
 		}}}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
-		job.Status = batchv1.JobStatus{
-			StartTime:      &now,
-			CompletionTime: &now,
-			Succeeded:      1,
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
-				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
-			},
-		}
+		job.Status = completedJobStatus(now)
 		Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
 
-		for range 4 {
+		for range 8 {
 			if apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))) {
 				break
 			}
@@ -151,3 +165,17 @@ var _ = Describe("RepositorySync retention", func() {
 		Expect(meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)).To(HaveField("Status", metav1.ConditionTrue))
 	})
 })
+
+// completedJobStatus is the status the Job controller writes for a Job whose
+// one Pod succeeded at now.
+func completedJobStatus(now metav1.Time) batchv1.JobStatus {
+	return batchv1.JobStatus{
+		StartTime:      &now,
+		CompletionTime: &now,
+		Succeeded:      1,
+		Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
+		},
+	}
+}

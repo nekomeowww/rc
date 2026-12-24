@@ -29,7 +29,6 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
-	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -72,24 +71,18 @@ func observeStorage(req *pass) (reconcilex.Observation, error) {
 	}
 }
 
-// syncOwned reports whether a RepositorySync owns StorageReady: from the
-// moment it starts until its result is recorded, an older bootstrap result
-// must not turn a running or failed sync back into StorageReady=True.
-func syncOwned(repository *repositoriesv1alpha1.Repository) bool {
-	condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
-
-	return condition != nil && condition.ObservedGeneration == repository.Generation &&
-		(condition.Reason == repositorysyncctrl.ReasonSyncRunning || condition.Reason == repositorysyncctrl.ReasonSyncFailed)
-}
-
 // reconcileStorage converges the parent volume, then bootstraps it once per
 // generation. Each step that must be recorded before the next one returns,
 // and the status write of this pass starts the next.
 func reconcileStorage(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 
-	if syncOwned(repository) {
-		return reconcilex.Observation{}, nil
+	// A RepositorySync that resets the volume decides StorageReady from the
+	// moment it records its Job: an older bootstrap result must not turn a
+	// running or failed sync back into StorageReady=True.
+	observation, synced, err := syncStorage(req)
+	if err != nil || synced {
+		return observation, err
 	}
 
 	// Another consumer holds the Repository; its release changes the Lease,

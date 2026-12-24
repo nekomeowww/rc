@@ -40,6 +40,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
 	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
@@ -53,21 +54,71 @@ const (
 	testBackoffLimitMessage = "Job has reached the specified backoff limit"
 	syncTestRunnerImage     = "sync-runner:test"
 	testSyncPodName         = "sync-pod"
+	syncNamespace           = "default"
+	sourceName              = "source"
 )
 
+// syncFixture returns a ready Repository, with its bound parent volume and
+// completed bootstrap Job, and a new sync request for it.
 func syncFixture(t *testing.T) (client.Client, *repositoriesv1alpha1.Repository, *repositoriesv1alpha1.RepositorySync) {
 	t.Helper()
 
-	repository := &repositoriesv1alpha1.Repository{Name: "source", Namespace: "default", UID: "repository", Generation: 1, Spec: repositoriesv1alpha1.RepositorySpec{
+	completed := metav1.Now()
+	repository := &repositoriesv1alpha1.Repository{Name: sourceName, Namespace: syncNamespace, UID: "repository", Generation: 1, Spec: repositoriesv1alpha1.RepositorySpec{
 		Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://example.com/project.git"},
 		Ref:    "refs/heads/main", Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: "csi", Size: resource.MustParse("1Gi")},
-	}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: "source", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
-	request := &repositoriesv1alpha1.RepositorySync{Name: "source-sync", Namespace: "default", UID: "sync", Generation: 1, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}}}
-	c := repotest.FakeBuilder(t, repository, request).Build()
+	}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: sourceName, LastUpdatedAt: &completed, Conditions: []metav1.Condition{
+		{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, Reason: "RepositoryReady", ObservedGeneration: 1, LastTransitionTime: completed},
+		{Type: repositoriesv1alpha1.RepositoryConditionReady, Status: metav1.ConditionTrue, Reason: "RepositoryReady", ObservedGeneration: 1, LastTransitionTime: completed},
+	}}}
+	request := &repositoriesv1alpha1.RepositorySync{Name: "source-sync", Namespace: syncNamespace, UID: "sync", Generation: 1, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}}}
+
+	scheme := k8stest.NewScheme(t)
+	claim := repoobj.ParentVolumeClaim(repository, repository.Status.VolumeClaimName)
+	require.NoError(t, controllerutil.SetControllerReference(repository, claim, scheme))
+	claim.Status.Phase = corev1.ClaimBound
+
+	bootstrap := &batchv1.Job{Name: repoobj.RepositoryBootstrapJobName(repository), Namespace: repository.Namespace, Status: batchv1.JobStatus{
+		CompletionTime: &completed,
+		Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+	}}
+	require.NoError(t, controllerutil.SetControllerReference(repository, bootstrap, scheme))
+
+	c := repotest.FakeBuilder(t, repository, request, claim, bootstrap).Build()
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
 
 	return c, repository, request
 }
 
+// mountsParent is the spec of a sync Job Pod, which mounts the parent volume.
+func mountsParent() corev1.PodSpec {
+	return corev1.PodSpec{Volumes: []corev1.Volume{{
+		Name:                  "repository",
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: sourceName},
+	}}}
+}
+
+// requestJobs lists the Jobs of sync and exec requests, without the
+// Repository's bootstrap Job.
+func requestJobs(t *testing.T, c client.Client) []batchv1.Job {
+	t.Helper()
+
+	jobs := new(batchv1.JobList)
+	require.NoError(t, c.List(t.Context(), jobs))
+
+	var out []batchv1.Job
+
+	for _, job := range jobs.Items {
+		if owner := metav1.GetControllerOf(&job); owner == nil || owner.Kind != "Repository" {
+			out = append(out, job)
+		}
+	}
+
+	return out
+}
+
+// reconcileSync runs a sync pass, then the Repository pass that the sync's
+// change starts in a manager.
 func reconcileSync(t *testing.T, c client.Client, request *repositoriesv1alpha1.RepositorySync) {
 	t.Helper()
 
@@ -75,15 +126,27 @@ func reconcileSync(t *testing.T, c client.Client, request *repositoriesv1alpha1.
 	require.NoError(t, err)
 	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
 	require.NoError(t, err)
+
+	reconcileRepository(t, c, request.Spec.RepositoryRef.Name)
 }
 
-// reconcileUntilGone runs the passes an expiry takes: one deletes the request,
-// the next releases its finalizer. The request's own update event drives the
-// second pass in a manager.
+func reconcileRepository(t *testing.T, c client.Client, name string) {
+	t.Helper()
+
+	r, err := repositoryctrl.New(repotest.Kube(c), syncTestRunnerImage)
+	require.NoError(t, err)
+	_, err = r.Reconcile(t.Context(), ctrl.Request{Namespace: syncNamespace, Name: name})
+	require.NoError(t, err)
+}
+
+// reconcileUntilGone runs the passes an expiry takes: the Repository records
+// the result and releases the request, one sync pass deletes the request, and
+// the next removes its finalizer. The events of each write drive the next
+// pass in a manager.
 func reconcileUntilGone(t *testing.T, c client.Client, request *repositoriesv1alpha1.RepositorySync) {
 	t.Helper()
 
-	for range 3 {
+	for range 6 {
 		err := c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))
 		if apierrors.IsNotFound(err) {
 			return
@@ -116,9 +179,7 @@ func TestSyncRetainsResultAndBlocksExecAndClones(t *testing.T) {
 	_, err = executor.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
 	require.NoError(t, err)
 
-	jobs := new(batchv1.JobList)
-	require.NoError(t, c.List(t.Context(), jobs))
-	require.Len(t, jobs.Items, 1)
+	require.Len(t, requestJobs(t, c), 1)
 
 	commit := strings.Repeat("a", 40)
 	completed := metav1.Now()
@@ -215,7 +276,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionFalse, ready.Status, "keep the ADR 0002 default")
-	require.Equal(t, repositorysyncctrl.ReasonSyncFailed, ready.Reason)
+	require.Equal(t, repoobj.ReasonSyncFailed, ready.Reason)
 	require.Contains(t, ready.Message, "example-submodule at c545def", "replace the generic Job message")
 	require.Contains(t, ready.Message, "failurePolicy to Continue")
 	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady))
@@ -231,9 +292,7 @@ func TestSyncWaitsForAdmittedCloneAndRetryUsesNewRequest(t *testing.T) {
 	require.Equal(t, repositoryaccess.Admitted, acquired)
 	reconcileSync(t, c, request)
 
-	jobs := new(batchv1.JobList)
-	require.NoError(t, c.List(t.Context(), jobs))
-	require.Empty(t, jobs.Items)
+	require.Empty(t, requestJobs(t, c))
 	require.NoError(t, gate.Release(t.Context(), repository, clone.Key()))
 	reconcileSync(t, c, request)
 
@@ -301,7 +360,7 @@ func TestDeletingSyncWaitsForItsPods(t *testing.T) {
 
 	job := new(batchv1.Job)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
-	pod := &corev1.Pod{Name: "running-sync", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	pod := &corev1.Pod{Name: "running-sync", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Spec: mountsParent(), Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, c.Create(t.Context(), pod))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
 	require.NoError(t, c.Delete(t.Context(), request))
@@ -323,7 +382,7 @@ func TestDeletingSyncWaitsForItsPods(t *testing.T) {
 	require.False(t, busy)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
 	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
-	require.Equal(t, repositorysyncctrl.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+	require.Equal(t, repoobj.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 }
 
 func TestDeletingSyncCleansUpAfterRepositoryDeletion(t *testing.T) {
@@ -377,9 +436,7 @@ func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
 	require.NotContains(t, succeeded.Message, "private-marker")
 	require.NotNil(t, request.Status.CompletedAt, "a terminal request starts its retention clock")
 
-	jobs := new(batchv1.JobList)
-	require.NoError(t, c.List(t.Context(), jobs))
-	require.Empty(t, jobs.Items)
+	require.Empty(t, requestJobs(t, c))
 }
 
 // ROOT CAUSE:
@@ -578,7 +635,7 @@ func TestSyncRetentionWaitsForRunningConsumer(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	require.NoError(t, c.Status().Update(t.Context(), job))
-	pod := &corev1.Pod{Name: "retention-consumer", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	pod := &corev1.Pod{Name: "retention-consumer", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Spec: mountsParent(), Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	require.NoError(t, c.Create(t.Context(), pod))
 
 	completed := metav1.NewTime(time.Now().Add(-time.Hour))
@@ -685,6 +742,7 @@ func TestWriteAhead(t *testing.T) {
 		require.NotNil(t, condition)
 		assert.Equal(t, "JobScheduled", condition.Reason)
 
+		reconcileRepository(t, c, repository.Name)
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
 		assert.Equal(t, "SyncRunning", meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 
@@ -697,8 +755,9 @@ func TestWriteAhead(t *testing.T) {
 		assert.Equal(t, metav1.ConditionFalse, condition.Status)
 		assert.Equal(t, "JobLost", condition.Reason)
 
+		reconcileRepository(t, c, repository.Name)
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
-		assert.Equal(t, repositorysyncctrl.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+		assert.Equal(t, repoobj.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 	})
 }
 
@@ -765,6 +824,7 @@ func TestSyncZeroRetention(t *testing.T) {
 			r, err := repositorysyncctrl.New(repotest.Kube(c), syncTestRunnerImage)
 			require.NoError(t, err)
 			_, _ = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+			reconcileRepository(t, c, repository.Name)
 		}
 
 		require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))))
@@ -801,6 +861,7 @@ func TestSyncResultFromLaggingPodCache(t *testing.T) {
 
 		c, _, request := syncFixture(t)
 		reconcileSync(t, c, request)
+
 		commit := strings.Repeat("c", 40)
 		completeSyncJob(t, c, request, commit)
 

@@ -28,6 +28,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -197,5 +199,50 @@ func TestDeviceWarmClaim(t *testing.T) {
 		loser := h.device(second.Name)
 		assert.Empty(t, claimedBy(t, h, loser))
 		assert.Equal(t, deviceobj.DeviceStatePVCName(second.Name), loser.Status.StateVolumeClaimName, "the loser falls back to its own state PVC")
+	})
+}
+
+func TestDeviceWarmClaimOwnership(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// claimWarmPod picked candidates by the pool labels, readiness, the pool
+	// key digest, and the PVC annotation, but never checked that the
+	// requested DeviceWarmPool controls the Pod. Pass.Adopt replaces the
+	// owner references, so a Pod of another controller that carried the same
+	// labels and annotations was taken from it.
+	//
+	// A candidate must now be controlled by the DeviceWarmPool the Device
+	// names.
+	t.Run("does not claim a Pod the requested DeviceWarmPool does not control", func(t *testing.T) {
+		t.Parallel()
+
+		dev := sampleDevice("duo-foreign-pod")
+		dev.Spec.WarmPoolName = testWarmPoolName
+		h := newHarness(t, []client.Object{sampleDeviceDefinition()})
+		warmPod := newWarmPool(t, h)
+
+		foreign := h.pod(warmPod.Name)
+		foreign.OwnerReferences = []metav1.OwnerReference{
+			{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "someone-else",
+				UID:        types.UID("foreign-uid"),
+				Controller: ptr.To(true),
+			},
+		}
+		require.NoError(t, h.base.Update(h.ctx, foreign))
+		require.NoError(t, h.base.Create(h.ctx, dev))
+
+		h.mustReconcile(dev.Name)
+
+		pod := h.pod(warmPod.Name)
+		owner := metav1.GetControllerOf(pod)
+		require.NotNil(t, owner)
+		assert.Equal(t, "someone-else", owner.Name, "the foreign Pod keeps its controller")
+		assert.Empty(t, claimedBy(t, h, h.device(dev.Name)))
+		assert.Equal(t, deviceobj.DeviceStatePVCName(dev.Name), h.device(dev.Name).Status.StateVolumeClaimName)
 	})
 }

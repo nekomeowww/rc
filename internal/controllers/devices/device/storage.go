@@ -183,7 +183,10 @@ func (s *pass) claimWarmPod() (bool, error) {
 
 	for i := range candidates {
 		candidate := &candidates[i]
-		if !candidate.DeletionTimestamp.IsZero() ||
+		// Pass.Adopt replaces the owner references, so only a replica the
+		// requested pool controls may be claimed; labels alone are not proof.
+		if !deviceobj.IsControlledByWarmPool(candidate, dev.Spec.WarmPoolName) ||
+			!candidate.DeletionTimestamp.IsZero() ||
 			conditions.IsPodTerminal(candidate) ||
 			!conditions.IsPodReady(candidate) ||
 			candidate.Annotations[deviceobj.AnnotationPoolKeyDigest] != s.plan.PoolKeyDigest ||

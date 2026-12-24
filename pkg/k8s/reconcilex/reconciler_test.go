@@ -19,6 +19,7 @@ package reconcilex_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -185,6 +187,56 @@ func TestReconcilerPass(t *testing.T) {
 		assert.Equal(t, time.Minute, res.RequeueAfter)
 	})
 
+	// ROOT CAUSE:
+	//
+	// RequeueAfter was the deadline minus the pass start time. Time the pass
+	// spent after setting the deadline was added on top, so the next pass ran
+	// that much after the deadline.
+	//
+	// RequeueAfter is now measured from the end of the pass.
+	t.Run("measures the requeue from the end of the pass", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Slow",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.RequeueAt(s.Now().Add(30 * time.Second))
+				h.clock.SetTime(s.Now().Add(25 * time.Second))
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Second, res.RequeueAfter)
+	})
+
+	t.Run("requeues at once for a deadline the pass outlasted", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Slower",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				s.RequeueAt(s.Now().Add(time.Second))
+				h.clock.SetTime(s.Now().Add(time.Minute))
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Positive(t, res.RequeueAfter, "a zero RequeueAfter would not requeue at all")
+		assert.LessOrEqual(t, res.RequeueAfter, time.Millisecond)
+	})
+
 	t.Run("rejects an in-memory metadata change that bypasses PatchObject", func(t *testing.T) {
 		t.Parallel()
 
@@ -291,6 +343,38 @@ func TestReconcilerErrors(t *testing.T) {
 		assert.Contains(t, pod.Message, "etcd is down")
 		assert.Equal(t, "PodCreateFailed", condition(t, w, condReady).Reason)
 		assert.Equal(t, 1, h.calls.get("status"))
+	})
+
+	// ROOT CAUSE:
+	//
+	// When Act failed with Fail after Observe reported healthy, the runner
+	// first set the condition True from the observation and then False from
+	// the failure. Both were status changes, so each moved
+	// LastTransitionTime to the pass time, and every retry of the same
+	// failure wrote status again. Its watch event started the next pass at
+	// once, around the error backoff.
+	//
+	// A Fail now replaces the observation instead of following it.
+	t.Run("writes no status when Act fails again the same way", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
+		c := widgetController()
+		c.Phases[1].Act = func(*widgetPass) (reconcilex.Observation, error) {
+			return reconcilex.Observation{}, reconcilex.Fail("SyncFailed", errors.New("sync Pod labels: connection refused"))
+		}
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.Error(t, err)
+		require.Equal(t, 1, h.calls.get("status"))
+		require.Equal(t, "SyncFailed", condition(t, h.widget(), condPodReady).Reason)
+
+		h.clock.SetTime(h.clock.Now().Add(time.Minute))
+
+		_, err = reconcileWidget(t, r)
+		require.Error(t, err)
+		assert.Equal(t, 1, h.calls.get("status"), "the same failure changes no status")
 	})
 
 	t.Run("ends the pass at a plain error and keeps Ready from turning True", func(t *testing.T) {
@@ -412,11 +496,50 @@ func TestReconcilerErrors(t *testing.T) {
 		assert.Empty(t, recorder.Events, "an Event must not describe an unrecorded decision")
 	})
 
+	// ROOT CAUSE:
+	//
+	// isOnlyConflict called errors.As before it looked for a joined error,
+	// and errors.As walks into joined errors. A phase error that joined an
+	// object patch conflict with an independent failure counted as only a
+	// conflict, so the pass ended with no error and the failure lost its
+	// backoff.
+	//
+	// A joined error is now never only a conflict.
+	t.Run("returns a failure joined to an object patch conflict", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return apierrors.NewConflict(widgetsResource, "w", errors.New("stale"))
+			},
+		}, newWidget("w", "busybox"))
+		failure := errors.New("delete Service: connection refused")
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "JoinedLabel",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				err := s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
+				return reconcilex.Observation{}, errors.Join(err, failure)
+			},
+		})
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, failure)
+	})
+
+	// ROOT CAUSE:
+	//
+	// The test checked only that one matching Event was recorded after the
+	// pass, so emitting the Events before the status write passed it too.
+	//
+	// The recorder now reads the Widget when the Event is emitted, and the
+	// test checks that the status the pass wrote was already there.
 	t.Run("emits queued Events after the status write", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
-		recorder := events.NewFakeRecorder(4)
+		recorder := &statusAtEvent{h: h}
 		c := widgetController()
 		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
 			Name: "Announce",
@@ -429,8 +552,8 @@ func TestReconcilerErrors(t *testing.T) {
 
 		_, err := reconcileWidget(t, r)
 		require.NoError(t, err)
-		require.Len(t, recorder.Events, 1)
-		assert.Contains(t, <-recorder.Events, "Started Pod w")
+		require.Equal(t, []string{"Started Pod w"}, recorder.notes)
+		assert.Equal(t, []string{"w"}, recorder.podNames, "the status write came before the Event")
 	})
 }
 
@@ -532,6 +655,45 @@ func TestReconcilerStaleReads(t *testing.T) {
 		assert.Equal(t, 1, h.calls.get("live-get"), "a pass reads the cache once it shows the child")
 	})
 
+	// ROOT CAUSE:
+	//
+	// GetLive dropped the expectation of a child it found, as if the API
+	// server answer also meant the cache had caught up. A later cached read
+	// that the cache still lagged then reported the child absent, and the
+	// phase created it a second time.
+	//
+	// GetLive now keeps a create expectation and records the live copy in
+	// it; only a child the API server does not have is forgotten.
+	t.Run("keeps a create expectation after an uncached read finds the child", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: testPodsResource}, key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Confirm",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				_, err := s.GetLive[corev1.Pod](s.Key())
+				return reconcilex.Observation{}, err
+			},
+		})
+		r := h.reconciler(c)
+
+		for range 3 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, 1, h.calls.get("create"))
+	})
+
 	t.Run("trusts the cache again once an expectation expires", func(t *testing.T) {
 		t.Parallel()
 
@@ -554,6 +716,35 @@ func TestReconcilerStaleReads(t *testing.T) {
 		_, err = reconcileWidget(t, r)
 		require.ErrorContains(t, err, "already exists")
 		assert.Equal(t, 2, h.calls.get("create"))
+	})
+
+	// ROOT CAUSE:
+	//
+	// An expectation was dropped only when a pass read its key again. A
+	// child whose parent was deleted before the cache showed it was never
+	// read again, so its expectation, with a deep copy of the child, stayed
+	// in memory past its timeout for as long as the controller ran.
+	//
+	// Recording an expectation now drops every expired one.
+	t.Run("drops expired expectations no pass reads again", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("a", "busybox"), newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		cache.freeze(t, h.client)
+
+		_, err := r.Reconcile(context.Background(), reconcileRequest("a"))
+		require.NoError(t, err)
+		require.Equal(t, 1, reconcilex.PendingExpectations(r))
+
+		require.NoError(t, h.client.Delete(context.Background(), newWidget("a", "busybox")))
+		h.clock.SetTime(h.clock.Now().Add(6 * time.Minute))
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, reconcilex.PendingExpectations(r), "only the create of w is expected")
 	})
 
 	t.Run("does not delete a child twice while the cache lags its delete", func(t *testing.T) {
@@ -844,4 +1035,17 @@ func TestReconcilerUndeclaredConditions(t *testing.T) {
 		require.ErrorContains(t, err, "Outdated is declared and retained")
 		assert.ErrorContains(t, err, "Ready is derived and must not be retained")
 	})
+}
+
+// statusAtEvent records each Event with the status.podName the Widget "w"
+// had on the fake API server when the Event was emitted.
+type statusAtEvent struct {
+	h        *harness
+	notes    []string
+	podNames []string
+}
+
+func (r *statusAtEvent) Eventf(_ runtime.Object, _ runtime.Object, _, _, _, note string, args ...any) {
+	r.notes = append(r.notes, fmt.Sprintf(note, args...))
+	r.podNames = append(r.podNames, r.h.widget().Status.PodName)
 }

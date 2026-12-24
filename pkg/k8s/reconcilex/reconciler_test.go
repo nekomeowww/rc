@@ -1023,18 +1023,6 @@ func TestReconcilerUndeclaredConditions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, meta.FindStatusCondition(h.widget().Status.Conditions, condDegraded))
 	})
-
-	t.Run("rejects a retained condition that is also declared", func(t *testing.T) {
-		t.Parallel()
-
-		c := widgetController()
-		c.Conditions.Retained = []string{condOutdated, condReady}
-
-		err := c.build().Validate()
-		require.Error(t, err)
-		require.ErrorContains(t, err, "Outdated is declared and retained")
-		assert.ErrorContains(t, err, "Ready is derived and must not be retained")
-	})
 }
 
 // statusAtEvent records each Event with the status.podName the Widget "w"

@@ -115,18 +115,6 @@ func TestNewController(t *testing.T) {
 		assert.Zero(t, w.Status.ObservedGeneration, "without WithObservedGeneration the runner leaves it alone")
 		assert.Empty(t, w.Finalizers, "without WithFinalizer the runner adds none")
 	})
-
-	t.Run("New rejects a phase table it cannot run", func(t *testing.T) {
-		t.Parallel()
-
-		phases := []*reconcilex.Phase[widgetState]{
-			{Owns: condReachable, Needs: []string{"Unknown"}, Observe: reachablePhases(new(int))[0].Observe},
-		}
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, phases)
-
-		_, err := reconcilex.New("widget", reconcilex.NewKube(fake.NewClientBuilder().Build()), ctl)
-		require.ErrorContains(t, err, "controller widget: phase Reachable: needs unknown condition Unknown")
-	})
 }
 
 func TestWithObservedGeneration(t *testing.T) {

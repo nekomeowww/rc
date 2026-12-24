@@ -26,121 +26,25 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
+// TestControllerValidate builds each invalid Controller in the subtest that
+// rejects it, so the table under test is the one on the screen.
 func TestControllerValidate(t *testing.T) {
 	t.Parallel()
 
+	// imageSet declares the one condition ImageResolved.
+	imageSet := func() *reconcilex.ConditionSet {
+		return &reconcilex.ConditionSet{
+			Ready:       condReady,
+			ReadyReason: condReady,
+			Types:       []*reconcilex.ConditionType{{Name: condImageResolved, CountsTowardReady: true}},
+		}
+	}
+	resolveImage := func() *reconcilex.Phase[*widgetPass] {
+		return &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Observe: observeImage}
+	}
 	noop := func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil }
-
-	cases := []struct {
-		name   string
-		mutate func(c *widgetSpec)
-		want   string
-	}{
-		{
-			name: "rejects a condition without an owning phase",
-			mutate: func(c *widgetSpec) {
-				c.Phases = c.Phases[:2]
-			},
-			want: "condition Outdated has no owning phase",
-		},
-		{
-			name: "rejects a condition with two owners",
-			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condOutdated, Observe: observeOutdated})
-			},
-			want: "phase Again: condition Outdated is already owned by phase Outdated",
-		},
-		{
-			name: "rejects a need on an unknown condition",
-			mutate: func(c *widgetSpec) {
-				c.Phases[1].Needs = []string{"HomeReady"}
-			},
-			want: "phase PodReady: needs unknown condition HomeReady",
-		},
-		{
-			name: "rejects a need owned by a later phase, which also rules out cycles",
-			mutate: func(c *widgetSpec) {
-				c.Phases[0].Needs = []string{condPodReady}
-			},
-			want: "phase ImageResolved: needs PodReady, which no earlier phase owns",
-		},
-		{
-			name: "rejects a phase that owns an undeclared condition",
-			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Owns: condReady, Observe: observeOutdated})
-			},
-			want: "phase Ready: owns undeclared condition Ready",
-		},
-		{
-			name: "rejects an owning phase without an observe step",
-			mutate: func(c *widgetSpec) {
-				c.Phases[2].Observe = nil
-			},
-			want: "phase Outdated: owns Outdated but has no Observe step",
-		},
-		{
-			name: "rejects a housekeeping phase without a name",
-			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Act: noop})
-			},
-			want: "phase 3: set Owns or Name",
-		},
-		{
-			name: "rejects WithFinalizer without a finalize function",
-			mutate: func(c *widgetSpec) {
-				c.Finalizer = "example.com/cleanup"
-			},
-			want: "WithFinalizer needs both a finalizer name and a finalize function",
-		},
-		{
-			name: "rejects WithFinalizer without a finalizer name",
-			mutate: func(c *widgetSpec) {
-				c.Finalize = func(*reconcilex.Pass[*Widget]) (bool, error) { return true, nil }
-			},
-			want: "WithFinalizer needs both a finalizer name and a finalize function",
-		},
-		{
-			name: "rejects a nil conditionsOf",
-			mutate: func(c *widgetSpec) {
-				c.ConditionsOf = nil
-			},
-			want: "conditionsOf is nil",
-		},
-		{
-			name: "rejects a nil newState",
-			mutate: func(c *widgetSpec) {
-				c.NewState = nil
-			},
-			want: "newState is nil",
-		},
-		{
-			name: "rejects declaring the derived Ready condition",
-			mutate: func(c *widgetSpec) {
-				c.Conditions.Types = append(c.Conditions.Types, &reconcilex.ConditionType{Name: condReady})
-			},
-			want: "condition set: Ready is derived and must not be declared",
-		},
-		{
-			name: "rejects a nil condition set",
-			mutate: func(c *widgetSpec) {
-				c.Conditions = nil
-			},
-			want: "condition set is nil",
-		},
-		{
-			name: "rejects a nil phase entry",
-			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, nil)
-			},
-			want: "phase 3 is nil",
-		},
-		{
-			name: "rejects a nil condition type entry",
-			mutate: func(c *widgetSpec) {
-				c.Conditions.Types = append(c.Conditions.Types, nil)
-			},
-			want: "condition set: condition type 3 is nil",
-		},
+	validate := func(conditions *reconcilex.ConditionSet, phases ...*reconcilex.Phase[*widgetPass]) error {
+		return reconcilex.NewController(conditions, widgetConditionsOf, newWidgetPass, phases).Validate()
 	}
 
 	t.Run("accepts the widget table", func(t *testing.T) {
@@ -149,40 +53,227 @@ func TestControllerValidate(t *testing.T) {
 		require.NoError(t, widgetController().build().Validate())
 	})
 
-	t.Run("rejects a zero Controller that NewController did not build", func(t *testing.T) {
+	t.Run("condition set", func(t *testing.T) {
 		t.Parallel()
 
-		zero := &reconcilex.Controller[*Widget, *widgetPass]{}
-		require.ErrorContains(t, zero.Validate(), "build the Controller with NewController")
-	})
-
-	t.Run("rejects a nil Controller", func(t *testing.T) {
-		t.Parallel()
-
-		var ctl *reconcilex.Controller[*Widget, *widgetPass]
-		require.ErrorContains(t, ctl.Validate(), "controller is nil; build it with NewController")
-
-		_, err := reconcilex.New("widget", reconcilex.NewKube(nil), ctl)
-		require.ErrorContains(t, err, "controller is nil")
-	})
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("rejects a nil set", func(t *testing.T) {
 			t.Parallel()
 
-			// widgetController builds a new table on every call, so each case
-			// owns the phases and the condition set it mutates.
-			c := widgetController()
-			tc.mutate(&c)
-
-			err := c.build().Validate()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.want)
-
-			_, err = reconcilex.New("widget", reconcilex.NewKube(nil), c.build())
-			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, validate(nil, resolveImage()), "condition set is nil")
 		})
-	}
+
+		t.Run("rejects an empty Ready type and reason", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Ready = ""
+			set.ReadyReason = ""
+
+			err := validate(set, resolveImage())
+			require.ErrorContains(t, err, "condition set: Ready type is empty")
+			assert.ErrorContains(t, err, "condition set: ReadyReason is empty")
+		})
+
+		t.Run("rejects declaring the derived Ready condition", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Types = append(set.Types, &reconcilex.ConditionType{Name: condReady})
+
+			require.ErrorContains(t, validate(set, resolveImage()), "condition set: Ready is derived and must not be declared")
+		})
+
+		t.Run("rejects a type declared twice or with an unknown polarity", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Types = append(set.Types, &reconcilex.ConditionType{Name: condImageResolved, Polarity: 7})
+
+			err := validate(set, resolveImage())
+			require.ErrorContains(t, err, "condition set: ImageResolved is declared twice")
+			assert.ErrorContains(t, err, "condition set: ImageResolved has an unknown polarity 7")
+		})
+
+		t.Run("rejects a nil type entry", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Types = append(set.Types, nil)
+
+			require.ErrorContains(t, validate(set, resolveImage()), "condition set: condition type 1 is nil")
+		})
+
+		t.Run("rejects retaining Ready or a declared condition", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Retained = []string{condImageResolved, condReady}
+
+			err := validate(set, resolveImage())
+			require.ErrorContains(t, err, "condition set: ImageResolved is declared and retained")
+			assert.ErrorContains(t, err, "condition set: Ready is derived and must not be retained")
+		})
+	})
+
+	t.Run("phase table", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("rejects a condition without an owning phase", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Types = append(set.Types, &reconcilex.ConditionType{Name: condPodReady})
+
+			require.ErrorContains(t, validate(set, resolveImage()), "condition PodReady has no owning phase")
+		})
+
+		t.Run("rejects a condition with two owners", func(t *testing.T) {
+			t.Parallel()
+
+			again := &reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condImageResolved, Observe: observeImage}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), again),
+				"phase Again: condition ImageResolved is already owned by phase ImageResolved")
+		})
+
+		t.Run("rejects a phase name used twice", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{Name: "Prune", Act: noop}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune, prune), "phase Prune: name is used twice")
+		})
+
+		t.Run("rejects a need on an unknown condition", func(t *testing.T) {
+			t.Parallel()
+
+			phase := resolveImage()
+			phase.Needs = []string{"HomeReady"}
+
+			require.ErrorContains(t, validate(imageSet(), phase), "phase ImageResolved: needs unknown condition HomeReady")
+		})
+
+		t.Run("rejects a need owned by a later phase, which also rules out cycles", func(t *testing.T) {
+			t.Parallel()
+
+			set := imageSet()
+			set.Types = append(set.Types, &reconcilex.ConditionType{Name: condPodReady})
+			image := resolveImage()
+			image.Needs = []string{condPodReady}
+			pod := &reconcilex.Phase[*widgetPass]{Owns: condPodReady, Observe: observePod}
+
+			require.ErrorContains(t, validate(set, image, pod), "phase ImageResolved: needs PodReady, which no earlier phase owns")
+		})
+
+		t.Run("rejects a phase that owns an undeclared condition", func(t *testing.T) {
+			t.Parallel()
+
+			outdated := &reconcilex.Phase[*widgetPass]{Owns: condOutdated, Observe: observeOutdated}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), outdated), "phase Outdated: owns undeclared condition Outdated")
+		})
+
+		t.Run("rejects an owning phase without an Observe step", func(t *testing.T) {
+			t.Parallel()
+
+			phase := &reconcilex.Phase[*widgetPass]{Owns: condImageResolved}
+
+			require.ErrorContains(t, validate(imageSet(), phase), "phase ImageResolved: owns ImageResolved but has no Observe step")
+		})
+
+		t.Run("rejects a housekeeping phase without a name", func(t *testing.T) {
+			t.Parallel()
+
+			unnamed := &reconcilex.Phase[*widgetPass]{Act: noop}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), unnamed), "phase 1: set Owns or Name")
+		})
+
+		t.Run("rejects a nil phase entry", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), nil), "phase 1 is nil")
+		})
+	})
+
+	t.Run("required parts", func(t *testing.T) {
+		t.Parallel()
+
+		phases := []*reconcilex.Phase[*widgetPass]{resolveImage()}
+
+		t.Run("rejects a nil conditionsOf", func(t *testing.T) {
+			t.Parallel()
+
+			ctl := reconcilex.NewController(imageSet(), nil, newWidgetPass, phases)
+
+			require.ErrorContains(t, ctl.Validate(), "conditionsOf is nil")
+		})
+
+		t.Run("rejects a nil newState", func(t *testing.T) {
+			t.Parallel()
+
+			ctl := reconcilex.NewController[*Widget, *widgetPass](imageSet(), widgetConditionsOf, nil, phases)
+
+			require.ErrorContains(t, ctl.Validate(), "newState is nil")
+		})
+
+		t.Run("rejects a zero Controller that NewController did not build", func(t *testing.T) {
+			t.Parallel()
+
+			zero := &reconcilex.Controller[*Widget, *widgetPass]{}
+
+			require.ErrorContains(t, zero.Validate(), "build the Controller with NewController")
+		})
+
+		t.Run("rejects a nil Controller", func(t *testing.T) {
+			t.Parallel()
+
+			var ctl *reconcilex.Controller[*Widget, *widgetPass]
+			require.ErrorContains(t, ctl.Validate(), "controller is nil; build it with NewController")
+
+			_, err := reconcilex.New("widget", reconcilex.NewKube(nil), ctl)
+			require.ErrorContains(t, err, "controller is nil")
+		})
+	})
+
+	t.Run("options", func(t *testing.T) {
+		t.Parallel()
+
+		const want = "WithFinalizer needs both a finalizer name and a finalize function"
+
+		phases := []*reconcilex.Phase[*widgetPass]{resolveImage()}
+
+		t.Run("rejects WithFinalizer without a finalize function", func(t *testing.T) {
+			t.Parallel()
+
+			ctl := reconcilex.NewController(imageSet(), widgetConditionsOf, newWidgetPass, phases,
+				reconcilex.WithFinalizer[*Widget]("example.com/cleanup", nil),
+			)
+
+			require.ErrorContains(t, ctl.Validate(), want)
+		})
+
+		t.Run("rejects WithFinalizer without a finalizer name", func(t *testing.T) {
+			t.Parallel()
+
+			ctl := reconcilex.NewController(imageSet(), widgetConditionsOf, newWidgetPass, phases,
+				reconcilex.WithFinalizer("", func(*reconcilex.Pass[*Widget]) (bool, error) { return true, nil }),
+			)
+
+			require.ErrorContains(t, ctl.Validate(), want)
+		})
+	})
+
+	t.Run("New reports the Validate error with the controller name", func(t *testing.T) {
+		t.Parallel()
+
+		phase := resolveImage()
+		phase.Needs = []string{"HomeReady"}
+		ctl := reconcilex.NewController(imageSet(), widgetConditionsOf, newWidgetPass, []*reconcilex.Phase[*widgetPass]{phase})
+
+		_, err := reconcilex.New("widget", reconcilex.NewKube(nil), ctl)
+		require.ErrorContains(t, err, "controller widget: phase ImageResolved: needs unknown condition HomeReady")
+	})
 }
 
 func TestConditionSetDeriveReady(t *testing.T) {

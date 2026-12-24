@@ -252,25 +252,6 @@ func HasHotMountPods(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 	return len(helpers) > 0 || len(cleanups) > 0, nil
 }
 
-// CheckHotMountsGone verifies outside the informer cache that no hot-mount
-// helper or cleanup Pods remain for ws.
-func CheckHotMountsGone(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers, err := hotmountpods.FindManyHelpersLiveOf(session, ws)
-	if err != nil {
-		return false, fmt.Errorf("list: %w", err)
-	}
-	if len(helpers) > 0 {
-		return false, nil
-	}
-
-	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(session, ws)
-	if err != nil {
-		return false, fmt.Errorf("list: %w", err)
-	}
-
-	return len(cleanups) == 0, nil
-}
-
 // WorktreeHolderIndex indexes Worktrees by the UIDs of the Workspaces in
 // their hold set, so a Workspace finds the Worktrees it holds from the cache
 // instead of listing every Worktree in its namespace.

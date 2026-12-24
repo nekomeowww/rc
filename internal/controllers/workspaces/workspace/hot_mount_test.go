@@ -28,7 +28,6 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -562,10 +561,6 @@ func TestHotMount(t *testing.T) {
 			},
 		}
 		require.NoError(t, fixture.client.Create(fixture.ctx, cleanupPod))
-
-		gone, err := workspace.CheckHotMountsGone(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace)
-		require.NoError(t, err)
-		assert.False(t, gone, "hotMountsGone must return false while a hot-mount cleanup Pod still exists")
 
 		// Verify finalizeWorkspace keeps the finalizer and reports WaitingForHotMounts.
 		fixture.workspace.Finalizers = []string{workspaceFinalizer}

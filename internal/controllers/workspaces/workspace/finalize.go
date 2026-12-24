@@ -57,13 +57,22 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForExecutions, "Waiting for WorkspaceExecs to stop and be removed: "+workspaceobj.NamedList(waiting))
 	}
 
-	removed, err := r.hotMounter.RemoveAll(session, ws, mgrCfg.HotMountImage)
+	// Hot-mount helpers the cache shows are stopped first. The live listing
+	// that may release the mounts comes once the runtime Pod is gone.
+	hasHotMounts, err := workspace.HasHotMountPods(session, ws)
 	if err != nil {
 		return false, err
 	}
 
-	if !removed {
-		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount helper Pods to stop")
+	if hasHotMounts {
+		removed, err := r.hotMounter.RemoveAll(session, ws, mgrCfg.HotMountImage)
+		if err != nil {
+			return false, err
+		}
+
+		if !removed {
+			return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount helper Pods to stop")
+		}
 	}
 
 	pod, err := findRuntimePodForDeletion(pass, session, ws)
@@ -84,22 +93,27 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, fmt.Sprintf("Waiting for runtime Pod %s to terminate", pod.Name))
 	}
 
-	gone, err := workspace.CheckHotMountsGone(session, ws)
+	// NOTICE: the runtime Pod is confirmed gone live in this pass, and
+	// RemoveAll lists the helper and cleanup Pods live and reports true only
+	// when none remain. Nothing creates either kind while the Workspace is
+	// deleted, so these checks hold until the reservations are released.
+	removed, err := r.hotMounter.RemoveAll(session, ws, mgrCfg.HotMountImage)
 	if err != nil {
 		return false, err
 	}
 
-	if !gone {
+	if !removed {
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
 	}
 
-	released, err := workspace.ReleaseAllClaims(session, ws, r.hotMounter, mgrCfg.HotMountImage)
+	err = workspace.ReleaseWorktreeMounts(session, ws, nil)
 	if err != nil {
 		return false, err
 	}
 
-	if !released {
-		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
+	err = workspace.ReleaseRepositoryMounts(session, ws)
+	if err != nil {
+		return false, err
 	}
 
 	archiveDone, err := r.archiver().CleanupForDeletion(session, ws, mgrCfg.StorageArchive)
@@ -161,12 +175,25 @@ func stopExecutionsForDeletion(pass *workspacePass, session reconcilex.Session, 
 // findRuntimePodForDeletion returns the runtime Pod the Workspace controls,
 // or nil once it is gone.
 //
-// NOTICE: these reads are live because releasing the mount reservations
+// A Pod the cache shows, including one this controller just deleted, is
+// waited for without a live read: the cache can only lag, so a Pod it shows
+// either still exists or is about to be gone, and waiting is safe.
+//
+// NOTICE: absence is confirmed live because releasing the mount reservations
 // after a Pod that still runs would let another writer mount its Worktrees.
 // A Pod created or adopted just before the Workspace was deleted may be
 // missing from the cache and from status.podName, so the adopted warm
 // Pod is found by its claimed label as well.
 func findRuntimePodForDeletion(pass *workspacePass, session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
+	cached, err := pass.Get[corev1.Pod](runtimepods.KeyOf(ws))
+	if err != nil {
+		return nil, err
+	}
+
+	if cached != nil && metav1.IsControlledBy(cached, ws) {
+		return cached, nil
+	}
+
 	pod, err := pass.GetLive[corev1.Pod](runtimepods.KeyOf(ws))
 	if err != nil {
 		return nil, err

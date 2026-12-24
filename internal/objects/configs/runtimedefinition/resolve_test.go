@@ -250,6 +250,35 @@ func TestResolveSelection(t *testing.T) {
 		assert.Equal(t, []string{"alpha", "beta"}, decision.Candidates)
 	})
 
+	// ROOT CAUSE:
+	//
+	// NewDefinitions gave every unaccepted definition the static matcher,
+	// which ignores match.when, even when the expression compiles and another
+	// field (for example a capability union) made the definition invalid. A
+	// CPU-only workload then listed a `when: hasGPU` definition as skipped and
+	// got a Warning Event, although ADR 0016 limits skipped to the workloads
+	// the definition would have matched.
+	//
+	// An unaccepted definition now uses its when expression when it compiles,
+	// and falls back to the static selectors only when it does not.
+	t.Run("does not list an unaccepted definition whose valid when expression excludes the workload", func(t *testing.T) {
+		t.Parallel()
+
+		invalid := newUnvalidatedDef("gpu", withWhen("hasGPU"))
+		k8stest.RejectRuntimeDefinition(&invalid, "spec.capabilities: Invalid value: more than one union member is set")
+
+		cpuOnly := resolve(workspace(""), invalid)
+		require.True(t, cpuOnly.Resolved(), cpuOnly.Rejection)
+		assert.Empty(t, cpuOnly.Skipped)
+
+		gpu := workspace("")
+		gpu.HasGPU = true
+
+		withGPU := resolve(gpu, invalid)
+		require.Len(t, withGPU.Skipped, 1)
+		assert.Equal(t, "gpu", withGPU.Skipped[0].Name)
+	})
+
 	t.Run("does not list an unaccepted definition whose selectors miss the workload", func(t *testing.T) {
 		t.Parallel()
 

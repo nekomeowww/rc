@@ -615,9 +615,16 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 				requirements.NoError(err, "stop runtime while finalizing WorkspaceExec")
 				requirements.Equal(process.Name, runtimeClient.stoppedID, "stop the UID-bound process")
 				requirements.Equal(pod.Name, runtimeClient.stoppedTarget.Pod, "stop the original runtime Pod")
-				requirements.True(apierrors.IsNotFound(kubeClient.Get(ctx, key, process)), "deletion waits for the stop, not for transcript cleanup")
-				requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
-				requirements.NotNil(workspace.Status.LastExecutionCompletedAt)
+
+				// The stop is recorded; the Workspace controller then records
+				// its completion as the idle clock.
+				requirements.NoError(kubeClient.Get(ctx, key, process))
+				requirements.NotNil(process.Status.CompletedAt)
+				storeIdleClock(t, kubeClient, workspace, process.Status.CompletedAt)
+
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				requirements.NoError(err)
+				requirements.True(apierrors.IsNotFound(kubeClient.Get(ctx, key, process)), "deletion waits for the stop and the idle clock, not for transcript cleanup")
 			})
 		}
 	})
@@ -983,9 +990,13 @@ func TestWorkspaceExecRetention(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, key, new(workspacesv1alpha1.WorkspaceExec))), "delete the record once the window ends")
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
-		require.NotNil(t, workspace.Status.LastExecutionCompletedAt, "the finalizer keeps the idle clock")
+		require.NoError(t, kubeClient.Get(ctx, key, process), "the finalizer waits for the Workspace idle clock")
+		require.False(t, process.DeletionTimestamp.IsZero(), "delete the record once the window ends")
+		storeIdleClock(t, kubeClient, workspace, process.Status.CompletedAt)
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, key, new(workspacesv1alpha1.WorkspaceExec))))
 	})
 
 	t.Run("prunes a running supervisor hourly", func(t *testing.T) {
@@ -1064,9 +1075,19 @@ func TestWorkspaceExecRetention(t *testing.T) {
 		require.Equal(t, 3, pruner.calls)
 	})
 
-	// Execution history is not the idle clock: removing the last CR must not
-	// disable idle suspension for a retained Workspace.
-	t.Run("keeps the Workspace idle clock when the last execution is deleted", func(t *testing.T) {
+	// ROOT CAUSE:
+	//
+	// The WorkspaceExec finalizer wrote status.lastExecutionCompletedAt on the
+	// Workspace with an optimistic lock. The Workspace controller writes that
+	// status too, so the patch lost the lock again and again and logged
+	// "update target idle clock: ... the object has been modified".
+	//
+	// The Workspace controller now records the idle clock from the
+	// executions it observes, including deleting ones. The finalizer only
+	// waits until the target records this execution's completion, and its
+	// status event wakes the finalizer again. Execution history is still
+	// not the idle clock: removing the last WorkspaceExec keeps it.
+	t.Run("waits for the Workspace to record its idle clock before releasing a deleted execution", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
@@ -1095,11 +1116,35 @@ func TestWorkspaceExecRetention(t *testing.T) {
 		}
 		require.NoError(t, controllerutil.SetControllerReference(workspace, process, scheme))
 
+		workspaceWrites := 0
+		countWorkspaceWrite := func(object client.Object) {
+			if _, ok := object.(*workspacesv1alpha1.Workspace); ok {
+				workspaceWrites++
+			}
+		}
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(workspace, process).
 			WithStatusSubresource(workspace, process).
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+					countWorkspaceWrite(object)
+					return c.Update(ctx, object, opts...)
+				},
+				Patch: func(ctx context.Context, c client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					countWorkspaceWrite(object)
+					return c.Patch(ctx, object, patch, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, object client.Object, opts ...client.SubResourceUpdateOption) error {
+					countWorkspaceWrite(object)
+					return c.SubResource(sub).Update(ctx, object, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, object client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					countWorkspaceWrite(object)
+					return c.SubResource(sub).Patch(ctx, object, patch, opts...)
+				},
+			}).
 			Build()
 		require.NoError(t, kubeClient.Delete(ctx, process))
 
@@ -1108,13 +1153,23 @@ func TestWorkspaceExecRetention(t *testing.T) {
 			APIReader: kubeClient,
 			Scheme:    scheme,
 		}
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{
-			NamespacedName: client.ObjectKeyFromObject(process),
-		})
-		require.NoError(t, err)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
+		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(process)}
 
-		summary, err := workspaceexecs.SummarizeForWorkspace(ctx, kubeClient, workspace)
+		_, err := reconciler.Reconcile(ctx, request)
+		require.NoError(t, err)
+		require.NoError(t, kubeClient.Get(ctx, request.NamespacedName, new(workspacesv1alpha1.WorkspaceExec)), "the finalizer waits for the idle clock")
+		assert.Empty(t, reconciler.executionsForWorkspace(ctx, storeIdleClock(t, kubeClient, workspace, nil)), "a Workspace without the clock wakes nothing")
+
+		// The Workspace controller records the completion it observes.
+		recorded := storeIdleClock(t, kubeClient, workspace, &completed)
+		assert.Equal(t, []reconcile.Request{request}, reconciler.executionsForWorkspace(ctx, recorded), "the recorded clock wakes the deleting execution")
+
+		_, err = reconciler.Reconcile(ctx, request)
+		require.NoError(t, err)
+		assert.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, request.NamespacedName, new(workspacesv1alpha1.WorkspaceExec))))
+		assert.Equal(t, 1, workspaceWrites, "only the write that stands in for the Workspace controller")
+
+		summary, err := workspaceexecs.SummarizeForWorkspace(ctx, kubeClient, recorded)
 		require.NoError(t, err)
 		require.Zero(t, summary.Active)
 		require.True(t, summary.Any, "history GC must not turn a previously active target into a never-used target")
@@ -1299,45 +1354,6 @@ func (pruner *recordingHistoryPruner) PruneHistory(_ context.Context, _ processr
 	return nil
 }
 
-func TestSyncTargetIdleClock(t *testing.T) {
-	t.Parallel()
-
-	t.Run("advances target idle clock monotonically", func(t *testing.T) {
-		t.Parallel()
-
-		scheme := workspacetest.NewScheme(t)
-
-		earlier := metav1.NewTime(time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
-		later := metav1.NewTime(time.Date(2026, 10, 1, 11, 0, 0, 0, time.UTC))
-		ws := &workspacesv1alpha1.Workspace{
-			Name:      "clock-ws",
-			Namespace: testNamespace,
-			Status: workspacesv1alpha1.WorkspaceStatus{
-				LastExecutionCompletedAt: &earlier,
-			},
-		}
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithStatusSubresource(ws).
-			WithObjects(ws).
-			Build()
-		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(ws), ws))
-
-		// Older timestamp is ignored.
-		older := metav1.NewTime(earlier.Add(-time.Minute))
-		require.NoError(t, syncTargetIdleClock(t.Context(), kubeClient, ws, &older))
-		assert.True(t, ws.Status.LastExecutionCompletedAt.Equal(&earlier))
-
-		// Newer timestamp is committed.
-		require.NoError(t, syncTargetIdleClock(t.Context(), kubeClient, ws, &later))
-
-		persisted := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(ws), persisted))
-		require.NotNil(t, persisted.Status.LastExecutionCompletedAt)
-		assert.True(t, persisted.Status.LastExecutionCompletedAt.Equal(&later))
-	})
-}
-
 func TestResolveTarget(t *testing.T) {
 	t.Parallel()
 
@@ -1485,4 +1501,21 @@ func TestCheckOriginalPod(t *testing.T) {
 		require.NotNil(t, loss)
 		assert.Equal(t, reasonRuntimeReplaced, loss.reason)
 	})
+}
+
+// storeIdleClock sets status.lastExecutionCompletedAt of workspace as the
+// Workspace controller records it, and returns the stored Workspace. A nil
+// completedAt only reads it.
+func storeIdleClock(t *testing.T, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, completedAt *metav1.Time) *workspacesv1alpha1.Workspace {
+	t.Helper()
+
+	current := new(workspacesv1alpha1.Workspace)
+	require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(workspace), current))
+
+	if completedAt != nil {
+		current.Status.LastExecutionCompletedAt = completedAt.DeepCopy()
+		require.NoError(t, kubeClient.Status().Update(t.Context(), current))
+	}
+
+	return current
 }

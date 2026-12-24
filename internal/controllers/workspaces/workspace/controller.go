@@ -175,6 +175,9 @@ func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*works
 		ObservedGenerationOf: func(ws *workspacesv1alpha1.Workspace) *int64 { return &ws.Status.ObservedGeneration },
 		NewState:             r.newState,
 		Phases: []reconcilex.Phase[*workspaceState]{
+			// The idle clock: status.lastExecutionCompletedAt belongs here.
+			// It runs first so a pass that fails later still records it.
+			{Name: "ExecutionClock", Act: recordExecutionClock},
 			// Sweeps executor leases and wakes an idle-suspended Workspace a
 			// lease needs, before any phase acts on desiredState.
 			{Name: "ExecutorLeases", Act: r.syncExecutorLeases},

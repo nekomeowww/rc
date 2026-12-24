@@ -1128,9 +1128,10 @@ defaults. CLI and direct API creation use the same fields.
 
 Automatic deletion first closes a persistent execution admission fence on the
 Workspace, then scans active executions. Before every runtime start the
-WorkspaceExec controller must conditionally update that same Workspace status.
-Admission and fence closure therefore serialize on its resourceVersion, and
-DELETE keeps the closed fence's resourceVersion. ProcessClient rejects fenced
+WorkspaceExec controller reads that Workspace without the cache and starts
+nothing when the fence is closed; it writes nothing to the Workspace. An
+execution persisted before that read appears in the scan, and DELETE keeps
+the closed fence's resourceVersion. ProcessClient rejects fenced
 or deleting owners early; direct API submissions are checked by the controller
 and fail with `WorkspaceAdmissionRejected` if closure won. Ownership references
 pin resource identity and cleanup but do not grant execution admission. See the

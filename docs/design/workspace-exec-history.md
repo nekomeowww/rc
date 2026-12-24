@@ -47,8 +47,10 @@ the number of concurrent processes.
 **Workspace status counts active processes.** The existing
 `status.lifecycle.activeExecutions` already counts nonterminal WorkspaceExecs,
 and `status.lastExecutionCompletedAt` remains the idle and temporary-Workspace
-clock. No new counter is added: a monotonic start count would write Workspace
-status on every start, the same write that already conflicts with admission.
+clock. The Workspace controller records it from the executions it observes;
+a WorkspaceExec finalizer waits until it is recorded and never writes the
+Workspace. No new counter is added: a monotonic start count would write
+Workspace status on every start.
 
 **The supervisor keeps history.** rc-kube writes `record.json` next to each
 transcript under the state directory:

@@ -60,28 +60,58 @@ func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Worksp
 func TestAdmission(t *testing.T) {
 	t.Parallel()
 
-	// ROOT CAUSE: reading an open owner is not admission. Closure must win against
-	// the conditional write even when it occurs after that read.
-	t.Run("conflicts with closure after read", func(t *testing.T) {
+	// ROOT CAUSE:
+	//
+	// AdmitExecution read the Workspace live and then wrote it back with a
+	// no-op status Update as a compare-and-swap. The Workspace controller
+	// writes the same status often, so the Update lost the optimistic lock
+	// again and again and the WorkspaceExec controller logged "admit
+	// Workspace execution: ... the object has been modified". It also made
+	// the WorkspaceExec controller a second writer of Workspace status.
+	//
+	// The live read is the linearization point: the WorkspaceExec is
+	// persisted before it, and retention closes the fence before its live
+	// scan of active executions. So either the read sees the closed fence, or
+	// the scan sees the execution. AdmitExecution now writes nothing.
+	t.Run("admits through a live read without writing the Workspace", func(t *testing.T) {
 		t.Parallel()
 
 		scheme, workspace, process := admissionObjects(t)
+		writes := 0
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace, process).WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+				writes++
+				return kubeClient.Update(ctx, object, opts...)
+			},
+			Patch: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				writes++
+				return kubeClient.Patch(ctx, object, patch, opts...)
+			},
 			SubResourceUpdate: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, opts ...client.SubResourceUpdateOption) error {
-				current := new(workspacesv1alpha1.Workspace)
-				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current))
-				require.NoError(t, workspacesmodel.CloseAdmission(ctx, kubeClient, kubeClient, current))
-
+				writes++
 				return kubeClient.SubResource(subResource).Update(ctx, object, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				writes++
+				return kubeClient.SubResource(subResource).Patch(ctx, object, patch, opts...)
 			},
 		}).Build()
 
-		err := workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process)
-		require.True(t, apierrors.IsConflict(err), "%v", err)
+		require.NoError(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process))
+		assert.Zero(t, writes)
+	})
 
-		current := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), current))
-		assert.True(t, current.Status.ExecutionAdmissionClosed)
+	t.Run("rejects once the closed fence is persisted", func(t *testing.T) {
+		t.Parallel()
+
+		scheme, workspace, process := admissionObjects(t)
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace, process).Build()
+
+		stale := workspace.DeepCopy()
+		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
+		require.NoError(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace))
+
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, stale, process), workspacesmodel.ErrAdmissionClosed, "the live read wins over a stale copy")
 	})
 
 	t.Run("reopening cancels prepared delete and survives restart", func(t *testing.T) {
@@ -94,9 +124,9 @@ func TestAdmission(t *testing.T) {
 		require.NoError(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace))
 
 		preparedDelete := client.Preconditions{UID: &workspace.UID, ResourceVersion: &workspace.ResourceVersion}
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process), workspacesmodel.ErrAdmissionClosed)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process), workspacesmodel.ErrAdmissionClosed)
 		require.NoError(t, workspacesmodel.ReopenAdmission(context.Background(), kubeClient, kubeClient, workspace))
-		require.NoError(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process))
+		require.NoError(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process))
 		require.True(t, apierrors.IsConflict(kubeClient.Delete(context.Background(), workspace, preparedDelete)))
 	})
 
@@ -108,7 +138,7 @@ func TestAdmission(t *testing.T) {
 		replacement.UID = "replacement-uid"
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(replacement, process).Build()
 
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process), workspacesmodel.ErrAdmissionOwnerChanged)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process), workspacesmodel.ErrAdmissionOwnerChanged)
 
 		controller := true
 		process.OwnerReferences = []metav1.OwnerReference{{
@@ -118,7 +148,7 @@ func TestAdmission(t *testing.T) {
 			UID:        workspace.UID,
 			Controller: &controller,
 		}}
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, replacement, process), workspacesmodel.ErrAdmissionOwnerChanged)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, replacement, process), workspacesmodel.ErrAdmissionOwnerChanged)
 	})
 
 	t.Run("close fails when server does not persist fence", func(t *testing.T) {

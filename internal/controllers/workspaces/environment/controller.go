@@ -97,6 +97,9 @@ var environmentConditions = reconcilex.ConditionSet{
 
 // phases is the pass of a WorkspaceEnvironment, top to bottom.
 var phases = []reconcilex.Phase[*environmentPass]{
+	// execution_clock.go: the idle clock, status.lastExecutionCompletedAt.
+	// It runs first so a pass that fails later still records it.
+	{Name: "ExecutionClock", Act: recordExecutionClock},
 	// runtime_resolved.go: OS, placement, and image.
 	{Owns: condRuntimeResolved, Observe: observeRuntimeResolved},
 	// built.go: replays spec.envSpec in the build Pod and promotes the

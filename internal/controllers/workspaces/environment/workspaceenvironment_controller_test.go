@@ -1423,6 +1423,73 @@ func TestEnvironmentPruneHistory(t *testing.T) {
 	})
 }
 
+func TestEnvironmentExecutionClock(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// The WorkspaceExec finalizer wrote status.lastExecutionCompletedAt on
+	// the WorkspaceEnvironment, a second writer of its status.
+	//
+	// This controller now records the idle clock from the executions it
+	// observes, including deleting ones; the finalizer waits for that record.
+	t.Run("records the completion of a deleting execution as the idle clock", func(t *testing.T) {
+		t.Parallel()
+
+		completed := metav1.NewTime(time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC))
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:      "clock-env",
+			Namespace: testNamespace,
+			UID:       types.UID("clock-env-uid"),
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+				},
+			},
+		}
+		process := &workspacesv1alpha1.WorkspaceExec{
+			Name:       "clock-exec",
+			Namespace:  testNamespace,
+			Finalizers: []string{"workspaces.rc.ayaka.io/workspace-exec"},
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
+					Name: env.Name,
+				},
+				Command: []string{"true"},
+			},
+			Status: workspacesv1alpha1.WorkspaceExecStatus{
+				Phase:       workspacesv1alpha1.WorkspaceExecPhaseSucceeded,
+				CompletedAt: &completed,
+			},
+		}
+
+		kubeClient := k8stest.NewFakeClientBuilder(t, env, process).
+			WithStatusSubresource(env, process).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
+			Build()
+		require.NoError(t, kubeClient.Delete(t.Context(), process))
+
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    kubeClient.Scheme(),
+			Clock:     clocktesting.NewFakeClock(completed.Add(time.Hour)),
+			Config:    workspacetest.NewManagerConfigStore(t),
+		}
+
+		_, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+		require.NoError(t, err)
+
+		persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(env), persisted))
+		require.NotNil(t, persisted.Status.LastExecutionCompletedAt)
+		assert.True(t, persisted.Status.LastExecutionCompletedAt.Equal(&completed))
+	})
+}
+
 // TestEnvironmentBuildRetry covers the automatic retry of a transient build
 // failure.
 func TestEnvironmentBuildRetry(t *testing.T) {

@@ -135,20 +135,13 @@ func SummarizeLiveForWorkspace(ctx context.Context, live client.Reader, workspac
 
 func summarizeProcesses(workspace *workspacesv1alpha1.Workspace, processes []workspacesv1alpha1.WorkspaceExec) ProcessSummary {
 	summary := ProcessSummary{
-		Any:            workspace.Status.LastExecutionCompletedAt != nil,
-		LastCompletion: workspace.Status.LastExecutionCompletedAt.DeepCopy(),
+		Any:            workspace.Status.LastExecutionCompletedAt != nil || len(processes) > 0,
+		LastCompletion: LatestCompletion(workspace.Status.LastExecutionCompletedAt, processes),
 	}
 
 	for i := range processes {
-		process := &processes[i]
-		summary.Any = true
-
-		if IsActive(process) {
+		if IsActive(&processes[i]) {
 			summary.Active++
-		}
-
-		if process.Status.CompletedAt != nil && (summary.LastCompletion == nil || process.Status.CompletedAt.After(summary.LastCompletion.Time)) {
-			summary.LastCompletion = process.Status.CompletedAt.DeepCopy()
 		}
 	}
 
@@ -194,6 +187,42 @@ func FindManyInEnvironment(ctx context.Context, kube client.Client, namespace, n
 	}
 
 	return filterByTarget(list.Items, workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, name), nil
+}
+
+// LatestCompletion returns the later of recorded and the completion times of
+// processes. A target controller records it as its idle clock
+// (status.lastExecutionCompletedAt), so the clock survives the deletion of
+// the WorkspaceExecs it came from.
+func LatestCompletion(recorded *metav1.Time, processes []workspacesv1alpha1.WorkspaceExec) *metav1.Time {
+	latest := recorded
+	for i := range processes {
+		completed := processes[i].Status.CompletedAt
+		if completed != nil && (latest == nil || completed.After(latest.Time)) {
+			latest = completed
+		}
+	}
+
+	return latest.DeepCopy()
+}
+
+// CompletionRecorded reports whether the idle clock recorded on a target
+// covers completedAt. A nil completedAt needs no record.
+//
+// NOTICE: status times are stored with second precision, so completedAt is
+// compared at that precision; a completion set in memory in this pass still
+// has nanoseconds.
+func CompletionRecorded(recorded, completedAt *metav1.Time) bool {
+	if completedAt == nil {
+		return true
+	}
+
+	return recorded != nil && !completedAt.Rfc3339Copy().After(recorded.Time)
+}
+
+// AwaitsIdleClock reports whether exec is deleting and its finalizer waits
+// until the target's idle clock covers its completion.
+func AwaitsIdleClock(exec *workspacesv1alpha1.WorkspaceExec) bool {
+	return exec != nil && !exec.DeletionTimestamp.IsZero() && exec.Status.CompletedAt != nil
 }
 
 // IsActive reports whether exec has not yet reached a terminal phase.

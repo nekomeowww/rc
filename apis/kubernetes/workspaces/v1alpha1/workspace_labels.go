@@ -24,9 +24,10 @@ const (
 	// Secrets, ConfigMaps, and Jobs.
 	WorkspaceManagedByLabel = metadata.LabelWorkspace
 
-	// WorkspaceTopologyAnnotation records the desired runtime topology hash on a
-	// Workspace runtime Pod.
-	WorkspaceTopologyAnnotation = metadata.AnnotationWorkspaceTopology
+	// WorkspacePlanFingerprintAnnotation records, on a Workspace runtime Pod,
+	// the fingerprint of the Workspace inputs of the Workspace Plan the Pod
+	// was created from. A Pod without it adopts the current plan.
+	WorkspacePlanFingerprintAnnotation = metadata.AnnotationWorkspacePlanFingerprint
 
 	// WorkspaceImageAnnotation records the pinned runtime image on a Workspace
 	// home PVC.

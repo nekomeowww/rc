@@ -331,10 +331,10 @@ type WorkspaceDataPlanePodConfig struct {
 	DisableExecd         bool
 	DisableEnvd          bool
 	EnableSSH            bool
-	SPIFFESocketDir      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
-	SPIFFESocketFile     string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
-	GatewaySPIFFEID      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
-	PodCertificateSigner string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod topology hashes using Go field names
+	SPIFFESocketDir      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
+	SPIFFESocketFile     string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
+	GatewaySPIFFEID      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
+	PodCertificateSigner string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
 	Insecure             bool
 }
 

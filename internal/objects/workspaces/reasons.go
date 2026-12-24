@@ -27,7 +27,6 @@ const (
 	ReasonNotReady              = "NotReady"
 	ReasonTopologyChangeBlocked = "TopologyChangeBlocked"
 	ReasonRuntimePodConflict    = "RuntimePodConflict"
-	ReasonManagerConfigChanged  = "ManagerConfigChanged"
 
 	// Hot mount condition reasons.
 	ReasonMounting          = "Mounting"

@@ -141,7 +141,9 @@ func (ws *Workspace) TryClaimWarmPoolPod(ctx context.Context, access WarmPoolAcc
 
 			pod.Labels[workspaceobj.WorkspaceManagedByLabel] = raw.Name
 			pod.Labels[workspaceobj.WarmPoolStateLabel] = warmpods.StateClaimed
-			pod.Annotations[WarmPoolAdoptedTopologyPendingAnnotation] = WarmPoolTopologyPendingValue
+			// The claimed Pod adopts this Workspace's plan fingerprint on
+			// its first pass (AdoptPlanFingerprint).
+			delete(pod.Annotations, workspaceobj.WorkspacePlanFingerprintAnnotation)
 		})
 		if err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {

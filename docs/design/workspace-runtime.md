@@ -137,18 +137,16 @@ the processes that it starts, so `rc-kube process touch` works in an image
 without `rc-kube`. A process that replaces `PATH` can call
 `/opt/rc/bin/rc-kube` directly.
 
-The Linux topology hash records `/opt/rc/bin` as the source of `rc-kube`, not
-the rc-kube image. The upgrade that adds injection replaces each Linux runtime
-Pod once, under the normal topology rules. A later controller upgrade does not
-replace a running Pod; the next runtime Pod gets the new `rc-kube`. The
-controller reads the executable of an existing Pod from the Pod, so a Pod from
-an older controller keeps using the `rc-kube` of its image until it is
-replaced. Editor Pods have no topology hash and get injection when they are
-next created. Windows and Darwin runtimes still use the `rc-kube` of their
-image or VM.
+The plan fingerprint does not include the rc-kube image, so a controller
+upgrade does not replace a running Pod; the next runtime Pod gets the new
+`rc-kube`. The controller reads the executable of an existing Pod from the
+Pod, so a Pod from an older controller keeps using the `rc-kube` of its image
+until it is replaced. Editor Pods get injection when they are next created.
+Windows and Darwin runtimes still use the `rc-kube` of their image or VM.
 
-The topology hash includes the runtime image as `status.runtimeImage` records
-it, not the desired image. An image change thus never replaces a running Pod.
+The plan fingerprint includes the runtime image as `status.runtimeImage`
+records it, not the desired image. An image change thus never replaces a
+running Pod.
 
 The offline transcript reader that `rcctl` creates for a suspended Workspace
 still runs `rc-kube transcript` from the Workspace image, because `rcctl` does
@@ -213,9 +211,11 @@ The default Workspace image runs as the non-root `agent` user and includes the
 `sudo` executable, but it does not contain a passwordless sudoers rule. Normal
 Workspace runtime Pods also disable privilege escalation and drop all Linux
 capabilities, so processes cannot use `sudo` or become root.
-The runtime security-policy version participates in the Workspace topology
-hash, so a policy change rolls an idle runtime Pod through the existing guarded
-topology-replacement path.
+A change to how rc renders the runtime Pod, such as its security policy,
+reaches running Pods only when the renderer version
+(`runtimedefinition.RendererVersion`) changes on purpose. That version is part
+of the plan fingerprint, so the change then rolls each idle runtime Pod
+through the guarded replacement path below.
 
 Environment editor Pods are the explicit exception. They inject a temporary,
 root-owned sudoers rule for `agent` and permit the supervisor container to use
@@ -446,16 +446,18 @@ records the keys it applied in an rc annotation, so it removes a key dropped
 from the spec and leaves keys that other controllers set.
 
 `spec.priorityClassName` sets the runtime Pod priority. Pod priority is
-immutable, so the value is part of the runtime topology hash. A change follows
+immutable, so the value is part of the plan fingerprint. A change follows
 the topology rules below: it replaces an idle runtime Pod and reports
 `TopologyChangeBlocked` while executions are active. An empty value does not
-change the hash, so existing Pods are not replaced when this field is added.
+change the fingerprint, so existing Pods are not replaced when this field is
+added.
 `workspace create` and `run` expose `--pod-label`, `--pod-annotation`, and
 `--priority-class`.
 
 The manager flag `--lxcfs-dir` adds read-only LXCFS file mounts to Linux
-runtime Pods. The directory is part of the Linux topology hash, so a change
-follows the same topology rules. An empty value does not change the hash. See
+runtime Pods. The directory is part of the plan fingerprint, so a change
+follows the same topology rules. An empty value does not change the
+fingerprint. See
 the [LXCFS guide](../guides/deployment/features/lxcfs.md).
 
 ### Start, suspend, and topology changes
@@ -483,6 +485,15 @@ so the Workspace starts without user action once the quota is freed. A spec
 change retries at once. Server faults, such as an unreachable webhook, stay
 reconcile errors. `rcctl workspace create`, `mount`, and `run` stop waiting
 and print the message instead of waiting for Ready.
+
+The runtime Pod records the plan fingerprint it was created from in the
+`workspaces.rc.ayaka.io/plan-fingerprint` annotation: a digest of the spec
+fields that shape the Pod and what they resolve to, and the renderer version.
+A Pod without the annotation, such as one an older manager created or a
+claimed warm Pod, adopts the current fingerprint and is neither replaced nor
+`Outdated` for it ([ADR 0016](../adr/0016-resolve-one-runtime-definition-per-workload.md)).
+Manager defaults, such as the rc-kube or DinD image, apply to the next runtime
+Pod and do not make a running Workspace `Outdated`.
 
 Kubernetes does not permit adding PVC volumes to an existing Pod. Environment,
 Service Account, and projected-volume topology changes replace the runtime
@@ -905,7 +916,7 @@ come from the container environment. When the token is mounted, the variables
 stay and in-cluster clients work. A `kubectl exec` into the runtime container
 does not go through rc-kube, so it still sees the variables.
 
-These two changes have no field in the topology hash. An upgrade does not
+These two changes have no field in the plan fingerprint. An upgrade does not
 replace a running runtime Pod. The new behavior starts with the next runtime
 Pod, for example after a suspend and start or a topology change.
 

@@ -33,7 +33,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
@@ -48,9 +47,6 @@ import (
 )
 
 const (
-	WarmPoolAdoptedTopologyPendingAnnotation = metadata.AnnotationWarmPoolTopologyPending
-	WarmPoolTopologyPendingValue             = "pending"
-
 	workspaceRootMountPath  = "/workspace"
 	repositoryRootMountPath = "/repository"
 )
@@ -239,17 +235,18 @@ func (ws *Workspace) SyncAccess(ctx context.Context, kube client.Client) error {
 	return workspaceaccess.Upsert(ctx, kube, ws.Raw.Namespace)
 }
 
-// PodNeedsRebuild reports whether ws.Pod must be replaced due to a topology
-// change or a non-resizable resource change.
-func (ws *Workspace) PodNeedsRebuild(expectedTopology string, desired corev1.ResourceRequirements) (bool, bool) {
+// PodNeedsRebuild reports whether ws.Pod must be replaced because its plan
+// fingerprint differs from fingerprint, or because a resource that cannot be
+// resized in place changed.
+func (ws *Workspace) PodNeedsRebuild(fingerprint string, desired corev1.ResourceRequirements) (bool, bool) {
 	if ws.Pod == nil {
 		return false, false
 	}
 
-	topologyChanged := runtimepods.Topology(ws.Pod) != expectedTopology
-	resourcesChanged := !topologyChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(ws.Pod, desired, ws.Plan)
+	planChanged := runtimepods.PlanFingerprint(ws.Pod) != fingerprint
+	resourcesChanged := !planChanged && workspaceobj.IsWorkspacePodRebuildRequiredForResourcesChanges(ws.Pod, desired, ws.Plan)
 
-	return topologyChanged, resourcesChanged
+	return planChanged, resourcesChanged
 }
 
 // PodNeedsDevicesMount reports whether a Pod that supports device mounts
@@ -302,10 +299,12 @@ func workspaceDevicesSecretHasEntries(ctx context.Context, secret *corev1.Secret
 	return len(manifest.Devices) > 0
 }
 
-// StampAdoptedTopology stamps expectedTopology onto a newly claimed warm Pod
-// and clears its pending-topology annotation.
-func (ws *Workspace) StampAdoptedTopology(ctx context.Context, kube client.Client, expectedTopology string) error {
-	if ws.Pod == nil || ws.Pod.Annotations[WarmPoolAdoptedTopologyPendingAnnotation] != WarmPoolTopologyPendingValue {
+// AdoptPlanFingerprint records fingerprint on a runtime Pod that has no plan
+// fingerprint: one an older manager created, or a claimed warm Pod. The Pod
+// adopts the current plan and is not replaced or Outdated for it (ADR 0016,
+// "First fingerprint").
+func (ws *Workspace) AdoptPlanFingerprint(ctx context.Context, kube client.Client, fingerprint string) error {
+	if ws.Pod == nil || runtimepods.PlanFingerprint(ws.Pod) != "" {
 		return nil
 	}
 
@@ -314,13 +313,14 @@ func (ws *Workspace) StampAdoptedTopology(ctx context.Context, kube client.Clien
 		ws.Pod.Annotations = map[string]string{}
 	}
 
-	ws.Pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = expectedTopology
-	delete(ws.Pod.Annotations, WarmPoolAdoptedTopologyPendingAnnotation)
+	ws.Pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation] = fingerprint
 
 	err := runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
 	if err != nil {
-		return fmt.Errorf("stamp adopted warm Pod topology: %w", err)
+		return fmt.Errorf("record the plan fingerprint of an adopted runtime Pod: %w", err)
 	}
+
+	logf.FromContext(ctx).Info("Recorded plan fingerprint on adopted Workspace runtime Pod", "name", ws.Pod.Name)
 
 	return nil
 }
@@ -358,7 +358,6 @@ func (ws *Workspace) SyncPodResources(ctx context.Context, kube client.Client) e
 	ws.Plan.AllocatedResources = allocated
 	ws.Plan.ResourcesResizing = resizeCond
 	ws.Plan.ResourcesResizingChecked = true
-	ws.Plan.ManagerConfigOutdated = workspaceobj.PodRuntimeConfigOutdated(ws.Pod, ws.Plan.ManagerConfig.RuntimeConfigHash)
 
 	return nil
 }

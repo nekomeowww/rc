@@ -1,8 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/runtime-config-hash: 6b71e9c3e1037cad
-    workspaces.rc.ayaka.io/runtime-policy: platform-v3
-    workspaces.rc.ayaka.io/topology: 086fb1f962b5ef3e40d29ccb6274aac4cf11bfb46504705c977fc53151f47183
+    workspaces.rc.ayaka.io/plan-fingerprint: a462bb54939ea338ee54f57e407a54d351df6022030d6dfff1c07b90a047e1ad
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden

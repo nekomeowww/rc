@@ -111,7 +111,7 @@ Support both the concise GPU shorthand and generic DRA passthrough:
 
 - **Naming & ownership**: Synthesized templates are named `<workspace>-gpu-<hash8>` (truncated safely to the DNS-1123 subdomain limit), carry a controller `OwnerReference` to the `Workspace` plus the `workspaces.rc.ayaka.io/workspace` label, and are watched via `.Owns(&resourcev1.ResourceClaimTemplate{})`.
 - **Ownership & termination safety**: Before adopting an existing template with the computed name, the controller verifies `metav1.IsControlledBy` (rejecting foreign collisions) and checks `DeletionTimestamp` (retrying if terminating).
-- **Create / update / mode switch**: Because `ResourceClaimTemplate.spec` is immutable, changing `spec.gpu` computes a new `<hash8>`, updates the Pod topology hash (`PodClaimsHash`), and garbage-collects superseded Workspace-owned templates once no runtime Pod references them — including when switching `gpu.mode` from `DRA` back to `Extended`.
+- **Create / update / mode switch**: Because `ResourceClaimTemplate.spec` is immutable, changing `spec.gpu` computes a new `<hash8>`, updates the Pod plan fingerprint (`PodClaimsHash`), and garbage-collects superseded Workspace-owned templates once no runtime Pod references them — including when switching `gpu.mode` from `DRA` back to `Extended`.
 - **Suspend / delete**: Suspending deletes the runtime Pod so Kubernetes releases the template-derived `ResourceClaim`; deleting the Workspace cascades template deletion via `OwnerReference`.
 
 ### Container Claim Fan-Out

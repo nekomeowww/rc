@@ -249,7 +249,7 @@ rollouts:
 			canaryCfg := resolveTestWorkspaceConfig(t, rec, context.Background(), canaryWS)
 
 			assert.Empty(t, prodCfg.Rollouts.ActiveDecisions)
-			assert.NotEqual(t, prodCfg.RuntimeConfigHash, canaryCfg.RuntimeConfigHash)
+			assert.NotEqual(t, prodCfg.Effective.RuntimeConfigHash(), canaryCfg.Effective.RuntimeConfigHash())
 		})
 
 		t.Run("keeps running Pods current when only homeVolumeMode rolls out", func(t *testing.T) {
@@ -298,8 +298,13 @@ rollouts:
 			cfgAfter := resolveTestWorkspaceConfig(t, rec, t.Context(), ws)
 			assert.Equal(t, corev1.PersistentVolumeBlock, cfgAfter.HomeVolumeMode().ToValue())
 			assert.Equal(t, "canary-block=Block", cfgAfter.Rollouts.ActiveDecisions[string(managerconfig.RolloutFlagHomeVolumeMode)])
-			assert.Equal(t, cfgBefore.RuntimeConfigHash, cfgAfter.RuntimeConfigHash, "homeVolumeMode-only rollout must keep RuntimeConfigHash stable")
-			assert.False(t, workspaceobj.PodRuntimeConfigOutdated(podBefore, cfgAfter.RuntimeConfigHash), "existing running Pod must not be marked Outdated on homeVolumeMode rollout")
+			assert.Equal(t, cfgBefore.Effective.RuntimeConfigHash(), cfgAfter.Effective.RuntimeConfigHash(), "homeVolumeMode-only rollout must keep RuntimeConfigHash stable")
+
+			resolvedAfter := *resolvedBefore
+			resolvedAfter.ManagerConfig = cfgAfter
+			fingerprintAfter, err := workspaceobj.ComputePlanFingerprint(ws, &resolvedAfter)
+			require.NoError(t, err)
+			assert.Equal(t, podBefore.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], fingerprintAfter, "existing running Pod keeps its plan on homeVolumeMode rollout")
 
 			newClaim := homeclaims.New(ws, homeclaims.Inputs{
 				Name:    "ws-home-mode-home-new",
@@ -447,7 +452,7 @@ rollouts:
 		})
 	})
 
-	t.Run("keeps the topology hash when Docker lazy toggles", func(t *testing.T) {
+	t.Run("keeps the plan fingerprint when Docker lazy toggles", func(t *testing.T) {
 		t.Parallel()
 
 		wsObj := &workspacesv1alpha1.Workspace{
@@ -473,10 +478,10 @@ rollouts:
 			},
 		}
 
-		hashOff, err := workspaceobj.ComputeTopologyHash(wsObj, resolvedLazyOff)
+		hashOff, err := workspaceobj.ComputePlanFingerprint(wsObj, resolvedLazyOff)
 		require.NoError(t, err)
 
-		hashOn, err := workspaceobj.ComputeTopologyHash(wsObj, resolvedLazyOn)
+		hashOn, err := workspaceobj.ComputePlanFingerprint(wsObj, resolvedLazyOn)
 		require.NoError(t, err)
 
 		assert.Equal(t, hashOff, hashOn, "toggling docker.lazy must not change workspaceTopologyHash or replace running Pods")

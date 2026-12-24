@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **60** (**26** labels, **34** annotations) across **6** domains.
+Total registered keys: **57** (**26** labels, **31** annotations) across **6** domains.
 
 ## Configs
 
@@ -116,16 +116,13 @@ Total registered keys: **60** (**26** labels, **34** annotations) across **6** d
 | `workspaces.rc.ayaka.io/envspec-digest` | `Pod`, `ConfigMap` | Yes | Alpha | — | Records the canonical EnvSpec digest on a WorkspaceEnvironment build Pod and its builder ConfigMap. |
 | `workspaces.rc.ayaka.io/hot-mount-runtime-uid` | `Pod` | Yes | Alpha | — | Records the target Workspace runtime Pod UID on a hot-mount helper Pod. |
 | `workspaces.rc.ayaka.io/hot-mount-signature` | `Pod` | Yes | Alpha | — | Records the mount specification signature on a hot-mount helper Pod. |
+| `workspaces.rc.ayaka.io/plan-fingerprint` | `Pod` | Yes | Alpha | — | Records the fingerprint of the Workspace inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod without it adopts the current plan. |
 | `workspaces.rc.ayaka.io/pod-metadata-keys` | `Pod` | Yes | Alpha | — | Records the JSON list of user-supplied spec.podMetadata label and annotation keys applied to a Workspace runtime Pod so removed keys can be pruned safely. |
 | `workspaces.rc.ayaka.io/revision-image` | `ConfigMap` | Yes | Alpha | — | Records the captured container image reference on an immutable WorkspaceEnvironment revision ConfigMap. |
 | `workspaces.rc.ayaka.io/rollouts` | `Pod` | No | Alpha | — | Records non-default progressive rollout decisions active when a Workspace or WorkspaceWarmPool Pod was created, serialized as JSON for A/B attribution. |
-| `workspaces.rc.ayaka.io/runtime-config-hash` | `Pod` | Yes | Alpha | — | Records the manager runtime configuration hash active when a Workspace Pod was created to detect outdated Pods across hot reloads. |
 | `workspaces.rc.ayaka.io/runtime-image` | `PersistentVolumeClaim` | No | Alpha | — | Records the pinned runtime container image on a Workspace home PersistentVolumeClaim. |
-| `workspaces.rc.ayaka.io/runtime-policy` | `Pod` | Yes | Alpha | `platform-v3` | Records the runtime Pod contract policy version used to construct a Workspace Pod. |
 | `workspaces.rc.ayaka.io/source-environment` | `PersistentVolumeClaim` | No | Alpha | — | Records the source Home WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim. |
 | `workspaces.rc.ayaka.io/source-revision` | `PersistentVolumeClaim` | No | Alpha | — | Records the source WorkspaceEnvironment revision number on a Workspace home or prefix PersistentVolumeClaim. |
-| `workspaces.rc.ayaka.io/topology` | `Pod` | Yes | Alpha | — | Records the desired runtime topology hash on a Workspace runtime Pod. |
 | `workspaces.rc.ayaka.io/warm-pool-template-hash` | `Pod` | Yes | Alpha | — | Records the warm pool template digest on a WorkspaceWarmPool Pod to detect template drift and match adoption candidates. |
-| `workspaces.rc.ayaka.io/warm-pool-topology-pending` | `Pod` | Yes | Alpha | `pending` | Marks a warm-pool Pod whose topology stamp is pending finalization after Workspace adoption. |
 | `workspaces.rc.ayaka.io/worktree-mount-generation` | `Pod` | Yes | Alpha | — | Checkpoints the Workspace generation whose Worktree mount holders have been reconciled on a runtime Pod. |
 | `workspaces.rc.ayaka.io/write-worktrees` | `Pod` | Yes | Alpha | — | Records the JSON list of Worktree names mounted read-write by a Workspace runtime Pod. |

@@ -359,7 +359,7 @@ var _ = Describe("Workspace runtime Pod metadata API", func() {
 		}
 
 		workspace.Spec.PodMetadata.Labels = nil
-		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceobj.WorkspaceTopologyAnnotation: testForgedValue}
+		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceobj.WorkspacePlanFingerprintAnnotation: testForgedValue}
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
 		workspace.Spec.PodMetadata.Annotations = map[string]string{"notrc.ayaka.io/tenant": testTenantA}
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())

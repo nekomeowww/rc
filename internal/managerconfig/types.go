@@ -359,8 +359,9 @@ func DefaultConfig() ManagerConfig {
 }
 
 // RuntimeConfigHash returns a short deterministic hash of fields that affect
-// newly constructed Workspace Pods. Changes to this hash mark running
-// Workspaces as Outdated without evicting them.
+// newly constructed Workspace Pods. A hot reload that changes it enqueues the
+// Workspaces; a running Workspace is not Outdated for it, and the new
+// settings apply to its next runtime Pod.
 func (c ManagerConfig) RuntimeConfigHash() string {
 	type hashInput struct {
 		Runtime   RuntimeConfig   `json:"runtime"`

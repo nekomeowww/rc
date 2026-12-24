@@ -455,7 +455,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		assertions.Equal(environment.Status.CurrentImage, pod.Spec.Containers[0].Image, "use captured Environment image")
 		assertions.Equal([]string{rcplatform.RCKubeExecutable, "serve"}, pod.Spec.Containers[0].Command, "run the injected supervisor")
 		assertions.Equal("rc-workspace", pod.Spec.ServiceAccountName, "inject default namespaced ServiceAccount")
-		assertions.Equal(workspaceobj.WorkspaceRuntimePolicyVersion, pod.Annotations[workspaceobj.WorkspaceRuntimePolicyAnnotation], "record the restricted runtime policy")
+		assertions.NotEmpty(pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "record the plan fingerprint")
 		assertions.False(*pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation, "prevent processes from gaining root")
 		requirements.NotNil(pod.Spec.Containers[0].SecurityContext.Capabilities, "runtime container declares capabilities")
 		assertions.Equal([]corev1.Capability{"ALL"}, pod.Spec.Containers[0].SecurityContext.Capabilities.Drop, "drop every runtime capability")

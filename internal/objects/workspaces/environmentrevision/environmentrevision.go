@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
@@ -120,13 +121,13 @@ type Collection struct {
 	Kept []workspacesv1alpha1.EnvironmentRevision
 	// keptClaims are the PVCs that a kept revision, the current revision,
 	// or the draft still uses.
-	keptClaims map[string]bool
+	keptClaims set.Set[string]
 }
 
 // DeletesClaim reports whether collecting entry deletes its PVC: no kept
 // revision, current, or draft shares it.
 func (c Collection) DeletesClaim(entry workspacesv1alpha1.EnvironmentRevision) bool {
-	return entry.VolumeClaimName != "" && !c.keptClaims[entry.VolumeClaimName]
+	return entry.VolumeClaimName != "" && !c.keptClaims.Contains(entry.VolumeClaimName)
 }
 
 // HasCandidates reports whether any revision of status could be collected
@@ -144,22 +145,19 @@ func HasCandidates(status workspacesv1alpha1.WorkspaceEnvironmentStatus) bool {
 // SelectCollected decides which revisions of status history removes: those
 // beyond the newest Kept, and the blank revision as soon as it is not
 // current, unless it is current or pinned holds its number.
-func SelectCollected(status workspacesv1alpha1.WorkspaceEnvironmentStatus, pinned map[int64]bool) Collection {
+func SelectCollected(status workspacesv1alpha1.WorkspaceEnvironmentStatus, pinned set.Set[int64]) Collection {
 	collection := Collection{
-		keptClaims: map[string]bool{
-			status.CurrentVolumeClaimName: true,
-			status.DraftVolumeClaimName:   true,
-		},
+		keptClaims: set.Of[string](status.CurrentVolumeClaimName, status.DraftVolumeClaimName),
 	}
 
 	for index, entry := range sortedNewestFirst(status.Revisions) {
-		if isCandidate(status, index, entry) && !pinned[entry.Revision] {
+		if isCandidate(status, index, entry) && !pinned.Contains(entry.Revision) {
 			collection.Collected = append(collection.Collected, entry)
 			continue
 		}
 
 		collection.Kept = append(collection.Kept, entry)
-		collection.keptClaims[entry.VolumeClaimName] = true
+		collection.keptClaims.Insert(entry.VolumeClaimName)
 	}
 
 	return collection

@@ -254,7 +254,7 @@ func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.
 	if lxcfsDir != "" {
 		for _, mount := range mounts {
 			if strings.HasPrefix(mount.Name, podspec.LXCFSVolumePrefix) {
-				return conditions.Block("ReservedMountName", fmt.Sprintf("Mount name %s is reserved for LXCFS mounts", mount.Name))
+				return conditions.Block("ReservedMountName", "Mount name "+mount.Name+" is reserved for LXCFS mounts")
 			}
 		}
 	}
@@ -266,7 +266,7 @@ func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.
 func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 	cleanPath := path.Clean(mount.Path)
 	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || path.IsAbs(mount.Path) || strings.ContainsAny(mount.Path, `\:`) {
-		return "", conditions.Block("InvalidMountPath", fmt.Sprintf("Mount %s has an invalid path", mount.Name))
+		return "", conditions.Block("InvalidMountPath", "Mount "+mount.Name+" has an invalid path")
 	}
 
 	return cleanPath, nil

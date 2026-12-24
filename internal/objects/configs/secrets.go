@@ -19,6 +19,7 @@ limitations under the License.
 package configs
 
 import (
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -72,15 +73,15 @@ func AgentCredentialSecretRefs(spec configsv1alpha1.AgentCredentialSpec) []confi
 
 // SecretNames returns the Secret names of refs, each once, in first-use order.
 func SecretNames(refs []configsv1alpha1.SecretKeyReference) []string {
-	seen := make(map[string]bool, len(refs))
+	seen := make(set.Set[string], len(refs))
 	names := make([]string, 0, len(refs))
 
 	for _, ref := range refs {
-		if ref.Name == "" || seen[ref.Name] {
+		if ref.Name == "" || seen.Contains(ref.Name) {
 			continue
 		}
 
-		seen[ref.Name] = true
+		seen.Insert(ref.Name)
 		names = append(names, ref.Name)
 	}
 

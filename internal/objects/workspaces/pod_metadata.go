@@ -18,7 +18,6 @@ package workspaces
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -70,7 +69,7 @@ func ValidateWorkspacePodMetadata(metadata *workspacesv1alpha1.WorkspacePodMetad
 	}
 
 	if len(reserved) > 0 {
-		return ReasonReservedPodMetadataKey, fmt.Sprintf("spec.podMetadata uses keys reserved for rc (%s prefix): %s", workspacesv1alpha1.ReservedPodMetadataDomain, strings.Join(reserved, ", "))
+		return ReasonReservedPodMetadataKey, "spec.podMetadata uses keys reserved for rc (" + workspacesv1alpha1.ReservedPodMetadataDomain + " prefix): " + strings.Join(reserved, ", ")
 	}
 
 	path := field.NewPath("spec", "podMetadata")

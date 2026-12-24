@@ -278,10 +278,10 @@ func syncPersistentDockerPVC(
 		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
 
 		// Owns(&corev1.PersistentVolumeClaim{}) wakes the Workspace when the PVC binds.
-		return "", conditions.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName))
+		return "", conditions.Block(reasonDockerVolumeProvisioning, "Workspace Docker PVC "+claimName+" is provisioning")
 	}
 
-	err = ensureDockerPVCReady(ctx, kube, ws, claim, false, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName))
+	err = ensureDockerPVCReady(ctx, kube, ws, claim, false, "Workspace Docker PVC "+claimName+" is provisioning")
 	if err != nil {
 		return "", err
 	}
@@ -325,10 +325,10 @@ func syncEphemeralDockerPVC(
 			return err
 		}
 		if !waitForConsumer {
-			return conditions.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName))
+			return conditions.Block(reasonDockerVolumeProvisioning, "Ephemeral Docker PVC "+claimName+" is provisioning")
 		}
 	} else {
-		err = ensureDockerPVCReady(ctx, kube, ws, claim, true, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName))
+		err = ensureDockerPVCReady(ctx, kube, ws, claim, true, "Ephemeral Docker PVC "+claimName+" is waiting to bind")
 		if err != nil {
 			return err
 		}
@@ -348,10 +348,10 @@ func ensureDockerPVCReady(
 	waitMsg string,
 ) error {
 	if !dockerclaims.IsOwnedBy(claim, ws) {
-		return conditions.Block(reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name))
+		return conditions.Block(reasonDockerVolumeConflict, "PersistentVolumeClaim "+claim.Name+" exists but is not owned by this Workspace")
 	}
 	if rejectTerminating && dockerclaims.IsTerminating(claim) {
-		return conditions.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claim.Name))
+		return conditions.Block(reasonDockerVolumeProvisioning, "Previous ephemeral Docker PVC "+claim.Name+" is terminating")
 	}
 	if dockerclaims.IsBound(claim) {
 		return nil

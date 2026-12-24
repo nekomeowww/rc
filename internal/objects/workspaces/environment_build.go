@@ -405,14 +405,14 @@ func (result EnvironmentBuildResult) FailedStepMessage() string {
 
 	detail := strings.TrimSpace(lo.CoalesceOrEmpty(failed.LogTail, failed.Error))
 	if detail == "" {
-		return fmt.Sprintf("Step %s failed", failed.Name)
+		return "Step " + failed.Name + " failed"
 	}
 
 	if len(detail) > MaxBuildErrorMessageLength {
 		detail = "..." + strings.ToValidUTF8(detail[len(detail)-MaxBuildErrorMessageLength:], "")
 	}
 
-	return fmt.Sprintf("Step %s failed: %s", failed.Name, detail)
+	return "Step " + failed.Name + " failed: " + detail
 }
 
 // ApplyStatus writes the result into build: its steps, the latest

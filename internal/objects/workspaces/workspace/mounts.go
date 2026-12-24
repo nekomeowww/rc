@@ -487,11 +487,7 @@ func worktreeRefusal(worktree *repositoriesv1alpha1.Worktree, result holdset.Res
 		return holder.Kind + "/" + holder.Name
 	})
 
-	return workspaceobj.ReasonWorktreeInUse, fmt.Sprintf(
-		"Worktree %s is held for writing by %s; the writable mount starts after it is released",
-		worktree.Name,
-		strings.Join(holders, ", "),
-	)
+	return workspaceobj.ReasonWorktreeInUse, "Worktree " + worktree.Name + " is held for writing by " + strings.Join(holders, ", ") + "; the writable mount starts after it is released"
 }
 
 func workspaceUsesClaim(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod, claimName string) (bool, error) {

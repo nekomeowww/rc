@@ -147,7 +147,7 @@ func (ws *Workspace) resolvePrefixEnvironment(
 			}
 		}
 		if pinned.Revision == 0 {
-			return nil, conditions.Block(workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s has no revision yet", environment.Name))
+			return nil, conditions.Block(workspaceobj.ReasonEnvironmentNotReady, "WorkspaceEnvironment "+environment.Name+" has no revision yet")
 		}
 	}
 

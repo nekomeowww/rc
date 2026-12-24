@@ -310,7 +310,7 @@ func (ws *Workspace) AdoptPlanFingerprint(ctx context.Context, kube client.Clien
 
 	before := ws.Pod.DeepCopy()
 	if ws.Pod.Annotations == nil {
-		ws.Pod.Annotations = map[string]string{}
+		ws.Pod.Annotations = make(map[string]string)
 	}
 
 	ws.Pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation] = fingerprint

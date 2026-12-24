@@ -18,6 +18,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -108,7 +109,7 @@ func (m *HotMounter) Sync(
 	for index := range listed {
 		pod := &listed[index]
 		if !metav1.IsControlledBy(pod, ws) {
-			return conditions.Block(workspaceobj.ReasonHotMountConflict, fmt.Sprintf("Hot mount Pod %s is not owned by this Workspace", pod.Name))
+			return conditions.Block(workspaceobj.ReasonHotMountConflict, "Hot mount Pod "+pod.Name+" is not owned by this Workspace")
 		}
 
 		mount, exists := wanted[pod.Name]
@@ -128,7 +129,7 @@ func (m *HotMounter) Sync(
 
 			m.backoff.recordExit(hotMountBackoffKey(ws, mount))
 
-			return conditions.Block(workspaceobj.ReasonHotMountFailed, fmt.Sprintf("Hot Worktree mount %s exited; remounting", mount.Name))
+			return conditions.Block(workspaceobj.ReasonHotMountFailed, "Hot Worktree mount "+mount.Name+" exited; remounting")
 		}
 
 		stale := !exists ||
@@ -213,7 +214,7 @@ func (m *HotMounter) reconcileDesiredMounts(
 		pod, exists := current[name]
 		if !exists {
 			if retryAfter, pending := m.backoff.retries.Pending(backoffKey); pending {
-				return conditions.BlockFor(workspaceobj.ReasonHotMountFailed, fmt.Sprintf("Hot Worktree mount %s is backing off after repeated exits", mount.Name), retryAfter)
+				return conditions.BlockFor(workspaceobj.ReasonHotMountFailed, "Hot Worktree mount "+mount.Name+" is backing off after repeated exits", retryAfter)
 			}
 
 			helper, err := workspaceobj.HotMountHelperPod(ws, runtimePod, mount, runnerImage)
@@ -225,7 +226,7 @@ func (m *HotMounter) reconcileDesiredMounts(
 			if err != nil {
 				if reconcilex.IsAdmissionRejected(err) {
 					delay := m.admissionRetries.Record(hotMountRetryKey)
-					message := reconcilex.FormatAdmissionRejection(fmt.Sprintf("Hot Worktree mount %s Pod", mount.Name), err)
+					message := reconcilex.FormatAdmissionRejection("Hot Worktree mount "+mount.Name+" Pod", err)
 
 					return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, delay)
 				}
@@ -233,11 +234,11 @@ func (m *HotMounter) reconcileDesiredMounts(
 				return fmt.Errorf("create hot Worktree mount Pod: %w", err)
 			}
 
-			return conditions.Block(workspaceobj.ReasonMounting, fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name))
+			return conditions.Block(workspaceobj.ReasonMounting, "Hot Worktree mount "+mount.Name+" is starting")
 		}
 
 		if !conditions.IsPodReady(pod) {
-			return conditions.Block(workspaceobj.ReasonMounting, fmt.Sprintf("Hot Worktree mount %s is starting", mount.Name))
+			return conditions.Block(workspaceobj.ReasonMounting, "Hot Worktree mount "+mount.Name+" is starting")
 		}
 
 		m.backoff.clear(backoffKey)
@@ -261,7 +262,7 @@ func hotMountBackoffKey(ws *workspacesv1alpha1.Workspace, mount workspaceobj.Hot
 func (b *hotMountBackoff) recordExit(key string) {
 	b.mu.Lock()
 	if b.exits == nil {
-		b.exits = map[string]int{}
+		b.exits = make(map[string]int)
 	}
 
 	b.exits[key]++
@@ -324,7 +325,7 @@ func ensureFailedHelperCleaned(ctx context.Context, kube client.Client, live cli
 	}
 
 	if !metav1.IsControlledBy(cleaner, ws) {
-		return fmt.Errorf("hot Worktree cleanup Pod %s is not owned by this Workspace", cleaner.Name)
+		return errors.New("hot Worktree cleanup Pod " + cleaner.Name + " is not owned by this Workspace")
 	}
 	if cleaner.Status.Phase == corev1.PodFailed {
 		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Hot Worktree mount cleanup failed")
@@ -340,7 +341,7 @@ func deleteOrphanCleanups(ctx context.Context, kube client.Client, ws *workspace
 	for index := range cleanupPods {
 		cleaner := &cleanupPods[index]
 		if !metav1.IsControlledBy(cleaner, ws) {
-			return conditions.Block(workspaceobj.ReasonUnmounting, fmt.Sprintf("Hot mount cleanup Pod %s is not owned by this Workspace", cleaner.Name))
+			return conditions.Block(workspaceobj.ReasonUnmounting, "Hot mount cleanup Pod "+cleaner.Name+" is not owned by this Workspace")
 		}
 
 		helperName := strings.TrimSuffix(cleaner.Name, "-clean")

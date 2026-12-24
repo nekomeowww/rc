@@ -17,7 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
-	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -77,7 +77,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
 		for _, service := range specified {
 			if service.Name == NeedyExecutorServiceName {
-				return nil, nil, ReasonInvalidServiceEnvironment, fmt.Sprintf("Service name %s is reserved for spec.needy.executor", NeedyExecutorServiceName)
+				return nil, nil, ReasonInvalidServiceEnvironment, "Service name " + NeedyExecutorServiceName + " is reserved for spec.needy.executor"
 			}
 		}
 
@@ -102,12 +102,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 			variables[variable.Name] = variable
 		}
 
-		names := make([]string, 0, len(variables))
-		for name := range variables {
-			names = append(names, name)
-		}
-
-		slices.Sort(names)
+		names := slices.Sorted(maps.Keys(variables))
 
 		compiled := processwire.Service{
 			Name:             service.Name,
@@ -131,7 +126,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 			}
 
 			if variable.ValueFrom.SecretKeyRef == nil && variable.ValueFrom.ConfigMapKeyRef == nil {
-				return nil, nil, ReasonInvalidServiceEnvironment, fmt.Sprintf("Service %s variable %s must come from a value, a Secret key, or a ConfigMap key", service.Name, name)
+				return nil, nil, ReasonInvalidServiceEnvironment, "Service " + service.Name + " variable " + name + " must come from a value, a Secret key, or a ConfigMap key"
 			}
 
 			containerName := processwire.ServiceEnvironmentPrefix + strconv.Itoa(len(containerEnvironment))

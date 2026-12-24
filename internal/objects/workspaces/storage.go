@@ -42,7 +42,7 @@ func ObservedPVCResizeCondition(
 		case corev1.PersistentVolumeClaimResizing:
 			message := condition.Message
 			if message == "" {
-				message = fmt.Sprintf("PersistentVolumeClaim %s is expanding to %s", claim.Name, desired.String())
+				message = "PersistentVolumeClaim " + claim.Name + " is expanding to " + desired.String()
 			}
 
 			return &metav1.Condition{
@@ -54,7 +54,7 @@ func ObservedPVCResizeCondition(
 		case corev1.PersistentVolumeClaimFileSystemResizePending:
 			message := condition.Message
 			if message == "" {
-				message = fmt.Sprintf("PersistentVolumeClaim %s is waiting for online filesystem expansion to %s", claim.Name, desired.String())
+				message = "PersistentVolumeClaim " + claim.Name + " is waiting for online filesystem expansion to " + desired.String()
 			}
 
 			return &metav1.Condition{

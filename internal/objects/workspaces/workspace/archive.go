@@ -913,7 +913,7 @@ func (a *Archiver) recordFailureBackoff(uid types.UID, phase archiveRetryPhase) 
 
 	now := a.clk.Now()
 	if a.retries == nil {
-		a.retries = map[archiveRetryKey]archiveRetryEntry{}
+		a.retries = make(map[archiveRetryKey]archiveRetryEntry)
 	}
 
 	for key, entry := range a.retries {
@@ -976,7 +976,7 @@ func (a *Archiver) setSnapshotFallback(uid types.UID, snapName, storageClassName
 	defer a.mu.Unlock()
 
 	if a.snapshotFallbacks == nil {
-		a.snapshotFallbacks = map[types.UID]snapshotFallbackEntry{}
+		a.snapshotFallbacks = make(map[types.UID]snapshotFallbackEntry)
 	}
 
 	a.snapshotFallbacks[uid] = snapshotFallbackEntry{
@@ -1038,7 +1038,7 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 	}
 
 	if errMsg := volumesnapshots.ErrorMessage(current); errMsg != "" {
-		detail := fmt.Sprintf("VolumeSnapshot %s failed: %s; keeping Home PVC intact", current.GetName(), errMsg)
+		detail := "VolumeSnapshot " + current.GetName() + " failed: " + errMsg + "; keeping Home PVC intact"
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, detail)
 
 		err = ws.requireRecorded("ArchiveFailed", detail)
@@ -1736,7 +1736,7 @@ func formatJobFailureReason(ctx context.Context, live client.Reader, job *batchv
 		return t.ExitCode != 0
 	})
 	if term == nil {
-		return fmt.Sprintf("%s failed; %s", subject, tail)
+		return subject + " failed; " + tail
 	}
 	if term.Reason != "" {
 		return fmt.Sprintf("%s failed (exit %d, %s); %s", subject, term.ExitCode, term.Reason, tail)

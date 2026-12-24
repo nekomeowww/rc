@@ -250,11 +250,11 @@ func DecodeResult(pod *corev1.Pod, mode Mode) (workspaceobj.EnvironmentBuildResu
 	}
 
 	if mode == ModeBuild && result.Apply == nil {
-		return workspaceobj.EnvironmentBuildResult{}, fmt.Sprintf("the %s container wrote no result", podspec.BuildApplyContainerName)
+		return workspaceobj.EnvironmentBuildResult{}, "the " + podspec.BuildApplyContainerName + " container wrote no result"
 	}
 
 	if (mode == ModeCapture || workspaceobj.EnvironmentBuildPodCaptures(pod)) && CapturedImage(result) == "" {
-		return workspaceobj.EnvironmentBuildResult{}, fmt.Sprintf("the %s container reported no image", podspec.BuildPublishContainerName)
+		return workspaceobj.EnvironmentBuildResult{}, "the " + podspec.BuildPublishContainerName + " container reported no image"
 	}
 
 	return result, ""
@@ -316,7 +316,7 @@ func PlanFailure(env *workspacesv1alpha1.WorkspaceEnvironment, pod *corev1.Pod, 
 	case result.FailedStepMessage() != "":
 		failure.Message = result.FailedStepMessage()
 	case build.FailedStep != "":
-		failure.Message = fmt.Sprintf("Step %s failed; see the logs of Pod %s", build.FailedStep, pod.Name)
+		failure.Message = "Step " + build.FailedStep + " failed; see the logs of Pod " + pod.Name
 	case result.ErrorMessage() != "":
 		failure.Message += ": " + result.ErrorMessage()
 	}

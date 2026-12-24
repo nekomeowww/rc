@@ -25,6 +25,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -104,7 +105,7 @@ func ValidateEnvironments(workspace *workspacesv1alpha1.Workspace, os corev1.OSN
 
 		homes = append(homes, environment.Name)
 		if workspace.Spec.Environments[index].Default {
-			return ReasonDefaultHomeEnvironment, fmt.Sprintf("WorkspaceEnvironment %s is a Home environment, which is always active; only a Prefix environment can be the default", environment.Name)
+			return ReasonDefaultHomeEnvironment, "WorkspaceEnvironment " + environment.Name + " is a Home environment, which is always active; only a Prefix environment can be the default"
 		}
 	}
 
@@ -300,7 +301,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			if runtime.OS() != corev1.Linux {
 				return conditions.Block(
 					ReasonIncompatibleRuntimeCapabilities,
-					fmt.Sprintf("WorkspaceEnvironment %s uses Block volumeMode, which requires a Linux runtime", name),
+					"WorkspaceEnvironment "+name+" uses Block volumeMode, which requires a Linux runtime",
 				)
 			}
 
@@ -412,8 +413,8 @@ func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1
 		return listed
 	})
 
-	pinned := lo.SliceToMap(pins, func(pin workspacesv1alpha1.PinnedEnvironment) (string, bool) { return pin.Name, true })
-	if resolved.Environment != "" && resolved.HomeClaimName != "" && !pinned[resolved.Environment] {
+	pinned := set.Of(lo.Map(pins, func(pin workspacesv1alpha1.PinnedEnvironment, _ int) string { return pin.Name })...)
+	if resolved.Environment != "" && resolved.HomeClaimName != "" && !pinned.Contains(resolved.Environment) {
 		pins = append(pins, workspacesv1alpha1.PinnedEnvironment{
 			Name:            resolved.Environment,
 			Revision:        resolved.Revision,
@@ -424,7 +425,7 @@ func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1
 	}
 
 	for _, prefix := range resolved.Prefixes {
-		if !pinned[prefix.Pinned.Name] {
+		if !pinned.Contains(prefix.Pinned.Name) {
 			pins = append(pins, prefix.Pinned)
 		}
 	}

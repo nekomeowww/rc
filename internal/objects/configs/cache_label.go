@@ -62,7 +62,7 @@ func SecretCacheSelector() labels.Selector {
 func WithCacheLabel(objectLabels map[string]string, consumer string) map[string]string {
 	next := maps.Clone(objectLabels)
 	if next == nil {
-		next = map[string]string{}
+		next = make(map[string]string)
 	}
 
 	if _, ok := next[metadata.LabelSecretConsumer]; !ok {

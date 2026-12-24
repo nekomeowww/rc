@@ -22,6 +22,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/exp/collection/set"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -85,7 +86,7 @@ func TestSelectCollected(t *testing.T) {
 			},
 		}
 
-		collection := environmentrevision.SelectCollected(status, map[int64]bool{1: true})
+		collection := environmentrevision.SelectCollected(status, set.Of[int64](1))
 		assert.Equal(t, []int64{2}, revisions(collection.Collected))
 	})
 

@@ -181,7 +181,7 @@ func ActorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1
 		sanitized := *parsed
 		sanitized.User = nil
 
-		return nil, fmt.Errorf("proxy URL %s has no valid port", sanitized.String())
+		return nil, errors.New("proxy URL " + sanitized.String() + " has no valid port")
 	}
 
 	var peer networkingv1.NetworkPolicyPeer
@@ -222,7 +222,7 @@ func ActorProxyPolicy(actor *workspacesv1alpha1.Actor, proxy *workspacesv1alpha1
 // rewritten to a node address before policy applies, so the node ranges
 // belong in config.GatewayBlockCIDRs too.
 func internet(config Config) networkingv1.NetworkPolicyPeer {
-	except := append([]string{}, config.GatewayBlockCIDRs...)
+	except := append(make([]string, 0), config.GatewayBlockCIDRs...)
 	except = append(except, MetadataCIDR)
 
 	return networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: except}}

@@ -18,6 +18,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -139,10 +140,10 @@ func (ws *Workspace) TryClaimWarmPoolPod(ctx context.Context, access WarmPoolAcc
 
 		err = access.AdoptPod(&candidate, func(pod *corev1.Pod) {
 			if pod.Labels == nil {
-				pod.Labels = map[string]string{}
+				pod.Labels = make(map[string]string)
 			}
 			if pod.Annotations == nil {
-				pod.Annotations = map[string]string{}
+				pod.Annotations = make(map[string]string)
 			}
 
 			pod.Labels[archiveobj.WorkspaceManagedByLabel] = raw.Name
@@ -205,7 +206,7 @@ func (ws *Workspace) finalizeWarmPodClaim(
 
 	homePVCName := workspaceobj.PodHomeClaimName(candidate)
 	if homePVCName == "" {
-		return nil, fmt.Errorf("adopted warm Pod %s has no home PVC", candidate.Name)
+		return nil, errors.New("adopted warm Pod " + candidate.Name + " has no home PVC")
 	}
 
 	dockerPVCName := workspaceobj.PodDockerClaimName(candidate)
@@ -240,7 +241,7 @@ func (ws *Workspace) finalizeWarmPodClaim(
 
 			err := access.AdoptClaim(pvc, func(claim *corev1.PersistentVolumeClaim) {
 				if claim.Labels == nil {
-					claim.Labels = map[string]string{}
+					claim.Labels = make(map[string]string)
 				}
 
 				claim.Labels[archiveobj.WorkspaceManagedByLabel] = raw.Name

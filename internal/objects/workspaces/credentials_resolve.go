@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 
+	"golang.org/x/exp/collection/set"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -48,7 +49,7 @@ func ValidateSecretKey(
 		kube,
 		key,
 		ReasonSecretNotFound,
-		fmt.Sprintf("Referenced %s Secret %s does not exist", owner, ref.Name),
+		"Referenced "+owner+" Secret "+ref.Name+" does not exist",
 	)
 	if err != nil {
 		return err
@@ -120,7 +121,7 @@ func resolveAgentCredentials(
 	agentRefs []workspacesv1alpha1.LocalReference,
 	projection *credentialProjection,
 ) error {
-	seenAgents := make(map[configsv1alpha1.AgentType]struct{}, len(agentRefs))
+	seenAgents := make(set.Set[configsv1alpha1.AgentType], len(agentRefs))
 
 	for index, ref := range agentRefs {
 		key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
@@ -130,7 +131,7 @@ func resolveAgentCredentials(
 			kube,
 			key,
 			ReasonAgentCredentialNotFound,
-			fmt.Sprintf("Referenced AgentCredential %s does not exist", ref.Name),
+			"Referenced AgentCredential "+ref.Name+" does not exist",
 		)
 		if err != nil {
 			return err
@@ -142,7 +143,7 @@ func resolveAgentCredentials(
 		}
 
 		// agentCredentialRefs are ordered; only the first compatible entry per agent type is mounted.
-		if _, exists := seenAgents[agentCred.Spec.Agent]; exists {
+		if seenAgents.Contains(agentCred.Spec.Agent) {
 			continue
 		}
 
@@ -156,7 +157,7 @@ func resolveAgentCredentials(
 			return err
 		}
 
-		seenAgents[agentCred.Spec.Agent] = struct{}{}
+		seenAgents.Insert(agentCred.Spec.Agent)
 		projection.AppendSecretFile(fmt.Sprintf("agent-cred-%d", index), agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
 	}
 
@@ -177,7 +178,7 @@ func resolveGenericCredentials(
 			kube,
 			key,
 			ReasonCredentialNotFound,
-			fmt.Sprintf("Referenced Credential %s does not exist", ref.Name),
+			"Referenced Credential "+ref.Name+" does not exist",
 		)
 		if err != nil {
 			return err
@@ -213,7 +214,7 @@ func projectProcessCredential(
 	if spec == nil {
 		return conditions.Block(
 			ReasonInvalidCredential,
-			fmt.Sprintf("Process Credential %s has no process configuration", credName),
+			"Process Credential "+credName+" has no process configuration",
 		)
 	}
 
@@ -262,7 +263,7 @@ func projectSSHPrivateKeyCredential(
 	if spec == nil {
 		return conditions.Block(
 			ReasonInvalidCredential,
-			fmt.Sprintf("SSHPrivateKey Credential %s has no sshPrivateKey configuration", credName),
+			"SSHPrivateKey Credential "+credName+" has no sshPrivateKey configuration",
 		)
 	}
 

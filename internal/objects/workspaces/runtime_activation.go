@@ -57,7 +57,7 @@ func BuildRuntimeActivation(
 
 		environment, found := byName[reference.Name]
 		if !found {
-			return processwire.RuntimeActivation{}, fmt.Errorf("pinned WorkspaceEnvironment %s was not provided", reference.Name)
+			return processwire.RuntimeActivation{}, errors.New("pinned WorkspaceEnvironment " + reference.Name + " was not provided")
 		}
 
 		converted, err := convertActivation(environment, revision)

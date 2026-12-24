@@ -808,7 +808,7 @@ func (c Credentials) ApplyToSecret(secret *corev1.Secret, repoPassword string, f
 	}
 
 	if secret.Annotations == nil {
-		secret.Annotations = map[string]string{}
+		secret.Annotations = make(map[string]string)
 	}
 
 	secret.Annotations[CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)

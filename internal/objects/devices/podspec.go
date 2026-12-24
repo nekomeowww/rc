@@ -375,7 +375,7 @@ func BuildService(dev *devicesv1alpha1.Device, endpoints []devicedef.EndpointSpe
 }
 
 func BuildEndpointStatuses(dev *devicesv1alpha1.Device, endpoints []devicedef.EndpointSpec, ready bool) []devicesv1alpha1.DeviceEndpointStatus {
-	svcHost := fmt.Sprintf("%s.%s.svc", DeviceServiceName(dev.Name), dev.Namespace)
+	svcHost := DeviceServiceName(dev.Name) + "." + dev.Namespace + ".svc"
 	out := make([]devicesv1alpha1.DeviceEndpointStatus, 0, len(endpoints))
 
 	for _, ep := range endpoints {

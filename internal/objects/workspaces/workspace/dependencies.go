@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"golang.org/x/exp/collection/set"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -61,9 +62,9 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client
 		return err
 	}
 
-	initializerNames := make(map[string]struct{})
+	initializerNames := make(set.Set[string])
 	worktreeRootMountIndexes := make(map[string]int)
-	hotWorktreeNames := make(map[string]struct{})
+	hotWorktreeNames := make(set.Set[string])
 	runnerImage := resolved.ManagerConfig.HotMountImage
 
 	for _, mount := range raw.Spec.Mounts {
@@ -114,9 +115,9 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client
 				entry.initializer.Image = resolved.Image
 			}
 
-			if _, exists := initializerNames[entry.initializer.Name]; !exists {
+			if !initializerNames.Contains(entry.initializer.Name) {
 				resolved.Initializers = append(resolved.Initializers, *entry.initializer)
-				initializerNames[entry.initializer.Name] = struct{}{}
+				initializerNames.Insert(entry.initializer.Name)
 			}
 		}
 	}
@@ -124,7 +125,7 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client
 	for index, ref := range raw.Spec.ConfigMapRefs {
 		key := client.ObjectKey{Namespace: raw.Namespace, Name: ref.Name}
 
-		_, err = requireCached[corev1.ConfigMap](ctx, kube, key, workspaceobj.ReasonConfigMapNotFound, fmt.Sprintf("Referenced ConfigMap %s does not exist", ref.Name))
+		_, err = requireCached[corev1.ConfigMap](ctx, kube, key, workspaceobj.ReasonConfigMapNotFound, "Referenced ConfigMap "+ref.Name+" does not exist")
 		if err != nil {
 			return err
 		}
@@ -137,7 +138,7 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client
 	for index, ref := range raw.Spec.SecretRefs {
 		key := client.ObjectKey{Namespace: raw.Namespace, Name: ref.Name}
 
-		_, err = requireCached[corev1.Secret](ctx, kube, key, workspaceobj.ReasonSecretNotFound, fmt.Sprintf("Referenced Secret %s does not exist", ref.Name))
+		_, err = requireCached[corev1.Secret](ctx, kube, key, workspaceobj.ReasonSecretNotFound, "Referenced Secret "+ref.Name+" does not exist")
 		if err != nil {
 			return err
 		}
@@ -205,7 +206,7 @@ func (ws *Workspace) ResolveServices(ctx context.Context, kube client.Client) er
 
 			_, err := requireCached[corev1.Secret](
 				ctx, kube, client.ObjectKey{Namespace: raw.Namespace, Name: source.SecretKeyRef.Name},
-				workspaceobj.ReasonSecretNotFound, fmt.Sprintf("Secret %s referenced by a service variable does not exist", source.SecretKeyRef.Name),
+				workspaceobj.ReasonSecretNotFound, "Secret "+source.SecretKeyRef.Name+" referenced by a service variable does not exist",
 			)
 			if err != nil {
 				return err
@@ -217,7 +218,7 @@ func (ws *Workspace) ResolveServices(ctx context.Context, kube client.Client) er
 
 			_, err := requireCached[corev1.ConfigMap](
 				ctx, kube, client.ObjectKey{Namespace: raw.Namespace, Name: source.ConfigMapKeyRef.Name},
-				workspaceobj.ReasonConfigMapNotFound, fmt.Sprintf("ConfigMap %s referenced by a service variable does not exist", source.ConfigMapKeyRef.Name),
+				workspaceobj.ReasonConfigMapNotFound, "ConfigMap "+source.ConfigMapKeyRef.Name+" referenced by a service variable does not exist",
 			)
 			if err != nil {
 				return err
@@ -231,7 +232,7 @@ func (ws *Workspace) ResolveServices(ctx context.Context, kube client.Client) er
 	return nil
 }
 
-func captureWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, resolved *workspaceobj.ResolvedWorkspace, hotWorktreeNames map[string]struct{}) (bool, error) {
+func captureWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, resolved *workspaceobj.ResolvedWorkspace, hotWorktreeNames set.Set[string]) (bool, error) {
 	// The cache is enough here: before a Pod mounts the Worktree, admission
 	// either records this Workspace's hold on the live object or finds it in
 	// the cache, and a held Worktree cannot close its mounts.
@@ -251,11 +252,11 @@ func captureWorktreeMount(ctx context.Context, kube client.Client, namespace str
 		return false, nil
 	}
 
-	if _, duplicate := hotWorktreeNames[mount.WorktreeRef.Name]; duplicate {
+	if hotWorktreeNames.Contains(mount.WorktreeRef.Name) {
 		return false, conditions.Block(workspaceobj.ReasonDuplicateHotMount, "A hot-mount Workspace can mount each Worktree only once")
 	}
 
-	hotWorktreeNames[mount.WorktreeRef.Name] = struct{}{}
+	hotWorktreeNames.Insert(mount.WorktreeRef.Name)
 
 	if worktreeobj.Deferred(captured) {
 		resolved.StaticWorktreeMounts = append(resolved.StaticWorktreeMounts, mount)
@@ -295,13 +296,13 @@ func resolveMount(ctx context.Context, kube client.Client, namespace string, mou
 	if mount.RepositoryRef != nil {
 		key := client.ObjectKey{Namespace: namespace, Name: mount.RepositoryRef.Name}
 
-		repository, err := requireCached[repositoriesv1alpha1.Repository](ctx, kube, key, workspaceobj.ReasonRepositoryNotFound, fmt.Sprintf("Mounted Repository %s does not exist", mount.RepositoryRef.Name))
+		repository, err := requireCached[repositoriesv1alpha1.Repository](ctx, kube, key, workspaceobj.ReasonRepositoryNotFound, "Mounted Repository "+mount.RepositoryRef.Name+" does not exist")
 		if err != nil {
 			return entry, err
 		}
 
 		if !meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady) || repository.Status.VolumeClaimName == "" {
-			return entry, conditions.Block(workspaceobj.ReasonRepositoryNotReady, fmt.Sprintf("Mounted Repository %s is not ready", repository.Name))
+			return entry, conditions.Block(workspaceobj.ReasonRepositoryNotReady, "Mounted Repository "+repository.Name+" is not ready")
 		}
 
 		entry.volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName, ReadOnly: true}
@@ -310,18 +311,18 @@ func resolveMount(ctx context.Context, kube client.Client, namespace string, mou
 		return entry, nil
 	}
 
-	return entry, conditions.Block(workspaceobj.ReasonInvalidMount, fmt.Sprintf("Mount %s has no source", mount.Name))
+	return entry, conditions.Block(workspaceobj.ReasonInvalidMount, "Mount "+mount.Name+" has no source")
 }
 
 func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
 	key := client.ObjectKey{Namespace: namespace, Name: mount.WorktreeRef.Name}
 
-	worktree, err := requireCached[repositoriesv1alpha1.Worktree](ctx, kube, key, workspaceobj.ReasonWorktreeNotFound, fmt.Sprintf("Mounted Worktree %s does not exist", mount.WorktreeRef.Name))
+	worktree, err := requireCached[repositoriesv1alpha1.Worktree](ctx, kube, key, workspaceobj.ReasonWorktreeNotFound, "Mounted Worktree "+mount.WorktreeRef.Name+" does not exist")
 	if err != nil {
 		return entry, err
 	}
 	if worktreeobj.MountsClosed(worktree) {
-		return entry, conditions.Block(workspaceobj.ReasonWorktreeDeleting, fmt.Sprintf("Mounted Worktree %s is being deleted or has lost its storage", worktree.Name))
+		return entry, conditions.Block(workspaceobj.ReasonWorktreeDeleting, "Mounted Worktree "+worktree.Name+" is being deleted or has lost its storage")
 	}
 
 	worktreeReady := meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
@@ -329,7 +330,7 @@ func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace str
 	volumeReady := meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 
 	if (!worktreeReady && (!deferred || !volumeReady)) || worktree.Status.VolumeClaimName == "" {
-		return entry, conditions.Block(workspaceobj.ReasonWorktreeNotReady, fmt.Sprintf("Mounted Worktree %s is not ready", worktree.Name))
+		return entry, conditions.Block(workspaceobj.ReasonWorktreeNotReady, "Mounted Worktree "+worktree.Name+" is not ready")
 	}
 
 	entry.volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName, ReadOnly: mount.ReadOnly}

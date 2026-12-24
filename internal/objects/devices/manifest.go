@@ -89,7 +89,7 @@ func AttachToWorkspaceManifest(data map[string][]byte, entry WorkspaceManifestEn
 
 	next := maps.Clone(data)
 	if next == nil {
-		next = map[string][]byte{}
+		next = make(map[string][]byte)
 	}
 
 	i := slices.IndexFunc(manifest.Devices, func(e WorkspaceManifestEntry) bool { return e.Name == entry.Name })

@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -98,13 +99,13 @@ func pruneRevisions(pass *environmentPass) (reconcilex.Observation, error) {
 
 // pinnedRevisions returns the revisions of the Environment named name that
 // workspaces pin in status.environments.
-func pinnedRevisions(name string, workspaces []workspacesv1alpha1.Workspace) map[int64]bool {
-	pinned := make(map[int64]bool)
+func pinnedRevisions(name string, workspaces []workspacesv1alpha1.Workspace) set.Set[int64] {
+	pinned := make(set.Set[int64])
 
 	for index := range workspaces {
 		for _, pin := range workspaces[index].Status.Environments {
 			if pin.Name == name {
-				pinned[pin.Revision] = true
+				pinned.Insert(pin.Revision)
 			}
 		}
 	}

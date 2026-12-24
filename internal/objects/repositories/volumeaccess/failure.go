@@ -19,6 +19,7 @@ package volumeaccess
 import (
 	"fmt"
 
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -32,15 +33,15 @@ const FailedReason = "RepositoryFailed"
 // failedStorageReasons are StorageReady=False reasons that wait for a user
 // action: a new RepositorySync, a Credential, or a spec fix. Other False
 // reasons describe provisioning, bootstrap, sync, or expansion in progress.
-var failedStorageReasons = map[string]struct{}{
-	"SyncFailed":                    {},
-	"BootstrapFailed":               {},
-	"BootstrapJobConflict":          {},
-	"CredentialNotFound":            {},
-	"VolumeClaimConflict":           {},
-	"StorageClassChangeUnsupported": {},
-	"VolumeShrinkUnsupported":       {},
-}
+var failedStorageReasons = set.Of[string](
+	"SyncFailed",
+	"BootstrapFailed",
+	"BootstrapJobConflict",
+	"CredentialNotFound",
+	"VolumeClaimConflict",
+	"StorageClassChangeUnsupported",
+	"VolumeShrinkUnsupported",
+)
 
 // Failure reports why a Repository's parent volume cannot become ready on its
 // own. Consumers fail fast with this message instead of waiting. A condition
@@ -53,7 +54,7 @@ func Failure(repository *repositoriesv1alpha1.Repository) (string, bool) {
 		return "", false
 	}
 
-	if _, failed := failedStorageReasons[condition.Reason]; !failed {
+	if !failedStorageReasons.Contains(condition.Reason) {
 		return "", false
 	}
 

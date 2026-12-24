@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -17,18 +18,14 @@ func UsageReferences(holders []holdset.Holder) []repositoriesv1alpha1.UsageRefer
 		return nil
 	}
 
-	references := make([]repositoriesv1alpha1.UsageReference, 0, len(holders))
-
-	for _, holder := range holders {
+	return lo.Map(holders, func(holder holdset.Holder, _ int) repositoriesv1alpha1.UsageReference {
 		reference := repositoriesv1alpha1.UsageReference{Kind: holder.Kind, Name: holder.Name, UID: holder.UID, Mode: string(holder.Mode)}
 		if !holder.Since.IsZero() {
 			reference.Since = holder.Since.DeepCopy()
 		}
 
-		references = append(references, reference)
-	}
-
-	return references
+		return reference
+	})
 }
 
 // WorktreeInUse derives the InUse condition from holders, then from Pods

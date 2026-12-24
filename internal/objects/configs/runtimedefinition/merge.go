@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
@@ -122,7 +123,7 @@ func uniqueTolerations(tolerations []corev1.Toleration) []corev1.Toleration {
 		hasSeconds bool
 	}
 
-	seen := make(map[key]bool, len(tolerations))
+	seen := make(set.Set[key], len(tolerations))
 	out := make([]corev1.Toleration, 0, len(tolerations))
 
 	for _, toleration := range tolerations {
@@ -132,11 +133,11 @@ func uniqueTolerations(tolerations []corev1.Toleration) []corev1.Toleration {
 			k.seconds, k.hasSeconds = *toleration.TolerationSeconds, true
 		}
 
-		if seen[k] {
+		if seen.Contains(k) {
 			continue
 		}
 
-		seen[k] = true
+		seen.Insert(k)
 
 		out = append(out, *toleration.DeepCopy())
 	}

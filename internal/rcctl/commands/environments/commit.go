@@ -549,7 +549,7 @@ func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey
 			return true, nil
 		}
 
-		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
+		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
 		if condition != nil && condition.ObservedGeneration == current.Generation {
 			switch condition.Reason {
 			case "NoDraft", "ActiveProcesses", "DraftMissing", "InvalidPendingCommit", "UnsupportedRuntime", "UnsupportedEnvSpecFields", "OverlaysNeedPrefix", "CaptureFailed":

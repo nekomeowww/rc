@@ -23,6 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
+	clocktesting "k8s.io/utils/clock/testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -49,7 +52,6 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -215,23 +217,37 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			Generation: 2,
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
 				Image: "workspace:v2",
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+				},
 			},
 			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
-				ObservedGeneration: 1,
-				EditorPodName:      "editor-update-editor",
+				ObservedGeneration:     1,
+				CurrentRevision:        1,
+				CurrentVolumeClaimName: "editor-update-current-1",
+				DraftVolumeClaimName:   "editor-update-draft-2",
+				EditorPodName:          "editor-update-editor",
 			},
 		}
+		// The editor is replaced once the Environment's storage is ready,
+		// so the fixture has a bound current and draft PVC.
+		current := environmentVolumeClaim(environment, environment.Status.CurrentVolumeClaimName, "")
+		require.NoError(t, controllerutil.SetControllerReference(environment, current, scheme))
+		current.Status.Phase = corev1.ClaimBound
+		draft := environmentVolumeClaim(environment, environment.Status.DraftVolumeClaimName, current.Name)
+		require.NoError(t, controllerutil.SetControllerReference(environment, draft, scheme))
+		draft.Status.Phase = corev1.ClaimBound
 		previous := environment.DeepCopy()
 		previous.Spec.Image = "workspace:v1"
-		editor, err := environmentEditorPod(previous, "editor-update-draft-1")
+		editor, err := environmentEditorPod(previous, draft.Name)
 		require.NoError(t, err)
 		require.NoError(t, controllerutil.SetControllerReference(environment, editor, scheme))
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
 			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
-			WithStatusSubresource(environment, editor).
-			WithObjects(environment, editor).
+			WithStatusSubresource(environment, editor, current, draft).
+			WithObjects(environment, editor, current, draft).
 			Build()
 		reconciler := &WorkspaceEnvironmentReconciler{
 			Client: kubeClient,
@@ -404,9 +420,9 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 		require.NoError(t, kubeClient.Get(ctx, key, env))
-		draftCond := meta.FindStatusCondition(env.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
-		require.NotNil(t, draftCond)
-		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonEnvSpecConflict, draftCond.Reason)
+		committed := meta.FindStatusCondition(env.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
+		require.NotNil(t, committed)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonEnvSpecConflict, committed.Reason)
 
 		// Removing the foreign ConfigMap allows write-back and promotion.
 		require.NoError(t, kubeClient.Delete(ctx, foreignCM))
@@ -1263,8 +1279,8 @@ func TestCommitRecoveryAndBuildPromotion(t *testing.T) {
 			Name:      workspaceobj.EnvironmentBuildName(env.Name),
 			Namespace: env.Namespace,
 			Annotations: map[string]string{
-				buildDigestAnnotation: digest,
-				buildClaimAnnotation:  builtClaim.Name,
+				environmentbuild.DigestAnnotation: digest,
+				environmentbuild.ClaimAnnotation:  builtClaim.Name,
 			},
 			Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{
@@ -1291,6 +1307,8 @@ func TestCommitRecoveryAndBuildPromotion(t *testing.T) {
 				},
 			},
 		}
+
+		require.NoError(t, controllerutil.SetControllerReference(env, buildPod, scheme))
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -1326,267 +1344,170 @@ func (p *fakeHistoryPruner) PruneHistory(_ context.Context, _ processruntime.Tar
 	return nil
 }
 
-func TestWorkspaceEnvironmentRetentionReconciler(t *testing.T) {
+// TestEnvironmentPruneHistory covers the PruneHistory phase, which replaced
+// the separate retention controller.
+func TestEnvironmentPruneHistory(t *testing.T) {
 	t.Parallel()
 
-	ctx := t.Context()
-	scheme := workspacetest.NewScheme(t)
-
-	env := &workspacesv1alpha1.WorkspaceEnvironment{
-		Name:      "ret-env",
-		Namespace: testNamespace,
-		UID:       types.UID("ret-env-uid"),
-		Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
-			EditorPodName: "ret-env-editor",
-		},
-	}
-	editorPod, err := environmentEditorPod(env, "ret-env-draft-2")
-	require.NoError(t, err)
-
-	editorPod.UID = types.UID("ret-env-editor-uid")
-	editorPod.Status.Phase = corev1.PodRunning
-
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(env, editorPod).
-		WithObjects(env, editorPod).
-		Build()
-
-	pruner := &fakeHistoryPruner{}
-	reconciler := &WorkspaceEnvironmentRetentionReconciler{
-		Client:    kubeClient,
-		APIReader: kubeClient,
-		History:   pruner,
-	}
-
-	res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
-	require.NoError(t, err)
-	assert.Equal(t, 1, pruner.calls)
-	assert.Equal(t, workspaceobj.HistoryPruneInterval, res.RequeueAfter)
-}
-
-func TestReadCommitSourceIsReadOnly(t *testing.T) {
-	t.Parallel()
-
-	t.Run("returns pending commit ConfigMap without mutating cluster or status", func(t *testing.T) {
+	t.Run("prunes a running editor once per interval", func(t *testing.T) {
 		t.Parallel()
 
 		env := &workspacesv1alpha1.WorkspaceEnvironment{
-			Name:      "pending-read",
+			Name:      "ret-env",
 			Namespace: testNamespace,
-			UID:       types.UID("pending-read-uid"),
+			UID:       types.UID("ret-env-uid"),
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
-				Commit: 1,
-			},
-			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
-				CurrentRevision: 1,
-			},
-		}
-		pending := &corev1.ConfigMap{
-			Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
-			Namespace: testNamespace,
-			Data: map[string]string{
-				workspacesv1alpha1.EnvironmentEnvSpecKey: testValidEnvSpec,
-			},
-		}
-
-		counter := k8stest.NewCallCounter()
-		base := k8stest.NewFakeClientBuilder(t, env, pending).
-			WithStatusSubresource(env).
-			Build()
-		kubeClient := counter.Wrap(base)
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient)))
-
-		beforeStatus := env.Status.DeepCopy()
-
-		source, err := readCommitSource(session, env, 2)
-		require.NoError(t, err)
-		assert.Equal(t, commitSourcePending, source.kind)
-		require.NotNil(t, source.pending)
-		assert.Equal(t, pending.Name, source.pending.Name)
-		assert.Equal(t, beforeStatus, &env.Status, "readCommitSource must not mutate status")
-
-		counts := counter.Snapshot()
-		assert.Zero(t, counts.ObjectWrites(), "readCommitSource must not issue any object writes")
-		assert.Zero(t, counts.StatusWrites(), "readCommitSource must not issue any status writes")
-	})
-
-	t.Run("recovers existing revision ConfigMap and captured image", func(t *testing.T) {
-		t.Parallel()
-
-		const captured = "registry.example.com/envs/recovered:rev2"
-
-		env := &workspacesv1alpha1.WorkspaceEnvironment{
-			Name:      "recover-env",
-			Namespace: testNamespace,
-			UID:       types.UID("recover-env-uid"),
-			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
-				CurrentRevision: 1,
-			},
-		}
-		existingRev := &corev1.ConfigMap{
-			Name:      workspaceobj.EnvironmentRevisionConfigMapName(env.Name, 2),
-			Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       testEnvKind,
-					Name:       env.Name,
-					UID:        env.UID,
-					Controller: new(true),
+				Image: testRuntimeImage,
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
 				},
 			},
-			Annotations: map[string]string{
-				revisionImageAnnotation: captured,
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				EditorPodName: "ret-env-editor",
 			},
+		}
+		editorPod, err := environmentEditorPod(env, "ret-env-draft-2")
+		require.NoError(t, err)
+		require.NoError(t, controllerutil.SetControllerReference(env, editorPod, workspacetest.NewScheme(t)))
+
+		editorPod.UID = types.UID("ret-env-editor-uid")
+		editorPod.Status.Phase = corev1.PodRunning
+
+		kubeClient := k8stest.NewFakeClientBuilder(t, env, editorPod).
+			WithStatusSubresource(env, editorPod).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
+			Build()
+
+		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		pruner := &fakeHistoryPruner{}
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    kubeClient.Scheme(),
+			History:   pruner,
+			Clock:     clocktesting.NewFakeClock(now),
+			Config:    workspacetest.NewManagerConfigStore(t),
+		}
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)}
+
+		res, err := reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, 1, pruner.calls)
+		assert.Positive(t, res.RequeueAfter)
+		assert.LessOrEqual(t, res.RequeueAfter, workspaceobj.HistoryPruneInterval)
+
+		_, err = reconciler.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, 1, pruner.calls, "a second pass inside the interval must not prune again")
+	})
+}
+
+// TestEnvironmentBuildRetry covers the automatic retry of a transient build
+// failure.
+func TestEnvironmentBuildRetry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("persists the next attempt before deleting the failed build Pod", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := workspacetest.NewScheme(t)
+		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		digest := workspacesv1alpha1.ComputeEnvSpecDigest([]byte(testValidEnvSpec))
+
+		envSpec := &corev1.ConfigMap{
+			Name:      "retry-envspec",
+			Namespace: testNamespace,
 			Data: map[string]string{
 				workspacesv1alpha1.EnvironmentEnvSpecKey: testValidEnvSpec,
 			},
 		}
-
-		counter := k8stest.NewCallCounter()
-		base := k8stest.NewFakeClientBuilder(t, env, existingRev).Build()
-		kubeClient := counter.Wrap(base)
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient)))
-
-		source, err := readCommitSource(session, env, 2)
-		require.NoError(t, err)
-		assert.Equal(t, commitSourceRecoveredRevision, source.kind)
-		assert.Nil(t, source.pending)
-		assert.Equal(t, captured, source.capturedImage)
-		assert.Equal(t, []byte(testValidEnvSpec), source.content.EnvSpec)
-
-		counts := counter.Snapshot()
-		assert.Zero(t, counts.ObjectWrites())
-		assert.Zero(t, counts.StatusWrites())
-	})
-}
-
-func TestPlanFailedBuild(t *testing.T) {
-	t.Parallel()
-
-	const (
-		testBuildPodName = "retry-env-build"
-		testApplyName    = "apply"
-		testDigestValue  = "digest"
-	)
-
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	env := &workspacesv1alpha1.WorkspaceEnvironment{
-		Name:      "retry-env",
-		Namespace: testNamespace,
-	}
-
-	t.Run("schedules backoff before retrying a transient failure", func(t *testing.T) {
-		t.Parallel()
-
-		finishedAt := metav1.NewTime(now.Add(-10 * time.Second))
-		pod := &corev1.Pod{
-			Name: testBuildPodName,
-			Annotations: map[string]string{
-				workspaceobj.EnvironmentBuildAttemptAnnotation: "1",
-			},
-			Status: corev1.PodStatus{
-				Phase: corev1.PodFailed,
-				ContainerStatuses: []corev1.ContainerStatus{
-					{
-						Name: testApplyName,
-						State: corev1.ContainerState{
-							Terminated: &corev1.ContainerStateTerminated{
-								ExitCode:   1,
-								Message:    "curl: (56) GnuTLS recv error (-110)",
-								FinishedAt: finishedAt,
-							},
-						},
+		env := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "retry-env",
+			Namespace:  testNamespace,
+			UID:        "retry-env-uid",
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{
+				Image: testRuntimeImage,
+				EnvSpec: &workspacesv1alpha1.EnvironmentEnvSpecSource{
+					ConfigMapRef: corev1.ConfigMapKeySelector{
+						Name: envSpec.Name,
+						Key:  workspacesv1alpha1.EnvironmentEnvSpecKey,
 					},
 				},
+				Storage: workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+				},
 			},
 		}
-		build := &workspacesv1alpha1.EnvironmentBuildStatus{
-			PodName:       pod.Name,
-			BuildKey:      testDigestValue,
-			EnvSpecDigest: testDigestValue,
-			Request:       1,
-			Attempt:       1,
-		}
-
-		plan := planFailedBuild(env, pod, build, now)
-		assert.False(t, plan.retryNow)
-		assert.Equal(t, 20*time.Second, plan.retryAfter)
-		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildFailed, plan.reason)
-	})
-
-	t.Run("requests immediate retry once backoff elapsed", func(t *testing.T) {
-		t.Parallel()
-
-		finishedAt := metav1.NewTime(now.Add(-45 * time.Second))
-		pod := &corev1.Pod{
-			Name: testBuildPodName,
+		buildPod := &corev1.Pod{
+			Name:      workspaceobj.EnvironmentBuildName(env.Name),
+			Namespace: env.Namespace,
 			Annotations: map[string]string{
+				environmentbuild.DigestAnnotation:              digest,
 				workspaceobj.EnvironmentBuildAttemptAnnotation: "1",
 			},
 			Status: corev1.PodStatus{
 				Phase: corev1.PodFailed,
 				ContainerStatuses: []corev1.ContainerStatus{
 					{
-						Name: testApplyName,
+						Name: rcplatform.BuildApplyContainerName,
 						State: corev1.ContainerState{
 							Terminated: &corev1.ContainerStateTerminated{
 								ExitCode:   1,
 								Message:    "connection reset by peer",
-								FinishedAt: finishedAt,
+								FinishedAt: metav1.NewTime(now.Add(-time.Hour)),
 							},
 						},
 					},
 				},
 			},
 		}
-		build := &workspacesv1alpha1.EnvironmentBuildStatus{
-			PodName:       pod.Name,
-			BuildKey:      testDigestValue,
-			EnvSpecDigest: testDigestValue,
-			Request:       1,
-			Attempt:       1,
-		}
+		require.NoError(t, controllerutil.SetControllerReference(env, buildPod, scheme))
 
-		plan := planFailedBuild(env, pod, build, now)
-		assert.True(t, plan.retryNow)
-		assert.Zero(t, plan.retryAfter)
-		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuilding, plan.reason)
-		require.NotNil(t, plan.build)
-		assert.Equal(t, int32(2), plan.build.Attempt)
-	})
+		base := k8stest.NewFakeClientBuilder(t, env, envSpec, buildPod).
+			WithStatusSubresource(env, buildPod).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+			WithIndex(&workspacesv1alpha1.Workspace{}, ReferenceIndexField, extractWorkspaceRefs).
+			Build()
+		// The manager crashes right after it deleted the failed Pod: no
+		// status write after the delete reaches the API server.
+		var deleted bool
 
-	t.Run("does not retry non-transient failures", func(t *testing.T) {
-		t.Parallel()
+		kubeClient := interceptor.NewClient(base, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					deleted = true
+				}
 
-		pod := &corev1.Pod{
-			Name: testBuildPodName,
-			Status: corev1.PodStatus{
-				Phase: corev1.PodFailed,
-				ContainerStatuses: []corev1.ContainerStatus{
-					{
-						Name: testApplyName,
-						State: corev1.ContainerState{
-							Terminated: &corev1.ContainerStateTerminated{
-								ExitCode: 1,
-								Message:  "{\"activation\":{},\"failedStep\":{\"name\":\"tools\",\"logTail\":\"error: no matching package found for jq\"}}",
-							},
-						},
-					},
-				},
+				return c.Delete(ctx, obj, opts...)
 			},
-		}
-		build := &workspacesv1alpha1.EnvironmentBuildStatus{
-			PodName: pod.Name,
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if deleted {
+					return stderrors.New("simulated crash after deleting the build Pod")
+				}
+
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		reconciler := &WorkspaceEnvironmentReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clocktesting.NewFakeClock(now),
+			Config:    workspacetest.NewManagerConfigStore(t),
 		}
 
-		plan := planFailedBuild(env, pod, build, now)
-		assert.False(t, plan.retryNow)
-		assert.Zero(t, plan.retryAfter)
-		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildFailed, plan.reason)
-		assert.Contains(t, plan.message, "jq")
-		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhaseFailed, plan.build.Phase)
+		_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+
+		require.True(t, deleted, "the pass deleted the failed build Pod")
+
+		persisted := new(workspacesv1alpha1.WorkspaceEnvironment)
+		require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(env), persisted))
+		require.NotNil(t, persisted.Status.Build, "the attempt is written ahead of the delete")
+		assert.Equal(t, int32(2), persisted.Status.Build.Attempt)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, persisted.Status.Build.Phase)
 	})
 }
 

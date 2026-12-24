@@ -486,11 +486,6 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 	pod.UID = types.UID("original-runtime-uid")
 	require.NoError(t, kubeClient.Update(ctx, pod))
 
-	// The Pod event starts a pass that sees the created Pod in the cache, so
-	// the reconciler stops trusting its own create, as a manager would.
-	_, err = reconciler.Reconcile(ctx, request)
-	require.NoError(t, err)
-
 	require.NoError(t, kubeClient.Get(ctx, key, ws))
 	require.NoError(t, kubeClient.Get(ctx, key, pod))
 

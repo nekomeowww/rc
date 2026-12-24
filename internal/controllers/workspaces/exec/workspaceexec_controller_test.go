@@ -138,9 +138,10 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 			},
 		}
 		pod := &corev1.Pod{
-			Name:      testWorkspaceName,
-			Namespace: testNamespace,
-			UID:       types.UID("runtime-pod-uid"),
+			Name:            testWorkspaceName,
+			Namespace:       testNamespace,
+			UID:             types.UID("runtime-pod-uid"),
+			OwnerReferences: controlledByWorkspace(workspace),
 			Status: corev1.PodStatus{
 				Phase: corev1.PodRunning,
 			},
@@ -265,9 +266,10 @@ func TestReconcileWorkspaceExec(t *testing.T) {
 			},
 		}
 		pod := &corev1.Pod{
-			Name:      testWorkspaceName,
-			Namespace: testNamespace,
-			UID:       types.UID("claimed-runtime"),
+			Name:            testWorkspaceName,
+			Namespace:       testNamespace,
+			UID:             types.UID("claimed-runtime"),
+			OwnerReferences: controlledByWorkspace(workspace),
 			Status: corev1.PodStatus{
 				Phase: corev1.PodRunning,
 				Conditions: []corev1.PodCondition{
@@ -1518,4 +1520,12 @@ func storeIdleClock(t *testing.T, kubeClient client.Client, workspace *workspace
 	}
 
 	return current
+}
+
+// controlledByWorkspace marks a test runtime Pod as the Workspace's own, as
+// the Workspace controller does.
+func controlledByWorkspace(workspace *workspacesv1alpha1.Workspace) []metav1.OwnerReference {
+	return []metav1.OwnerReference{
+		*metav1.NewControllerRef(workspace, workspacesv1alpha1.GroupVersion.WithKind("Workspace")),
+	}
 }

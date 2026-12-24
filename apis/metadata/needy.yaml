@@ -87,3 +87,17 @@ annotations:
     description: >-
       Records on an Actor that its needy runner credential has been revoked
       after its runner Pod ended.
+
+  - name: workspaces.rc.ayaka.io/needy-desired-hash
+    const: AnnotationNeedyDesiredHash
+    resources:
+      - Deployment
+      - Service
+      - Secret
+      - NetworkPolicy
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the digest of the fields rc last set on a namespace needy
+      object, so a field removed from the desired state is patched even when
+      the stored object still holds the old value.

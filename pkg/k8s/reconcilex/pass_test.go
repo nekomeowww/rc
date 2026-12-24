@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,7 +52,10 @@ const (
 type staleCache struct {
 	mu     sync.Mutex
 	frozen bool
-	pods   map[client.ObjectKey]*corev1.Pod
+	// getsCaughtUp lets Get read the API server while List stays frozen:
+	// the informer caught up between a List and a Get of the same pass.
+	getsCaughtUp bool
+	pods         map[client.ObjectKey]*corev1.Pod
 }
 
 func (c *staleCache) freeze(t *testing.T, reader client.Client) {
@@ -85,7 +89,7 @@ func (c *staleCache) funcs() interceptor.Funcs {
 			defer c.mu.Unlock()
 
 			pod, isPod := obj.(*corev1.Pod)
-			if !isPod || !c.frozen {
+			if !isPod || !c.frozen || c.getsCaughtUp {
 				return cl.Get(ctx, key, obj, opts...)
 			}
 
@@ -222,6 +226,77 @@ func TestPassList(t *testing.T) {
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)
 		assert.Equal(t, 2, created, "the deleted replica no longer counts")
+	})
+
+	// ROOT CAUSE:
+	//
+	// When the cached List missed a created replica and the cache caught up
+	// before List read the replica by key, the overlay returned the cached
+	// copy and dropped the expectation. List treated "same as cached" as
+	// "already in the list" and did not add it, so the caller counted one
+	// replica short and created another.
+	//
+	// List now adds an expected child that the list lacks whenever the
+	// child it believes in matches the selector.
+	t.Run("counts a replica the cache shows only after the List", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(2, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 2, created)
+
+		cache.mu.Lock()
+		cache.getsCaughtUp = true
+		cache.mu.Unlock()
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 2, created, "the replicas the List missed still count")
+	})
+
+	// ROOT CAUSE:
+	//
+	// List read every pending expectation of the listed kind, across all
+	// parents, and filtered by namespace and labels only after confirming
+	// each unseen create with an uncached GET. A pass over one Widget made
+	// uncached reads for the replicas other Widgets created, and an error of
+	// such a read failed it.
+	//
+	// List now skips an expectation whose key is outside the listed
+	// namespace or whose written child does not match the label selector.
+	t.Run("reads no other parent's pending creates", func(t *testing.T) {
+		t.Parallel()
+
+		other := newWidget("a", "busybox")
+		other.Namespace = "other"
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), other, newWidget("c", "busybox"), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(2, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		_, err := r.Reconcile(context.Background(), ctrl.Request{Namespace: "other", Name: "a"})
+		require.NoError(t, err)
+		_, err = r.Reconcile(context.Background(), reconcileRequest("c"))
+		require.NoError(t, err)
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, h.calls.get("live-get"), "the pass over w reads no replica of a or c")
 	})
 
 	t.Run("creates a replacement once the cache shows a replica that left the selector", func(t *testing.T) {
@@ -595,5 +670,124 @@ func TestPassDeleteUnchanged(t *testing.T) {
 		_, err := reconcileWidget(t, r)
 		require.NoError(t, err)
 		assert.Equal(t, []bool{true, true, true}, results)
+	})
+}
+
+// gatedReader is an uncached reader whose first Get of key waits for open
+// before it reads, so a test can run another pass while that read is in
+// flight.
+type gatedReader struct {
+	client.Reader
+
+	key     client.ObjectKey
+	entered chan struct{}
+	open    chan struct{}
+	gated   atomic.Bool
+}
+
+func (g *gatedReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == g.key && g.gated.CompareAndSwap(false, true) {
+		close(g.entered)
+		<-g.open
+	}
+
+	return g.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestPassExpectationRaces(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// A pass that confirmed another pass's unseen create checked the
+	// expectation, read the child from the API server, and then dropped
+	// whatever expectation the key held when the read returned NotFound.
+	// When the parent's own pass deleted the child during that read, the
+	// confirmation dropped the newer delete expectation, and a stale cached
+	// copy made the parent delete the child a second time.
+	//
+	// A confirmation now settles only the expectation it read for.
+	t.Run("does not drop a delete recorded while another pass confirms the create", func(t *testing.T) {
+		t.Parallel()
+
+		childKey := client.ObjectKey{Namespace: testNamespace, Name: "x"}
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), newWidget("b", "busybox"))
+
+		created := false
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Child",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				if s.Object().Name == "b" {
+					// b lists every Pod of the namespace, x included.
+					_, err := s.List[corev1.PodList](client.InNamespace(testNamespace))
+					return reconcilex.Observation{}, err
+				}
+
+				child, err := s.Get[corev1.Pod](childKey)
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+
+				switch {
+				case child == nil && !created:
+					created = true
+
+					return reconcilex.Observation{}, s.Create(&corev1.Pod{
+						Namespace: testNamespace,
+						Name:      childKey.Name,
+						// The fake API server assigns no UID, and Delete
+						// expects only a child with one.
+						UID:  "x-uid",
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: replicaName, Image: "busybox"}}},
+					})
+				case child != nil && child.DeletionTimestamp == nil:
+					return reconcilex.Observation{}, s.Delete(child)
+				}
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+
+		live := &gatedReader{Reader: h.live, key: childKey, entered: make(chan struct{}), open: make(chan struct{})}
+		kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(h.scheme))
+		r, err := reconcilex.New("widget", kube, c, reconcilex.WithClock(h.clock))
+		require.NoError(t, err)
+
+		cache.freeze(t, h.client)
+
+		// w creates x; the cache does not show it.
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+
+		var createdChild corev1.Pod
+		require.NoError(t, h.live.Get(context.Background(), childKey, &createdChild))
+
+		// b starts to confirm the create of x, and w deletes x meanwhile.
+		bDone := make(chan error, 1)
+
+		go func() {
+			_, err := r.Reconcile(context.Background(), reconcileRequest("b"))
+			bDone <- err
+		}()
+
+		<-live.entered
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 1, h.calls.get("delete"))
+
+		close(live.open)
+		require.NoError(t, <-bDone)
+
+		// The cache now shows the create of x, but not yet its delete.
+		cache.mu.Lock()
+		cache.pods[childKey] = createdChild.DeepCopy()
+		cache.mu.Unlock()
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, h.calls.get("delete"), "x is deleted once")
 	})
 }

@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 func TestBuildWorktreeExecJob(t *testing.T) {
@@ -50,8 +50,8 @@ func TestBuildWorktreeExecJob(t *testing.T) {
 		container := job.Spec.Template.Spec.Containers[0]
 		assert.Equal(t, []string{"git"}, container.Command)
 		assert.Equal(t, []string{"status", "--short"}, container.Args)
-		assert.Equal(t, worktrees.NativeWorktreeMountPath(worktree.Name), container.WorkingDir)
-		assert.Equal(t, worktrees.VolumeRootMountPath(worktree.Name), container.VolumeMounts[0].MountPath)
+		assert.Equal(t, worktreeobj.NativeWorktreeMountPath(worktree.Name), container.WorkingDir)
+		assert.Equal(t, worktreeobj.VolumeRootMountPath(worktree.Name), container.VolumeMounts[0].MountPath)
 		assert.Equal(t, "feature-pvc", job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
 	})
 
@@ -65,6 +65,6 @@ func TestBuildWorktreeExecJob(t *testing.T) {
 		}
 
 		job := BuildWorktreeExecJob(exec, worktree, "runner:test")
-		assert.Equal(t, worktrees.VolumeRootMountPath(worktree.Name), job.Spec.Template.Spec.Containers[0].WorkingDir)
+		assert.Equal(t, worktreeobj.VolumeRootMountPath(worktree.Name), job.Spec.Template.Spec.Containers[0].WorkingDir)
 	})
 }

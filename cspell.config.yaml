@@ -101,6 +101,7 @@ words:
   - workspacesv1alpha1
   - workspacewarmpools
   - Worktree
+  - worktreeobj
   - worktrees
   - devicesv1alpha1
   - devicev1alpha1

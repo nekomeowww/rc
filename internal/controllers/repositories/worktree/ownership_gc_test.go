@@ -24,7 +24,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 // TestWorkspaceOwnershipWithRealGC requires an explicitly supplied kubeconfig
@@ -47,12 +47,12 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 			owner := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorkspaceName, Namespace: ns.Name}}
 			require.NoError(t, kube.Create(ctx, owner))
 			worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ns.Name}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repo"}, Branch: "feature"}}
-			worktrees.InitializeGenerated(owner, worktree)
+			worktreeobj.InitializeGenerated(owner, worktree)
 			require.NoError(t, kube.Create(ctx, worktree))
 			consumer := &workspacesv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "consumer", Namespace: ns.Name}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, Path: ownershipWorktreeName, ReadOnly: true, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
 			require.NoError(t, kube.Create(ctx, consumer))
-			gate := worktrees.MountAccess{Client: kube, Reader: kube}
-			admission, err := gate.Admit(ctx, worktree, consumer, worktrees.WorkspaceHolder(consumer, worktrees.Read))
+			gate := worktreeobj.MountAccess{Client: kube, Reader: kube}
+			admission, err := gate.Admit(ctx, worktree, consumer, worktreeobj.WorkspaceHolder(consumer, worktreeobj.Read))
 			require.NoError(t, err)
 			require.True(t, admission.Admitted, "reserve read-only access before any Pod exists")
 
@@ -60,7 +60,7 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 			// storage driver and never provisions a volume or runs a workload.
 			emptyClass := ""
 			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: worktree.Name, Namespace: ns.Name}, Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: &emptyClass, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
-			claim.Finalizers = []string{worktrees.VolumeProtectionFinalizer}
+			claim.Finalizers = []string{worktreeobj.VolumeProtectionFinalizer}
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, scheme))
 			require.NoError(t, kube.Create(ctx, claim))
 			require.NoError(t, kube.Delete(ctx, owner, client.PropagationPolicy(policy)))
@@ -83,7 +83,7 @@ func TestWorkspaceOwnershipWithRealGC(t *testing.T) {
 			late.UID = ""
 			late.ResourceVersion = ""
 			require.NoError(t, kube.Create(ctx, late))
-			admission, err = gate.Admit(ctx, worktree, late, worktrees.WorkspaceHolder(late, worktrees.Read))
+			admission, err = gate.Admit(ctx, worktree, late, worktreeobj.WorkspaceHolder(late, worktreeobj.Read))
 			require.NoError(t, err)
 			require.False(t, admission.Admitted, "a direct API Workspace created after GC starts cannot gain runtime access")
 			require.NoError(t, kube.Delete(ctx, late))
@@ -143,12 +143,12 @@ func TestLivePVCDeletionWithRealAPI(t *testing.T) {
 		defer cancel()
 		require.NoError(t, client.IgnoreNotFound(kube.Delete(cleanupCtx, ns)))
 	})
-	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ns.Name, Finalizers: []string{worktrees.DeletionFinalizer}}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "absent-parent"}, Branch: "feature"}}
+	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: metav1.ObjectMeta{Name: ownershipWorktreeName, Namespace: ns.Name, Finalizers: []string{worktreeobj.DeletionFinalizer}}, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "absent-parent"}, Branch: "feature"}}
 	require.NoError(t, kube.Create(ctx, worktree))
 	worktree.Status.VolumeClaimName = worktree.Name
 	require.NoError(t, kube.Status().Update(ctx, worktree))
 	emptyClass := ""
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: worktree.Name, Namespace: ns.Name, Finalizers: []string{worktrees.VolumeProtectionFinalizer, "test/retain"}}, Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: &emptyClass, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: worktree.Name, Namespace: ns.Name, Finalizers: []string{worktreeobj.VolumeProtectionFinalizer, "test/retain"}}, Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: &emptyClass, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, kube.Scheme()))
 	require.NoError(t, kube.Create(ctx, claim))
 	require.NoError(t, kube.Delete(ctx, claim))
@@ -157,7 +157,7 @@ func TestLivePVCDeletionWithRealAPI(t *testing.T) {
 	_, err := reconcileOwnershipGC(ctx, r, req)
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(claim), claim))
-	assert.NotContains(t, claim.Finalizers, worktrees.VolumeProtectionFinalizer)
+	assert.NotContains(t, claim.Finalizers, worktreeobj.VolumeProtectionFinalizer)
 	assert.Contains(t, claim.Finalizers, "test/retain", "never remove another controller's finalizer")
 	before := claim.DeepCopy()
 	controllerutil.RemoveFinalizer(claim, "test/retain")
@@ -173,7 +173,7 @@ func TestLivePVCDeletionWithRealAPI(t *testing.T) {
 	}
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	assert.True(t, worktree.DeletionTimestamp.IsZero())
-	assert.True(t, worktrees.MountsClosed(worktree))
+	assert.True(t, worktreeobj.MountsClosed(worktree))
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), new(corev1.PersistentVolumeClaim))), "live Worktree must not recreate destroyed storage")
 }
 

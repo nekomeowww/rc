@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -70,8 +70,8 @@ const (
 func TestWorktreeVolumeIsProtectedFromFirstCreation(t *testing.T) {
 	t.Parallel()
 
-	claim := WorktreeVolumeClaim(&repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace}, volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0), "repo", worktrees.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}, false)
-	assert.Contains(t, claim.Finalizers, worktrees.VolumeProtectionFinalizer)
+	claim := WorktreeVolumeClaim(&repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace}, volumeclaim.Name(volumeclaim.Worktree, ownershipWorktreeName, 0), "repo", worktreeobj.Plan{StorageClassName: ownershipStorageClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}, false)
+	assert.Contains(t, claim.Finalizers, worktreeobj.VolumeProtectionFinalizer)
 }
 
 // ROOT CAUSE:

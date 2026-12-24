@@ -44,8 +44,8 @@ import (
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -173,7 +173,7 @@ func TestExistingWorktreeRemainsReadyDuringSync(t *testing.T) {
 	}
 	require.NoError(t, c.Create(t.Context(), worktree))
 
-	claim := repoobj.WorktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktrees.Plan{StorageClassName: csiClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+	claim := repoobj.WorktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktreeobj.Plan{StorageClassName: csiClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
 	claim.Status.Phase = corev1.ClaimBound
 	require.NoError(t, c.Create(t.Context(), claim))
@@ -389,7 +389,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 			require.NoError(t, c.Update(ctx, worktree))
 			// Legacy children keep their creation-time RWX default even on an RWO
 			// source. Only explicit Worktree storage constrains an existing child.
-			plan := worktrees.Plan{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}
+			plan := worktreeobj.Plan{StorageClassName: cloneStorageTestClass, Size: resource.MustParse("60Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}
 			claimName := volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)
 			claim := repoobj.WorktreeVolumeClaim(worktree, claimName, source.Name, plan, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
@@ -633,7 +633,7 @@ func TestWorktreeClonePlanFailure(t *testing.T) {
 		}
 
 		require.NoError(t, base.Get(t.Context(), key, worktree))
-		assert.Equal(t, worktrees.SizeTooSmall, meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady).Reason)
+		assert.Equal(t, worktreeobj.SizeTooSmall, meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady).Reason)
 
 		counter.Reset()
 

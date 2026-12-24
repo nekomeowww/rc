@@ -36,13 +36,13 @@ import (
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
-func worktreeMountAccess(kube client.Client, live client.Reader) worktrees.MountAccess {
-	return worktrees.MountAccess{
+func worktreeMountAccess(kube client.Client, live client.Reader) worktreeobj.MountAccess {
+	return worktreeobj.MountAccess{
 		Client: kube,
 		Reader: live,
 	}
@@ -74,10 +74,10 @@ func AdmitWorktreeMounts(
 	for _, worktree := range ordered {
 		mode := modes[worktree.Name]
 		if mode == "" {
-			mode = worktrees.Read
+			mode = worktreeobj.Read
 		}
 
-		holder := worktrees.WorkspaceHolder(ws, mode)
+		holder := worktreeobj.WorkspaceHolder(ws, mode)
 		if heldInCache(worktree, holder) {
 			continue
 		}
@@ -190,7 +190,7 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 			continue
 		}
 
-		holder := worktrees.WorkspaceHolder(raw, worktrees.Write)
+		holder := worktreeobj.WorkspaceHolder(raw, worktreeobj.Write)
 		if heldInCache(worktree, holder) {
 			continue
 		}
@@ -267,13 +267,13 @@ func WorktreeHolderIndexValues(object client.Object) []string {
 		return nil
 	}
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return nil
 	}
 
 	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (string, bool) {
-		return string(holder.UID), holder.Kind == worktrees.KindWorkspace && holder.UID != ""
+		return string(holder.UID), holder.Kind == worktreeobj.KindWorkspace && holder.UID != ""
 	}))
 }
 
@@ -307,7 +307,7 @@ func ReleaseWorktreeMounts(
 		return err
 	}
 
-	key := worktrees.WorkspaceHolder(ws, worktrees.Read).Key()
+	key := worktreeobj.WorkspaceHolder(ws, worktreeobj.Read).Key()
 	candidates := lo.Filter(held, func(worktree repositoriesv1alpha1.Worktree, _ int) bool {
 		return holdNeedsRelease(&worktree, key, keep)
 	})
@@ -319,7 +319,7 @@ func ReleaseWorktreeMounts(
 // in a mode keep no longer allows. An unreadable hold set reports true, so
 // the live compare-and-swap decides.
 func holdNeedsRelease(worktree *repositoriesv1alpha1.Worktree, key string, keep map[string]holdset.Mode) bool {
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return true
 	}
@@ -331,7 +331,7 @@ func holdNeedsRelease(worktree *repositoriesv1alpha1.Worktree, key string, keep 
 
 	mode, kept := keep[worktree.Name]
 
-	return !kept || (mode == worktrees.Read && existing.Mode == worktrees.Write)
+	return !kept || (mode == worktreeobj.Read && existing.Mode == worktreeobj.Write)
 }
 
 // SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
@@ -464,11 +464,11 @@ func ReleaseAllClaims(
 // the cache shows is still held, and admitting it again would change nothing.
 // A missing or stale hold falls through to the live admission.
 func heldInCache(worktree *repositoriesv1alpha1.Worktree, holder holdset.Holder) bool {
-	if worktrees.MountsClosed(worktree) {
+	if worktreeobj.MountsClosed(worktree) {
 		return false
 	}
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return false
 	}

@@ -29,7 +29,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -96,8 +96,8 @@ var (
 		},
 	}
 	WorkspaceWorktree = reconcilex.FieldIndex[*workspacesv1alpha1.Workspace]{
-		Field:   worktrees.WorkspaceWorktreeIndex,
-		Extract: func(w *workspacesv1alpha1.Workspace) []string { return worktrees.WorkspaceWorktreeIndexValues(w) },
+		Field:   worktreeobj.WorkspaceWorktreeIndex,
+		Extract: func(w *workspacesv1alpha1.Workspace) []string { return worktreeobj.WorkspaceWorktreeIndexValues(w) },
 	}
 )
 

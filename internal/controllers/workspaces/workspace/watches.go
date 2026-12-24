@@ -45,9 +45,9 @@ import (
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -320,10 +320,10 @@ func (r *WorkspaceReconciler) workspacesForWorktree(ctx context.Context, obj cli
 		func(o client.Object) string { return "Worktree/" + o.GetName() },
 	)(ctx, worktree)
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err == nil {
 		for _, holder := range state.Holders {
-			if holder.Kind == worktrees.KindWorkspace && holder.Name != "" {
+			if holder.Kind == worktreeobj.KindWorkspace && holder.Name != "" {
 				requests = append(requests, reconcile.Request{Namespace: worktree.Namespace, Name: holder.Name})
 			}
 		}

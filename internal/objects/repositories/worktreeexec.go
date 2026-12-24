@@ -23,7 +23,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -47,16 +47,16 @@ func WorktreeExecStoppingFailure(condition *metav1.Condition) (string, string, b
 }
 
 func ExecHolder(exec *repositoriesv1alpha1.WorktreeExec) holdset.Holder {
-	return holdset.HolderFor(worktrees.KindWorktreeExec, exec, worktrees.Write)
+	return holdset.HolderFor(worktreeobj.KindWorktreeExec, exec, worktreeobj.Write)
 }
 
 func BuildWorktreeExecJob(exec *repositoriesv1alpha1.WorktreeExec, worktree *repositoriesv1alpha1.Worktree, runnerImage string) *batchv1.Job {
 	backoffLimit := int32(0)
 	ttl := ExecJobTTLSeconds
 	allowPrivilegeEscalation := false
-	root := worktrees.VolumeRootMountPath(worktree.Name)
+	root := worktreeobj.VolumeRootMountPath(worktree.Name)
 
-	workingDirectory := worktrees.NativeWorktreeMountPath(worktree.Name)
+	workingDirectory := worktreeobj.NativeWorktreeMountPath(worktree.Name)
 
 	if worktree.Status.WorktreePath == WorkerMountPath {
 		workingDirectory = root

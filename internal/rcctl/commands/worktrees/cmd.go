@@ -16,11 +16,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -118,9 +118,9 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 	}
 
-	if !controllerutil.ContainsFinalizer(worktree, worktrees.DeletionFinalizer) {
+	if !controllerutil.ContainsFinalizer(worktree, worktreeobj.DeletionFinalizer) {
 		before := worktree.DeepCopy()
-		controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
+		controllerutil.AddFinalizer(worktree, worktreeobj.DeletionFinalizer)
 
 		err := kubeClient.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
@@ -128,7 +128,7 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		}
 	}
 
-	blockers, err := worktrees.ListReferenceBlockers(ctx, kubeClient, namespace, name)
+	blockers, err := worktreeobj.ListReferenceBlockers(ctx, kubeClient, namespace, name)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		return nil, mountedWorktreeError(name, blockers)
 	}
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +240,7 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 	}
 
 	ownership := "independent (retained)"
-	if owner := worktrees.WorkspaceOwner(worktree); owner != nil {
+	if owner := worktreeobj.WorkspaceOwner(worktree); owner != nil {
 		ownership = fmt.Sprintf("Workspace %s (UID %s; cascades)", owner.Name, owner.UID)
 	} else if len(worktree.OwnerReferences) > 0 {
 		ownership = "externally owned (inspect ownerReferences)"
@@ -250,7 +250,7 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 		{Name: "Name", Value: worktree.Name},
 		{Name: "Namespace", Value: worktree.Namespace},
 		{Name: "Ownership", Value: ownership},
-		{Name: "Generated for (hint only)", Value: clioutput.ValueOrDash(worktree.Labels[worktrees.GeneratedForLabel])},
+		{Name: "Generated for (hint only)", Value: clioutput.ValueOrDash(worktree.Labels[worktreeobj.GeneratedForLabel])},
 		{Name: "Created", Value: clioutput.Timestamp(worktree.CreationTimestamp)},
 		{Name: "Ready", Value: meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)},
 		{Name: "Repository", Value: clioutput.ValueOrDash(worktree.Spec.RepositoryRef.Name)},

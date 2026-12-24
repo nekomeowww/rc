@@ -12,9 +12,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
 // newOwnershipCommand exposes explicit persistence transitions; detach here is
@@ -85,7 +85,7 @@ func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace,
 		return fmt.Errorf("workspace %q has no UID", workspaceName)
 	}
 
-	if !worktrees.ReadyAtCurrentGeneration(worktree) {
+	if !worktreeobj.ReadyAtCurrentGeneration(worktree) {
 		return fmt.Errorf("worktree %q must be Ready before changing ownership; finish its checkout first", name)
 	}
 
@@ -97,13 +97,13 @@ func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace,
 	}
 
 	if adopt {
-		err := worktrees.ProtectVolume(ctx, kube, worktree)
+		err := worktreeobj.ProtectVolume(ctx, kube, worktree)
 		if err != nil {
 			return err
 		}
 	}
 
-	controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
+	controllerutil.AddFinalizer(worktree, worktreeobj.DeletionFinalizer)
 
 	wrapErr := kube.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if wrapErr != nil {
@@ -115,7 +115,7 @@ func changeWorktreeOwnership(ctx context.Context, kube client.Client, namespace,
 
 func updateWorktreeOwnership(worktree *repositoriesv1alpha1.Worktree, workspace *workspacesv1alpha1.Workspace, adopt bool) error {
 	if adopt {
-		if worktrees.IsOwnedBy(worktree, workspace) && len(worktree.OwnerReferences) == 1 {
+		if worktreeobj.IsOwnedBy(worktree, workspace) && len(worktree.OwnerReferences) == 1 {
 			return nil
 		}
 
@@ -128,14 +128,14 @@ func updateWorktreeOwnership(worktree *repositoriesv1alpha1.Worktree, workspace 
 		return nil
 	}
 
-	if !worktrees.IsOwnedBy(worktree, workspace) || len(worktree.OwnerReferences) != 1 {
+	if !worktreeobj.IsOwnedBy(worktree, workspace) || len(worktree.OwnerReferences) != 1 {
 		return fmt.Errorf("worktree %q is not exclusively owned by this Workspace UID", worktree.Name)
 	}
 
 	worktree.OwnerReferences = nil
 	// Ready checkouts no longer need the legacy bootstrap hint. Removing it also
 	// prevents old clients' label-based cascade from deleting a detached asset.
-	delete(worktree.Labels, worktrees.GeneratedForLabel)
+	delete(worktree.Labels, worktreeobj.GeneratedForLabel)
 
 	return nil
 }

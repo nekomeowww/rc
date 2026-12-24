@@ -95,7 +95,6 @@ var zones = []zone{
 			"internal/models",
 			"internal/managerconfig",
 			"internal/metrics",
-			"internal/worktrees",
 			"internal/storagearchive",
 			"internal/needypod",
 		},
@@ -363,7 +362,7 @@ var exceptions = []exception{
 	},
 	{
 		Rule:     "P7",
-		From:     "internal/worktrees",
+		From:     "internal/objects/repositories/worktree",
 		To:       "internal/rckube/actions",
 		TestOnly: true,
 		Reason:   "Worktree bootstrap tests run the rendered lifecycle actions with the rc-kube runner",

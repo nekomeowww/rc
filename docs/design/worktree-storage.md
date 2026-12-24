@@ -1,6 +1,6 @@
 # Worktree clone storage planning
 
-`internal/worktreestorage.PlanClone` is the single creation-time policy. Its inputs
+`internal/objects/repositories/worktree.PlanClone` is the single creation-time policy. Its inputs
 are an observed source PVC, the Repository, and optional Worktree overrides. It
 returns independently owned storage class, size, access modes and volume mode,
 or a structured error. It performs no Kubernetes I/O and knows no driver names.

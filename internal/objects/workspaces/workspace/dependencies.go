@@ -31,8 +31,8 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
 const reasonNeedyNotConfigured = "NeedyNotConfigured"
@@ -86,7 +86,7 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client
 		resolved.VolumeMounts = append(resolved.VolumeMounts, entry.volumeMount)
 
 		if mount.WorktreeRef != nil && entry.volumeMount.SubPath != "" {
-			rootMountPath := resolved.Runtime.MountPath(worktrees.VolumeRootMountPath(mount.WorktreeRef.Name))
+			rootMountPath := resolved.Runtime.MountPath(worktreeobj.VolumeRootMountPath(mount.WorktreeRef.Name))
 			if index, exists := worktreeRootMountIndexes[rootMountPath]; exists {
 				// Native Git metadata is shared by every visible mount of the same
 				// Worktree, so its hidden root must be writable when any mount is writable.
@@ -242,7 +242,7 @@ func captureWorktreeMount(ctx context.Context, kube client.Client, namespace str
 	if captured == nil {
 		return false, conditions.Block(workspaceobj.ReasonWorktreeDeleting, "Worktree changed while resolving the mount")
 	}
-	if captured.Status.VolumeClaimName != entry.volume.PersistentVolumeClaim.ClaimName || worktrees.MountsClosed(captured) {
+	if captured.Status.VolumeClaimName != entry.volume.PersistentVolumeClaim.ClaimName || worktreeobj.MountsClosed(captured) {
 		return false, conditions.Block(workspaceobj.ReasonWorktreeDeleting, "Worktree changed while resolving the mount")
 	}
 
@@ -257,7 +257,7 @@ func captureWorktreeMount(ctx context.Context, kube client.Client, namespace str
 
 	hotWorktreeNames[mount.WorktreeRef.Name] = struct{}{}
 
-	if worktrees.Deferred(captured) {
+	if worktreeobj.Deferred(captured) {
 		resolved.StaticWorktreeMounts = append(resolved.StaticWorktreeMounts, mount)
 		return false, nil
 	}
@@ -320,12 +320,12 @@ func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace str
 	if err != nil {
 		return entry, err
 	}
-	if worktrees.MountsClosed(worktree) {
+	if worktreeobj.MountsClosed(worktree) {
 		return entry, conditions.Block(workspaceobj.ReasonWorktreeDeleting, fmt.Sprintf("Mounted Worktree %s is being deleted or has lost its storage", worktree.Name))
 	}
 
 	worktreeReady := meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
-	deferred := worktrees.Deferred(worktree)
+	deferred := worktreeobj.Deferred(worktree)
 	volumeReady := meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 
 	if (!worktreeReady && (!deferred || !volumeReady)) || worktree.Status.VolumeClaimName == "" {
@@ -343,13 +343,13 @@ func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace str
 			return entry, conditions.Block(workspaceobj.ReasonWorktreeNotReady, "Deferred Worktree initialization requires a writable mount")
 		}
 
-		action := worktrees.Action(worktree.Spec.Branch, entry.volumeMount.MountPath)
+		action := worktreeobj.Action(worktree.Spec.Branch, entry.volumeMount.MountPath)
 		if platform.OS() == corev1.Windows {
-			action = worktrees.WindowsAction(worktree.Spec.Branch, entry.volumeMount.MountPath)
+			action = worktreeobj.WindowsAction(worktree.Spec.Branch, entry.volumeMount.MountPath)
 		}
 
 		entry.initializer = &workspaceobj.WorkspaceInitializer{
-			Name:   worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID),
+			Name:   worktreeobj.ContainerName(worktree.Namespace, worktree.Name, worktree.UID),
 			Image:  runnerImage,
 			Action: action,
 		}

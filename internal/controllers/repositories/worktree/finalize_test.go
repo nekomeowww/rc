@@ -17,7 +17,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -41,7 +41,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			kube, repository, _ := syncFixture(t)
 
 			worktree := &repositoriesv1alpha1.Worktree{
-				Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktrees.DeletionFinalizer},
+				Name: testWorktreeName, Namespace: repository.Namespace, UID: "pending-worktree", Finalizers: []string{worktreeobj.DeletionFinalizer},
 				Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}},
 			}
 			if scenario.recorded {
@@ -54,7 +54,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, volumeaccess.Admitted, admission)
 
-			claim := repoobj.WorktreeVolumeClaim(worktree, scenario.claimName, repository.Status.VolumeClaimName, worktrees.Plan{StorageClassName: repository.Spec.Storage.StorageClassName, Size: repository.Spec.Storage.Size, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+			claim := repoobj.WorktreeVolumeClaim(worktree, scenario.claimName, repository.Status.VolumeClaimName, worktreeobj.Plan{StorageClassName: repository.Spec.Storage.StorageClassName, Size: repository.Spec.Storage.Size, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
 			require.NoError(t, controllerutil.SetControllerReference(worktree, claim, kube.Scheme()))
 			claim.Status.Phase = corev1.ClaimPending
 			require.NoError(t, kube.Create(t.Context(), claim))
@@ -86,7 +86,7 @@ func TestWorktreeDeletionWaitsForPendingClaim(t *testing.T) {
 
 				current := new(repositoriesv1alpha1.Worktree)
 				require.NoError(t, kube.Get(t.Context(), request.NamespacedName, current), "retain the deleting Worktree")
-				require.Contains(t, current.Finalizers, worktrees.DeletionFinalizer)
+				require.Contains(t, current.Finalizers, worktreeobj.DeletionFinalizer)
 				require.Equal(t, worktree.Status.VolumeClaimName, current.Status.VolumeClaimName, "deletion must not replace a recorded legacy reference")
 			}
 
@@ -135,9 +135,9 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 		Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID,
 		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}},
 	}
-	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktrees.Write}
+	writer := holdset.Holder{Kind: worktreeobj.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktreeobj.Write}
 	exec := &repositoriesv1alpha1.WorktreeExec{Name: writer.Name, Namespace: ownershipNamespace, UID: writer.UID}
-	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+	require.NoError(t, holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 
 	pod := &corev1.Pod{
 		Name: "reader", Namespace: ownershipNamespace,
@@ -163,7 +163,7 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 		unblock func()
 	}{
 		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, "WorktreeExec/busy-exec", func() {
-			require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, request.NamespacedName, worktree.UID, writer.Key()))
+			require.NoError(t, (worktreeobj.MountAccess{Client: kube, Reader: kube}).Release(ctx, request.NamespacedName, worktree.UID, writer.Key()))
 		}},
 		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForMounts, ownershipWorkspaceName, func() { require.NoError(t, kube.Delete(ctx, workspace)) }},
 		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForPods, pod.Name, func() { require.NoError(t, kube.Delete(ctx, pod)) }},
@@ -189,7 +189,7 @@ func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
 	}
 
 	assert.Nil(t, deletionBlocked(t, kube, worktree))
-	assert.NotContains(t, worktree.Finalizers, worktrees.DeletionFinalizer)
+	assert.NotContains(t, worktree.Finalizers, worktreeobj.DeletionFinalizer)
 }
 
 func TestWorktreeDeletionBlockedWaitsForPendingVolume(t *testing.T) {
@@ -225,5 +225,5 @@ func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
 	require.NoError(t, err)
 	assert.Nil(t, deletionBlocked(t, kube, worktree), "storage deletion of a live Worktree is not Worktree deletion")
-	assert.True(t, worktrees.MountsClosed(worktree))
+	assert.True(t, worktreeobj.MountsClosed(worktree))
 }

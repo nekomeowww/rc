@@ -42,10 +42,10 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	commandutil "github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
@@ -520,8 +520,8 @@ func TestApplyWorktreeMountWithActiveWriterPersistsIntentAndReportsWriter(t *tes
 			Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: testWorktreeReadyReason,
 		}}},
 	}
-	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "other-writer", UID: "other-writer-uid", Mode: worktrees.Write}
-	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+	writer := holdset.Holder{Kind: worktreeobj.KindWorktreeExec, Name: "other-writer", UID: "other-writer-uid", Mode: worktreeobj.Write}
+	require.NoError(t, holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree).Build()
 
 	result, err := applyWorktreeMounts(context.Background(), kubeClient, workspace, workspace.Namespace, []string{worktree.Name}, mountOptions{},
@@ -1284,7 +1284,7 @@ func TestApplyDeferredWorktreeMount(t *testing.T) {
 			workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID}
 			worktree := &repositoriesv1alpha1.Worktree{
 				Name: "deferred", Namespace: testWorkspaceNamespace, UID: testWorktreeUID, Generation: 2,
-				Labels: map[string]string{worktrees.GeneratedForLabel: scenario.owner},
+				Labels: map[string]string{worktreeobj.GeneratedForLabel: scenario.owner},
 				Spec:   repositoriesv1alpha1.WorktreeSpec{Branch: "feature"},
 				Status: repositoriesv1alpha1.WorktreeStatus{ObservedGeneration: 2, VolumeClaimName: "child", Conditions: []metav1.Condition{{
 					Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionTrue, ObservedGeneration: scenario.volumeGeneration, Reason: "VolumeReady",
@@ -1630,7 +1630,7 @@ func TestWorkspaceDeletionRetainsLegacyAndReusedNameResources(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{Name: testWorkspaceName, Namespace: ownershipTestNamespace, UID: "new-uid"}
-	legacy := &repositoriesv1alpha1.Worktree{Name: "legacy", Namespace: ownershipTestNamespace, Labels: map[string]string{worktrees.GeneratedForLabel: workspace.Name}}
+	legacy := &repositoriesv1alpha1.Worktree{Name: "legacy", Namespace: ownershipTestNamespace, Labels: map[string]string{worktreeobj.GeneratedForLabel: workspace.Name}}
 	oldOwner := workspace.DeepCopy()
 	oldOwner.UID = "old-uid"
 	reused := generatedWorkspaceWorktree(oldOwner, &repositoriesv1alpha1.Repository{Name: ownershipTestRepository, Namespace: ownershipTestNamespace}, ownershipTestRepository, nil)

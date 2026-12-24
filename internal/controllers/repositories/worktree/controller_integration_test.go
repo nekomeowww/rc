@@ -37,7 +37,7 @@ import (
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -332,7 +332,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		worktree := &repositoriesv1alpha1.Worktree{
 			Name: worktreeName, Namespace: testNamespace,
-			Labels: map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
+			Labels: map[string]string{worktreeobj.GeneratedForLabel: generatedWorkspaceTestName},
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName},
 				Branch:        "rc/generated-workspace/repository",
@@ -365,7 +365,7 @@ var _ = Describe("Worktree Controller", func() {
 		job := new(batchv1.Job)
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: testNamespace}, job))).To(BeTrue())
 
-		containerName := worktrees.ContainerName(persisted.Namespace, persisted.Name, persisted.UID)
+		containerName := worktreeobj.ContainerName(persisted.Namespace, persisted.Name, persisted.UID)
 		pod := &corev1.Pod{
 			Name: generatedWorkspaceTestName, Namespace: testNamespace,
 			Spec: corev1.PodSpec{
@@ -393,14 +393,14 @@ var _ = Describe("Worktree Controller", func() {
 		worktree := &repositoriesv1alpha1.Worktree{
 			Name:      "generated-worktree",
 			Namespace: testNamespace,
-			Labels:    map[string]string{worktrees.GeneratedForLabel: generatedWorkspaceTestName},
+			Labels:    map[string]string{worktreeobj.GeneratedForLabel: generatedWorkspaceTestName},
 			Spec: repositoriesv1alpha1.WorktreeSpec{
 				RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repository-parent"},
 				Branch:        "rc/generated-workspace/repository-parent",
 			},
 		}
 
-		action := worktrees.Action(worktree.Spec.Branch, repoobj.WorkerMountPath)
+		action := worktreeobj.Action(worktree.Spec.Branch, repoobj.WorkerMountPath)
 		Expect(repoobj.WorktreePath(worktree)).To(Equal(repoobj.WorkerMountPath))
 		Expect(action.Command).To(ContainElement(worktree.Spec.Branch))
 		Expect(action.Command[2]).To(ContainSubstring("checkout -b"))
@@ -737,7 +737,7 @@ var _ = Describe("Worktree Controller", func() {
 			// The claim's events wake the next pass; nothing polls it.
 			Expect(result.RequeueAfter).To(BeZero())
 			Expect(k8sClient.Get(ctx, request.NamespacedName, worktree)).To(Succeed())
-			Expect(worktree.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
+			Expect(worktree.Finalizers).To(ContainElement(worktreeobj.DeletionFinalizer))
 
 			busy, err := gate.Busy(ctx, repository, "another-writer")
 			Expect(err).NotTo(HaveOccurred())
@@ -766,7 +766,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
+			Name: "delete-referenced", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeobj.DeletionFinalizer}}
 		workspace := &workspacesv1alpha1.Workspace{
 			Name: testDeveloperName, Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -784,7 +784,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
-		Expect(persisted.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
+		Expect(persisted.Finalizers).To(ContainElement(worktreeobj.DeletionFinalizer))
 	})
 
 	It("keeps deletion protected while an active writer holds the Worktree", func() {
@@ -795,9 +795,9 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
-		writer := holdset.Holder{Kind: worktrees.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktrees.Write}
-		Expect(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
+			Name: "delete-in-use", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeobj.DeletionFinalizer}}
+		writer := holdset.Holder{Kind: worktreeobj.KindWorkspace, Name: testDeveloperName, UID: testWorkspaceUID, Mode: worktreeobj.Write}
+		Expect(holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}})).To(Succeed())
 		// The writer's owner exists, so its holder is not stale.
 		owner := &workspacesv1alpha1.Workspace{Name: writer.Name, Namespace: testNamespace, UID: writer.UID}
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree, owner).Build()
@@ -811,7 +811,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(client.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
-		Expect(persisted.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
+		Expect(persisted.Finalizers).To(ContainElement(worktreeobj.DeletionFinalizer))
 	})
 
 	It("completes protected deletion once the closed Worktree has no holders", func() {
@@ -823,7 +823,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
+			Name: "delete-available", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeobj.DeletionFinalizer}}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		reconciler := newReconciler(GinkgoT(), kubeClient, kubeClient)
 
@@ -836,7 +836,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		err = kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)
 		if err == nil {
-			Expect(persisted.Finalizers).NotTo(ContainElement(worktrees.DeletionFinalizer))
+			Expect(persisted.Finalizers).NotTo(ContainElement(worktreeobj.DeletionFinalizer))
 		} else {
 			Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		}
@@ -850,7 +850,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		now := metav1.Now()
 		worktree := &repositoriesv1alpha1.Worktree{
-			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktrees.DeletionFinalizer}}
+			Name: "delete-mount-race", Namespace: testNamespace, UID: testWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeobj.DeletionFinalizer}}
 		workspace := &workspacesv1alpha1.Workspace{
 			Name: "racing-developer", Namespace: testNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{
@@ -869,7 +869,7 @@ var _ = Describe("Worktree Controller", func() {
 
 		persisted := new(repositoriesv1alpha1.Worktree)
 		Expect(baseClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted)).To(Succeed())
-		Expect(persisted.Finalizers).To(ContainElement(worktrees.DeletionFinalizer))
+		Expect(persisted.Finalizers).To(ContainElement(worktreeobj.DeletionFinalizer))
 	})
 
 	It("maps Workspace changes back to the referenced Worktrees, before and after the change", func() {

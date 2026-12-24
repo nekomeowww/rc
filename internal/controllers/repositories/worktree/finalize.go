@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -58,7 +58,7 @@ func finalize(req *worktreePass) (bool, error) {
 	// fence makes a mount added after it harmless. An explicit PVC DELETE
 	// instead waits for admitted and actual consumers only, so a suspended
 	// Workspace's desired mount cannot strand an unused PVC in Terminating.
-	blockers, err := worktrees.ReferenceBlockers(req, req.Kube().Client(), worktree.Namespace, worktree.Name)
+	blockers, err := worktreeobj.ReferenceBlockers(req, req.Kube().Client(), worktree.Namespace, worktree.Name)
 	if err != nil {
 		return false, err
 	}
@@ -120,7 +120,7 @@ func finalize(req *worktreePass) (bool, error) {
 		// Foreground garbage collection has already cancelled a terminating
 		// claim, so it cannot bind now. Release the guard, then wait for the
 		// claim to go; the source reservation stays until then.
-		err := worktrees.ReleaseVolumeProtection(req, req.Kube().Client(), claim)
+		err := worktreeobj.ReleaseVolumeProtection(req, req.Kube().Client(), claim)
 		if apierrors.IsConflict(err) {
 			// The claim changed; its update event starts the next pass.
 			return false, nil

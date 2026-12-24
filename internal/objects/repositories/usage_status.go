@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -41,9 +41,9 @@ func WorktreeInUse(holders []holdset.Holder, consumers []string) (metav1.Conditi
 		names = append(names, fmt.Sprintf("%s/%s (%s)", holder.Kind, holder.Name, holder.Mode))
 
 		switch {
-		case holder.Kind == worktrees.KindWorkspace:
+		case holder.Kind == worktreeobj.KindWorkspace:
 			reason = repositoriesv1alpha1.WorktreeReasonMountedByWorkspace
-		case reason == "" && holder.Kind == worktrees.KindWorktreeExec:
+		case reason == "" && holder.Kind == worktreeobj.KindWorktreeExec:
 			reason = repositoriesv1alpha1.WorktreeReasonWriterExec
 		}
 	}

@@ -13,7 +13,7 @@ import (
 
 	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -255,11 +255,11 @@ const ReasonWorktreeInUse = "WorktreeInUse"
 func WorktreeModes(resolved *ResolvedWorkspace) map[string]holdset.Mode {
 	modes := make(map[string]holdset.Mode, len(resolved.WorktreeMounts))
 	for _, worktree := range resolved.WorktreeMounts {
-		modes[worktree.Name] = worktrees.Read
+		modes[worktree.Name] = worktreeobj.Read
 	}
 
 	for _, claim := range resolved.WriteClaims {
-		modes[claim.Worktree] = worktrees.Write
+		modes[claim.Worktree] = worktreeobj.Write
 	}
 
 	return modes

@@ -36,7 +36,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 const runnerTestNamespace = "development"
@@ -136,7 +136,7 @@ func TestRunnerCreatesTemporaryWorkspaceAndWorktreeForRepository(t *testing.T) {
 	requirements.NoError(kubeClient.Get(context.Background(), worktreeKey, worktree), "get generated Worktree")
 	assertions.Equal(repository.Name, worktree.Spec.RepositoryRef.Name, "clone selected Repository")
 	assertions.Equal("rc/codex-temporary/rc", worktree.Spec.Branch, "use unique rc branch")
-	assertions.Equal("codex-temporary", worktree.Labels[worktrees.GeneratedForLabel], "label cascade ownership")
+	assertions.Equal("codex-temporary", worktree.Labels[worktreeobj.GeneratedForLabel], "label cascade ownership")
 }
 
 func TestRunnerMarksTemporaryWorkspaceAndOwnsGeneratedWorktree(t *testing.T) {

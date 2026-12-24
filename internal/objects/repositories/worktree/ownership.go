@@ -1,6 +1,11 @@
-// Package worktreeownership defines Workspace lifecycle ownership independently
-// from checkout bootstrap hints and Workspace mount references.
-package worktrees
+// Package worktree holds the Worktree rules that the Repository, Worktree,
+// and Workspace controllers and rcctl share: Workspace lifecycle ownership,
+// mount access holds, deferred Git bootstrap, and clone storage planning. It
+// is imported with the canonical alias worktreeobj.
+//
+// Workspace lifecycle ownership is defined independently from checkout
+// bootstrap hints and Workspace mount references.
+package worktree
 
 import (
 	"context"

@@ -32,10 +32,10 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -101,7 +101,7 @@ func heldWorktree(t *testing.T, name string, holders ...holdset.Holder) *reposit
 		Namespace: testObjNamespace,
 		UID:       types.UID(name + "-uid"),
 	}
-	require.NoError(t, worktrees.EncodeHolds(worktree, holdset.State{Holders: holders}))
+	require.NoError(t, worktreeobj.EncodeHolds(worktree, holdset.State{Holders: holders}))
 
 	return worktree
 }
@@ -112,7 +112,7 @@ func liveHolds(t *testing.T, server client.Client, worktree *repositoriesv1alpha
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, server.Get(t.Context(), client.ObjectKeyFromObject(worktree), current))
 
-	return worktrees.Holds(current, holder)
+	return worktreeobj.Holds(current, holder)
 }
 
 // ROOT CAUSE:
@@ -152,7 +152,7 @@ func TestReleaseOldWorktreeMounts(t *testing.T) {
 
 		raw := newWorkspace()
 		pod := newPod(raw)
-		holder := worktrees.WorkspaceHolder(raw, worktrees.Read)
+		holder := worktreeobj.WorkspaceHolder(raw, worktreeobj.Read)
 		removed := heldWorktree(t, "removed", holder)
 
 		server := k8stest.NewFakeClient(t, raw, pod, removed)
@@ -182,7 +182,7 @@ func TestReleaseOldWorktreeMounts(t *testing.T) {
 
 		raw := newWorkspace()
 		pod := newPod(raw)
-		kept := heldWorktree(t, "kept", worktrees.WorkspaceHolder(raw, worktrees.Read))
+		kept := heldWorktree(t, "kept", worktreeobj.WorkspaceHolder(raw, worktreeobj.Read))
 
 		counter := k8stest.NewCallCounter()
 		server := counter.Wrap(k8stest.NewFakeClient(t, raw, pod, kept))

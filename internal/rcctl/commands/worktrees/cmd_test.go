@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -157,7 +157,7 @@ func TestRunWorktreeDeleteRequestsProtectedDeletion(t *testing.T) {
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Name: worktree.Name, Namespace: worktree.Namespace}, persisted))
 	assert.False(t, persisted.DeletionTimestamp.IsZero(), "request deletion from the API server")
-	assert.Contains(t, persisted.Finalizers, worktrees.DeletionFinalizer, "retain server-side deletion protection for the controller")
+	assert.Contains(t, persisted.Finalizers, worktreeobj.DeletionFinalizer, "retain server-side deletion protection for the controller")
 }
 
 func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) {
@@ -170,8 +170,8 @@ func TestRunWorktreeDeleteWithActiveWriterDefersToControllerFence(t *testing.T) 
 
 	worktree := &repositoriesv1alpha1.Worktree{
 		Name: testWorktreeName, Namespace: listTestNamespace, UID: "worktree-uid"}
-	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "active-exec", UID: "exec-uid", Mode: worktrees.Write}
-	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+	writer := holdset.Holder{Kind: worktreeobj.KindWorktreeExec, Name: "active-exec", UID: "exec-uid", Mode: worktreeobj.Write}
+	require.NoError(t, holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 
 	holders, err := runWorktreeDelete(context.Background(), kubeClient, worktree.Namespace, worktree.Name)

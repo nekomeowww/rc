@@ -33,7 +33,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -41,9 +41,9 @@ import (
 // that cannot be looked up. A holder of an unknown kind is never gone.
 func newOwner(kind string) client.Object {
 	switch kind {
-	case worktrees.KindWorkspace:
+	case worktreeobj.KindWorkspace:
 		return new(workspacesv1alpha1.Workspace)
-	case worktrees.KindWorktreeExec:
+	case worktreeobj.KindWorktreeExec:
 		return new(repositoriesv1alpha1.WorktreeExec)
 	case volumeaccess.KindWorktree:
 		return new(repositoriesv1alpha1.Worktree)

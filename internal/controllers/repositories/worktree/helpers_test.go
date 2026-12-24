@@ -33,8 +33,8 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -125,7 +125,7 @@ func phaseRepository(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.Pe
 func phaseWorktreeObject() *repositoriesv1alpha1.Worktree {
 	return &repositoriesv1alpha1.Worktree{
 		Name: phaseWorktree, Namespace: phaseNamespace, UID: "child-uid", Generation: 1,
-		Finalizers: []string{worktrees.DeletionFinalizer},
+		Finalizers: []string{worktreeobj.DeletionFinalizer},
 		Spec:       repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: phaseParent}, Branch: "feature"},
 	}
 }
@@ -134,7 +134,7 @@ func phaseWorktreeObject() *repositoriesv1alpha1.Worktree {
 func childClaim(t *testing.T, worktree *repositoriesv1alpha1.Worktree) *corev1.PersistentVolumeClaim {
 	t.Helper()
 
-	claim := repoobj.WorktreeVolumeClaim(worktree, volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0), phaseParent, worktrees.Plan{
+	claim := repoobj.WorktreeVolumeClaim(worktree, volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0), phaseParent, worktreeobj.Plan{
 		StorageClassName: csiClass,
 		Size:             resource.MustParse("1Gi"),
 		SourceSize:       resource.MustParse("1Gi"),

@@ -43,12 +43,12 @@ import (
 	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -1947,7 +1947,7 @@ rollouts:
 			// Restore Job must have been created, and the Worktree must NOT have acquired a holder lock.
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.RestoreJobName(ws)}, new(batchv1.Job)))
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(wt), wt))
-			state, err := worktrees.Decode(wt)
+			state, err := worktreeobj.Decode(wt)
 			require.NoError(t, err)
 			assert.Empty(t, state.Holders, "Worktree lock must not be acquired while archive restore Job is running")
 		})
@@ -2076,7 +2076,7 @@ rollouts:
 			require.NoError(t, err)
 
 			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(wt), wt))
-			state, err := worktrees.Decode(wt)
+			state, err := worktreeobj.Decode(wt)
 			require.NoError(t, err)
 			assert.Empty(t, state.Holders, "Worktree holders must be released when Repository admission fails")
 		})

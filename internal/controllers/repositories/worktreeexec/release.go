@@ -21,7 +21,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -39,7 +39,7 @@ func releaseWriter(req *pass) (reconcilex.Observation, error) {
 // hold set from the cache first: a holder the cache does not show yet is
 // released on the pass that the Worktree's update event starts.
 func release(req *pass) error {
-	if req.worktree == nil || !worktrees.Holds(req.worktree, req.holder) {
+	if req.worktree == nil || !worktreeobj.Holds(req.worktree, req.holder) {
 		return nil
 	}
 

@@ -14,9 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package worktreebootstrap defines the deferred Git initialization shared by
-// Worktree and Workspace controllers.
-package worktrees
+// This file defines the deferred Git initialization shared by Worktree and
+// Workspace controllers.
+
+package worktree
 
 import (
 	"crypto/sha256"

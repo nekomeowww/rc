@@ -1,4 +1,4 @@
-package worktrees
+package worktree
 
 import (
 	"context"

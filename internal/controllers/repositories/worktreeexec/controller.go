@@ -35,7 +35,7 @@ import (
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -144,6 +144,6 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec], runnerImage
 	}, nil
 }
 
-func (req *pass) access() worktrees.MountAccess {
-	return worktrees.MountAccess{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
+func (req *pass) access() worktreeobj.MountAccess {
+	return worktreeobj.MountAccess{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
 }

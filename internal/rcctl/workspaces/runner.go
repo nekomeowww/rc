@@ -38,7 +38,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -398,7 +398,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			return RunTarget{}, fmt.Errorf("get Worktree %q: %w", source.Name, err)
 		}
 
-		if worktrees.MountsClosed(worktree) {
+		if worktreeobj.MountsClosed(worktree) {
 			return RunTarget{}, fmt.Errorf("worktree %q is being deleted", worktree.Name)
 		}
 
@@ -479,7 +479,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	createdWorkspace = workspace
 
 	for _, worktree := range generatedWorktrees {
-		worktrees.InitializeGenerated(workspace, worktree)
+		worktreeobj.InitializeGenerated(workspace, worktree)
 
 		err := runner.Client.Create(ctx, worktree)
 		if err != nil {

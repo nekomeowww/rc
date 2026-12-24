@@ -45,6 +45,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
@@ -52,7 +53,6 @@ import (
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
@@ -562,7 +562,7 @@ func generatedWorkspaceWorktree(
 ) *repositoriesv1alpha1.Worktree {
 	worktree := &repositoriesv1alpha1.Worktree{
 		Name: boundedName(workspace.Name + "-" + mountName), Namespace: repository.Namespace, Labels: map[string]string{
-			worktrees.EagerLabel: "true",
+			worktreeobj.EagerLabel: "true",
 		},
 		Spec: repositoriesv1alpha1.WorktreeSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "rc/" + workspace.Name + "/" + mountName,
@@ -574,7 +574,7 @@ func generatedWorkspaceWorktree(
 		}
 	}
 
-	worktrees.InitializeGenerated(workspace, worktree)
+	worktreeobj.InitializeGenerated(workspace, worktree)
 
 	return worktree
 }
@@ -788,7 +788,7 @@ func applyWorkspaceMounts(
 			return workspaceMountResult{}, rollbackWorkspaceMounts(ctx, kubeClient, key, mounts, err)
 		}
 
-		hot = meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) && !worktrees.Deferred(worktree)
+		hot = meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) && !worktreeobj.Deferred(worktree)
 	}
 
 	if hot {
@@ -820,7 +820,7 @@ func otherWorktreeWriters(ctx context.Context, kubeClient client.Client, workspa
 		return nil, fmt.Errorf("get Worktree %q holders: %w", mount.WorktreeRef.Name, err)
 	}
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -828,7 +828,7 @@ func otherWorktreeWriters(ctx context.Context, kubeClient client.Client, workspa
 	writers := make([]string, 0)
 
 	for _, holder := range state.Holders {
-		if holder.Mode == worktrees.Write && holder.UID != workspace.UID {
+		if holder.Mode == worktreeobj.Write && holder.UID != workspace.UID {
 			writers = append(writers, holder.Kind+"/"+holder.Name)
 		}
 	}
@@ -922,7 +922,7 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 		return fmt.Errorf("get mounted Worktree %q: %w", mount.WorktreeRef.Name, err)
 	}
 
-	if worktrees.MountsClosed(worktree) {
+	if worktreeobj.MountsClosed(worktree) {
 		return fmt.Errorf("worktree %q is being deleted", worktree.Name)
 	}
 
@@ -931,8 +931,8 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 	volumeReady := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 	// Deferred checkouts become Ready only after their owner's writable mount
 	// starts the initializer. Accept current volume readiness for that transition.
-	canInitialize := worktrees.Deferred(worktree) &&
-		worktree.Labels[worktrees.GeneratedForLabel] == workspace.Name && !mount.ReadOnly &&
+	canInitialize := worktreeobj.Deferred(worktree) &&
+		worktree.Labels[worktreeobj.GeneratedForLabel] == workspace.Name && !mount.ReadOnly &&
 		volumeReady != nil && volumeReady.Status == metav1.ConditionTrue && volumeReady.ObservedGeneration >= worktree.Generation
 	if worktree.Status.ObservedGeneration < worktree.Generation || (!worktreeReady && !canInitialize) || worktree.Status.VolumeClaimName == "" {
 		return fmt.Errorf("worktree %q is not Ready", worktree.Name)
@@ -1177,8 +1177,8 @@ func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, work
 	report := make([]string, 0, len(list.Items))
 	for index := range list.Items {
 		worktree := &list.Items[index]
-		if worktrees.IsOwnedBy(worktree, workspace) {
-			blockers, err := worktrees.ListReferenceBlockers(ctx, kubeClient, workspace.Namespace, worktree.Name)
+		if worktreeobj.IsOwnedBy(worktree, workspace) {
+			blockers, err := worktreeobj.ListReferenceBlockers(ctx, kubeClient, workspace.Namespace, worktree.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -1193,7 +1193,7 @@ func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, work
 			continue
 		}
 
-		if worktree.Labels[worktrees.GeneratedForLabel] == workspace.Name {
+		if worktree.Labels[worktreeobj.GeneratedForLabel] == workspace.Name {
 			report = append(report, fmt.Sprintf("retain worktree/%s (legacy label is not ownership; use worktree adopt explicitly)", worktree.Name))
 			continue
 		}

@@ -16,8 +16,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
 const (
@@ -39,20 +39,20 @@ func TestWorktreeOwnershipTransitionsPreserveCheckout(t *testing.T) {
 
 	workspace := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID}
 	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "repo"}, Branch: "feature"}, Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "code-volume", WorktreePath: "/repository", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
-	worktrees.InitializeGenerated(workspace, worktree)
+	worktreeobj.InitializeGenerated(workspace, worktree)
 	original := worktree.DeepCopy()
 	claim := &corev1.PersistentVolumeClaim{Name: "code-volume", Namespace: ownershipNamespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(worktree, repositoriesv1alpha1.SchemeGroupVersion.WithKind("Worktree"))}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, worktree, claim).Build()
 	require.NoError(t, changeWorktreeOwnership(ctx, kube, ownershipNamespace, ownershipWorktreeName, ownershipWorkspaceName, false))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 	assert.Empty(t, worktree.OwnerReferences)
-	assert.Empty(t, worktree.Labels[worktrees.GeneratedForLabel])
+	assert.Empty(t, worktree.Labels[worktreeobj.GeneratedForLabel])
 	assert.Equal(t, original.Spec, worktree.Spec)
 	assert.Equal(t, original.Status, worktree.Status)
 	require.NoError(t, changeWorktreeOwnership(ctx, kube, ownershipNamespace, ownershipWorktreeName, ownershipWorkspaceName, true))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	assert.True(t, worktrees.IsOwnedBy(worktree, workspace))
-	assert.Empty(t, worktree.Labels[worktrees.GeneratedForLabel], "adopt does not change bootstrap mode")
+	assert.True(t, worktreeobj.IsOwnedBy(worktree, workspace))
+	assert.Empty(t, worktree.Labels[worktreeobj.GeneratedForLabel], "adopt does not change bootstrap mode")
 	require.NoError(t, changeWorktreeOwnership(ctx, kube, ownershipNamespace, ownershipWorktreeName, ownershipWorkspaceName, true), "adoption is idempotent")
 }
 
@@ -70,7 +70,7 @@ func TestWorktreeOwnershipRejectsUnsafeTransitions(t *testing.T) {
 
 			workspace := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, Finalizers: []string{"test/hold"}}
 			worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
-			worktrees.InitializeGenerated(workspace, worktree)
+			worktreeobj.InitializeGenerated(workspace, worktree)
 
 			now := metav1.Now()
 			adopt := false

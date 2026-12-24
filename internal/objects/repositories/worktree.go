@@ -32,7 +32,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -66,7 +66,7 @@ const (
 func WorktreeVolumeClaim(
 	worktree *repositoriesv1alpha1.Worktree,
 	claimName, sourceClaimName string,
-	plan worktrees.Plan,
+	plan worktreeobj.Plan,
 	expandable bool,
 ) *corev1.PersistentVolumeClaim {
 	size := plan.Size.DeepCopy()
@@ -81,7 +81,7 @@ func WorktreeVolumeClaim(
 	return &corev1.PersistentVolumeClaim{
 		Name:        claimName,
 		Namespace:   worktree.Namespace,
-		Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
+		Finalizers:  []string{worktreeobj.VolumeProtectionFinalizer},
 		Annotations: annotations,
 		Labels: map[string]string{
 			worktreeManagedByLabel:  worktreeManagedByValue,
@@ -151,7 +151,7 @@ func WorktreeClaimExpanding(claim *corev1.PersistentVolumeClaim, target resource
 }
 
 // WorktreeClaimMatches validates immutable explicit storage intent. Clone source
-// validation moved to worktrees.CloneSourceName so recovery no longer
+// validation moved to worktreeobj.CloneSourceName so recovery no longer
 // compares committed identity to mutable Repository or Worktree status.
 // Inherited defaults belong to the existing PVC, including legacy RWX defaults.
 func WorktreeClaimMatches(claim *corev1.PersistentVolumeClaim, override *repositoriesv1alpha1.WorktreeStorageSpec) bool {
@@ -210,7 +210,7 @@ func WorktreeBootstrapJobName(worktree *repositoriesv1alpha1.Worktree) string {
 
 func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, runnerImage string) *batchv1.Job {
 	gitArgs := worktreeCheckoutArgs(worktree)
-	volumeRootMountPath := worktrees.VolumeRootMountPath(worktree.Name)
+	volumeRootMountPath := worktreeobj.VolumeRootMountPath(worktree.Name)
 	noCheckout := strconv.FormatBool(worktree.Spec.NoCheckout)
 
 	backoffLimit := int32(0)

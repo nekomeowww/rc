@@ -23,7 +23,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/holders"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -40,7 +40,7 @@ type worktreePass = reconcilex.Pass[*repositoriesv1alpha1.Worktree]
 func sweepHolders(req *worktreePass) error {
 	worktree := req.Object()
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil || len(state.Holders) == 0 {
 		return err
 	}
@@ -98,7 +98,7 @@ func sweepHolders(req *worktreePass) error {
 func writeHolds(req *worktreePass, state holdset.State) error {
 	next := req.Object().DeepCopy()
 
-	err := worktrees.EncodeHolds(next, state)
+	err := worktreeobj.EncodeHolds(next, state)
 	if err != nil {
 		return err
 	}

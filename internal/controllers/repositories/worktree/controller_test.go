@@ -30,8 +30,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -63,7 +63,7 @@ func TestCallBudget(t *testing.T) {
 		repository, source := phaseRepository(t)
 		worktree, claim, job := readyWorktree(t)
 		worktree.DeletionTimestamp = new(metav1.Now())
-		require.NoError(t, worktrees.EncodeHolds(worktree, holdset.State{Closed: true}))
+		require.NoError(t, worktreeobj.EncodeHolds(worktree, holdset.State{Closed: true}))
 
 		blocker := &workspacesv1alpha1.Workspace{
 			Name: "mounting", Namespace: phaseNamespace, UID: "mounting-uid",

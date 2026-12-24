@@ -129,6 +129,8 @@ linters:
           alias: deviceobj
         - pkg: github.com/nekomeowww/rc/internal/objects/repositories
           alias: repoobj
+        - pkg: github.com/nekomeowww/rc/internal/objects/repositories/worktree
+          alias: worktreeobj
         - pkg: github.com/nekomeowww/rc/internal/objects/workspaces
           alias: workspaceobj
         - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/workspace

@@ -35,15 +35,15 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
-	workspaceFinalizer        = worktrees.WorkspaceCleanupFinalizer
+	workspaceFinalizer        = worktreeobj.WorkspaceCleanupFinalizer
 	admissionSubjectRuntime   = "runtime-pod"
 	admissionSubjectHomeClaim = "home-volume-claim"
 )

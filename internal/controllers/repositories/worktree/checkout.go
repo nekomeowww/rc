@@ -31,7 +31,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -71,7 +71,7 @@ func checkedOut(worktree *repositoriesv1alpha1.Worktree) bool {
 // instead, and this reads the result from its Pods.
 func reconcileCheckout(req *pass) (reconcilex.Observation, error) {
 	worktree := req.Object()
-	deferred := worktrees.Deferred(worktree)
+	deferred := worktreeobj.Deferred(worktree)
 
 	worktree.Status.JobName = ""
 	if !deferred {
@@ -193,8 +193,8 @@ func observeWorkspaceCheckout(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, fmt.Errorf("list Pods while observing Workspace Worktree initialization: %w", err)
 	}
 
-	containerName := worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
-	generatedWorkspace := worktree.Labels[worktrees.GeneratedForLabel]
+	containerName := worktreeobj.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
+	generatedWorkspace := worktree.Labels[worktreeobj.GeneratedForLabel]
 	initializing := false
 	failedMessage := ""
 

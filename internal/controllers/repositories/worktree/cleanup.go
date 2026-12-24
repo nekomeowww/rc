@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -45,7 +45,7 @@ type cleanupWait struct {
 // remain. Even with no visible Pod yet, an admitted creator keeps cleanup
 // waiting; a mount added to a spec after this point cannot get access.
 func closeAdmission(req *worktreePass) ([]holdset.Holder, error) {
-	state, err := worktrees.Decode(req.Object())
+	state, err := worktreeobj.Decode(req.Object())
 	if err != nil {
 		return nil, fmt.Errorf("close Worktree admission: %w", err)
 	}
@@ -78,7 +78,7 @@ func holderWait(remaining []holdset.Holder) *cleanupWait {
 
 	for _, holder := range remaining {
 		name := holder.Kind + "/" + holder.Name
-		if holder.Mode == worktrees.Write {
+		if holder.Mode == worktreeobj.Write {
 			writers = append(writers, name)
 		} else {
 			readers = append(readers, name)
@@ -115,7 +115,7 @@ func reconcileStorageDeletion(req *pass, claimName string) (reconcilex.Observati
 		return reconcilex.Observation{}, err
 	}
 
-	if !worktrees.MountsClosed(worktree) {
+	if !worktreeobj.MountsClosed(worktree) {
 		// NOTICE: closing the fence is irreversible, so the missing or
 		// terminating child is confirmed outside the cache first.
 		live, err := req.GetLive[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: claimName})
@@ -167,7 +167,7 @@ func reconcileStorageDeletion(req *pass, claimName string) (reconcilex.Observati
 		return reconcilex.Unhealthy(reasonVolumeDeleting, "Storage deletion requested; waiting for mounts, writers and Pods to stop"), err
 	}
 
-	err = worktrees.ReleaseVolumeProtection(req, req.Kube().Client(), claim)
+	err = worktreeobj.ReleaseVolumeProtection(req, req.Kube().Client(), claim)
 	if err != nil && !apierrors.IsConflict(err) {
 		return reconcilex.Observation{}, err
 	}

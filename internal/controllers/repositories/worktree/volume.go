@@ -29,7 +29,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -97,7 +97,7 @@ func reconcileVolume(req *pass) (reconcilex.Observation, error) {
 	// recorded child is missing, or once the owned child is terminating.
 	// Its loss must not silently authorize a new clone from today's
 	// Repository under the same Worktree.
-	if worktrees.MountsClosed(worktree) ||
+	if worktreeobj.MountsClosed(worktree) ||
 		(claim == nil && err == nil && worktree.Status.VolumeClaimName != "") ||
 		(claim != nil && metav1.IsControlledBy(claim, worktree) && !claim.DeletionTimestamp.IsZero()) {
 		return reconcileStorageDeletion(req, claimName)
@@ -118,7 +118,7 @@ func reconcileVolume(req *pass) (reconcilex.Observation, error) {
 	// Existing child storage records its creation-time defaults; parent
 	// expansion and default changes cannot alter a clone. Status is a
 	// repairable projection of this owned child's immutable source.
-	sourceClaimName, sourceErr := worktrees.CloneSourceName(claim)
+	sourceClaimName, sourceErr := worktreeobj.CloneSourceName(claim)
 	if sourceErr != nil {
 		recordVolume(worktree, claim.Name, "")
 		return reconcilex.Unhealthy(reasonVolumeClaimSpecChanged, "%s", sourceErr.Error()), nil
@@ -126,7 +126,7 @@ func reconcileVolume(req *pass) (reconcilex.Observation, error) {
 
 	recordVolume(worktree, claim.Name, sourceClaimName)
 
-	err = worktrees.EnsureVolumeProtection(req, req.Kube().Client(), claim)
+	err = worktreeobj.EnsureVolumeProtection(req, req.Kube().Client(), claim)
 	if apierrors.IsConflict(err) {
 		// The claim changed; its update event starts the next pass.
 		return reconcilex.Observation{}, nil
@@ -208,7 +208,7 @@ func expand(req *pass, claim *corev1.PersistentVolumeClaim) (bool, reconcilex.Ob
 
 // planFailure reports a clone that cannot be planned. A retryable failure
 // waits for the source volume's events.
-func planFailure(planErr *worktrees.PlanError) reconcilex.Observation {
+func planFailure(planErr *worktreeobj.PlanError) reconcilex.Observation {
 	if planErr.Retryable() {
 		return reconcilex.Unknown(planErr.Reason, "%s", planErr.Message)
 	}
@@ -257,7 +257,7 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	_, cachedPlanErr := worktrees.PlanClone(cachedSource, repository, worktree.Spec.Storage)
+	_, cachedPlanErr := worktreeobj.PlanClone(cachedSource, repository, worktree.Spec.Storage)
 	if cachedPlanErr != nil {
 		err := releaseClone(req.Pass)
 		if err != nil {
@@ -289,7 +289,7 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	plan, planErr := worktrees.PlanClone(source, repository, worktree.Spec.Storage)
+	plan, planErr := worktreeobj.PlanClone(source, repository, worktree.Spec.Storage)
 	if planErr != nil {
 		// No child was created: a rejected plan must not keep a reservation
 		// that would stop a Repository sync or expansion. The reservation

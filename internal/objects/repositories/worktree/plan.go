@@ -1,7 +1,8 @@
-// Package worktreestorage plans child PVC storage from observed source state.
-// It has no Kubernetes client dependency; controllers and CLI preflight checks
-// must use the same rules rather than guessing CSI capabilities from class names.
-package worktrees
+// This file plans child PVC storage from observed source state. It has no
+// Kubernetes client dependency; controllers and CLI preflight checks must use
+// the same rules rather than guessing CSI capabilities from class names.
+
+package worktree
 
 import (
 	"fmt"

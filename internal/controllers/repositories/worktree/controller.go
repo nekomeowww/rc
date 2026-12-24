@@ -43,7 +43,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/holders"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -115,7 +115,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			// recorded.
 			{Name: "ExpireBootstrapJob", Act: expireBootstrapJob},
 		},
-		reconcilex.WithFinalizer(worktrees.DeletionFinalizer, finalize),
+		reconcilex.WithFinalizer(worktreeobj.DeletionFinalizer, finalize),
 		reconcilex.WithObservedGeneration(func(w *repositoriesv1alpha1.Worktree) *int64 { return &w.Status.ObservedGeneration }),
 	), opts...)
 	if err != nil {

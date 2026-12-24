@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.T) {
@@ -182,7 +182,7 @@ func TestWorktreeExecClientWaitPreservesJobLostConditionWhenLogsAreGone(t *testi
 func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 	t.Parallel()
 
-	for _, reason := range []string{worktrees.SizeTooSmall, worktrees.StorageInvalid, "VolumeClaimLost"} {
+	for _, reason := range []string{worktreeobj.SizeTooSmall, worktreeobj.StorageInvalid, "VolumeClaimLost"} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
 

@@ -38,8 +38,8 @@ import (
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -61,7 +61,7 @@ func readyWorktree(holders ...holdset.Holder) *repositoriesv1alpha1.Worktree {
 		},
 	}
 	if len(holders) > 0 {
-		err := holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: holders})
+		err := holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: holders})
 		if err != nil {
 			panic(err)
 		}
@@ -71,7 +71,7 @@ func readyWorktree(holders ...holdset.Holder) *repositoriesv1alpha1.Worktree {
 }
 
 func workspaceWriter() holdset.Holder {
-	return holdset.Holder{Kind: worktrees.KindWorkspace, Name: "developer", UID: "workspace-uid", Mode: worktrees.Write}
+	return holdset.Holder{Kind: worktreeobj.KindWorkspace, Name: "developer", UID: "workspace-uid", Mode: worktreeobj.Write}
 }
 
 // newExec returns an exec that has not been accepted yet.
@@ -137,7 +137,7 @@ func holders(t *testing.T, c client.Client) []holdset.Holder {
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: worktreeName}, current))
 
-	state, err := worktrees.Decode(current)
+	state, err := worktreeobj.Decode(current)
 	require.NoError(t, err)
 
 	return state.Holders
@@ -195,7 +195,7 @@ func TestReconciler(t *testing.T) {
 		got := holders(t, c)
 		require.Len(t, got, 1)
 		assert.Equal(t, exec.UID, got[0].UID)
-		assert.Equal(t, worktrees.Write, got[0].Mode)
+		assert.Equal(t, worktreeobj.Write, got[0].Mode)
 	})
 
 	t.Run("stops a running Job when another writer holds its Worktree", func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestReconciler(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, patches)
 
-		require.NoError(t, (worktrees.MountAccess{Client: c, Reader: c}).Release(t.Context(), client.ObjectKeyFromObject(worktree), worktree.UID, writer.Key()))
+		require.NoError(t, (worktreeobj.MountAccess{Client: c, Reader: c}).Release(t.Context(), client.ObjectKeyFromObject(worktree), worktree.UID, writer.Key()))
 
 		_, err = reconcileOnce(t, r, newExec())
 		require.NoError(t, err)

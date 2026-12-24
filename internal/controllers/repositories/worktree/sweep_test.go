@@ -14,7 +14,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -30,7 +30,7 @@ func holdersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha
 
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, reader.Get(t.Context(), client.ObjectKeyFromObject(worktree), current))
-	state, err := worktrees.Decode(current)
+	state, err := worktreeobj.Decode(current)
 	require.NoError(t, err)
 
 	return state
@@ -43,9 +43,9 @@ func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {
 	scheme := ownershipScheme(t)
 	_, worktree, claim := ownershipStorage(t)
 	live := writingWorkspace(worktree)
-	gone := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "force-deleted-exec", UID: "force-deleted-exec-uid", Mode: worktrees.Write}
-	reader := worktrees.WorkspaceHolder(live, worktrees.Read)
-	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone, reader}}))
+	gone := holdset.Holder{Kind: worktreeobj.KindWorktreeExec, Name: "force-deleted-exec", UID: "force-deleted-exec-uid", Mode: worktreeobj.Write}
+	reader := worktreeobj.WorkspaceHolder(live, worktreeobj.Read)
+	require.NoError(t, holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone, reader}}))
 
 	pod := &corev1.Pod{
 		Name: "orphaned-writer", Namespace: ownershipNamespace,
@@ -80,8 +80,8 @@ func TestForceDeletedWorkspaceHolderDoesNotDeadlockDeletion(t *testing.T) {
 	now := metav1.Now()
 	worktree.DeletionTimestamp = &now
 	// The Workspace's finalizer was removed by hand before it released its holder.
-	gone := worktrees.WorkspaceHolder(writingWorkspace(worktree), worktrees.Write)
-	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone}}))
+	gone := worktreeobj.WorkspaceHolder(writingWorkspace(worktree), worktreeobj.Write)
+	require.NoError(t, holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{gone}}))
 	kube := indexedFake(scheme).WithStatusSubresource(worktree).WithObjects(worktree).Build()
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
 
@@ -130,7 +130,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	inUse()
 	assert.Equal(t, version, worktree.ResourceVersion, "status is written only on change")
 
-	result, err := (worktrees.MountAccess{Client: kube, Reader: kube}).Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Write))
+	result, err := (worktreeobj.MountAccess{Client: kube, Reader: kube}).Admit(ctx, worktree, workspace, worktreeobj.WorkspaceHolder(workspace, worktreeobj.Write))
 	require.NoError(t, err)
 	require.True(t, result.Admitted)
 	reconcile()
@@ -139,10 +139,10 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	assert.Equal(t, metav1.ConditionTrue, condition.Status)
 	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonMountedByWorkspace, condition.Reason)
 	require.Len(t, worktree.Status.UsedBy, 1)
-	assert.Equal(t, repositoriesv1alpha1.UsageReference{Kind: worktrees.KindWorkspace, Name: workspace.Name, UID: workspace.UID, Mode: string(worktrees.Write), Since: worktree.Status.UsedBy[0].Since}, worktree.Status.UsedBy[0])
+	assert.Equal(t, repositoriesv1alpha1.UsageReference{Kind: worktreeobj.KindWorkspace, Name: workspace.Name, UID: workspace.UID, Mode: string(worktreeobj.Write), Since: worktree.Status.UsedBy[0].Since}, worktree.Status.UsedBy[0])
 	assert.NotNil(t, worktree.Status.UsedBy[0].Since)
 
-	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
+	require.NoError(t, (worktreeobj.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
 
 	pod := &corev1.Pod{
 		Name: "outside-reader", Namespace: ownershipNamespace,

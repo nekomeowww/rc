@@ -30,9 +30,9 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -186,11 +186,11 @@ func TestHotMount(t *testing.T) {
 		assert.True(t, *helper.Spec.Containers[0].SecurityContext.Privileged)
 		assert.Equal(t, corev1.MountPropagationBidirectional, *helper.Spec.Containers[0].VolumeMounts[1].MountPropagation)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-		state, err := worktrees.Decode(worktree)
+		state, err := worktreeobj.Decode(worktree)
 		require.NoError(t, err)
 		require.Len(t, state.Holders, 1)
 		assert.Equal(t, ws.UID, state.Holders[0].UID)
-		assert.Equal(t, worktrees.Write, state.Holders[0].Mode, "a writable hot mount holds the Worktree writer")
+		assert.Equal(t, worktreeobj.Write, state.Holders[0].Mode, "a writable hot mount holds the Worktree writer")
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(process), process))
 		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseRunning, process.Status.Phase)
 
@@ -923,7 +923,7 @@ func TestWorktreeAdmission(t *testing.T) {
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)
 
-		gate := worktrees.MountAccess{Client: kube, Reader: kube}
+		gate := worktreeobj.MountAccess{Client: kube, Reader: kube}
 		remaining, err := gate.Close(ctx, worktree)
 		require.NoError(t, err)
 		assert.NotEmpty(t, remaining, "terminating helpers retain their admission")
@@ -1008,8 +1008,8 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 		require.NoError(t, controllerutil.SetControllerReference(workspace, pod, scheme))
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, workspace, home).WithObjects(worktree, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
-		gate := worktrees.MountAccess{Client: kube, Reader: kube}
-		admitted, err := gate.Admit(ctx, worktree, workspace, worktrees.WorkspaceHolder(workspace, worktrees.Read))
+		gate := worktreeobj.MountAccess{Client: kube, Reader: kube}
+		admitted, err := gate.Admit(ctx, worktree, workspace, worktreeobj.WorkspaceHolder(workspace, worktreeobj.Read))
 		require.NoError(t, err)
 		require.True(t, admitted.Admitted)
 

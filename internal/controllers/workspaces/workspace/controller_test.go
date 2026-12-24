@@ -54,11 +54,11 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -158,7 +158,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		pod := new(corev1.Pod)
 		requirements.NoError(kubeClient.Get(ctx, key, pod))
 		requirements.Len(pod.Spec.InitContainers, 3, "run deferred Git bootstrap before user initializers")
-		assertions.Equal(worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID), pod.Spec.InitContainers[0].Name)
+		assertions.Equal(worktreeobj.ContainerName(worktree.Namespace, worktree.Name, worktree.UID), pod.Spec.InitContainers[0].Name)
 		assertions.Equal(testRunnerImage, pod.Spec.InitContainers[0].Image, "use the controller runner for internal Git initialization")
 		bootstrapActions, err := lifecycle.Decode(pod.Spec.InitContainers[0].Command[3])
 		requirements.NoError(err)
@@ -504,7 +504,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		holders := worktreeHoldersOf(t, kubeClient, worktree)
 		requirements.Len(holders, 1, "claim each writable Worktree atomically")
 		assertions.Equal(ws.UID, holders[0].UID, "Workspace UID holds the Worktree writer")
-		assertions.Equal(worktrees.Write, holders[0].Mode)
+		assertions.Equal(worktreeobj.Write, holders[0].Mode)
 
 		leases := new(coordinationv1.LeaseList)
 		requirements.NoError(kubeClient.List(ctx, leases, client.InNamespace(ws.Namespace)))
@@ -564,10 +564,10 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.NoError(kubeClient.Update(ctx, currentWorkspace), "revert blocked topology edit")
 		requirements.NoError(kubeClient.Delete(ctx, activeProcess), "remove active process")
 
-		foreign := holdset.Holder{Kind: worktrees.KindWorkspace, Name: "another", UID: "another-workspace-uid", Mode: worktrees.Write}
+		foreign := holdset.Holder{Kind: worktreeobj.KindWorkspace, Name: "another", UID: "another-workspace-uid", Mode: worktreeobj.Write}
 
 		requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-		requirements.NoError(holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{foreign}}))
+		requirements.NoError(holdset.Encode(worktree, worktreeobj.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{foreign}}))
 		requirements.NoError(kubeClient.Update(ctx, worktree), "simulate Worktree writer loss")
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		requirements.NoError(err, "reconcile Worktree writer conflict")
@@ -721,7 +721,7 @@ func worktreeHoldersOf(t *testing.T, reader client.Reader, worktree *repositorie
 
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, reader.Get(context.Background(), client.ObjectKeyFromObject(worktree), current))
-	state, err := worktrees.Decode(current)
+	state, err := worktreeobj.Decode(current)
 	require.NoError(t, err)
 
 	return state.Holders

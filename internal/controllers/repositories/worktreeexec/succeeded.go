@@ -30,7 +30,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -113,7 +113,7 @@ func reflectJob(req *pass, job *batchv1.Job) (reconcilex.Observation, error) {
 		return stop(req, job, reasonWorktreeUnavailable, message)
 	}
 
-	if !worktrees.Holds(worktree, req.holder) {
+	if !worktreeobj.Holds(worktree, req.holder) {
 		// NOTICE: the cache does not show the holder. Admit reads the
 		// Worktree outside the cache and restores a holder that is missing,
 		// so a running command never writes without one.
@@ -233,7 +233,7 @@ func start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	if !worktrees.Holds(worktree, req.holder) {
+	if !worktreeobj.Holds(worktree, req.holder) {
 		result, err := req.access().Admit(req, worktree, req.Object(), req.holder)
 		if err != nil {
 			return reconcilex.Observation{}, fmt.Errorf("admit Worktree writer: %w", err)
@@ -299,9 +299,9 @@ func usable(worktree *repositoriesv1alpha1.Worktree) (*repositoriesv1alpha1.Work
 	switch {
 	case worktree == nil:
 		return nil, reasonWorktreeUnavailable, "referenced Worktree does not exist"
-	case worktrees.MountsClosed(worktree):
+	case worktreeobj.MountsClosed(worktree):
 		return nil, reasonWorktreeUnavailable, "referenced Worktree is being deleted"
-	case !worktrees.ReadyAtCurrentGeneration(worktree) || worktree.Status.VolumeClaimName == "":
+	case !worktreeobj.ReadyAtCurrentGeneration(worktree) || worktree.Status.VolumeClaimName == "":
 		return nil, reasonWorktreeNotReady, "referenced Worktree is not ready"
 	default:
 		return worktree, "", ""

@@ -42,10 +42,10 @@ import (
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -382,8 +382,8 @@ func TestRuntimeRecovery(t *testing.T) {
 					}
 					require.NoError(t, c.Create(ctx, other))
 
-					access := worktrees.MountAccess{Client: fixture.reconciler.Client, Reader: fixture.reconciler.APIReader}
-					res, admitErr := access.Admit(ctx, tree, other, worktrees.WorkspaceHolder(other, worktrees.Write))
+					access := worktreeobj.MountAccess{Client: fixture.reconciler.Client, Reader: fixture.reconciler.APIReader}
+					res, admitErr := access.Admit(ctx, tree, other, worktreeobj.WorkspaceHolder(other, worktreeobj.Write))
 					require.NoError(t, admitErr)
 					require.True(t, res.Admitted)
 
@@ -458,7 +458,7 @@ func (fixture *runtimeRecoveryFixture) admitWriter(t *testing.T, name string) *r
 
 	worktree := &repositoriesv1alpha1.Worktree{Name: name, Namespace: fixture.workspace.Namespace, UID: types.UID(name + "-uid")}
 	require.NoError(t, fixture.client.Create(fixture.ctx, worktree))
-	err := workspace.AdmitWorktreeMounts(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktrees.Write})
+	err := workspace.AdmitWorktreeMounts(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, []*repositoriesv1alpha1.Worktree{worktree}, map[string]holdset.Mode{name: worktreeobj.Write})
 	require.NoError(t, err)
 
 	return worktree
@@ -469,12 +469,12 @@ func (fixture *runtimeRecoveryFixture) holdsWriter(t *testing.T, worktree *repos
 
 	current := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(worktree), current))
-	state, err := worktrees.Decode(current)
+	state, err := worktreeobj.Decode(current)
 	require.NoError(t, err)
 
-	holder, found := state.Find(worktrees.WorkspaceHolder(fixture.workspace, worktrees.Write).Key())
+	holder, found := state.Find(worktreeobj.WorkspaceHolder(fixture.workspace, worktreeobj.Write).Key())
 
-	return found && holder.Mode == worktrees.Write
+	return found && holder.Mode == worktreeobj.Write
 }
 
 // podListLagClient simulates an informer that has not observed helper Pods yet.

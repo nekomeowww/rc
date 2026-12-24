@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,7 +28,10 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -70,8 +74,8 @@ func TestRetentionTemporaryWorkspace(t *testing.T) {
 			},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &completedAt},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithStatusSubresource(workspace, process).WithObjects(workspace, process).Build()
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithStatusSubresource(workspace, process).WithObjects(workspace, process).Build()
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(err, "reconcile temporary Workspace with missing runtime dependency")
@@ -103,8 +107,8 @@ func TestRetentionTemporaryWorkspace(t *testing.T) {
 			},
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseSucceeded, CompletedAt: &completedAt},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithStatusSubresource(workspace, process).WithObjects(workspace, process).Build()
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithStatusSubresource(workspace, process).WithObjects(workspace, process).Build()
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient})
 
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(err, "reconcile recently completed temporary Workspace")
@@ -129,8 +133,8 @@ func TestRetentionTemporaryWorkspace(t *testing.T) {
 				RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).Build()
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).Build()
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(err, "reconcile abandoned temporary Workspace")
@@ -154,8 +158,8 @@ func TestRetentionTemporaryWorkspace(t *testing.T) {
 				RetentionPolicy: workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit,
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).Build()
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).Build()
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient})
 
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		requirements.NoError(err, "reconcile new temporary Workspace")
@@ -283,7 +287,7 @@ func TestRetentionLifecycle(t *testing.T) {
 
 			return c.List(ctx, list, opts...)
 		}})
-		_, err := (&WorkspaceRetentionReconciler{Client: cache, APIReader: authoritative, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: cache, APIReader: authoritative, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
 
 		persisted := new(workspacesv1alpha1.Workspace)
@@ -318,8 +322,10 @@ func TestRetentionLifecycle(t *testing.T) {
 
 		now := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 
+		// The pass derives Ready at the generation it observes, so a Ready from
+		// an older generation never reaches the deletion decision.
 		const resumedScenario = "resumed"
-		for _, scenario := range []string{"missing policy", "disabled", "stopping", "stale generation", resumedScenario} {
+		for _, scenario := range []string{"missing policy", "disabled", "stopping", resumedScenario} {
 			t.Run(scenario, func(t *testing.T) {
 				t.Parallel()
 
@@ -334,15 +340,32 @@ func TestRetentionLifecycle(t *testing.T) {
 					workspace.Spec.DeleteAfterSuspended = nil
 				case "disabled":
 					workspace.Spec.DeleteAfterSuspended.Duration = 0
-				case "stopping":
-					workspace.Status.Conditions[0].Reason = "Stopping"
-				case "stale generation":
-					workspace.Generation = 2
 				case resumedScenario:
 					workspace.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
 				}
 
-				persisted, _ := reconcileLifecycle(t, lifecycleClient(t, workspace), now)
+				objects := []client.Object{workspace}
+				if scenario == "stopping" {
+					// A runtime Pod that has not finished terminating keeps the
+					// Workspace stopping.
+					objects = append(objects, &corev1.Pod{
+						Name:       workspace.Name,
+						Namespace:  workspace.Namespace,
+						UID:        "stopping-runtime-uid",
+						Finalizers: []string{testHoldFinalizer},
+						OwnerReferences: []metav1.OwnerReference{
+							{
+								APIVersion: workspacesv1alpha1.GroupVersion.String(),
+								Kind:       testArchiveKind,
+								Name:       workspace.Name,
+								UID:        workspace.UID,
+								Controller: new(true),
+							},
+						},
+					})
+				}
+
+				persisted, _ := reconcileLifecycle(t, lifecycleClient(t, objects...), now)
 				assert.True(t, persisted.DeletionTimestamp.IsZero())
 
 				if scenario == resumedScenario {
@@ -371,23 +394,12 @@ func TestRetentionLifecycle(t *testing.T) {
 			},
 		}
 		kubeClient := lifecycleClient(t, workspace)
-		key := client.ObjectKeyFromObject(workspace)
 
-		applyWorkspaceStatus(workspace, workspace.Generation, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped", nil)
-		require.NoError(t, kubeClient.Status().Update(context.Background(), workspace))
-
-		persisted := new(workspacesv1alpha1.Workspace)
-		require.NoError(t, kubeClient.Get(context.Background(), key, persisted))
-		assert.Nil(t, persisted.Status.SuspendedAt, "WorkspaceReconciler does not stamp SuspendedAt")
-		assert.True(t, workspace.Status.Conditions[0].LastTransitionTime.Equal(&persisted.Status.Conditions[0].LastTransitionTime), "Ready=False does not transition when its reason changes")
-
-		persisted, _ = reconcileLifecycle(t, kubeClient, now)
+		persisted, _ := reconcileLifecycle(t, kubeClient, now)
 		require.NotNil(t, persisted.Status.SuspendedAt)
-		assert.True(t, persisted.Status.SuspendedAt.Time.Equal(now), "WorkspaceRetentionReconciler stamps confirmed suspension with its own clock")
+		assert.True(t, persisted.Status.SuspendedAt.Time.Equal(now), "the Retention phase stamps confirmed suspension with its own clock")
 		firstSuspension := persisted.Status.SuspendedAt.DeepCopy()
 
-		applyWorkspaceStatus(persisted, persisted.Generation, nil, metav1.ConditionFalse, workspaceobj.ReasonSuspended, "stopped", nil)
-		require.NoError(t, kubeClient.Status().Update(context.Background(), persisted))
 		persisted, _ = reconcileLifecycle(t, kubeClient, now.Add(10*time.Minute))
 		assert.Equal(t, firstSuspension, persisted.Status.SuspendedAt, "reconciliation does not restart the clock")
 
@@ -417,8 +429,8 @@ func TestRetentionLifecycle(t *testing.T) {
 		workspace.ObjectMeta = metav1.ObjectMeta{Name: "suspended", Namespace: testNamespace, Finalizers: []string{workspaceFinalizer}}
 		workspace.Status.SuspendedAt = &metav1.Time{Time: time.Now().Add(-2 * time.Hour)}
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, Reason: workspaceobj.ReasonSuspended, LastTransitionTime: metav1.NewTime(time.Now().Add(-2 * time.Hour))}}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).Build()
-		_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+		_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient})).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
 
 		persisted := new(workspacesv1alpha1.Workspace)
@@ -468,7 +480,7 @@ func TestRetentionLifecycle(t *testing.T) {
 			Status: workspacesv1alpha1.WorkspaceExecStatus{Phase: workspacesv1alpha1.WorkspaceExecPhaseRunning},
 		}
 		kubeClient := newRetentionTestClient(t, workspace, pod, process)
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient}
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
@@ -494,11 +506,16 @@ func TestRetentionLifecycle(t *testing.T) {
 		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
 		workspace.Spec.MaxRunDuration = &metav1.Duration{Duration: 8 * time.Hour}
 		workspace.Spec.Services = serviceWorkspace().Spec.Services
-		kubeClient := newRetentionTestClient(t, workspace, pod)
+		kubeClient := newRetentionTestClient(t,
+			workspace,
+			pod,
+			&corev1.ConfigMap{Name: testGatewayConfigMap, Namespace: testNamespace},
+			&corev1.Secret{Name: testServiceSecret, Namespace: testNamespace},
+		)
 		// A running service that reported no work leaves the supervisor without
 		// recorded activity: its start and restarts never touch.
 		activity := &stubActivityReader{}
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity}
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
@@ -517,7 +534,7 @@ func TestRetentionLifecycle(t *testing.T) {
 		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, nil, "rv-1")
 		require.NoError(t, err)
 
-		rec := &WorkspaceRetentionReconciler{Config: store}
+		rec := withRetentionDefaults(t, &WorkspaceReconciler{Config: store})
 
 		created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		workspace := &workspacesv1alpha1.Workspace{
@@ -552,9 +569,11 @@ func lifecycleDeadlines(workspace *workspacesv1alpha1.Workspace, processes works
 
 func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
-		Name: "lifecycle", Namespace: testNamespace, CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)), Finalizers: []string{workspaceFinalizer},
+		Name: "lifecycle", Namespace: testNamespace, UID: "lifecycle-uid", CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)), Finalizers: []string{workspaceFinalizer},
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState:         workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Image:                testRuntimeImage,
+			Storage:              &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 			IdleTimeout:          &metav1.Duration{Duration: time.Hour},
 			DeleteAfterSuspended: &metav1.Duration{Duration: time.Hour},
 		},
@@ -566,7 +585,10 @@ func lifecycleClient(t *testing.T, objects ...client.Object) client.WithWatch {
 
 	scheme := newTestScheme(t)
 
-	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(objects...).Build()
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceExec{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(objects...).Build()
+	startReadyRuntimes(t, kubeClient, objects...)
+
+	return kubeClient
 }
 
 func lifecycleExec(workspace *workspacesv1alpha1.Workspace, phase workspacesv1alpha1.WorkspaceExecPhase) *workspacesv1alpha1.WorkspaceExec {
@@ -582,7 +604,7 @@ func reconcileLifecycle(t *testing.T, kubeClient client.Client, now time.Time) (
 
 	key := client.ObjectKey{Namespace: testNamespace, Name: "lifecycle"}
 	// Construct a fresh reconciler each time: all deadlines must survive restart.
-	result, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+	result, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 
 	persisted := new(workspacesv1alpha1.Workspace)
@@ -603,8 +625,12 @@ func TestRetentionDeletionFence(t *testing.T) {
 		scheme := newTestScheme(t)
 
 		lists := 0
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, kubeClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*workspacesv1alpha1.WorkspaceExecList); !ok {
+					return kubeClient.List(ctx, list, opts...)
+				}
+
 				lists++
 				if lists == 2 {
 					require.NoError(t, kubeClient.Create(ctx, lifecycleExec(workspace, workspacesv1alpha1.WorkspaceExecPhasePending)))
@@ -615,7 +641,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		}).Build()
 		persisted, _ := reconcileLifecycle(t, kubeClient, now)
 		assert.True(t, persisted.DeletionTimestamp.IsZero(), "execution arrived while activity status was being persisted")
-		assert.Equal(t, 2, lists, "plan, then recheck at the deletion boundary")
+		assert.Equal(t, 2, lists, "plan, then recheck the WorkspaceExecs at the deletion boundary")
 	})
 
 	t.Run("protects a concurrent policy edit with a delete precondition", func(t *testing.T) {
@@ -625,7 +651,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		workspace := lifecycleWorkspace(now)
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 		scheme := newTestScheme(t)
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
 				current := new(workspacesv1alpha1.Workspace)
 				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(object), current))
@@ -635,7 +661,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 				return kubeClient.Delete(ctx, object, opts...)
 			},
 		}).Build()
-		_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.True(t, apierrors.IsConflict(err), "do not delete with a stale resource version: %v", err)
 
 		persisted := new(workspacesv1alpha1.Workspace)
@@ -653,15 +679,18 @@ func TestRetentionDeletionFence(t *testing.T) {
 		workspace := lifecycleWorkspace(now)
 		workspace.UID = "owner-uid"
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
-		workspace.Status.PodName = workspace.Name
-		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}}
-		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}
+		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}}
 		scheme := newTestScheme(t)
+		armed := false
 
 		runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
 		intercepted := false
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace, pod).WithInterceptorFuncs(interceptor.Funcs{
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
+				if _, ok := object.(*workspacesv1alpha1.Workspace); !ok || !armed {
+					return kubeClient.Delete(ctx, object, opts...)
+				}
+
 				intercepted = true
 				process := lifecycleExec(workspace, "")
 				process.UID = "late-exec-uid"
@@ -676,6 +705,9 @@ func TestRetentionDeletionFence(t *testing.T) {
 				return kubeClient.Delete(ctx, object, opts...)
 			},
 		}).Build()
+		startReadyRuntimes(t, kubeClient, workspace)
+
+		armed = true
 		persisted, _ := reconcileLifecycle(t, kubeClient, now)
 		require.True(t, intercepted)
 
@@ -701,7 +733,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 
 		runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}
 		intercepted := false
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace, pod).WithInterceptorFuncs(interceptor.Funcs{
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &workspacesv1alpha1.WorkspaceExec{}).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace, pod).WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				candidate, ok := object.(*workspacesv1alpha1.Workspace)
 				if ok && candidate.Status.ExecutionAdmissionClosed && !intercepted {
@@ -720,7 +752,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 				return kubeClient.SubResource(subResource).Patch(ctx, object, patch, opts...)
 			},
 		}).Build()
-		_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.True(t, err == nil || apierrors.IsConflict(err), "%v", err)
 		require.True(t, intercepted)
 
@@ -773,24 +805,87 @@ func TestRetentionDeletionFence(t *testing.T) {
 			assert.True(t, persisted.Status.ExecutionAdmissionClosed)
 			assert.False(t, persisted.DeletionTimestamp.IsZero())
 		})
-		t.Run("delete error reopens admission", func(t *testing.T) {
+		// The fence is the write-ahead step of the deletion: it is persisted
+		// before the live scan and the delete, so a failure after that write
+		// must leave a Workspace that no new execution can enter until a pass
+		// either deletes it or finds the deadline gone.
+		t.Run("delete error keeps the fence until a later pass deletes", func(t *testing.T) {
 			t.Parallel()
 
 			workspace := lifecycleWorkspace(now)
 			workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 			scheme := newTestScheme(t)
-			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
-				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
-					return errors.New("injected delete failure")
+			failDelete := true
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*workspacesv1alpha1.Workspace); ok && failDelete {
+						return errors.New("injected delete failure")
+					}
+
+					return c.Delete(ctx, obj, opts...)
 				},
 			}).Build()
-			_, err := (&WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)}).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+			_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 			require.ErrorContains(t, err, "injected delete failure")
+
+			persisted := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+			assert.True(t, persisted.Status.ExecutionAdmissionClosed, "the write-ahead fence survives the failed delete")
+			assert.True(t, persisted.DeletionTimestamp.IsZero())
+
+			failDelete = false
+			persisted, _ = reconcileLifecycle(t, kubeClient, now)
+			assert.False(t, persisted.DeletionTimestamp.IsZero(), "the retried pass deletes behind the same fence")
+		})
+
+		t.Run("a failed fence write issues no delete", func(t *testing.T) {
+			t.Parallel()
+
+			workspace := lifecycleWorkspace(now)
+			workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
+			scheme := newTestScheme(t)
+			failStatus := true
+			deletes := 0
+			isWorkspace := func(obj client.Object) bool {
+				_, ok := obj.(*workspacesv1alpha1.Workspace)
+				return ok
+			}
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if isWorkspace(obj) && failStatus {
+						return errors.New("injected status write failure")
+					}
+
+					return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if isWorkspace(obj) && failStatus {
+						return errors.New("injected status write failure")
+					}
+
+					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if isWorkspace(obj) {
+						deletes++
+					}
+
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).Build()
+			_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+			require.ErrorContains(t, err, "injected status write failure")
+			assert.Zero(t, deletes, "no delete without a persisted fence")
 
 			persisted := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
 			assert.False(t, persisted.Status.ExecutionAdmissionClosed)
 			assert.True(t, persisted.DeletionTimestamp.IsZero())
+
+			failStatus = false
+			persisted, _ = reconcileLifecycle(t, kubeClient, now)
+			assert.False(t, persisted.DeletionTimestamp.IsZero(), "the retried pass writes the fence and deletes")
+			assert.Equal(t, 1, deletes)
 		})
 	})
 }
@@ -864,7 +959,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 		kubeClient := newRetentionTestClient(t, workspace, pod)
 		recent := time.Now().Add(-10 * time.Minute)
 		activity := &stubActivityReader{activity: processruntime.Activity{LastActivity: &recent}}
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity}
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity})
 
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
@@ -901,7 +996,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 				workspace, pod := runningWorkspace("idle", time.Now().Add(-2*time.Hour))
 				workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
 				kubeClient := newRetentionTestClient(t, workspace, pod)
-				reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Activity: testCase.activity}
+				reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Activity: testCase.activity})
 
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 				require.NoError(t, err)
@@ -922,11 +1017,11 @@ func TestRetentionIdleActivity(t *testing.T) {
 		workspace, pod := runningWorkspace("unreachable", time.Now().Add(-2*time.Hour))
 		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
 		kubeClient := newRetentionTestClient(t, workspace, pod)
-		reconciler := &WorkspaceRetentionReconciler{
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{
 			Client:    kubeClient,
 			APIReader: kubeClient,
 			Activity:  &stubActivityReader{err: errors.New("exec failed")},
-		}
+		})
 
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
@@ -954,7 +1049,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 		kubeClient := newRetentionTestClient(t, workspace, pod)
 		stale := now.Add(-4 * time.Minute)
 		activity := &stubActivityReader{err: context.DeadlineExceeded}
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity, Clock: clk}
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity, Clock: clk})
 		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 		desiredState := func() workspacesv1alpha1.WorkspaceDesiredState {
 			persisted := new(workspacesv1alpha1.Workspace)
@@ -990,11 +1085,11 @@ func TestRetentionIdleActivity(t *testing.T) {
 		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: 5 * time.Minute}
 		kubeClient := newRetentionTestClient(t, workspace, pod)
 		stale := time.Now().Add(-10 * time.Minute)
-		reconciler := &WorkspaceRetentionReconciler{
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{
 			Client:    kubeClient,
 			APIReader: kubeClient,
 			Activity:  &stubActivityReader{activity: processruntime.Activity{LastActivity: &stale}},
-		}
+		})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 		require.NoError(t, err)
@@ -1012,7 +1107,7 @@ func TestRetentionIdleActivity(t *testing.T) {
 		workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Hour}
 		kubeClient := newRetentionTestClient(t, workspace, pod)
 		activity := &stubActivityReader{}
-		reconciler := &WorkspaceRetentionReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity}
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Activity: activity})
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
 
@@ -1037,15 +1132,19 @@ func (reader *stubActivityReader) LastActivity(ctx context.Context, _ processrun
 	return reader.activity, reader.err
 }
 
-// runningWorkspace is Ready since readySince, with a running runtime Pod.
+// runningWorkspace is Ready since readySince. Its Pod is a placeholder:
+// newRetentionTestClient replaces it with a real Ready runtime Pod.
 func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Workspace, *corev1.Pod) {
 	workspace := &workspacesv1alpha1.Workspace{
 		Name:              name,
 		Namespace:         testNamespace,
+		UID:               types.UID(name + "-uid"),
 		Finalizers:        []string{workspaceFinalizer},
 		CreationTimestamp: metav1.NewTime(readySince.Add(-time.Minute)),
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Image:        testRuntimeImage,
+			Storage:      &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
 		},
 		Status: workspacesv1alpha1.WorkspaceStatus{
 			PodName: name,
@@ -1061,7 +1160,7 @@ func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Wo
 	}
 	pod := &corev1.Pod{
 		Name: name, Namespace: testNamespace,
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		Labels: map[string]string{placeholderPodLabel: testTrueValue},
 	}
 
 	return workspace, pod
@@ -1072,20 +1171,103 @@ func newRetentionTestClient(t *testing.T, objects ...client.Object) client.Clien
 
 	scheme := newTestScheme(t)
 
-	statusObjects := make([]client.Object, 0, len(objects))
+	// runningWorkspace returns a placeholder Pod; the real runtime Pod comes
+	// from startReadyRuntimes below.
+	objects = slices.DeleteFunc(slices.Clone(objects), isPlaceholderPod)
 
-	for _, object := range objects {
-		if _, ok := object.(*corev1.Pod); !ok {
-			statusObjects = append(statusObjects, object)
-		}
-	}
-
-	return fake.NewClientBuilder().
+	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-		WithStatusSubresource(statusObjects...).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &workspacesv1alpha1.WorkspaceExec{}, &workspacesv1alpha1.Actor{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).
 		WithObjects(objects...).
 		Build()
+
+	startReadyRuntimes(t, kubeClient, objects...)
+
+	return kubeClient
+}
+
+func isPlaceholderPod(obj client.Object) bool {
+	pod, ok := obj.(*corev1.Pod)
+
+	return ok && len(pod.OwnerReferences) == 0 && pod.Labels[placeholderPodLabel] == testTrueValue
+}
+
+const placeholderPodLabel = "test.example.com/placeholder"
+
+// startReadyRuntimes brings every Workspace whose status says Ready=True to a
+// real Ready runtime, the way a manager and kubelet would: the Workspace
+// controller creates the Home PVC and runtime Pod, and the test binds the PVC
+// and marks the Pod Ready between passes. It then moves Ready back to the
+// time the fixture recorded, so retention measures from it.
+func startReadyRuntimes(t *testing.T, kubeClient client.Client, objects ...client.Object) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	for _, obj := range objects {
+		ws, ok := obj.(*workspacesv1alpha1.Workspace)
+		if !ok {
+			continue
+		}
+
+		ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		if ready == nil || ready.Status != metav1.ConditionTrue {
+			continue
+		}
+
+		readySince := ready.LastTransitionTime
+		key := client.ObjectKeyFromObject(ws)
+		current := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, kubeClient.Get(ctx, key, current))
+
+		// The runtime starts right at creation, so no retention deadline
+		// passes while it starts.
+		reconciler := withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(current.CreationTimestamp.Add(time.Second))})
+
+		for range 6 {
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+
+			claims := new(corev1.PersistentVolumeClaimList)
+			require.NoError(t, kubeClient.List(ctx, claims, client.InNamespace(ws.Namespace)))
+
+			for index := range claims.Items {
+				claim := &claims.Items[index]
+				claim.Status.Phase = corev1.ClaimBound
+				require.NoError(t, kubeClient.Status().Update(ctx, claim))
+			}
+
+			pods := new(corev1.PodList)
+			require.NoError(t, kubeClient.List(ctx, pods, client.InNamespace(ws.Namespace)))
+
+			for index := range pods.Items {
+				pod := &pods.Items[index]
+				pod.Status.Phase = corev1.PodRunning
+				pod.Status.Conditions = []corev1.PodCondition{
+					{
+						Type:   corev1.PodReady,
+						Status: corev1.ConditionTrue,
+					},
+				}
+				require.NoError(t, kubeClient.Status().Update(ctx, pod))
+			}
+
+			require.NoError(t, kubeClient.Get(ctx, key, current))
+
+			if meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) {
+				break
+			}
+		}
+
+		require.True(t, meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady), "Workspace %s must start: %+v", ws.Name, meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady))
+
+		meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady).LastTransitionTime = readySince
+		current.Status.RunningSince = ws.Status.RunningSince
+		current.Status.LastActivityTime = ws.Status.LastActivityTime
+		current.Status.Lifecycle = ws.Status.Lifecycle
+		require.NoError(t, kubeClient.Status().Update(ctx, current))
+	}
 }
 
 func TestRetentionStatus(t *testing.T) {
@@ -1205,18 +1387,17 @@ func TestRetentionStatus(t *testing.T) {
 
 		cachedCounter := k8stest.NewCallCounter()
 		liveCounter := k8stest.NewCallCounter()
-		rec := &WorkspaceRetentionReconciler{
+		rec := withRetentionDefaults(t, &WorkspaceReconciler{
 			Client:    cachedCounter.Wrap(base),
 			APIReader: liveCounter.Wrap(base),
 			Clock:     clocktesting.NewFakeClock(now.Add(time.Minute)),
-		}
+		})
 
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 		_, err := rec.Reconcile(context.Background(), req)
 		require.NoError(t, err)
 
-		// Only the Runner's WithLiveFetch GET should hit APIReader (no redundant defer reopen GET).
-		assert.Equal(t, int64(1), liveCounter.Snapshot().Gets, "normal retention pass must not issue extra live reopen GET")
+		assert.Zero(t, liveCounter.Snapshot().Gets, "a converged retention pass reads only the cache")
 		assert.Zero(t, cachedCounter.Snapshot().StatusWrites(), "converged retention pass must emit zero status writes")
 
 		// Simulate crash recovery where ExecutionAdmissionClosed was left persisted as true.

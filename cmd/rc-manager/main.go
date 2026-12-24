@@ -408,6 +408,9 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Config:               cfgRuntime.store,
 				RolloutMetrics:       cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents:   cfgRuntime.reloadEvents,
+				EventRecorder:        mgr.GetEventRecorder("workspaces-workspace"),
+				History:              deps.processRuntime,
+				Activity:             deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
@@ -446,15 +449,6 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Scheme:    mgr.GetScheme(),
 				Recorder:  mgr.GetEventRecorder("devices-warmpool"),
 				Config:    cfgRuntime.store,
-			}).SetupWithManager,
-		},
-		{
-			Name: "workspaces-workspace-retention",
-			Setup: (&workspacectrl.WorkspaceRetentionReconciler{
-				Client:   mgr.GetClient(),
-				History:  deps.processRuntime,
-				Activity: deps.processRuntime,
-				Config:   cfgRuntime.store,
 			}).SetupWithManager,
 		},
 		{

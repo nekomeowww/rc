@@ -71,10 +71,9 @@ type PlannedRuntimeDefinition struct {
 	// Resolution is the resolver's decision, including the plan fingerprint
 	// and the skipped RuntimeDefinitions.
 	//
-	// TODO: the Workspace controller does not record Resolution.Runtime() in
-	// status.runtime or act on its Action yet; it still compares topology
-	// hashes. Ticket T3 records status.runtime, passes the recorded runtime as
-	// runtimedefinition.Current, and applies the update policy.
+	// The Workspace controller records Resolution.Runtime() in status.runtime
+	// and acts on Resolution.Action. When resolution fails, Resolution is the
+	// only field set.
 	Resolution         runtimedefinition.Decision
 	Placement          rcplatform.Placement
 	HostUsers          *bool
@@ -111,7 +110,28 @@ func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDe
 // Plane identity) against its Capabilities and Feature Gates, merges its Pod
 // requirements with the workload's, and plans the home volume in one pure
 // pass.
+//
+// TODO: the warm pool still reports a rejection as a
+// reconcilex.PermanentRejection. Move it to ResolveRuntimePlan when the warm
+// pool controller runs on a phase table.
 func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
+	plan, err := ResolveRuntimePlan(in)
+	if err != nil {
+		return nil, err
+	}
+
+	if rejection := plan.Resolution.Rejection; rejection != nil {
+		return nil, reconcilex.PermanentRejection(rejection.Reason, rejection.String())
+	}
+
+	return plan, nil
+}
+
+// ResolveRuntimePlan is PlanRuntimeDefinition for callers that act on a
+// failed resolution: when the resolver rejects the workload, it returns a plan
+// whose only field is Resolution, which holds the Rejection and the Hold or
+// Block action, and a nil error.
+func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	rcName := in.EvalContext.RuntimeClass
 	if in.OS != "" && in.OS != corev1.Linux {
 		home, err := planHomeVolume(in.HomeVolume, rcName, nil)
@@ -134,10 +154,7 @@ func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition
 		Current:     in.Current,
 	})
 	if !decision.Resolved() {
-		// TODO: ActionHold must keep a running Workspace Pod and its recorded
-		// runtime; a rejection here is reported the same way for ActionBlock.
-		// Ticket T3 reports RuntimeResolved=False and keeps the Pod on Hold.
-		return nil, reconcilex.PermanentRejection(decision.Rejection.Reason, decision.Rejection.String())
+		return &PlannedRuntimeDefinition{Resolution: decision}, nil
 	}
 
 	def := decision.Plan.Definition
@@ -310,11 +327,17 @@ func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDe
 }
 
 // ResolveRuntime applies placement, storage defaults and GPU requirements
-// before a Workspace can claim a warm Pod or create storage.
+// before a Workspace can claim a warm Pod or create storage. hasPod reports
+// whether the Workspace has a runtime Pod now.
+//
+// When the resolver rejects the Workspace, ResolveRuntime still sets
+// resolved.RuntimeDef so the caller can read the Decision, and returns a
+// *BlockedError naming the rejection.
 func (resolved *ResolvedWorkspace) ResolveRuntime(
 	workspace *workspacesv1alpha1.Workspace,
 	home *corev1.PersistentVolumeClaim,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
+	hasPod bool,
 ) error {
 	mgrCfg := resolved.ManagerConfig
 	resolved.HomeVolume.Requested = mgrCfg.HomeVolumeMode()
@@ -326,9 +349,15 @@ func (resolved *ResolvedWorkspace) ResolveRuntime(
 		resolved.HomeVolume.Existing = cfval.Observed(ptr.Deref(home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem))
 	}
 
-	rtPlan, err := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, runtimeDefs)
+	rtPlan, err := mgrCfg.PlanRuntimeDefinitionForWorkspace(workspace, resolved, runtimeDefs, hasPod)
 	if err != nil {
 		return err
+	}
+
+	if rejection := rtPlan.Resolution.Rejection; rejection != nil {
+		resolved.RuntimeDef = rtPlan
+
+		return Block(rejection.Reason, rejection.String())
 	}
 
 	resolved.Storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
@@ -355,6 +384,7 @@ func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 	workspace *workspacesv1alpha1.Workspace,
 	resolved *ResolvedWorkspace,
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
+	hasPod bool,
 ) (*PlannedRuntimeDefinition, error) {
 	in := cfg.RuntimeInput(runtimeDefs)
 	in.Kind = "Workspace"
@@ -365,11 +395,30 @@ func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 	in.HomeVolume = resolved.HomeVolume
 	in.DataPlaneEnabled = workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled
 	in.Current = runtimedefinition.Current{
-		HasPod:   workspace.Status.PodName != "",
+		HasPod:   hasPod,
 		Recorded: workspace.Status.Runtime,
 	}
 
-	return PlanRuntimeDefinition(in)
+	// A Workspace without a Pod whose applied definition was deleted resolves
+	// again from the definitions that exist now (ADR 0016). The caller
+	// records a Warning Event naming the old and the new definition.
+	if !hasPod && AppliedRuntimeDefinitionDeleted(workspace.Status.Runtime, runtimeDefs) {
+		in.Current.Recorded = nil
+	}
+
+	return ResolveRuntimePlan(in)
+}
+
+// AppliedRuntimeDefinitionDeleted reports whether recorded names an applied
+// RuntimeDefinition that is not in defs.
+func AppliedRuntimeDefinitionDeleted(recorded *runtimedef.ResolvedRuntime, defs []configsv1alpha1.RuntimeDefinition) bool {
+	if recorded == nil || recorded.Definition == nil {
+		return false
+	}
+
+	return !lo.ContainsBy(defs, func(def configsv1alpha1.RuntimeDefinition) bool {
+		return def.Name == recorded.Definition.Name
+	})
 }
 
 type homeVolumeInput struct {

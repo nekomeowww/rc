@@ -18,7 +18,6 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,7 +30,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -73,7 +71,7 @@ func serviceWorkspace() *workspacesv1alpha1.Workspace {
 						{
 							Name: "GATEWAY",
 							ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-								Name: "gateway",
+								Name: testGatewayConfigMap,
 								Key:  "url",
 							}},
 						},
@@ -139,7 +137,7 @@ func TestResolveWorkspaceServices(t *testing.T) {
 		ctx := context.Background()
 		scheme := newTestScheme(t)
 
-		configMap := &corev1.ConfigMap{Name: "gateway", Namespace: testNamespace}
+		configMap := &corev1.ConfigMap{Name: testGatewayConfigMap, Namespace: testNamespace}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Config: newTestManagerConfigStore(t)}
 		ws := serviceWorkspace()
@@ -150,10 +148,10 @@ func TestResolveWorkspaceServices(t *testing.T) {
 		domainWS := &workspace.Workspace{Raw: ws, Plan: resolved}
 
 		err := domainWS.ResolveServices(newTestSession(ctx, reconciler))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
-		require.True(t, ok)
+		rej, ok := workspaceobj.AsBlockedError(err)
+		require.True(t, ok, "got %v", err)
 		assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
-		assert.Positive(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RetryAfter, "the Secret watch wakes the Workspace instead of a poll")
 		assert.Contains(t, rej.Message, testServiceSecret)
 
 		secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}

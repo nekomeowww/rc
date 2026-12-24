@@ -34,43 +34,55 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// TryClaimWarmPoolPod atomically adopts a Ready, compatible Pod (and its Home
-// and optional Docker PVCs) from ws.Raw.Spec.WarmPoolRef. It is idempotent
-// across partial failures (such as Pod adoption succeeding before status checkpoint).
-func (ws *Workspace) TryClaimWarmPoolPod(
-	session reconcilex.Session,
-	commitClaimedStatus func(podName, homeClaimName string, observedGeneration int64) error,
-) (bool, error) {
+// WarmClaim names the warm pool Pod and Home PVC a Workspace adopted.
+type WarmClaim struct {
+	PodName       string
+	HomeClaimName string
+}
+
+// TryClaimWarmPoolPod adopts a Ready, compatible Pod (and its Home and
+// optional Docker PVCs) from ws.Raw.Spec.WarmPoolRef and returns what it
+// adopted, or nil when no Pod was claimed. Call it only while the Workspace
+// has no runtime Pod and no Home PVC.
+//
+// It needs no status write before the adoption: an adopted Pod carries the
+// Workspace as its controller and the claimed state label, so a pass that
+// crashed after adopting the Pod but before adopting its PVCs finds the Pod
+// again and finishes.
+func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim, error) {
 	raw, resolved := ws.Raw, ws.Plan
 	mgrCfg := resolved.ManagerConfig
 
 	poolName := workspaceobj.WorkspaceWarmPoolName(raw, mgrCfg.DefaultWarmPool())
 	if !workspaceobj.WorkspaceEligibleForWarmPool(raw, resolved, poolName) {
-		return false, nil
+		return nil, nil
 	}
 
-	// Idempotency: finish binding an already-adopted warm Pod rather than claiming a second one.
+	// Idempotency: finish binding an already-adopted warm Pod rather than
+	// claiming a second one.
+	// NOTICE: this is a live read because adopting a second Pod cannot be
+	// undone, and the cache may not show the adoption of the last pass yet.
 	existing, err := warmpods.FindOneClaimedLiveOf(session, raw)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if existing != nil {
-		return ws.finalizeWarmPodClaim(session, existing, nil, commitClaimedStatus)
+		return ws.finalizeWarmPodClaim(session, existing, nil)
 	}
 	if resolved.RuntimeDef == nil {
-		return false, nil
+		return nil, nil
 	}
 
 	runtimeHash, err := mgrCfg.WarmRuntimeHash(resolved.RuntimeDef)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	desiredResources := workspaceobj.ResolveResources(raw.Spec, resolved.GPUResources)
 
-	candidates, err := warmpods.FindManyAvailableLiveByName(session, raw.Namespace, poolName)
+	candidates, err := warmpods.FindManyAvailableByName(session, raw.Namespace, poolName)
 	if err != nil {
-		return false, fmt.Errorf("list warm pool Pods for claim: %w", err)
+		return nil, fmt.Errorf("list warm pool Pods for claim: %w", err)
 	}
 
 	for index := range candidates {
@@ -91,7 +103,7 @@ func (ws *Workspace) TryClaimWarmPoolPod(
 
 		home, err := ws.findMatchingWarmHome(session, &candidate)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if home == nil {
 			continue
@@ -116,13 +128,13 @@ func (ws *Workspace) TryClaimWarmPoolPod(
 				continue
 			}
 
-			return false, fmt.Errorf("adopt warm Pod %s: %w", candidate.Name, err)
+			return nil, fmt.Errorf("adopt warm Pod %s: %w", candidate.Name, err)
 		}
 
-		return ws.finalizeWarmPodClaim(session, &candidate, home, commitClaimedStatus)
+		return ws.finalizeWarmPodClaim(session, &candidate, home)
 	}
 
-	return false, nil
+	return nil, nil
 }
 
 // findMatchingWarmHome checks the provisioned Home PVC before transferring Pod ownership.
@@ -157,13 +169,12 @@ func (ws *Workspace) finalizeWarmPodClaim(
 	session reconcilex.Session,
 	candidate *corev1.Pod,
 	home *corev1.PersistentVolumeClaim,
-	commitClaimedStatus func(podName, homeClaimName string, observedGeneration int64) error,
-) (bool, error) {
+) (*WarmClaim, error) {
 	raw := ws.Raw
 
 	homePVCName := workspaceobj.PodHomeClaimName(candidate)
 	if homePVCName == "" {
-		return false, fmt.Errorf("adopted warm Pod %s has no home PVC", candidate.Name)
+		return nil, fmt.Errorf("adopted warm Pod %s has no home PVC", candidate.Name)
 	}
 
 	dockerPVCName := workspaceobj.PodDockerClaimName(candidate)
@@ -179,7 +190,7 @@ func (ws *Workspace) finalizeWarmPodClaim(
 
 			pvc, err = session.Kube().GetOne[*corev1.PersistentVolumeClaim](session, types.NamespacedName{Namespace: raw.Namespace, Name: pvcName})
 			if err != nil {
-				return false, fmt.Errorf("get warm PVC %s during claim: %w", pvcName, err)
+				return nil, fmt.Errorf("get warm PVC %s during claim: %w", pvcName, err)
 			}
 		}
 
@@ -198,15 +209,8 @@ func (ws *Workspace) finalizeWarmPodClaim(
 				return nil
 			})
 			if err != nil {
-				return false, fmt.Errorf("transfer ownership of warm PVC %s: %w", pvcName, err)
+				return nil, fmt.Errorf("transfer ownership of warm PVC %s: %w", pvcName, err)
 			}
-		}
-	}
-
-	if commitClaimedStatus != nil {
-		err := commitClaimedStatus(candidate.Name, homePVCName, raw.Generation)
-		if err != nil {
-			return false, fmt.Errorf("record claimed warm Pod on Workspace status: %w", err)
 		}
 	}
 
@@ -218,5 +222,5 @@ func (ws *Workspace) finalizeWarmPodClaim(
 		"homePVC", homePVCName,
 	)
 
-	return true, nil
+	return &WarmClaim{PodName: candidate.Name, HomeClaimName: homePVCName}, nil
 }

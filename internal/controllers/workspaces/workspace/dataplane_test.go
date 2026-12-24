@@ -18,7 +18,6 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -33,7 +32,6 @@ import (
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestReconcileDataPlane(t *testing.T) {
@@ -226,7 +224,7 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 	require.Nil(t, resolved.DataPlane)
 	require.Nil(t, resolved.DataPlaneStatus)
 
-	rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+	rej, ok := asRejection(err)
 	require.True(t, ok)
 	require.Positive(t, rej.RequeueAfter)
 	require.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, rej.Reason)

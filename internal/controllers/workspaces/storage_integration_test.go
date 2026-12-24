@@ -396,8 +396,10 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		Expect(storagev1.AddToScheme(scheme)).To(Succeed())
 		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
-		liveClient, err := client.New(cfg, client.Options{Scheme: scheme})
+		direct, err := client.New(cfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
+
+		liveClient := withCacheIndexes(direct)
 
 		reconciler := &workspacectrl.WorkspaceReconciler{
 			Client:    liveClient,
@@ -521,6 +523,6 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		Expect(k8sClient.Get(ctx, key, workspace)).To(Succeed())
 		Expect(workspace.Status.HomeStorageCapacity).NotTo(BeNil())
 		Expect(*workspace.Status.HomeStorageCapacity).To(Equal(resource.MustParse("50Gi")))
-		Expect(meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing)).To(BeNil())
+		Expect(meta.IsStatusConditionFalse(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing)).To(BeTrue())
 	})
 })

@@ -22,7 +22,9 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	workspace "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -46,8 +48,13 @@ func ownershipScheme(t *testing.T) *runtime.Scheme {
 }
 
 // indexedFake registers the Workspace mount index the manager registers.
+// indexedFake registers the field indexes of the manager cache, including
+// the ones the Workspace controller lists by.
 func indexedFake(scheme *runtime.Scheme) *fake.ClientBuilder {
-	return fake.NewClientBuilder().WithScheme(scheme).WithIndex(&workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues)
+	return fake.NewClientBuilder().WithScheme(scheme).
+		WithIndex(&workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
+		WithIndex(&repositoriesv1alpha1.Worktree{}, workspace.WorktreeHolderIndex, workspace.WorktreeHolderIndexValues)
 }
 
 func ownershipStorage(t *testing.T) (*repositoriesv1alpha1.Repository, *repositoriesv1alpha1.Worktree, *corev1.PersistentVolumeClaim) {
@@ -127,8 +134,8 @@ func TestDirectPVCDeletionIgnoresUnadmittedDesiredMount(t *testing.T) {
 	ctx := t.Context()
 	_, worktree, claim := ownershipStorage(t)
 	scheme := ownershipScheme(t)
-	workspace := &workspacesv1alpha1.Workspace{Name: "suspended-consumer", Namespace: ownershipNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: true}}}}
-	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, workspace).Build()
+	consumer := &workspacesv1alpha1.Workspace{Name: "suspended-consumer", Namespace: ownershipNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: true}}}}
+	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, consumer).Build()
 	require.NoError(t, kube.Delete(ctx, claim))
 
 	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
@@ -160,9 +167,9 @@ func TestDeletingWorkspaceDoesNotBlockWorktreeGC(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	now := metav1.Now()
-	workspace := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, DeletionTimestamp: &now, Finalizers: []string{metav1.FinalizerDeleteDependents}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
+	consumer := &workspacesv1alpha1.Workspace{Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID, DeletionTimestamp: &now, Finalizers: []string{metav1.FinalizerDeleteDependents}, Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}}}
 	worktree := &repositoriesv1alpha1.Worktree{Name: ownershipWorktreeName, Namespace: ownershipNamespace, UID: ownershipWorktreeUID, DeletionTimestamp: &now, Finalizers: []string{worktreeDeletionFinalizer}}
-	kube := indexedFake(scheme).WithObjects(workspace, worktree).Build()
+	kube := indexedFake(scheme).WithObjects(consumer, worktree).Build()
 	r := &WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
 	// ROOT CAUSE: foreground GC waits for the dependent's finalizer, while
 	// the finalizer counted its deleting owner as a live reference forever.

@@ -343,7 +343,7 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
 		WithObjects(workspace, home).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
 				if _, ok := object.(*corev1.Pod); ok {

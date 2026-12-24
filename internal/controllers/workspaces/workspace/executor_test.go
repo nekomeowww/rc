@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -67,8 +68,8 @@ func TestExecutorLeases(t *testing.T) {
 				{Name: "first-actor", Namespace: workspace.Namespace, UID: "first-uid"},
 				{Name: "second", Namespace: workspace.Namespace, UID: "second-uid"},
 			}
-			kube := newRetentionTestClient(t, workspace, pod, actors[0], actors[1])
-			rec := &WorkspaceRetentionReconciler{Client: kube, APIReader: kube, Clock: clocktesting.NewFakeClock(now)}
+			kube := newRetentionTestClient(t, workspace, pod, actors[0], actors[1], executorSecret(workspace))
+			rec := withRetentionDefaults(t, &WorkspaceReconciler{Client: kube, APIReader: kube, Clock: clocktesting.NewFakeClock(now)})
 			key := client.ObjectKeyFromObject(workspace)
 			reconcileWorkspace := func() {
 				t.Helper()
@@ -149,8 +150,8 @@ func TestExecutorWake(t *testing.T) {
 			workspace.Spec.Needy = &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}
 			workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
 			actor := &workspacesv1alpha1.Actor{Name: testLeaseActorName, Namespace: workspace.Namespace, UID: "actor-uid"}
-			kube := newRetentionTestClient(t, workspace, pod, actor)
-			rec := &WorkspaceRetentionReconciler{Client: kube, APIReader: kube, Clock: clocktesting.NewFakeClock(now)}
+			kube := newRetentionTestClient(t, workspace, pod, actor, executorSecret(workspace))
+			rec := withRetentionDefaults(t, &WorkspaceReconciler{Client: kube, APIReader: kube, Clock: clocktesting.NewFakeClock(now)})
 			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 			_, err := rec.Reconcile(ctx, request)
 			require.NoError(t, err)
@@ -244,7 +245,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	scheme := newTestScheme(t)
 
-	workspace, pod := runningWorkspace("executor", now.Add(-2*time.Hour))
+	workspace, _ := runningWorkspace("executor", now.Add(-2*time.Hour))
 	workspace.UID = testLeasedWorkspaceUID
 	workspace.Spec.Needy = &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}
 	workspace.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
@@ -259,9 +260,11 @@ func TestActorExecutorLifecycle(t *testing.T) {
 		},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(workspace, actor, pod, &appsv1.Deployment{}).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
-		WithObjects(workspace, pod, actor).Build()
+		WithStatusSubresource(workspace, actor, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}, &appsv1.Deployment{}).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithObjects(workspace, actor, executorSecret(workspace)).Build()
+	startReadyRuntimes(t, kube, workspace)
+
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("needy:\n  image: registry.example.com/needy:1\n  kvmResource: example.com/kvm\n"), "1")
 	require.NoError(t, err)
 
@@ -289,7 +292,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	require.Len(t, services, 1)
 	assert.Equal(t, workspaceobj.NeedyExecutorServiceName, services[0].Name)
 
-	retention := &WorkspaceRetentionReconciler{Client: kube, APIReader: kube, Clock: clocktesting.NewFakeClock(now)}
+	retention := withRetentionDefaults(t, &WorkspaceReconciler{Client: kube, APIReader: kube, Clock: clocktesting.NewFakeClock(now)})
 	wsRequest := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)}
 	_, err = retention.Reconcile(ctx, wsRequest)
 	require.NoError(t, err)
@@ -320,9 +323,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, wsRequest.NamespacedName, workspace))
 	assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, workspace.Spec.DesiredState)
-	// Publish readiness for the resumed spec, as the Workspace controller does.
-	workspace.Status.Conditions[0].ObservedGeneration = workspace.Generation
-	require.NoError(t, kube.Status().Update(ctx, workspace))
+	require.True(t, meta.IsStatusConditionTrue(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady), "the wake keeps the running runtime")
 
 	_, err = actorRec.Reconcile(ctx, actorRequest)
 	require.NoError(t, err)
@@ -387,4 +388,13 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 	workspace.Spec.Services[0].Name = workspaceobj.NeedyExecutorServiceName
 	_, _, reason, _ = workspaceobj.CompileWorkspaceServices(workspace) //nolint:dogsled // test only inspects failure reason
 	assert.Equal(t, workspaceobj.ReasonInvalidServiceEnvironment, reason)
+}
+
+// executorSecret is the executor runner credential the needy namespace
+// controller creates for an executor Workspace.
+func executorSecret(workspace *workspacesv1alpha1.Workspace) *corev1.Secret {
+	return &corev1.Secret{
+		Name:      needypod.ExecutorSecretName(workspace.Name),
+		Namespace: workspace.Namespace,
+	}
 }

@@ -338,9 +338,10 @@ func selectWinner(defs []Definition, ctx managerconfig.EvalContext) (*Definition
 // checkNoFallback rejects when the recorded applied definition was deleted or
 // is no longer accepted: the resolver never falls back to another candidate.
 //
-// REVIEW: ADR 0016 also blocks a workload without a Pod in this case, and
-// nothing defines how it recovers from a deleted definition other than
-// clearing status.runtime. Ticket T3 decides who clears it.
+// NOTICE: ADR 0016 lets a workload without a Pod resolve again after its
+// applied definition was deleted. The caller handles that case by passing no
+// Recorded runtime (see workspaces.AppliedRuntimeDefinitionDeleted), so this
+// check only sees a deleted definition while a Pod runs on it.
 func checkNoFallback(defs []Definition, recorded *runtimedef.ResolvedRuntime) *Rejection {
 	if recorded == nil || recorded.Definition == nil {
 		return nil

@@ -2,7 +2,6 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"strings"
 	"testing"
 
@@ -13,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -27,8 +27,8 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/version"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -168,13 +168,13 @@ func TestLXCFS(t *testing.T) {
 		}
 
 		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.NotEqual(t, "ReservedMountName", rej.Reason, "allow the name while LXCFS is disabled")
 
 		resolved.LXCFSDir = testLXCFSDir
 		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
-		rej, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok = asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "ReservedMountName", rej.Reason, "reject a mount name that collides with an LXCFS volume")
 	})
@@ -266,7 +266,7 @@ func TestWindowsRuntime(t *testing.T) {
 		for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 			ws.Spec.Mounts[0].Path = invalidPath
 			err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
-			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			rej, ok := asRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
 		}
@@ -308,10 +308,10 @@ func TestWindowsRuntime(t *testing.T) {
 
 		ws.Spec.Mounts[0].ReadOnly = true
 		err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "WorktreeNotReady", rej.Reason)
-		assert.Positive(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RequeueAfter, "the Worktree watch starts the next pass")
 	})
 
 	t.Run("builds the environment editor", func(t *testing.T) {
@@ -362,7 +362,7 @@ func TestRuntimeOSValidationAndDefaultImage(t *testing.T) {
 
 	ws.Spec.NodeSelector = map[string]string{corev1.LabelOSStable: "linux"}
 	_, err = resolveWorkspaceBase(context.Background(), reconciler, ws)
-	rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+	rej, ok := asRejection(err)
 	requirements.True(ok)
 	assert.Equal(t, "OSPlacementConflict", rej.Reason)
 
@@ -718,8 +718,24 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 		assert.Equal(t, workspaceobj.ReasonWorkspaceReady, fixture.readyReason(t))
 	})
 
-	t.Run("enqueues Workspace from labeled devices Secret only", func(t *testing.T) {
+	t.Run("enqueues Workspaces from a referenced or labeled devices Secret only", func(t *testing.T) {
 		t.Parallel()
+
+		referencing := &workspacesv1alpha1.Workspace{
+			Name:      "referencing",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				SecretRefs: []workspacesv1alpha1.LocalReference{
+					{Name: "referenced-secret"},
+				},
+			},
+		}
+		kube := k8stest.NewFakeClientBuilder(t, referencing).
+			WithIndex(&workspacesv1alpha1.Workspace{}, workspaceObjectRefIndex.Field, func(obj client.Object) []string {
+				return referencedObjects(obj.(*workspacesv1alpha1.Workspace))
+			}).
+			Build()
+		r := &WorkspaceReconciler{Client: kube}
 
 		unlabeled := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
@@ -727,7 +743,20 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 				Namespace: testNamespace,
 			},
 		}
-		assert.Nil(t, workspaceForDevicesSecret(t.Context(), unlabeled))
+		assert.Empty(t, r.workspacesForSecret(t.Context(), unlabeled))
+
+		referenced := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+				Name:      "referenced-secret",
+				Namespace: testNamespace,
+			},
+		}
+		assert.Equal(t, []reconcile.Request{
+			{
+				Namespace: testNamespace,
+				Name:      referencing.Name,
+			},
+		}, r.workspacesForSecret(t.Context(), referenced))
 
 		labeled := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
@@ -743,6 +772,6 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 				Namespace: testNamespace,
 				Name:      testWorkspaceName,
 			},
-		}, workspaceForDevicesSecret(t.Context(), labeled))
+		}, r.workspacesForSecret(t.Context(), labeled))
 	})
 }

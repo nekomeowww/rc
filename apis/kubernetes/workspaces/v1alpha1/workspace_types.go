@@ -40,12 +40,30 @@ const (
 	WorkspaceDesiredStateSuspended                   WorkspaceDesiredState    = "Suspended"
 	WorkspaceRetentionPolicyRetain                   WorkspaceRetentionPolicy = "Retain"
 	WorkspaceRetentionPolicyDeleteAfterProcessesExit WorkspaceRetentionPolicy = "DeleteAfterProcessesExit"
-	WorkspaceConditionDegraded                                                = "Degraded"
 	WorkspaceConditionReady                                                   = ConditionReady
 	WorkspaceConditionOutdated                                                = ConditionOutdated
 	WorkspaceConditionStorageReady                                            = ConditionStorageReady
 	WorkspaceConditionResourcesResizing                                       = ConditionResourcesResizing
 	WorkspaceConditionStorageResizing                                         = ConditionStorageResizing
+	// WorkspaceConditionRuntimeResolved reports whether the Workspace resolves
+	// to one Workspace Plan: its platform, Environments, image, and exactly one
+	// RuntimeDefinition (ADR 0016). A running Workspace Pod keeps running when
+	// it becomes False, so it does not count toward Ready.
+	WorkspaceConditionRuntimeResolved = "RuntimeResolved"
+	// WorkspaceConditionDependenciesReady reports whether every object the
+	// Workspace Plan mounts or reads exists and is ready: Worktrees,
+	// Repositories, ConfigMaps, Secrets, credentials, and services.
+	WorkspaceConditionDependenciesReady = "DependenciesReady"
+	// WorkspaceConditionSuspended is True while desiredState is Suspended. Its
+	// reason tells whether suspension has finished (Suspended) or is still
+	// stopping the Workspace Pod or archiving the home volume.
+	WorkspaceConditionSuspended = "Suspended"
+	// WorkspaceConditionRuntimeReady reports whether the Workspace Pod runs and
+	// is ready.
+	WorkspaceConditionRuntimeReady = "RuntimeReady"
+	// WorkspaceConditionMountsReady reports whether every Linux Worktree hot
+	// mount runs in the Workspace Pod.
+	WorkspaceConditionMountsReady = "MountsReady"
 	// WorkspaceConditionDeletionBlocked is True only while the Workspace is
 	// deleting and its cleanup finalizer waits; the reason names the first blocker.
 	WorkspaceConditionDeletionBlocked = "DeletionBlocked"
@@ -70,7 +88,7 @@ const (
 	// controller is replacing it.
 	WorkspaceReasonRuntimeMissing = "RuntimeMissing"
 	// WorkspaceReasonRuntimeTerminal means the runtime Pod reached Succeeded or
-	// Failed. The Degraded reason tells which (RuntimeCompleted or RuntimeFailed).
+	// Failed. The RuntimeReady message tells which, and why.
 	WorkspaceReasonRuntimeTerminal = "RuntimeTerminal"
 	// WorkspaceReasonWaitingForExecutions means deletion waits for this
 	// Workspace's WorkspaceExecs to stop and be removed.
@@ -88,12 +106,18 @@ const (
 	WorkspaceReasonInvalidAccessToken = "InvalidAccessToken"
 )
 
-// Outdated reasons published for a blank Workspace.
+// Outdated reasons published for a Workspace.
 const (
 	// WorkspaceReasonImageChangePending means the runtime Pod uses an image
 	// other than the desired image: spec.image, or the controller's base image
 	// when spec.image is empty. The next runtime Pod uses the desired image.
 	WorkspaceReasonImageChangePending = "ImageChangePending"
+	// WorkspaceReasonRuntimeDefinitionAdvanced means the Workspace Plan
+	// fingerprint differs from the one the Workspace Pod was created from,
+	// because the applied RuntimeDefinition or a Feature Gate changed. Under
+	// updatePolicy ReplaceWhenIdle the controller replaces the Pod when no
+	// process is active; under Pin it keeps the Pod.
+	WorkspaceReasonRuntimeDefinitionAdvanced = "RuntimeDefinitionAdvanced"
 )
 
 // Reasons recorded in status.lifecycle.lastAutomaticSuspendReason.

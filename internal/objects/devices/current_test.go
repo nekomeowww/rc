@@ -60,4 +60,15 @@ func TestNewCurrent(t *testing.T) {
 		assert.Nil(t, current.Recorded)
 		assert.Equal(t, "old", deleted)
 	})
+	t.Run("resolves fresh without a Pod when the recorded definition was created again under the same name", func(t *testing.T) {
+		t.Parallel()
+
+		recreated := []configsv1alpha1.RuntimeDefinition{
+			{Name: recorded.Definition.Name, UID: "uid-recreated"},
+		}
+
+		current, deleted := NewCurrent(false, recorded, recreated)
+		assert.Nil(t, current.Recorded)
+		assert.Equal(t, recorded.Definition.Name, deleted)
+	})
 }

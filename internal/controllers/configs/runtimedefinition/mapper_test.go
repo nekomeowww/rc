@@ -66,6 +66,19 @@ func TestNamespaceMapper(t *testing.T) {
 			defs: []*configsv1alpha1.RuntimeDefinition{definition("team-*")},
 			want: []ctrl.Request{request("team-a", "a"), request("team-b", "b")},
 		},
+		// ROOT CAUSE:
+		//
+		// hasGlob looked only for '*', '?', and '['. A pattern with a
+		// path.Match escape such as `team\-a` selects team-a during
+		// resolution, but the mapper took it for a literal namespace and
+		// listed the namespace "team\-a", so no warm pool woke.
+		//
+		// A backslash now counts as a pattern character.
+		{
+			name: "enqueues the objects an escaped pattern selects",
+			defs: []*configsv1alpha1.RuntimeDefinition{definition(`team\-a`)},
+			want: []ctrl.Request{request("team-a", "a")},
+		},
 		{
 			name: "enqueues every object without a namespace selector",
 			defs: []*configsv1alpha1.RuntimeDefinition{definition()},

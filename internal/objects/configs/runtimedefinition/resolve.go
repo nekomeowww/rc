@@ -287,7 +287,7 @@ func resolvePlan(in Input, candidates []*Definition) (*Plan, *Rejection) {
 	var applied runtimedef.Definition
 	if winner != nil {
 		applied = winner.Spec
-		plan.Applied = &runtimedef.AppliedDefinition{Name: winner.Name, Generation: winner.Generation}
+		plan.Applied = &runtimedef.AppliedDefinition{Name: winner.Name, UID: winner.UID, Generation: winner.Generation}
 		plan.UpdatePolicy = winner.UpdatePolicy
 		source = fmt.Sprintf("RuntimeDefinition %q", winner.Name)
 	}
@@ -352,6 +352,8 @@ func selectWinner(candidates []*Definition) (*Definition, *Rejection) {
 
 // checkNoFallback rejects when the recorded applied definition was deleted or
 // is no longer accepted: the resolver never falls back to another candidate.
+// A definition with the recorded name but another UID was deleted and created
+// again, so it counts as deleted.
 //
 // NOTICE: ADR 0016 lets a workload without a Pod resolve again after its
 // applied definition was deleted. The caller handles that case by passing no
@@ -362,9 +364,10 @@ func checkNoFallback(defs []Definition, recorded *runtimedef.ResolvedRuntime) *R
 		return nil
 	}
 
-	name := recorded.Definition.Name
+	applied := recorded.Definition
+	name := applied.Name
 
-	def, ok := lo.Find(defs, func(def Definition) bool { return def.Name == name })
+	def, ok := lo.Find(defs, func(def Definition) bool { return applied.Identifies(def.Name, def.UID) })
 	switch {
 	case !ok:
 		return &Rejection{
@@ -395,8 +398,8 @@ func decideAction(in Input, plan *Plan) Action {
 
 	// Pin if either the previously applied or the newly applied definition pins.
 	policy := plan.UpdatePolicy
-	if recorded.Definition != nil && (plan.Applied == nil || recorded.Definition.Name != plan.Applied.Name) {
-		previous, ok := lo.Find(in.Definitions, func(def Definition) bool { return def.Name == recorded.Definition.Name })
+	if recorded.Definition != nil && (plan.Applied == nil || !recorded.Definition.Identifies(plan.Applied.Name, plan.Applied.UID)) {
+		previous, ok := lo.Find(in.Definitions, func(def Definition) bool { return recorded.Definition.Identifies(def.Name, def.UID) })
 		if ok && previous.UpdatePolicy == configsv1alpha1.RuntimeDefinitionUpdatePolicyPin {
 			policy = configsv1alpha1.RuntimeDefinitionUpdatePolicyPin
 		}

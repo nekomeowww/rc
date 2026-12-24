@@ -318,16 +318,6 @@ annotations:
       Marks a warm-pool Pod whose topology stamp is pending finalization after
       Workspace adoption.
 
-  - name: workspaces.rc.ayaka.io/worktree-mount-generation
-    const: AnnotationWorkspaceWorktreeMountGeneration
-    resources:
-      - Pod
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Checkpoints the Workspace generation whose Worktree mount holders have
-      been reconciled on a runtime Pod.
-
   - name: workspaces.rc.ayaka.io/write-worktrees
     const: AnnotationWorkspaceWriteWorktrees
     resources:

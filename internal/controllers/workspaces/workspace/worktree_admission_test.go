@@ -2,7 +2,6 @@ package workspacectrl
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
@@ -126,11 +125,19 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 
 		lists, patches, reads := 0, 0, 0
-		failCheckpoint := false
-		checkpointError := errors.New("injected Pod checkpoint failure")
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace, &corev1.Pod{}).WithObjects(workspace, worktree, home).WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if _, ok := list.(*repositoriesv1alpha1.WorktreeList); ok {
+				// The holder index lookup reads only the Worktrees ws holds
+				// from the cache; count enumerations of the namespace.
+				var listOpts client.ListOptions
+				listOpts.ApplyOptions(opts)
+
+				scoped := false
+				if listOpts.FieldSelector != nil {
+					_, scoped = listOpts.FieldSelector.RequiresExactMatch(worktreeHolderIndexName)
+				}
+
+				if _, ok := list.(*repositoriesv1alpha1.WorktreeList); ok && !scoped {
 					lists++
 				}
 
@@ -144,10 +151,6 @@ func TestWorktreeAdmission(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-				if _, ok := obj.(*corev1.Pod); ok && failCheckpoint {
-					return checkpointError
-				}
-
 				if _, ok := obj.(*repositoriesv1alpha1.Worktree); ok {
 					patches++
 				}
@@ -208,12 +211,6 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(helper), helper))
 		helper.Finalizers = nil
 		require.NoError(t, kube.Update(ctx, helper))
-		// A failed checkpoint must keep the topology transition retryable.
-		failCheckpoint = true
-		_, err = r.Reconcile(ctx, req)
-		require.ErrorIs(t, err, checkpointError)
-
-		failCheckpoint = false
 		r = WorkspaceReconciler{Client: kube, APIReader: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)

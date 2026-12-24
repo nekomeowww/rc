@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -31,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
@@ -294,19 +292,45 @@ func FindHeldWorktrees(ctx context.Context, kube client.Client, ws *workspacesv1
 // ReleaseWorktreeMounts retains only the Worktree holders in keep (or releases
 // every holder owned by ws when keep is nil). The candidates come from the
 // cache through WorktreeHolderIndex; each change is a compare-and-swap on the
-// live Worktree. A hold the cache does not show yet is released on the pass
-// its Worktree event starts.
+// live Worktree. A cached hold that keep already allows is skipped without a
+// read. A hold the cache does not show yet is released on the pass its
+// Worktree event starts: only ws adds or upgrades its own hold, and the
+// Worktree watch maps every holder back to its Workspace.
 func ReleaseWorktreeMounts(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	keep map[string]holdset.Mode,
 ) error {
-	candidates, err := FindHeldWorktrees(ctx, kube, ws)
+	held, err := FindHeldWorktrees(ctx, kube, ws)
 	if err != nil {
 		return err
 	}
 
+	key := worktrees.WorkspaceHolder(ws, worktrees.Read).Key()
+	candidates := lo.Filter(held, func(worktree repositoriesv1alpha1.Worktree, _ int) bool {
+		return holdNeedsRelease(&worktree, key, keep)
+	})
+
 	return worktreeMountAccess(kube, live).Retain(ctx, ws, candidates, keep)
+}
+
+// holdNeedsRelease reports whether the cached worktree shows the holder key
+// in a mode keep no longer allows. An unreadable hold set reports true, so
+// the live compare-and-swap decides.
+func holdNeedsRelease(worktree *repositoriesv1alpha1.Worktree, key string, keep map[string]holdset.Mode) bool {
+	state, err := worktrees.Decode(worktree)
+	if err != nil {
+		return true
+	}
+
+	existing, found := state.Find(key)
+	if !found {
+		return false
+	}
+
+	mode, kept := keep[worktree.Name]
+
+	return !kept || (mode == worktrees.Read && existing.Mode == worktrees.Write)
 }
 
 // SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
@@ -326,34 +350,11 @@ func (ws *Workspace) SyncLinuxHotMounts(ctx context.Context, kube client.Client,
 }
 
 // ReleaseOldWorktreeMounts releases unmounted Worktrees and downgrades writers
-// that became read-only, checkpointing the reconciled mount generation on
-// ws.Pod so steady-state Ready passes skip live Worktree scans.
+// that became read-only. It acts on the holds the cache shows, so a
+// steady-state pass reads nothing live; a hold the cache has not delivered
+// yet is released by the pass its Worktree event starts.
 func (ws *Workspace) ReleaseOldWorktreeMounts(ctx context.Context, kube client.Client, live client.Reader) error {
-	const annotation = metadata.AnnotationWorkspaceWorktreeMountGeneration
-
-	generation := strconv.FormatInt(ws.Raw.Generation, 10)
-	if ws.Pod.Annotations[annotation] == generation {
-		return nil
-	}
-
-	err := ReleaseWorktreeMounts(ctx, kube, live, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
-	if err != nil {
-		return err
-	}
-
-	before := ws.Pod.DeepCopy()
-	if ws.Pod.Annotations == nil {
-		ws.Pod.Annotations = make(map[string]string)
-	}
-
-	ws.Pod.Annotations[annotation] = generation
-
-	err = runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
-	if err != nil {
-		return fmt.Errorf("patch: %w", err)
-	}
-
-	return nil
+	return ReleaseWorktreeMounts(ctx, kube, live, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
 }
 
 // ReleaseRepositoryMounts drops ws's mount reservations from every Repository

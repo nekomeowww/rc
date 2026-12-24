@@ -204,10 +204,6 @@ const (
 	// AnnotationWarmPoolTopologyPending: Marks a warm-pool Pod whose topology
 	// stamp is pending finalization after Workspace adoption.
 	AnnotationWarmPoolTopologyPending = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
-	// AnnotationWorkspaceWorktreeMountGeneration: Checkpoints the Workspace
-	// generation whose Worktree mount holders have been reconciled on a runtime
-	// Pod.
-	AnnotationWorkspaceWorktreeMountGeneration = "workspaces.rc.ayaka.io/worktree-mount-generation"
 	// AnnotationWorkspaceWriteWorktrees: Records the JSON list of Worktree names
 	// mounted read-write by a Workspace runtime Pod.
 	AnnotationWorkspaceWriteWorktrees = "workspaces.rc.ayaka.io/write-worktrees"
@@ -743,15 +739,6 @@ var allAnnotations = []Instance{
 		Resources:    []string{"Pod"},
 		Stage:        StageAlpha,
 		Values:       []string{"pending"},
-	},
-	{
-		Description:  "Checkpoints the Workspace generation whose Worktree mount holders have been reconciled on a runtime Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceWorktreeMountGeneration,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
 	},
 	{
 		Description:  "Records the JSON list of Worktree names mounted read-write by a Workspace runtime Pod.",

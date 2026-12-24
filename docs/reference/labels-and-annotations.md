@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **60** (**26** labels, **34** annotations) across **6** domains.
+Total registered keys: **59** (**26** labels, **33** annotations) across **6** domains.
 
 ## Configs
 
@@ -127,5 +127,4 @@ Total registered keys: **60** (**26** labels, **34** annotations) across **6** d
 | `workspaces.rc.ayaka.io/topology` | `Pod` | Yes | Alpha | — | Records the desired runtime topology hash on a Workspace runtime Pod. |
 | `workspaces.rc.ayaka.io/warm-pool-template-hash` | `Pod` | Yes | Alpha | — | Records the warm pool template digest on a WorkspaceWarmPool Pod to detect template drift and match adoption candidates. |
 | `workspaces.rc.ayaka.io/warm-pool-topology-pending` | `Pod` | Yes | Alpha | `pending` | Marks a warm-pool Pod whose topology stamp is pending finalization after Workspace adoption. |
-| `workspaces.rc.ayaka.io/worktree-mount-generation` | `Pod` | Yes | Alpha | — | Checkpoints the Workspace generation whose Worktree mount holders have been reconciled on a runtime Pod. |
 | `workspaces.rc.ayaka.io/write-worktrees` | `Pod` | Yes | Alpha | — | Records the JSON list of Worktree names mounted read-write by a Workspace runtime Pod. |

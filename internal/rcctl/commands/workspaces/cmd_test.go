@@ -41,6 +41,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	commandutil "github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
+	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
@@ -385,11 +386,11 @@ func TestWorkspaceReadyForGenerationRejectsStaleReadyCondition(t *testing.T) {
 		},
 	}
 
-	assert.False(t, workspaceReadyForGeneration(workspace, 2), "reject Ready=True from the previous topology")
+	assert.NotEqual(t, workspaceservice.ReadinessReady, workspaceservice.ClassifyReadiness(workspace, 2).State, "reject Ready=True from the previous topology")
 	workspace.Status.ObservedGeneration = 2
-	assert.False(t, workspaceReadyForGeneration(workspace, 2), "also require the Ready condition to observe the topology")
+	assert.NotEqual(t, workspaceservice.ReadinessReady, workspaceservice.ClassifyReadiness(workspace, 2).State, "also require the Ready condition to observe the topology")
 	workspace.Status.Conditions[0].ObservedGeneration = 2
-	assert.True(t, workspaceReadyForGeneration(workspace, 2), "accept Ready=True for the requested topology")
+	assert.Equal(t, workspaceservice.ReadinessReady, workspaceservice.ClassifyReadiness(workspace, 2).State, "accept Ready=True for the requested topology")
 }
 
 func TestApplyWorktreeMountValidatesWorktreeBeforeStoppingProcesses(t *testing.T) {
@@ -924,13 +925,22 @@ func TestRemoveWorkspaceMountRetriesUpdateConflicts(t *testing.T) {
 	assertions.ErrorContains(err, `has no mount "source"`, "report a mount that is already gone")
 }
 
+// unschedulableTestWorkspace publishes RuntimeReady=False Unschedulable, as
+// the controller does, with Ready copying it. Tests that end the wait set the
+// first condition, Ready, to True.
 func unschedulableTestWorkspace(message string) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
 		Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 1,
-		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 1, Conditions: []metav1.Condition{{
-			Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: 1,
-			Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable, Message: message,
-		}}},
+		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 1, Conditions: []metav1.Condition{
+			{
+				Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: 1,
+				Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable, Message: message,
+			},
+			{
+				Type: workspacesv1alpha1.WorkspaceConditionRuntimeReady, Status: metav1.ConditionFalse, ObservedGeneration: 1,
+				Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable, Message: message,
+			},
+		}},
 	}
 }
 
@@ -983,6 +993,34 @@ func TestWaitWarnsOnceAndKeepsWaitingWhileTheRuntimePodCannotBeScheduled(t *test
 	}
 
 	assert.Empty(t, warnings, "warn only once")
+}
+
+// A tie or conflict between RuntimeDefinitions does not clear by waiting, so
+// the wait ends with the RuntimeResolved reason and message.
+func TestWaitEndsWhenTheRuntimeCannotBeResolved(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	const tie = `RuntimeDefinitions "alpha", "beta" select this workload at the same priority 10; exactly one must have the highest priority`
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name: testWorkspaceName, Namespace: testWorkspaceNamespace, UID: testWorkspaceUID, Generation: 1,
+		Status: workspacesv1alpha1.WorkspaceStatus{ObservedGeneration: 1, Conditions: []metav1.Condition{
+			{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: 1, Reason: "RuntimeDefinitionTie", Message: tie},
+			{Type: workspacesv1alpha1.WorkspaceConditionRuntimeResolved, Status: metav1.ConditionFalse, ObservedGeneration: 1, Reason: "RuntimeDefinitionTie", Message: tie},
+		}},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	err := waitWorkspaceGenerationReady(ctx, kubeClient, workspace, 1, nil)
+	require.Error(t, err)
+	require.NoError(t, ctx.Err(), "end the wait before the deadline")
+	assert.Contains(t, err.Error(), `workspace "dev" runtime cannot be resolved for generation 1: RuntimeDefinitionTie: `+tie)
 }
 
 func TestWaitThatEndsWhileUnschedulableReportsTheSchedulerMessage(t *testing.T) {
@@ -1044,7 +1082,7 @@ func TestCreateCommandFlagsIncludeDockerWarmPoolAndVolumeMode(t *testing.T) {
 
 // ROOT CAUSE:
 //
-// workspaceReadinessTransient omitted DockerVolumeProvisioning and Restoring,
+// workspaceReadinessTransient (now workspaces.ReadinessTransient) omitted DockerVolumeProvisioning and Restoring,
 // so `rcctl workspace create --wait` (and start --wait) aborted with
 // "runtime failed" as soon as the controller set Ready=False while an ephemeral
 // or persistent Docker PVC was binding or an archived Home volume was restoring.
@@ -1055,15 +1093,15 @@ func TestWorkspaceReadinessTransientReasons(t *testing.T) {
 	t.Parallel()
 
 	for _, reason := range []string{"DockerVolumeProvisioning", "Restoring", "Provisioning", "Starting"} {
-		assert.True(t, workspaceReadinessTransient(reason), "expected %q to be transient", reason)
+		assert.True(t, workspaceservice.ReadinessTransient(reason), "expected %q to be transient", reason)
 	}
 
-	assert.False(t, workspaceReadinessTransient("DockerUnavailable"))
+	assert.False(t, workspaceservice.ReadinessTransient("DockerUnavailable"))
 }
 
 // ROOT CAUSE:
 //
-// workspaceReadinessTransient omitted HotMountCleanup, so `rcctl workspace unmount`
+// workspaceReadinessTransient (now workspaces.ReadinessTransient) omitted HotMountCleanup, so `rcctl workspace unmount`
 // aborted with "runtime failed" as soon as the controller entered the transitional
 // HotMountCleanup phase while detaching a hot-mounted volume.
 //
@@ -1075,7 +1113,7 @@ func TestWaitWorkspaceGenerationReady(t *testing.T) {
 	t.Run("treats HotMountCleanup as transient and waits until Ready", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, workspaceReadinessTransient("HotMountCleanup"), "expected HotMountCleanup to be transient")
+		assert.True(t, workspaceservice.ReadinessTransient("HotMountCleanup"), "expected HotMountCleanup to be transient")
 
 		scheme := runtime.NewScheme()
 		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))

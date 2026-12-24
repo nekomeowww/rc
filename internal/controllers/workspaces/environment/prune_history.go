@@ -67,6 +67,8 @@ func pruneHistory(pass *environmentPass) (reconcilex.Observation, error) {
 	ctx, cancel := context.WithTimeout(pass, historyPruneTimeout)
 	defer cancel()
 
+	// A failed pass is retried on the next interval rather than in a tight
+	// loop: history is diagnostic.
 	err = pass.r.History.PruneHistory(ctx, platform.ProcessTarget(env.Namespace, editor.Name, workspaceobj.RuntimeContainerName), executionretention.Policy(env.Spec.ExecutionRetention))
 	if err != nil {
 		logf.FromContext(pass).Error(err, "Could not prune process history", "pod", editor.Name)

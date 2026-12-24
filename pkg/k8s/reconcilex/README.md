@@ -32,7 +32,7 @@ set and its phase table. Then they read one function per phase to know how.
    `Ready`, in `Types`, nor in `Retained`, so a condition that an older
    version of the controller wrote does not stay forever. List in `Retained`
    a condition that no phase owns but that must stay, for example one that
-   `Finalize` sets or one another controller writes on this object.
+   the finalize hook sets or one another controller writes on this object.
 
 2. Write the phase table. A phase has an `Observe` step and an `Act` step.
 
@@ -62,24 +62,37 @@ set and its phase table. Then they read one function per phase to know how.
    - A need must be owned by an earlier phase, so the table reads top to
      bottom and cannot have cycles.
 
-3. Build the reconciler once, at setup. `New` checks the table and fails when
-   a condition has no owner or two owners, a need names an unknown or later
-   condition, or a phase is malformed.
+3. Build the Controller with `NewController`, and the reconciler from it once,
+   at setup. `NewController` takes the required parts as parameters, so leaving
+   one out does not compile; the optional hooks are options. `New` checks the
+   table and fails when a condition has no owner or two owners, a need names
+   an unknown or later condition, or a phase is malformed.
 
    ```go
-   r, err := reconcilex.New("widget", kube, reconcilex.Controller[*Widget, *pass]{
-       Conditions:           conditions,
-       ConditionsOf:         func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
-       ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
-       NewState:             newPass,
-       Phases:               phases,
-       Finalizer:            "example.com/cleanup",
-       Finalize:             cleanup,
-   }, reconcilex.WithClock(clk), reconcilex.WithEventRecorder(recorder))
+   widgets := reconcilex.NewController(
+       conditions,
+       func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+       newPass,
+       phases,
+       reconcilex.WithFinalizer("example.com/cleanup", cleanup),
+       reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
+   )
+
+   r, err := reconcilex.New("widget", kube, widgets, reconcilex.WithClock(clk), reconcilex.WithEventRecorder(recorder))
    ```
 
-   `NewState` builds the state that phases share in one pass. It usually
-   embeds the `*reconcilex.Pass` and holds what several phases observe:
+   | Hook | Required | Purpose |
+   | --- | --- | --- |
+   | conditions | yes | The condition vocabulary. |
+   | conditionsOf | yes | Returns the object's `status.conditions` slice. |
+   | newState | yes | Builds the state the phases of one pass share. |
+   | phases | yes | The phase table, run top to bottom. |
+   | `WithFinalizer` | no | Adds the finalizer and runs cleanup while the object is deleted. |
+   | `WithObservedGeneration` | no | Sets `status.observedGeneration` after a complete pass. |
+   | `WithObserveDeletion` | no | Reports why an object kept by others still exists. |
+
+   `newState` usually embeds the `*reconcilex.Pass` and holds what several
+   phases observe:
 
    ```go
    type pass struct {
@@ -95,10 +108,10 @@ See [`example_test.go`](example_test.go) for the whole controller.
 1. Reads the object from the cache. If the cache returns a resourceVersion
    that this controller already wrote past, the pass ends at once. The watch
    event of that write starts the next pass.
-2. While the object is being deleted, runs `Finalize` instead of the phases,
-   and removes the finalizer once `Finalize` reports done. A kind that holds
+2. While the object is being deleted, runs the `WithFinalizer` hook instead
+   of the phases, and removes the finalizer once it reports done. A kind that holds
    no finalizer, but is kept by others (for example by foreground garbage
-   collection), can set `ObserveDeletion` to report why it still exists.
+   collection), can set `WithObserveDeletion` to report why it still exists.
 3. Adds the finalizer, builds the pass state, and runs the phases in order.
 4. Derives `Ready`. It is True only when every counted condition is healthy,
    every counted condition observed the current generation, and every phase
@@ -129,7 +142,7 @@ A Ready object with nothing to do makes no writes and no requeue.
 A status write conflict ends the pass without an error and without a second
 patch. The watch event of the competing write starts the next pass. A conflict
 of `PatchObject` or `WriteAhead` ends the pass the same way, in the phases and
-in `Finalize`.
+in the finalize hook.
 
 ## Domain helpers
 

@@ -80,7 +80,7 @@ type ConditionSet struct {
 	// condition before the conditions that need it.
 	Types []ConditionType
 	// Retained lists conditions that no phase owns but that must stay in
-	// status: one that Finalize sets, or one another controller writes on
+	// status: one that the WithFinalizer hook sets, or one another controller writes on
 	// this object. When the runner writes status, it removes every condition
 	// that is neither Ready, in Types, nor in Retained, so a condition that an
 	// older controller version wrote does not stay forever.

@@ -89,14 +89,13 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("worktree runner image must not be empty")
 	}
 
-	reconciler, err := reconcilex.New("worktree", kube, reconcilex.Controller[*repositoriesv1alpha1.Worktree, *pass]{
-		Conditions:           Conditions,
-		ConditionsOf:         func(w *repositoriesv1alpha1.Worktree) *[]metav1.Condition { return &w.Status.Conditions },
-		ObservedGenerationOf: func(w *repositoriesv1alpha1.Worktree) *int64 { return &w.Status.ObservedGeneration },
-		NewState: func(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) (*pass, error) {
+	reconciler, err := reconcilex.New("worktree", kube, reconcilex.NewController[*repositoriesv1alpha1.Worktree, *pass](
+		Conditions,
+		func(w *repositoriesv1alpha1.Worktree) *[]metav1.Condition { return &w.Status.Conditions },
+		func(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) (*pass, error) {
 			return newPass(p, runnerImage), nil
 		},
-		Phases: []reconcilex.Phase[*pass]{
+		[]reconcilex.Phase[*pass]{
 			// sweep.go: removes holders whose owner was force-deleted.
 			{Name: "SweepHolders", Act: func(req *pass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, sweepHolders(req.Pass)
@@ -116,11 +115,9 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			// recorded.
 			{Name: "ExpireBootstrapJob", Act: expireBootstrapJob},
 		},
-		// finalize.go: closes admission and waits for every user to stop
-		// before the child volume is released.
-		Finalizer: worktrees.DeletionFinalizer,
-		Finalize:  finalize,
-	}, opts...)
+		reconcilex.WithFinalizer(worktrees.DeletionFinalizer, finalize),
+		reconcilex.WithObservedGeneration(func(w *repositoriesv1alpha1.Worktree) *int64 { return &w.Status.ObservedGeneration }),
+	), opts...)
 	if err != nil {
 		return nil, err
 	}

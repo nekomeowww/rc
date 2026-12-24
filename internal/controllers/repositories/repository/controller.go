@@ -86,14 +86,13 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("repository runner image must not be empty")
 	}
 
-	reconciler, err := reconcilex.New("repository", kube, reconcilex.Controller[*repositoriesv1alpha1.Repository, *pass]{
-		Conditions:           Conditions,
-		ConditionsOf:         func(r *repositoriesv1alpha1.Repository) *[]metav1.Condition { return &r.Status.Conditions },
-		ObservedGenerationOf: func(r *repositoriesv1alpha1.Repository) *int64 { return &r.Status.ObservedGeneration },
-		NewState: func(p *reconcilex.Pass[*repositoriesv1alpha1.Repository]) (*pass, error) {
+	reconciler, err := reconcilex.New("repository", kube, reconcilex.NewController[*repositoriesv1alpha1.Repository, *pass](
+		Conditions,
+		func(r *repositoriesv1alpha1.Repository) *[]metav1.Condition { return &r.Status.Conditions },
+		func(p *reconcilex.Pass[*repositoriesv1alpha1.Repository]) (*pass, error) {
 			return newPass(p, runnerImage)
 		},
-		Phases: []reconcilex.Phase[*pass]{
+		[]reconcilex.Phase[*pass]{
 			// sweep.go: removes reservations whose owner was force-deleted.
 			{Name: "SweepHolders", Act: sweepHolders},
 			// storage.go: the parent volume, its bootstrap checkout, and the
@@ -109,9 +108,9 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			// access.go: mirrors the reservations in status.access.
 			{Name: "PublishAccess", Act: publishAccess},
 		},
-		// deletion.go: reports what a deleting Repository waits on.
-		ObserveDeletion: observeDeletion,
-	}, opts...)
+		reconcilex.WithObservedGeneration(func(r *repositoriesv1alpha1.Repository) *int64 { return &r.Status.ObservedGeneration }),
+		reconcilex.WithObserveDeletion(observeDeletion),
+	), opts...)
 	if err != nil {
 		return nil, err
 	}

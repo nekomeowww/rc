@@ -266,13 +266,13 @@ func (r *WorkspaceEnvironmentReconciler) build() error {
 		}
 
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(r.Scheme))
-		r.reconciler, r.buildErr = reconcilex.New(controllerName, kube, reconcilex.Controller[*workspacesv1alpha1.WorkspaceEnvironment, *environmentPass]{
-			Conditions:           environmentConditions,
-			ConditionsOf:         func(env *workspacesv1alpha1.WorkspaceEnvironment) *[]metav1.Condition { return &env.Status.Conditions },
-			ObservedGenerationOf: func(env *workspacesv1alpha1.WorkspaceEnvironment) *int64 { return &env.Status.ObservedGeneration },
-			NewState:             r.newPass,
-			Phases:               phases,
-		}, reconcilex.WithClock(r.Clock))
+		r.reconciler, r.buildErr = reconcilex.New(controllerName, kube, reconcilex.NewController[*workspacesv1alpha1.WorkspaceEnvironment, *environmentPass](
+			environmentConditions,
+			func(env *workspacesv1alpha1.WorkspaceEnvironment) *[]metav1.Condition { return &env.Status.Conditions },
+			r.newPass,
+			phases,
+			reconcilex.WithObservedGeneration(func(env *workspacesv1alpha1.WorkspaceEnvironment) *int64 { return &env.Status.ObservedGeneration }),
+		), reconcilex.WithClock(r.Clock))
 	})
 
 	return r.buildErr

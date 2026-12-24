@@ -116,19 +116,13 @@ var conditionSet = reconcilex.ConditionSet{
 // newController returns the Device phase table. Each row names the file of
 // the phase and the status fields it owns.
 func newController(r *DeviceReconciler) reconcilex.Controller[*devicesv1alpha1.Device, *pass] {
-	return reconcilex.Controller[*devicesv1alpha1.Device, *pass]{
-		Conditions: conditionSet,
-		ConditionsOf: func(dev *devicesv1alpha1.Device) *[]metav1.Condition {
+	return reconcilex.NewController[*devicesv1alpha1.Device, *pass](
+		conditionSet,
+		func(dev *devicesv1alpha1.Device) *[]metav1.Condition {
 			return &dev.Status.Conditions
 		},
-		ObservedGenerationOf: func(dev *devicesv1alpha1.Device) *int64 {
-			return &dev.Status.ObservedGeneration
-		},
-		NewState:  r.newPass,
-		Finalizer: deviceFinalizer,
-		// finalize.go: detaches the Device from every Workspace.
-		Finalize: finalize,
-		Phases: []reconcilex.Phase[*pass]{
+		r.newPass,
+		[]reconcilex.Phase[*pass]{
 			// definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionDefinitionResolved,
@@ -190,7 +184,11 @@ func newController(r *DeviceReconciler) reconcilex.Controller[*devicesv1alpha1.D
 				Act:  syncAttachments,
 			},
 		},
-	}
+		reconcilex.WithFinalizer(deviceFinalizer, finalize),
+		reconcilex.WithObservedGeneration(func(dev *devicesv1alpha1.Device) *int64 {
+			return &dev.Status.ObservedGeneration
+		}),
+	)
 }
 
 // DeviceReconciler reconciles Device resources.

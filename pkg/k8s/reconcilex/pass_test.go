@@ -752,7 +752,7 @@ func TestPassExpectationRaces(t *testing.T) {
 
 		live := &gatedReader{Reader: h.live, key: childKey, entered: make(chan struct{}), open: make(chan struct{})}
 		kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(h.scheme))
-		r, err := reconcilex.New("widget", kube, c, reconcilex.WithClock(h.clock))
+		r, err := reconcilex.New("widget", kube, c.build(), reconcilex.WithClock(h.clock))
 		require.NoError(t, err)
 
 		cache.freeze(t, h.client)

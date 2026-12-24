@@ -65,16 +65,13 @@ var conditionSet = reconcilex.ConditionSet{
 // newController returns the WorkspaceWarmPool phase table. Each row names
 // the file of the phase and the status fields it owns.
 func newController(r *WorkspaceWarmPoolReconciler) reconcilex.Controller[*workspacesv1alpha1.WorkspaceWarmPool, *pass] {
-	return reconcilex.Controller[*workspacesv1alpha1.WorkspaceWarmPool, *pass]{
-		Conditions: conditionSet,
-		ConditionsOf: func(pool *workspacesv1alpha1.WorkspaceWarmPool) *[]metav1.Condition {
+	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceWarmPool, *pass](
+		conditionSet,
+		func(pool *workspacesv1alpha1.WorkspaceWarmPool) *[]metav1.Condition {
 			return &pool.Status.Conditions
 		},
-		ObservedGenerationOf: func(pool *workspacesv1alpha1.WorkspaceWarmPool) *int64 {
-			return &pool.Status.ObservedGeneration
-		},
-		NewState: r.newPass,
-		Phases: []reconcilex.Phase[*pass]{
+		r.newPass,
+		[]reconcilex.Phase[*pass]{
 			// runtime_resolved.go: resolves the manager config and the
 			// Workspace Plan the pool's Pods share with the Workspaces that
 			// claim them.
@@ -98,7 +95,10 @@ func newController(r *WorkspaceWarmPoolReconciler) reconcilex.Controller[*worksp
 				Act:     scaleUp,
 			},
 		},
-	}
+		reconcilex.WithObservedGeneration(func(pool *workspacesv1alpha1.WorkspaceWarmPool) *int64 {
+			return &pool.Status.ObservedGeneration
+		}),
+	)
 }
 
 // WorkspaceWarmPoolReconciler maintains pre-booted Linux Workspace runtime Pods

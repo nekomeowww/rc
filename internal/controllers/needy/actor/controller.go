@@ -303,15 +303,14 @@ func (r *Reconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Actor],
 		}
 
 		kube := reconcilex.NewKube(r.client, reconcilex.WithLiveReader(reader), reconcilex.WithScheme(r.scheme))
-		r.inner, r.buildErr = reconcilex.New("workspaces-actor", kube, reconcilex.Controller[*workspacesv1alpha1.Actor, *pass]{
-			Conditions:           conditions,
-			ConditionsOf:         func(a *workspacesv1alpha1.Actor) *[]metav1.Condition { return &a.Status.Conditions },
-			ObservedGenerationOf: func(a *workspacesv1alpha1.Actor) *int64 { return &a.Status.ObservedGeneration },
-			NewState:             r.newPass,
-			Phases:               phases,
-			Finalizer:            Finalizer,
-			Finalize:             r.finalize,
-		}, reconcilex.WithClock(funcClock(r.now)))
+		r.inner, r.buildErr = reconcilex.New("workspaces-actor", kube, reconcilex.NewController[*workspacesv1alpha1.Actor, *pass](
+			conditions,
+			func(a *workspacesv1alpha1.Actor) *[]metav1.Condition { return &a.Status.Conditions },
+			r.newPass,
+			phases,
+			reconcilex.WithFinalizer(Finalizer, r.finalize),
+			reconcilex.WithObservedGeneration(func(a *workspacesv1alpha1.Actor) *int64 { return &a.Status.ObservedGeneration }),
+		), reconcilex.WithClock(funcClock(r.now)))
 	})
 
 	return r.inner, r.buildErr

@@ -50,13 +50,11 @@ func Example() {
 		},
 	}
 
-	widgets := reconcilex.Controller[*Widget, *widgetPass]{
-		Conditions:           conditions,
-		ConditionsOf:         func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
-		ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
-		// NewState reads, from the cache, what several phases observe.
-		NewState: newWidgetPass,
-		Phases: []reconcilex.Phase[*widgetPass]{
+	widgets := reconcilex.NewController[*Widget, *widgetPass](
+		conditions,
+		func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+		newWidgetPass,
+		[]reconcilex.Phase[*widgetPass]{
 			// Reports spec.image. Nothing to act on.
 			{Owns: condImageResolved, Observe: observeImage},
 			// Creates the Pod, but only once ImageResolved is healthy.
@@ -65,7 +63,8 @@ func Example() {
 			// Reports drift between the Pod and spec.image.
 			{Owns: condOutdated, Observe: observeOutdated},
 		},
-	}
+		reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
+	)
 
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)

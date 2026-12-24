@@ -33,68 +33,89 @@ func TestControllerValidate(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		mutate func(c *reconcilex.Controller[*Widget, *widgetPass])
+		mutate func(c *widgetSpec)
 		want   string
 	}{
 		{
 			name: "rejects a condition without an owning phase",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases = c.Phases[:2]
 			},
 			want: "condition Outdated has no owning phase",
 		},
 		{
 			name: "rejects a condition with two owners",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condOutdated, Observe: observeOutdated})
 			},
 			want: "phase Again: condition Outdated is already owned by phase Outdated",
 		},
 		{
 			name: "rejects a need on an unknown condition",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases[1].Needs = []string{"HomeReady"}
 			},
 			want: "phase PodReady: needs unknown condition HomeReady",
 		},
 		{
 			name: "rejects a need owned by a later phase, which also rules out cycles",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases[0].Needs = []string{condPodReady}
 			},
 			want: "phase ImageResolved: needs PodReady, which no earlier phase owns",
 		},
 		{
 			name: "rejects a phase that owns an undeclared condition",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Owns: condReady, Observe: observeOutdated})
 			},
 			want: "phase Ready: owns undeclared condition Ready",
 		},
 		{
 			name: "rejects an owning phase without an observe step",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases[2].Observe = nil
 			},
 			want: "phase Outdated: owns Outdated but has no Observe step",
 		},
 		{
 			name: "rejects a housekeeping phase without a name",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Act: noop})
 			},
 			want: "phase 3: set Owns or Name",
 		},
 		{
-			name: "rejects a finalizer without a Finalize step",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			name: "rejects WithFinalizer without a finalize function",
+			mutate: func(c *widgetSpec) {
 				c.Finalizer = "example.com/cleanup"
 			},
-			want: "set Finalizer and Finalize together",
+			want: "WithFinalizer needs both a finalizer name and a finalize function",
+		},
+		{
+			name: "rejects WithFinalizer without a finalizer name",
+			mutate: func(c *widgetSpec) {
+				c.Finalize = func(*reconcilex.Pass[*Widget]) (bool, error) { return true, nil }
+			},
+			want: "WithFinalizer needs both a finalizer name and a finalize function",
+		},
+		{
+			name: "rejects a nil conditionsOf",
+			mutate: func(c *widgetSpec) {
+				c.ConditionsOf = nil
+			},
+			want: "conditionsOf is nil",
+		},
+		{
+			name: "rejects a nil newState",
+			mutate: func(c *widgetSpec) {
+				c.NewState = nil
+			},
+			want: "newState is nil",
 		},
 		{
 			name: "rejects declaring the derived Ready condition",
-			mutate: func(c *reconcilex.Controller[*Widget, *widgetPass]) {
+			mutate: func(c *widgetSpec) {
 				c.Conditions.Types = append(c.Conditions.Types, reconcilex.ConditionType{Name: condReady})
 			},
 			want: "condition set: Ready is derived and must not be declared",
@@ -104,7 +125,14 @@ func TestControllerValidate(t *testing.T) {
 	t.Run("accepts the widget table", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, widgetController().Validate())
+		require.NoError(t, widgetController().build().Validate())
+	})
+
+	t.Run("rejects a zero Controller that NewController did not build", func(t *testing.T) {
+		t.Parallel()
+
+		var zero reconcilex.Controller[*Widget, *widgetPass]
+		require.ErrorContains(t, zero.Validate(), "build the Controller with NewController")
 	})
 
 	for _, tc := range cases {
@@ -115,11 +143,11 @@ func TestControllerValidate(t *testing.T) {
 			c.Phases = append([]reconcilex.Phase[*widgetPass](nil), c.Phases...)
 			tc.mutate(&c)
 
-			err := c.Validate()
+			err := c.build().Validate()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 
-			_, err = reconcilex.New("widget", reconcilex.NewKube(nil), c)
+			_, err = reconcilex.New("widget", reconcilex.NewKube(nil), c.build())
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

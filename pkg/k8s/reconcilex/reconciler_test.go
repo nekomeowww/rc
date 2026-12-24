@@ -791,7 +791,7 @@ func TestReconcilerFinalizer(t *testing.T) {
 
 	const finalizer = "example.com/cleanup"
 
-	withFinalizer := func(done *bool) reconcilex.Controller[*Widget, *widgetPass] {
+	withFinalizer := func(done *bool) widgetSpec {
 		c := widgetController()
 		c.Finalizer = finalizer
 		c.Finalize = func(p *reconcilex.Pass[*Widget]) (bool, error) {
@@ -1030,7 +1030,7 @@ func TestReconcilerUndeclaredConditions(t *testing.T) {
 		c := widgetController()
 		c.Conditions.Retained = []string{condOutdated, condReady}
 
-		err := c.Validate()
+		err := c.build().Validate()
 		require.Error(t, err)
 		require.ErrorContains(t, err, "Outdated is declared and retained")
 		assert.ErrorContains(t, err, "Ready is derived and must not be retained")

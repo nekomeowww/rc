@@ -58,15 +58,15 @@ var conditions = reconcilex.ConditionSet{
 
 // Table returns the AgentCredential condition set and phase table.
 func Table() reconcilex.Controller[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]] {
-	return reconcilex.Controller[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]]{
-		Conditions:   conditions,
-		ConditionsOf: func(c *configsv1alpha1.AgentCredential) *[]metav1.Condition { return &c.Status.Conditions },
-		NewState:     secretsready.NewState(secretRefs),
-		Phases: []reconcilex.Phase[*secretsready.State[*configsv1alpha1.AgentCredential]]{
+	return reconcilex.NewController[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]](
+		conditions,
+		func(c *configsv1alpha1.AgentCredential) *[]metav1.Condition { return &c.Status.Conditions },
+		secretsready.NewState(secretRefs),
+		[]reconcilex.Phase[*secretsready.State[*configsv1alpha1.AgentCredential]]{
 			// secrets_ready.go: SecretsReady; labels referenced Secrets for the cache.
 			secretsReadyPhase,
 		},
-	}
+	)
 }
 
 // Reconciler reconciles AgentCredentials.

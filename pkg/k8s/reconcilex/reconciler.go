@@ -66,9 +66,9 @@ func WithEventRecorder(recorder events.EventRecorder) Option {
 //
 //  1. Reads the object from the cache. A resourceVersion this controller
 //     already wrote past ends the pass at once.
-//  2. While the object is being deleted, runs Finalize and removes the
+//  2. While the object is being deleted, runs the WithFinalizer hook and removes the
 //     finalizer once it reports done. Without a finalizer to hold, it runs
-//     ObserveDeletion when the controller sets it.
+//     the WithObserveDeletion hook when the controller sets it.
 //  3. Otherwise adds the finalizer, builds the pass state, and runs the
 //     phases in order. A phase error ends the pass.
 //  4. Derives Ready, and sets status.observedGeneration after a complete
@@ -120,12 +120,12 @@ func New[T client.Object, S any](name string, kube *Kube, ctl Controller[T, S], 
 		kube:                 kube,
 		clock:                ClockOrReal(o.clock),
 		rec:                  o.recorder,
-		conditions:           ctl.Conditions,
-		conditionsOf:         ctl.ConditionsOf,
-		observedGenerationOf: ctl.ObservedGenerationOf,
-		finalizer:            ctl.Finalizer,
-		finalize:             ctl.Finalize,
-		observeDeletion:      ctl.ObserveDeletion,
+		conditions:           ctl.conditions,
+		conditionsOf:         ctl.conditionsOf,
+		observedGenerationOf: ctl.observedGenerationOf,
+		finalizer:            ctl.finalizer,
+		finalize:             ctl.finalize,
+		observeDeletion:      ctl.observeDeletion,
 	}
 	r.runPhases = func(p *Pass[T]) error {
 		return runTable(p, r.conditions, r.conditionsOf(p.obj), ctl)
@@ -305,12 +305,12 @@ func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error
 
 // runTable builds the pass state and runs the phases in order.
 func runTable[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]metav1.Condition, c Controller[T, S]) error {
-	state, err := c.NewState(pass)
+	state, err := c.newState(pass)
 	if err != nil {
 		return fmt.Errorf("build pass state: %w", err)
 	}
 
-	for _, ph := range c.Phases {
+	for _, ph := range c.phases {
 		err := runPhase(pass, set, conds, state, ph)
 		if err != nil {
 			return fmt.Errorf("phase %s: %w", ph.name(), err)

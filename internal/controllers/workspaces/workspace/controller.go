@@ -169,12 +169,11 @@ func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*works
 		dependenciesReady = workspacesv1alpha1.WorkspaceConditionDependenciesReady
 	)
 
-	return reconcilex.Controller[*workspacesv1alpha1.Workspace, *workspaceState]{
-		Conditions:           workspaceConditions,
-		ConditionsOf:         func(ws *workspacesv1alpha1.Workspace) *[]metav1.Condition { return &ws.Status.Conditions },
-		ObservedGenerationOf: func(ws *workspacesv1alpha1.Workspace) *int64 { return &ws.Status.ObservedGeneration },
-		NewState:             r.newState,
-		Phases: []reconcilex.Phase[*workspaceState]{
+	return reconcilex.NewController[*workspacesv1alpha1.Workspace, *workspaceState](
+		workspaceConditions,
+		func(ws *workspacesv1alpha1.Workspace) *[]metav1.Condition { return &ws.Status.Conditions },
+		r.newState,
+		[]reconcilex.Phase[*workspaceState]{
 			// The idle clock: status.lastExecutionCompletedAt belongs here.
 			// It runs first so a pass that fails later still records it.
 			{Name: "ExecutionClock", Act: recordExecutionClock},
@@ -221,9 +220,9 @@ func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*works
 			{Name: "HistoryPruning", Act: r.pruneHistory},
 			{Name: "RecordMetrics", Act: r.recordMetrics},
 		},
-		Finalizer: workspaceFinalizer,
-		Finalize:  r.finalizeWorkspace,
-	}
+		reconcilex.WithFinalizer(workspaceFinalizer, r.finalizeWorkspace),
+		reconcilex.WithObservedGeneration(func(ws *workspacesv1alpha1.Workspace) *int64 { return &ws.Status.ObservedGeneration }),
+	)
 }
 
 // build makes the reconcilex Reconciler once, from the clients r holds at

@@ -61,13 +61,13 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("worktree exec runner image must not be empty")
 	}
 
-	reconciler, err := reconcilex.New("worktreeexec", kube, reconcilex.Controller[*repositoriesv1alpha1.WorktreeExec, *pass]{
-		Conditions:   oneshot.Conditions,
-		ConditionsOf: func(e *repositoriesv1alpha1.WorktreeExec) *[]metav1.Condition { return &e.Status.Conditions },
-		NewState: func(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]) (*pass, error) {
+	reconciler, err := reconcilex.New("worktreeexec", kube, reconcilex.NewController[*repositoriesv1alpha1.WorktreeExec, *pass](
+		oneshot.Conditions,
+		func(e *repositoriesv1alpha1.WorktreeExec) *[]metav1.Condition { return &e.Status.Conditions },
+		func(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]) (*pass, error) {
 			return newPass(p, runnerImage)
 		},
-		Phases: []reconcilex.Phase[*pass]{
+		[]reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the Job once, and stops
 			// it when the writer is lost. Owns status.jobName and
 			// status.completedAt.
@@ -75,7 +75,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			// release.go: releases the writer after a terminal result.
 			{Name: "ReleaseWriter", Act: releaseWriter},
 		},
-	}, opts...)
+	), opts...)
 	if err != nil {
 		return nil, err
 	}

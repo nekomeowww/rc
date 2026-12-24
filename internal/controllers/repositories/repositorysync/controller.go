@@ -72,13 +72,13 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("repository sync runner image must not be empty")
 	}
 
-	reconciler, err := reconcilex.New("repositorysync", kube, reconcilex.Controller[*repositoriesv1alpha1.RepositorySync, *pass]{
-		Conditions:   oneshot.Conditions,
-		ConditionsOf: func(req *repositoriesv1alpha1.RepositorySync) *[]metav1.Condition { return &req.Status.Conditions },
-		NewState: func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (*pass, error) {
+	reconciler, err := reconcilex.New("repositorysync", kube, reconcilex.NewController[*repositoriesv1alpha1.RepositorySync, *pass](
+		oneshot.Conditions,
+		func(req *repositoriesv1alpha1.RepositorySync) *[]metav1.Condition { return &req.Status.Conditions },
+		func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (*pass, error) {
 			return newPass(p, runnerImage)
 		},
-		Phases: []reconcilex.Phase[*pass]{
+		[]reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the checkout Job once, and
 			// records its result on the sync. The Repository controller
 			// derives the Repository status from it. Owns status.jobName,
@@ -90,9 +90,8 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			// retention ends.
 			{Name: "Retire", Act: retire},
 		},
-		Finalizer: Finalizer,
-		Finalize:  finalize,
-	}, opts...)
+		reconcilex.WithFinalizer(Finalizer, finalize),
+	), opts...)
 	if err != nil {
 		return nil, err
 	}

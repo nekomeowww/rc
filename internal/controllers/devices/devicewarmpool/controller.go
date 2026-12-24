@@ -83,16 +83,13 @@ var definitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWarmPool]{
 // newController returns the DeviceWarmPool phase table. Each row names the
 // file of the phase and the status fields it owns.
 func newController(r *DeviceWarmPoolReconciler) reconcilex.Controller[*devicesv1alpha1.DeviceWarmPool, *pass] {
-	return reconcilex.Controller[*devicesv1alpha1.DeviceWarmPool, *pass]{
-		Conditions: conditionSet,
-		ConditionsOf: func(pool *devicesv1alpha1.DeviceWarmPool) *[]metav1.Condition {
+	return reconcilex.NewController[*devicesv1alpha1.DeviceWarmPool, *pass](
+		conditionSet,
+		func(pool *devicesv1alpha1.DeviceWarmPool) *[]metav1.Condition {
 			return &pool.Status.Conditions
 		},
-		ObservedGenerationOf: func(pool *devicesv1alpha1.DeviceWarmPool) *int64 {
-			return &pool.Status.ObservedGeneration
-		},
-		NewState: r.newPass,
-		Phases: []reconcilex.Phase[*pass]{
+		r.newPass,
+		[]reconcilex.Phase[*pass]{
 			// definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved,
@@ -123,7 +120,10 @@ func newController(r *DeviceWarmPoolReconciler) reconcilex.Controller[*devicesv1
 				Act:     scaleUp,
 			},
 		},
-	}
+		reconcilex.WithObservedGeneration(func(pool *devicesv1alpha1.DeviceWarmPool) *int64 {
+			return &pool.Status.ObservedGeneration
+		}),
+	)
 }
 
 // DeviceWarmPoolReconciler maintains pre-booted, optionally paused standby

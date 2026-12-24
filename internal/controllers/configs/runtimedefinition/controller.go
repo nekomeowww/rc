@@ -51,17 +51,17 @@ type pass = reconcilex.Pass[*configsv1alpha1.RuntimeDefinition]
 // New returns the RuntimeDefinition Reconciler. It reads only the cache, so
 // kube needs no live reader.
 func New(kube *reconcilex.Kube) (*reconcilex.Reconciler[*configsv1alpha1.RuntimeDefinition], error) {
-	return reconcilex.New(Name, kube, reconcilex.Controller[*configsv1alpha1.RuntimeDefinition, *pass]{
-		Conditions: conditions,
-		ConditionsOf: func(def *configsv1alpha1.RuntimeDefinition) *[]metav1.Condition {
+	return reconcilex.New(Name, kube, reconcilex.NewController[*configsv1alpha1.RuntimeDefinition, *pass](
+		conditions,
+		func(def *configsv1alpha1.RuntimeDefinition) *[]metav1.Condition {
 			return &def.Status.Conditions
 		},
-		NewState: func(p *pass) (*pass, error) { return p, nil },
-		Phases: []reconcilex.Phase[*pass]{
+		func(p *pass) (*pass, error) { return p, nil },
+		[]reconcilex.Phase[*pass]{
 			// accepted.go: validates the definition. Owns Accepted.
 			{Owns: configsv1alpha1.RuntimeDefinitionConditionAccepted, Observe: observeAccepted},
 		},
-	})
+	))
 }
 
 // SetupWithManager registers the RuntimeDefinition controller with mgr.

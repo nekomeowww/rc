@@ -188,19 +188,49 @@ func observeOutdated(s *widgetPass) (reconcilex.Observation, error) {
 	return reconcilex.Healthy(reasonUpToDate, "Pod runs the current image"), nil
 }
 
+// widgetSpec holds the parts of the widget Controller as fields, so a test
+// can change one of them before it builds the Controller.
+type widgetSpec struct {
+	Conditions           reconcilex.ConditionSet
+	ConditionsOf         func(*Widget) *[]metav1.Condition
+	NewState             func(*reconcilex.Pass[*Widget]) (*widgetPass, error)
+	Phases               []reconcilex.Phase[*widgetPass]
+	ObservedGenerationOf func(*Widget) *int64
+	Finalizer            string
+	Finalize             func(*reconcilex.Pass[*Widget]) (bool, error)
+	ObserveDeletion      func(*reconcilex.Pass[*Widget]) error
+}
+
+func (w widgetSpec) build() reconcilex.Controller[*Widget, *widgetPass] {
+	var opts []reconcilex.ControllerOption[*Widget]
+	if w.Finalizer != "" || w.Finalize != nil {
+		opts = append(opts, reconcilex.WithFinalizer(w.Finalizer, w.Finalize))
+	}
+
+	if w.ObservedGenerationOf != nil {
+		opts = append(opts, reconcilex.WithObservedGeneration(w.ObservedGenerationOf))
+	}
+
+	if w.ObserveDeletion != nil {
+		opts = append(opts, reconcilex.WithObserveDeletion(w.ObserveDeletion))
+	}
+
+	return reconcilex.NewController(w.Conditions, w.ConditionsOf, w.NewState, w.Phases, opts...)
+}
+
 // widgetController returns the phase table under test. Tests change one
 // field at a time.
-func widgetController() reconcilex.Controller[*Widget, *widgetPass] {
-	return reconcilex.Controller[*Widget, *widgetPass]{
-		Conditions:           widgetConditions,
-		ConditionsOf:         func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
-		ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
-		NewState:             newWidgetPass,
+func widgetController() widgetSpec {
+	return widgetSpec{
+		Conditions:   widgetConditions,
+		ConditionsOf: func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+		NewState:     newWidgetPass,
 		Phases: []reconcilex.Phase[*widgetPass]{
 			{Owns: condImageResolved, Observe: observeImage},
 			{Owns: condPodReady, Needs: []string{condImageResolved}, Observe: observePod, Act: startPod},
 			{Owns: condOutdated, Observe: observeOutdated},
 		},
+		ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
 	}
 }
 
@@ -341,11 +371,11 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 	return h
 }
 
-func (h *harness) reconciler(c reconcilex.Controller[*Widget, *widgetPass], opts ...reconcilex.Option) *reconcilex.Reconciler[*Widget] {
+func (h *harness) reconciler(c widgetSpec, opts ...reconcilex.Option) *reconcilex.Reconciler[*Widget] {
 	h.t.Helper()
 
 	kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(h.live), reconcilex.WithScheme(h.scheme))
-	r, err := reconcilex.New("widget", kube, c, append([]reconcilex.Option{reconcilex.WithClock(h.clock)}, opts...)...)
+	r, err := reconcilex.New("widget", kube, c.build(), append([]reconcilex.Option{reconcilex.WithClock(h.clock)}, opts...)...)
 	require.NoError(h.t, err)
 
 	return r

@@ -198,12 +198,11 @@ func (r *WorkspaceExecReconciler) build() (*reconcilex.Reconciler[*workspacesv1a
 
 // controller is the WorkspaceExec phase table.
 func (r *WorkspaceExecReconciler) controller() reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass] {
-	return reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass]{
-		Conditions:           execConditions,
-		ConditionsOf:         func(e *workspacesv1alpha1.WorkspaceExec) *[]metav1.Condition { return &e.Status.Conditions },
-		ObservedGenerationOf: func(e *workspacesv1alpha1.WorkspaceExec) *int64 { return &e.Status.ObservedGeneration },
-		NewState:             r.newPass,
-		Phases: []reconcilex.Phase[*execPass]{
+	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceExec, *execPass](
+		execConditions,
+		func(e *workspacesv1alpha1.WorkspaceExec) *[]metav1.Condition { return &e.Status.Conditions },
+		r.newPass,
+		[]reconcilex.Phase[*execPass]{
 			// target_ready.go: the target before the claim, the claimed Pod
 			// after it. Owns no status field.
 			{
@@ -234,7 +233,7 @@ func (r *WorkspaceExecReconciler) controller() reconcilex.Controller[*workspaces
 				Act:  expireResult,
 			},
 		},
-		Finalizer: Finalizer,
-		Finalize:  r.finalize,
-	}
+		reconcilex.WithFinalizer(Finalizer, r.finalize),
+		reconcilex.WithObservedGeneration(func(e *workspacesv1alpha1.WorkspaceExec) *int64 { return &e.Status.ObservedGeneration }),
+	)
 }

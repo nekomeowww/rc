@@ -72,34 +72,97 @@ func (p Phase[S]) name() string {
 }
 
 // Controller describes how to reconcile one object kind: its conditions, its
-// phase table, and its finalizer. It is plain data. New checks it.
+// phase table, and the hooks the runner calls around them. Build one with
+// NewController; New checks it with Validate.
 type Controller[T client.Object, S any] struct {
-	// Conditions is the condition vocabulary. Every declared type has
-	// exactly one owning phase.
-	Conditions ConditionSet
-	// ConditionsOf returns the object's status.conditions slice.
-	ConditionsOf func(T) *[]metav1.Condition
-	// ObservedGenerationOf returns the object's status.observedGeneration,
-	// for kinds that have one. The runner sets it after a complete pass.
-	ObservedGenerationOf func(T) *int64
-	// NewState builds the state the phases of one pass share, usually a
-	// struct that embeds the *Pass and holds cached observations.
-	NewState func(*Pass[T]) (S, error)
-	// Phases run in order, top to bottom.
-	Phases []Phase[S]
-	// Finalizer is added before the first pass and removed once Finalize
-	// reports done. Leave both empty for kinds without cleanup.
-	Finalizer string
-	// Finalize runs instead of the phases while the object is being
-	// deleted. It returns done once cleanup has finished; until then the
-	// pass waits for a watch event or a deadline set with RequeueAt.
-	Finalize func(*Pass[T]) (done bool, err error)
-	// ObserveDeletion runs instead of the phases while the object is being
-	// deleted and this controller holds no finalizer on it, for kinds that
-	// others keep, for example foreground garbage collection. It reports why
-	// the object still exists by changing status in memory; the runner
-	// writes it once. It must not write. Leave it nil to skip such objects.
-	ObserveDeletion func(*Pass[T]) error
+	conditions           ConditionSet
+	conditionsOf         func(T) *[]metav1.Condition
+	newState             func(*Pass[T]) (S, error)
+	phases               []Phase[S]
+	observedGenerationOf func(T) *int64
+	finalizer            string
+	finalize             func(*Pass[T]) (done bool, err error)
+	observeDeletion      func(*Pass[T]) error
+}
+
+// ControllerOption sets an optional hook of a Controller.
+//
+// NOTICE: these options are separate from the Reconciler Option because each
+// hook is typed on T. Go infers T from the hook passed to WithFinalizer and
+// its siblings, but it could not infer T for an option such as WithClock that
+// takes no T-typed argument.
+type ControllerOption[T client.Object] func(*controllerHooks[T])
+
+type controllerHooks[T client.Object] struct {
+	observedGenerationOf func(T) *int64
+	finalizer            string
+	finalize             func(*Pass[T]) (bool, error)
+	observeDeletion      func(*Pass[T]) error
+}
+
+// NewController returns the Controller of one object kind.
+//
+//   - conditions is the condition vocabulary. Every declared type needs
+//     exactly one owning phase.
+//   - conditionsOf returns the object's status.conditions slice.
+//   - newState builds the state the phases of one pass share, usually a
+//     struct that embeds the *Pass and holds cached observations.
+//   - phases run in order, top to bottom.
+func NewController[T client.Object, S any](
+	conditions ConditionSet,
+	conditionsOf func(T) *[]metav1.Condition,
+	newState func(*Pass[T]) (S, error),
+	phases []Phase[S],
+	opts ...ControllerOption[T],
+) Controller[T, S] {
+	var hooks controllerHooks[T]
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&hooks)
+		}
+	}
+
+	return Controller[T, S]{
+		conditions:           conditions,
+		conditionsOf:         conditionsOf,
+		newState:             newState,
+		phases:               phases,
+		observedGenerationOf: hooks.observedGenerationOf,
+		finalizer:            hooks.finalizer,
+		finalize:             hooks.finalize,
+		observeDeletion:      hooks.observeDeletion,
+	}
+}
+
+// WithFinalizer adds finalizer before the first pass and removes it once
+// finalize reports done. While the object is being deleted, finalize runs
+// instead of the phases; until it is done, the pass waits for a watch event or
+// a deadline set with RequeueAt. Kinds without cleanup leave it out.
+func WithFinalizer[T client.Object](finalizer string, finalize func(*Pass[T]) (done bool, err error)) ControllerOption[T] {
+	return func(h *controllerHooks[T]) {
+		h.finalizer = finalizer
+		h.finalize = finalize
+	}
+}
+
+// WithObservedGeneration sets how to reach the object's
+// status.observedGeneration, for kinds that have one. The runner sets it
+// after a complete pass.
+func WithObservedGeneration[T client.Object](observedGenerationOf func(T) *int64) ControllerOption[T] {
+	return func(h *controllerHooks[T]) {
+		h.observedGenerationOf = observedGenerationOf
+	}
+}
+
+// WithObserveDeletion runs observe instead of the phases while the object is
+// being deleted and this controller holds no finalizer on it, for kinds that
+// others keep, for example foreground garbage collection. observe reports why
+// the object still exists by changing status in memory; the runner writes it
+// once. It must not write. Without it, such objects are skipped.
+func WithObserveDeletion[T client.Object](observe func(*Pass[T]) error) ControllerOption[T] {
+	return func(h *controllerHooks[T]) {
+		h.observeDeletion = observe
+	}
 }
 
 // Validate checks the phase table against the condition set: every declared
@@ -108,24 +171,26 @@ type Controller[T client.Object, S any] struct {
 // cycles), and phase names are unique. New calls it, so a bad table fails
 // when the controller starts.
 func (c Controller[T, S]) Validate() error {
-	errs := []error{c.Conditions.validate()}
+	errs := []error{c.conditions.validate()}
 
-	if c.ConditionsOf == nil {
-		errs = append(errs, errors.New("ConditionsOf is nil"))
+	// NewController takes these as parameters, so only a nil argument or a
+	// zero Controller reaches these checks.
+	if c.conditionsOf == nil {
+		errs = append(errs, errors.New("conditionsOf is nil; build the Controller with NewController"))
 	}
 
-	if c.NewState == nil {
-		errs = append(errs, errors.New("NewState is nil"))
+	if c.newState == nil {
+		errs = append(errs, errors.New("newState is nil; build the Controller with NewController"))
 	}
 
-	if (c.Finalizer == "") != (c.Finalize == nil) {
-		errs = append(errs, errors.New("set Finalizer and Finalize together"))
+	if (c.finalizer == "") != (c.finalize == nil) {
+		errs = append(errs, errors.New("WithFinalizer needs both a finalizer name and a finalize function"))
 	}
 
 	owners := map[string]string{}
 	names := map[string]bool{}
 
-	for i, p := range c.Phases {
+	for i, p := range c.phases {
 		name := p.name()
 		if name == "" {
 			errs = append(errs, fmt.Errorf("phase %d: set Owns or Name", i))
@@ -149,7 +214,7 @@ func (c Controller[T, S]) Validate() error {
 		}
 	}
 
-	for _, t := range c.Conditions.Types {
+	for _, t := range c.conditions.Types {
 		if _, owned := owners[t.Name]; !owned {
 			errs = append(errs, fmt.Errorf("condition %s has no owning phase", t.Name))
 		}
@@ -164,7 +229,7 @@ func (c Controller[T, S]) validatePhase(name string, phase Phase[S], owners map[
 	var errs []error
 
 	if phase.Owns != "" {
-		if _, ok := c.Conditions.find(phase.Owns); !ok {
+		if _, ok := c.conditions.find(phase.Owns); !ok {
 			errs = append(errs, fmt.Errorf("phase %s: owns undeclared condition %s", name, phase.Owns))
 		}
 
@@ -182,7 +247,7 @@ func (c Controller[T, S]) validatePhase(name string, phase Phase[S], owners map[
 	}
 
 	for i, need := range phase.Needs {
-		_, declared := c.Conditions.find(need)
+		_, declared := c.conditions.find(need)
 		_, earlier := owners[need]
 
 		switch {

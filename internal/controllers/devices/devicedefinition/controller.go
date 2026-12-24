@@ -44,29 +44,29 @@ type pass struct {
 }
 
 // controller is the DeviceDefinition condition set and phase table.
-var controller = reconcilex.Controller[*devicesv1alpha1.DeviceDefinition, *pass]{
-	Conditions: reconcilex.ConditionSet{
+var controller = reconcilex.NewController[*devicesv1alpha1.DeviceDefinition, *pass](
+	reconcilex.ConditionSet{
 		Ready:       devicesv1alpha1.DeviceConditionReady,
 		ReadyReason: reasonValid,
 		Types: []reconcilex.ConditionType{
 			{Name: devicesv1alpha1.DeviceDefinitionConditionAccepted, CountsTowardReady: true},
 		},
 	},
-	ConditionsOf: func(def *devicesv1alpha1.DeviceDefinition) *[]metav1.Condition {
+	func(def *devicesv1alpha1.DeviceDefinition) *[]metav1.Condition {
 		return &def.Status.Conditions
 	},
-	ObservedGenerationOf: func(def *devicesv1alpha1.DeviceDefinition) *int64 {
-		return &def.Status.ObservedGeneration
-	},
-	NewState: func(p *reconcilex.Pass[*devicesv1alpha1.DeviceDefinition]) (*pass, error) {
+	func(p *reconcilex.Pass[*devicesv1alpha1.DeviceDefinition]) (*pass, error) {
 		return &pass{Pass: p}, nil
 	},
-	Phases: []reconcilex.Phase[*pass]{
+	[]reconcilex.Phase[*pass]{
 		// accepted.go: validates the spec. Owns no status field besides the
 		// condition.
 		{Owns: devicesv1alpha1.DeviceDefinitionConditionAccepted, Observe: observeAccepted},
 	},
-}
+	reconcilex.WithObservedGeneration(func(def *devicesv1alpha1.DeviceDefinition) *int64 {
+		return &def.Status.ObservedGeneration
+	}),
+)
 
 // DeviceDefinitionReconciler validates cluster-scoped DeviceDefinitions. It
 // adds no finalizer: Devices keep running Pods when their definition is

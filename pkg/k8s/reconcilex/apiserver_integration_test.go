@@ -153,7 +153,7 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels["a"] = "b" })
 			},
 		})
-		r := newReconciler(t, c)
+		r := newReconciler(t, c.build())
 
 		// NOTICE: the API server answers a patch that changes nothing with
 		// the stored object, at the same resourceVersion (no etcd write).
@@ -189,16 +189,15 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 	t.Run("does not publish Ready for a generation the pass moved past", func(t *testing.T) { //nolint:paralleltest // shares the API server
 		createWidget(t, "moved", "old")
 
-		c := reconcilex.Controller[*Widget, *widgetPass]{
-			Conditions: reconcilex.ConditionSet{
+		c := reconcilex.NewController[*Widget, *widgetPass](
+			reconcilex.ConditionSet{
 				Ready:       condReady,
 				ReadyReason: condReady,
 				Types:       []reconcilex.ConditionType{{Name: condImageResolved, CountsTowardReady: true}},
 			},
-			ConditionsOf:         func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
-			ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
-			NewState:             func(p *reconcilex.Pass[*Widget]) (*widgetPass, error) { return &widgetPass{Pass: p}, nil },
-			Phases: []reconcilex.Phase[*widgetPass]{
+			func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+			func(p *reconcilex.Pass[*Widget]) (*widgetPass, error) { return &widgetPass{Pass: p}, nil },
+			[]reconcilex.Phase[*widgetPass]{
 				{
 					Owns:    condImageResolved,
 					Observe: observeImage,
@@ -211,7 +210,8 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 					},
 				},
 			},
-		}
+			reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
+		)
 		r := newReconciler(t, c)
 
 		reconcileName(t, r, "moved")

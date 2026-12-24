@@ -64,22 +64,21 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("repository exec runner image must not be empty")
 	}
 
-	reconciler, err := reconcilex.New("repositoryexec", kube, reconcilex.Controller[*repositoriesv1alpha1.RepositoryExec, *pass]{
-		Conditions:   oneshot.Conditions,
-		ConditionsOf: func(e *repositoriesv1alpha1.RepositoryExec) *[]metav1.Condition { return &e.Status.Conditions },
-		NewState: func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) (*pass, error) {
+	reconciler, err := reconcilex.New("repositoryexec", kube, reconcilex.NewController[*repositoriesv1alpha1.RepositoryExec, *pass](
+		oneshot.Conditions,
+		func(e *repositoriesv1alpha1.RepositoryExec) *[]metav1.Condition { return &e.Status.Conditions },
+		func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) (*pass, error) {
 			return newPass(p, runnerImage), nil
 		},
-		Phases: []reconcilex.Phase[*pass]{
+		[]reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer and runs the Job once.
 			// Owns status.jobName and status.completedAt.
 			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},
 			// release.go: releases the Repository after a terminal result.
 			{Name: "ReleaseRepository", Act: release},
 		},
-		Finalizer: Finalizer,
-		Finalize:  finalize,
-	}, opts...)
+		reconcilex.WithFinalizer(Finalizer, finalize),
+	), opts...)
 	if err != nil {
 		return nil, err
 	}

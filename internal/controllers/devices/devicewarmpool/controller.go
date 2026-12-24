@@ -141,6 +141,9 @@ type DeviceWarmPoolReconciler struct {
 	once       sync.Once
 	reconciler *reconcilex.Reconciler[*devicesv1alpha1.DeviceWarmPool]
 	buildErr   error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicewarmpools,verbs=get;list;watch;create;update;patch;delete
@@ -197,6 +200,8 @@ func (r *DeviceWarmPoolReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // SetupWithManager builds the phase table, failing on a bad table, registers
 // the field index, and registers the controller with its watches.
 func (r *DeviceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
@@ -258,6 +263,7 @@ func (r *DeviceWarmPoolReconciler) build() (*reconcilex.Reconciler[*devicesv1alp
 			newController(r),
 			reconcilex.WithClock(r.Clock),
 			reconcilex.WithEventRecorder(r.Recorder),
+			r.hooks,
 		)
 		if r.buildErr != nil {
 			r.buildErr = fmt.Errorf("build DeviceWarmPool controller: %w", r.buildErr)

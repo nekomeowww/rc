@@ -99,6 +99,9 @@ type WorkspaceReconciler struct {
 	buildOnce sync.Once
 	runner    *reconcilex.Reconciler[*workspacesv1alpha1.Workspace]
 	buildErr  error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // Conditions a Workspace publishes. Ready copies the first counted condition
@@ -240,6 +243,7 @@ func (r *WorkspaceReconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha
 			r.workspaceController(),
 			reconcilex.WithClock(r.clock),
 			reconcilex.WithEventRecorder(r.EventRecorder),
+			r.hooks,
 		)
 		if r.buildErr != nil {
 			r.buildErr = fmt.Errorf("build Workspace reconciler: %w", r.buildErr)

@@ -126,6 +126,9 @@ type WorkspaceExecReconciler struct {
 	buildOnce  sync.Once
 	reconciler *reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceExec]
 	buildErr   error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs,verbs=get;list;watch;create;update;patch;delete
@@ -149,6 +152,8 @@ func (r *WorkspaceExecReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
@@ -190,7 +195,7 @@ func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *WorkspaceExecReconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceExec], error) {
 	r.buildOnce.Do(func() {
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(r.APIReader), reconcilex.WithScheme(r.Scheme))
-		r.reconciler, r.buildErr = reconcilex.New("workspaces-workspaceexec", kube, r.controller(), reconcilex.WithClock(reconcilex.NewDynamicClock(func() clock.PassiveClock { return reconcilex.ClockOrReal(r.Clock) })))
+		r.reconciler, r.buildErr = reconcilex.New("workspaces-workspaceexec", kube, r.controller(), reconcilex.WithClock(reconcilex.NewDynamicClock(func() clock.PassiveClock { return reconcilex.ClockOrReal(r.Clock) })), r.hooks)
 	})
 
 	return r.reconciler, r.buildErr

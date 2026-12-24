@@ -167,8 +167,11 @@ type WorkspaceEnvironmentReconciler struct {
 	// retry backoff; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
 
-	buildOnce  sync.Once
-	buildErr   error
+	buildOnce sync.Once
+	buildErr  error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks      reconcilex.Option
 	reconciler *reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceEnvironment]
 }
 
@@ -189,6 +192,8 @@ type WorkspaceEnvironmentReconciler struct {
 // SetupWithManager builds the phase table and registers the controller with
 // the Manager. A malformed table fails here.
 func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
@@ -272,7 +277,7 @@ func (r *WorkspaceEnvironmentReconciler) build() error {
 			r.newPass,
 			phases,
 			reconcilex.WithObservedGeneration(func(env *workspacesv1alpha1.WorkspaceEnvironment) *int64 { return &env.Status.ObservedGeneration }),
-		), reconcilex.WithClock(r.Clock))
+		), reconcilex.WithClock(r.Clock), r.hooks)
 	})
 
 	return r.buildErr

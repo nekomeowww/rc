@@ -80,6 +80,9 @@ type DeviceDefinitionReconciler struct {
 	once       sync.Once
 	reconciler *reconcilex.Reconciler[*devicesv1alpha1.DeviceDefinition]
 	buildErr   error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicedefinitions,verbs=get;list;watch;create;update;patch;delete
@@ -98,6 +101,8 @@ func (r *DeviceDefinitionReconciler) Reconcile(ctx context.Context, req ctrl.Req
 // SetupWithManager builds the phase table, failing on a bad table, and
 // registers the controller.
 func (r *DeviceDefinitionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	_, err := r.build()
 	if err != nil {
 		return err
@@ -116,7 +121,7 @@ func (r *DeviceDefinitionReconciler) build() (*reconcilex.Reconciler[*devicesv1a
 	r.once.Do(func() {
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithScheme(r.Scheme))
 
-		r.reconciler, r.buildErr = reconcilex.New("devicedefinition", kube, controller, reconcilex.WithEventRecorder(r.Recorder))
+		r.reconciler, r.buildErr = reconcilex.New("devicedefinition", kube, controller, reconcilex.WithEventRecorder(r.Recorder), r.hooks)
 		if r.buildErr != nil {
 			r.buildErr = fmt.Errorf("build DeviceDefinition controller: %w", r.buildErr)
 		}

@@ -129,7 +129,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 	kube := reconcilex.NewKube(mgr.GetClient(), reconcilex.WithLiveReader(mgr.GetAPIReader()), reconcilex.WithScheme(mgr.GetScheme()))
 
-	reconciler, err := New(kube, runnerImage)
+	reconciler, err := New(kube, runnerImage, reconcilex.WithManagerHooks(mgr))
 	if err != nil {
 		return err
 	}

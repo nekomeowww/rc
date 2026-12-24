@@ -108,7 +108,7 @@ func SetupWithManager(mgr ctrl.Manager) error {
 		mgr.GetClient(),
 		reconcilex.WithLiveReader(mgr.GetAPIReader()),
 		reconcilex.WithScheme(mgr.GetScheme()),
-	))
+	), reconcilex.WithManagerHooks(mgr))
 	if err != nil {
 		return err
 	}

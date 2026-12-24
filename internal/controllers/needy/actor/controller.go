@@ -201,6 +201,9 @@ type Reconciler struct {
 	buildOnce sync.Once
 	inner     *reconcilex.Reconciler[*workspacesv1alpha1.Actor]
 	buildErr  error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // NewReconciler returns the Actor Reconciler. Its phase table is built once,
@@ -247,6 +250,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // SetupWithManager registers the field indexes and the controller.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	if r.apiReader == nil {
 		r.apiReader = mgr.GetAPIReader()
 	}
@@ -310,7 +315,7 @@ func (r *Reconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Actor],
 			phases,
 			reconcilex.WithFinalizer(Finalizer, r.finalize),
 			reconcilex.WithObservedGeneration(func(a *workspacesv1alpha1.Actor) *int64 { return &a.Status.ObservedGeneration }),
-		), reconcilex.WithClock(funcClock(r.now)))
+		), reconcilex.WithClock(funcClock(r.now)), r.hooks)
 	})
 
 	return r.inner, r.buildErr

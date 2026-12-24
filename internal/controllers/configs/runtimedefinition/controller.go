@@ -50,7 +50,7 @@ type pass = reconcilex.Pass[*configsv1alpha1.RuntimeDefinition]
 
 // New returns the RuntimeDefinition Reconciler. It reads only the cache, so
 // kube needs no live reader.
-func New(kube *reconcilex.Kube) (*reconcilex.Reconciler[*configsv1alpha1.RuntimeDefinition], error) {
+func New(kube *reconcilex.Kube, opts ...reconcilex.Option) (*reconcilex.Reconciler[*configsv1alpha1.RuntimeDefinition], error) {
 	return reconcilex.New(Name, kube, reconcilex.NewController[*configsv1alpha1.RuntimeDefinition, *pass](
 		conditions,
 		func(def *configsv1alpha1.RuntimeDefinition) *[]metav1.Condition {
@@ -61,7 +61,7 @@ func New(kube *reconcilex.Kube) (*reconcilex.Reconciler[*configsv1alpha1.Runtime
 			// accepted.go: validates the definition. Owns Accepted.
 			{Owns: configsv1alpha1.RuntimeDefinitionConditionAccepted, Observe: observeAccepted},
 		},
-	))
+	), opts...)
 }
 
 // SetupWithManager registers the RuntimeDefinition controller with mgr.
@@ -72,7 +72,7 @@ func New(kube *reconcilex.Kube) (*reconcilex.Reconciler[*configsv1alpha1.Runtime
 // change to the manager's CEL environment made invalid without an edit. A
 // status write that disagrees with the spec is corrected the same way.
 func SetupWithManager(mgr ctrl.Manager) error {
-	r, err := New(reconcilex.NewKube(mgr.GetClient(), reconcilex.WithScheme(mgr.GetScheme())))
+	r, err := New(reconcilex.NewKube(mgr.GetClient(), reconcilex.WithScheme(mgr.GetScheme())), reconcilex.WithManagerHooks(mgr))
 	if err != nil {
 		return err
 	}

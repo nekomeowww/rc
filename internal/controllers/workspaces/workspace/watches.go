@@ -134,6 +134,8 @@ var (
 // SetupWithManager registers the field indexes and watches of the Workspace
 // controller.
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	r.APIReader = mgr.GetAPIReader()
 	if r.EventRecorder == nil {
 		r.EventRecorder = mgr.GetEventRecorder("workspaces-workspace")

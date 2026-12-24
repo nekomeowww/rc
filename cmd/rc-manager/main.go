@@ -310,8 +310,21 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
+	reconcileMetrics, err := metrics.NewReconcileMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize reconcile metrics")
+		os.Exit(1)
+	}
+
+	// Every reconcilex controller traces and meters its passes and phase
+	// steps: each SetupWithManager passes reconcilex.WithManagerHooks(mgr).
+	controllerMgr := reconcilex.AttachHooks(mgr,
+		metrics.NewReconcileTraceHook(otel.GetTracerProvider()),
+		reconcileMetrics.Hook(),
+	)
+
 	registrations := buildControllerRegistrations(controllerRegistrationDeps{
-		mgr:            mgr,
+		mgr:            controllerMgr,
 		clientset:      clientset,
 		configMap:      mgrOpts.Config,
 		cfgRuntime:     cfgRuntime,
@@ -322,7 +335,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		processRuntime: processRuntime,
 	})
 
-	err = reconcilex.RegisterAll(mgr, registrations...)
+	err = reconcilex.RegisterAll(controllerMgr, registrations...)
 	if err != nil {
 		setupLog.Error(err, "Failed to create controller")
 		os.Exit(1)

@@ -116,6 +116,9 @@ type WorkspaceWarmPoolReconciler struct {
 	once       sync.Once
 	reconciler *reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceWarmPool]
 	buildErr   error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspacewarmpools,verbs=get;list;watch;create;update;patch;delete
@@ -135,6 +138,8 @@ func (r *WorkspaceWarmPoolReconciler) Reconcile(ctx context.Context, req ctrl.Re
 // SetupWithManager builds the phase table, failing on a bad table or a
 // missing manager config, and registers the controller with its watches.
 func (r *WorkspaceWarmPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
@@ -182,6 +187,7 @@ func (r *WorkspaceWarmPoolReconciler) build() (*reconcilex.Reconciler[*workspace
 			kube,
 			newController(r),
 			reconcilex.WithClock(r.Clock),
+			r.hooks,
 		)
 		if r.buildErr != nil {
 			r.buildErr = fmt.Errorf("build WorkspaceWarmPool controller: %w", r.buildErr)

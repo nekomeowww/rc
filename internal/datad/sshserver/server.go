@@ -29,7 +29,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 )
@@ -60,14 +60,14 @@ type Config struct {
 }
 
 // Server serves SSH (shell, exec, PTY, SFTP, direct-tcpip) inside rc-kube over
-// mTLS, backed by charm.land/ssh and rckube.Supervisor.
+// mTLS, backed by charm.land/ssh and rcsupervisor.Supervisor.
 type Server struct {
-	supervisor *rckube.Supervisor
+	supervisor *rcsupervisor.Supervisor
 	env        sandbox.RuntimeEnv
 }
 
 // NewServer creates an in-Pod SSH Data Plane server bound to supervisor.
-func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir string) *Server {
+func NewServer(supervisor *rcsupervisor.Supervisor, homeDir, workspaceDir string) *Server {
 	return &Server{
 		supervisor: supervisor,
 		env:        sandbox.NewRuntimeEnv(supervisor, homeDir, workspaceDir),
@@ -231,7 +231,7 @@ func (s *Server) handleDirectTCPIP(srv *charmssh.Server, conn *gossh.ServerConn,
 type activityNewChannel struct {
 	gossh.NewChannel
 
-	supervisor *rckube.Supervisor
+	supervisor *rcsupervisor.Supervisor
 }
 
 func (c activityNewChannel) Accept() (gossh.Channel, <-chan *gossh.Request, error) {

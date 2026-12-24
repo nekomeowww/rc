@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package execdserver implements the OpenSandbox execd v1.0.0 HTTP/SSE data-plane
-// protocol inside rc-kube, backed by rckube.Supervisor.
+// protocol inside rc-kube, backed by rcsupervisor.Supervisor.
 package execdserver
 
 import (
@@ -31,7 +31,7 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -64,7 +64,7 @@ const defaultMaxRetainedCommands = 1024
 
 // Server serves the OpenSandbox execd REST + SSE endpoints backed by a Supervisor.
 type Server struct {
-	supervisor  *rckube.Supervisor
+	supervisor  *rcsupervisor.Supervisor
 	env         sandbox.RuntimeEnv
 	runtimeUser string
 	echo        *echo.Echo
@@ -76,7 +76,7 @@ type Server struct {
 }
 
 // NewServer constructs an execd server bound to supervisor.
-func NewServer(supervisor *rckube.Supervisor, homeDir, workspaceDir, runtimeUser string) *Server {
+func NewServer(supervisor *rcsupervisor.Supervisor, homeDir, workspaceDir, runtimeUser string) *Server {
 	env := sandbox.NewRuntimeEnv(supervisor, homeDir, workspaceDir)
 
 	if runtimeUser == "" {

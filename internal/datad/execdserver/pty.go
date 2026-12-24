@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // This file implements the OpenSandbox execd WebSocket PTY protocol backed by
-// rckube.Supervisor.
+// rcsupervisor.Supervisor.
 
 package execdserver
 
@@ -28,7 +28,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
 
 type controlMessage struct {
@@ -39,12 +39,12 @@ type controlMessage struct {
 
 // Handler upgrades GET /pty requests to an interactive PTY WebSocket session.
 type Handler struct {
-	supervisor *rckube.Supervisor
+	supervisor *rcsupervisor.Supervisor
 	env        sandbox.RuntimeEnv
 }
 
 // NewHandler creates a WebSocket PTY handler backed by supervisor.
-func NewHandler(supervisor *rckube.Supervisor, workspaceDir string) *Handler {
+func NewHandler(supervisor *rcsupervisor.Supervisor, workspaceDir string) *Handler {
 	return &Handler{
 		supervisor: supervisor,
 		env:        sandbox.NewRuntimeEnv(supervisor, "", workspaceDir),
@@ -82,7 +82,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	info, sub, err := h.supervisor.StartDataPlaneProcess(ctx, rckube.DataPlaneProcessConfig{
+	info, sub, err := h.supervisor.StartDataPlaneProcess(ctx, rcsupervisor.DataPlaneProcessConfig{
 		Cmd:   cmd,
 		Args:  args,
 		Cwd:   cwd,

@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
 
 func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
@@ -40,7 +40,7 @@ func TestWebSocketPTYInteractiveAndResize(t *testing.T) {
 	homeDir := filepath.Join(tmp, "home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 
-	supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(homeDir, homeDir, filepath.Join(tmp, "run")))
+	supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(homeDir, homeDir, filepath.Join(tmp, "run")))
 	t.Cleanup(supervisor.Shutdown)
 
 	ts := httptest.NewServer(execdserver.NewHandler(supervisor, homeDir))

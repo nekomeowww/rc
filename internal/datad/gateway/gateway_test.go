@@ -52,7 +52,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	"github.com/nekomeowww/rc/internal/metrics"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -91,7 +91,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	gwSrc := ca.CreateX509Source(t, gwID)
 	wsSrc := ca.CreateX509Source(t, wsID)
 
-	supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(homeDir, tmp, filepath.Join(tmp, "run")))
+	supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(homeDir, tmp, filepath.Join(tmp, "run")))
 	t.Cleanup(supervisor.Shutdown)
 
 	dpServer := envdserver.NewServer(supervisor, homeDir, "agent")

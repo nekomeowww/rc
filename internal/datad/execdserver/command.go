@@ -30,7 +30,7 @@ import (
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/execd"
@@ -73,7 +73,7 @@ func (s *Server) handleRunCommand(c *echo.Context) (echox.Response, error) {
 
 	startedAt := time.Now().UTC()
 
-	info, sub, err := s.supervisor.StartDataPlaneProcess(r.Context(), rckube.DataPlaneProcessConfig{
+	info, sub, err := s.supervisor.StartDataPlaneProcess(r.Context(), rcsupervisor.DataPlaneProcessConfig{
 		Cmd:   cmd,
 		Args:  args,
 		Envs:  req.Envs,
@@ -395,13 +395,13 @@ func (s *Server) evictFinishedCommandsLocked(finishedID string) {
 	}
 }
 
-func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk *rckube.DataPlaneChunk) {
+func writeChunkSSE(w http.ResponseWriter, flusher http.Flusher, chunk *rcsupervisor.DataPlaneChunk) {
 	if chunk == nil || len(chunk.Data) == 0 {
 		return
 	}
 
 	evType := "stdout"
-	if chunk.Kind == rckube.DataPlaneStreamStderr {
+	if chunk.Kind == rcsupervisor.DataPlaneStreamStderr {
 		evType = "stderr"
 	}
 

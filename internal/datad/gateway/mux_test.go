@@ -38,7 +38,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	"github.com/nekomeowww/rc/internal/datad/sshserver"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 )
@@ -65,10 +65,10 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	wsSrc := ca.CreateX509Source(t, wsID)
 	edgeTLSKeyPair := ca.IssueEdgeTLSKeyPair(t, subdomainHost)
 
-	supervisor := rckube.NewSupervisor(
+	supervisor := rcsupervisor.New(
 		filepath.Join(tmp, "state"),
 		2*time.Second,
-		rckube.WithRoots(homeDir, workspaceDir, filepath.Join(tmp, "run")),
+		rcsupervisor.WithRoots(homeDir, workspaceDir, filepath.Join(tmp, "run")),
 	)
 	t.Cleanup(supervisor.Shutdown)
 

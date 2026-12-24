@@ -62,7 +62,6 @@ var zones = []zone{
 		Name: "rckube",
 		Prefixes: []string{
 			"internal/rckube",
-			"internal/runtime/rckube",
 		},
 	},
 	{
@@ -326,7 +325,7 @@ var exceptions = []exception{
 	{
 		Rule:     "P5",
 		From:     "internal/datad/gateway",
-		To:       "internal/runtime/rckube",
+		To:       "internal/rckube/supervisor",
 		TestOnly: true,
 		Reason:   "in-process gateway end-to-end tests start a real Supervisor",
 	},

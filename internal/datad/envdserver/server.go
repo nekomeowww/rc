@@ -42,7 +42,7 @@ import (
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/filesystem/filesystemconnect"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/apierrors"
 	"github.com/nekomeowww/rc/pkg/echox"
 	"github.com/nekomeowww/rc/pkg/envd"
@@ -68,7 +68,7 @@ type Config struct {
 
 // Server serves the E2B envd REST and ConnectRPC endpoints backed by a Supervisor.
 type Server struct {
-	supervisor  *rckube.Supervisor
+	supervisor  *rcsupervisor.Supervisor
 	env         sandbox.RuntimeEnv
 	runtimeUser string
 	handler     http.Handler
@@ -82,7 +82,7 @@ type Server struct {
 }
 
 // NewServer constructs an envd server bound to supervisor.
-func NewServer(supervisor *rckube.Supervisor, homeDir, runtimeUser string) *Server {
+func NewServer(supervisor *rcsupervisor.Supervisor, homeDir, runtimeUser string) *Server {
 	env := sandbox.NewRuntimeEnv(supervisor, homeDir, "")
 	env.WorkspaceDir = env.HomeDir
 

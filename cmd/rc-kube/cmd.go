@@ -36,7 +36,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	"github.com/nekomeowww/rc/internal/rckube/install"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
@@ -66,7 +66,7 @@ func NewCommand() *cobra.Command {
 				return nil
 			}
 
-			return runtime.HideKubernetesEnvironment()
+			return rcsupervisor.HideKubernetesEnvironment()
 		},
 	}
 	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
@@ -195,7 +195,7 @@ func newCopyToCommand() *cobra.Command {
 // defaultEndpoint is the endpoint a client command reaches: the one rc-kube
 // serve gave a service, or the platform default.
 func defaultEndpoint() string {
-	if endpoint := os.Getenv(runtime.EndpointVariable); endpoint != "" {
+	if endpoint := os.Getenv(rcsupervisor.EndpointVariable); endpoint != "" {
 		return endpoint
 	}
 
@@ -246,7 +246,7 @@ func newStartCommand() *cobra.Command {
 				return fmt.Errorf("decode start request: %w", err)
 			}
 
-			state, err := runtime.NewClient(socketPath).Start(command.Context(), request)
+			state, err := rcsupervisor.NewClient(socketPath).Start(command.Context(), request)
 			if err != nil {
 				return err
 			}
@@ -267,7 +267,7 @@ func newListCommand() *cobra.Command {
 		Short: "List recorded processes as JSON, newest first",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			entries, err := runtime.NewClient(socketPath).List(command.Context())
+			entries, err := rcsupervisor.NewClient(socketPath).List(command.Context())
 			if err != nil {
 				return err
 			}
@@ -291,7 +291,7 @@ func newPruneHistoryCommand() *cobra.Command {
 		Short: "Apply a retention policy to finished process records",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			err := runtime.NewClient(socketPath).PruneHistory(command.Context(), policy)
+			err := rcsupervisor.NewClient(socketPath).PruneHistory(command.Context(), policy)
 			if err != nil {
 				return err
 			}
@@ -317,7 +317,7 @@ func newTouchCommand() *cobra.Command {
 			"The controller reads the last report before an idle suspension and postpones it when the report is newer.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			err := runtime.NewClient(socketPath).Touch(command.Context())
+			err := rcsupervisor.NewClient(socketPath).Touch(command.Context())
 			if err != nil {
 				return err
 			}
@@ -338,7 +338,7 @@ func newActivityCommand() *cobra.Command {
 		Short: "Print the last recorded activity as JSON",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			last, err := runtime.NewClient(socketPath).LastActivity(command.Context())
+			last, err := rcsupervisor.NewClient(socketPath).LastActivity(command.Context())
 			if err != nil {
 				return err
 			}
@@ -364,7 +364,7 @@ func newStateCommand(action string) *cobra.Command {
 		Short: action + " one supervised process",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			client := runtime.NewClient(socketPath)
+			client := rcsupervisor.NewClient(socketPath)
 
 			var (
 				state processwire.State
@@ -400,7 +400,7 @@ func newAttachCommand() *cobra.Command {
 		Short: "Attach stdin and stdout to a supervised process",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return runtime.NewClient(socketPath).Attach(command.Context(), arguments[0], clientID, command.InOrStdin(), command.OutOrStdout(), options)
+			return rcsupervisor.NewClient(socketPath).Attach(command.Context(), arguments[0], clientID, command.InOrStdin(), command.OutOrStdout(), options)
 		},
 	}
 	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
@@ -421,7 +421,7 @@ func newLogsCommand() *cobra.Command {
 		Short: "Read a supervised process transcript",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return runtime.NewClient(socketPath).Logs(command.Context(), arguments[0], command.OutOrStdout())
+			return rcsupervisor.NewClient(socketPath).Logs(command.Context(), arguments[0], command.OutOrStdout())
 		},
 	}
 	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
@@ -442,7 +442,7 @@ func newResizeCommand() *cobra.Command {
 		Short: "Resize a supervised PTY",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return runtime.NewClient(socketPath).Resize(command.Context(), arguments[0], clientID, rows, columns)
+			return rcsupervisor.NewClient(socketPath).Resize(command.Context(), arguments[0], clientID, rows, columns)
 		},
 	}
 	command.Flags().StringVar(&socketPath, "socket", defaultEndpoint(), "Local Unix socket or Windows named pipe")
@@ -463,7 +463,7 @@ func newHealthCommand() *cobra.Command {
 			ctx, cancel := context.WithTimeout(command.Context(), 2*time.Second)
 			defer cancel()
 
-			return runtime.NewClient(address).Ping(ctx)
+			return rcsupervisor.NewClient(address).Ping(ctx)
 		}}
 	command.Flags().StringVar(&address, "socket", defaultEndpoint(), "Local supervisor endpoint")
 
@@ -481,7 +481,7 @@ func newDiagnosticsCommand() *cobra.Command {
 			ctx, cancel := context.WithTimeout(command.Context(), 2*time.Second)
 			defer cancel()
 
-			diagnostics, err := runtime.NewClient(address).Diagnostics(ctx)
+			diagnostics, err := rcsupervisor.NewClient(address).Diagnostics(ctx)
 			if err != nil {
 				return err
 			}

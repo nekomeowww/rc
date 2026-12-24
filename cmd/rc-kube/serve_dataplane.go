@@ -29,7 +29,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/envdserver"
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/sshserver"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -69,7 +69,7 @@ func (o *dataPlaneOptions) enabled() bool {
 
 func (o *dataPlaneOptions) register(
 	ctx context.Context,
-	supervisor *runtime.Supervisor,
+	supervisor *rcsupervisor.Supervisor,
 	native podlayout.Runtime,
 	addServer func(func(context.Context) error),
 ) (func(), error) {

@@ -64,6 +64,7 @@ words:
   - rcctl
   - rcplatform
   - rcshell
+  - rcsupervisor
   - reconcilex
   - regcred
   - repositoriesv1alpha1

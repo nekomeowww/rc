@@ -32,7 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 )
@@ -96,7 +96,7 @@ func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	wsSrc := ca.CreateX509Source(t, wsID)
 	rogueSrc := ca.CreateX509Source(t, rogueID)
 
-	supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
+	supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
 	t.Cleanup(supervisor.Shutdown)
 
 	srv := NewServer(supervisor, tmp, tmp)
@@ -193,7 +193,7 @@ func TestDirectTCPIPAndSFTPKeepsActivityAdvancing(t *testing.T) {
 		t.Parallel()
 
 		tmp := t.TempDir()
-		supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
+		supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
 		t.Cleanup(supervisor.Shutdown)
 
 		srv := NewServer(supervisor, tmp, tmp)
@@ -269,7 +269,7 @@ func TestDirectTCPIPAndSFTPKeepsActivityAdvancing(t *testing.T) {
 		t.Parallel()
 
 		tmp := t.TempDir()
-		supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
+		supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
 		t.Cleanup(supervisor.Shutdown)
 
 		srv := NewServer(supervisor, tmp, tmp)

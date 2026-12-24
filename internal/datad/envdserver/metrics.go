@@ -25,7 +25,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/echox"
 )
 
@@ -40,20 +40,20 @@ const unlimitedCgroupMemoryBytes uint64 = 1 << 60
 // diagnostics remain available via `rc-kube diagnostics` over the local unix
 // socket regardless of whether the Data Plane (datad/envd) is enabled.
 type MetricsResponse struct {
-	Timestamp int64            `json:"ts"`
-	CPUCount  int              `json:"cpu_count"`           //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
-	MemTotal  uint64           `json:"mem_total"`           //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
-	MemUsed   uint64           `json:"mem_used"`            //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
-	DiskUsed  uint64           `json:"disk_used"`           //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
-	DiskTotal uint64           `json:"disk_total"`          //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
-	OOMKills  []rckube.OOMKill `json:"oom_kills,omitempty"` //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
+	Timestamp int64                  `json:"ts"`
+	CPUCount  int                    `json:"cpu_count"`           //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
+	MemTotal  uint64                 `json:"mem_total"`           //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
+	MemUsed   uint64                 `json:"mem_used"`            //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
+	DiskUsed  uint64                 `json:"disk_used"`           //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
+	DiskTotal uint64                 `json:"disk_total"`          //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
+	OOMKills  []rcsupervisor.OOMKill `json:"oom_kills,omitempty"` //nolint:tagliatelle // E2B envd /metrics wire format uses snake_case.
 }
 
 func (s *Server) handleMetrics(_ *echo.Context) (echox.Response, error) {
 	memTotal, memUsed := readMemoryUsage()
 	diskTotal, diskUsed := readDiskUsage(s.env.HomeDir)
 
-	var oomKills []rckube.OOMKill
+	var oomKills []rcsupervisor.OOMKill
 	if s.supervisor != nil {
 		oomKills = s.supervisor.OOMSnapshot().Kills
 	}

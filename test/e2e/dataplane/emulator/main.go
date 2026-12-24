@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Command emulator starts a self-contained local Workspace Data Plane stack
-// (rckube.Supervisor + mTLS execd/http+ws + mTLS envd/connectrpc + Data Plane
-// Gateway) for SDK conformance and E2E testing without a Kubernetes cluster.
+// (rcsupervisor.Supervisor + mTLS execdserver HTTP and WebSocket + mTLS
+// envdserver + Data Plane Gateway) for SDK conformance and E2E testing without
+// a Kubernetes cluster.
 package main
 
 import (
@@ -38,7 +39,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/envdserver"
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -130,7 +131,7 @@ func run() error {
 
 	token := base64.RawURLEncoding.EncodeToString(rawToken)
 
-	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
+	supervisor := rcsupervisor.New(stateDir, 2*time.Second, rcsupervisor.WithRoots(homeDir, workspaceDir, runDir))
 	defer supervisor.Shutdown()
 
 	var listenConfig net.ListenConfig

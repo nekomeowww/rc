@@ -38,12 +38,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-func startTestExecdServer(t *testing.T) (string, *http.Client, *rckube.Supervisor, string) {
+func startTestExecdServer(t *testing.T) (string, *http.Client, *rcsupervisor.Supervisor, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
@@ -62,7 +62,7 @@ func startTestExecdServer(t *testing.T) (string, *http.Client, *rckube.Superviso
 	gwSrc := ca.CreateX509Source(t, gwID)
 	wsSrc := ca.CreateX509Source(t, wsID)
 
-	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
+	supervisor := rcsupervisor.New(stateDir, 2*time.Second, rcsupervisor.WithRoots(homeDir, workspaceDir, runDir))
 	t.Cleanup(supervisor.Shutdown)
 
 	srv := execdserver.NewServer(supervisor, homeDir, workspaceDir, "agent")

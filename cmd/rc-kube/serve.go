@@ -33,7 +33,7 @@ import (
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	"github.com/nekomeowww/rc/internal/rckube/editsession"
 	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/opshttp"
 )
 
@@ -73,7 +73,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	}
 	// Before anything else runs, so no other process inherits the
 	// service values Kubernetes placed in the environment.
-	services, err := runtime.PrepareServices(opts.runtime.encodedServices)
+	services, err := rcsupervisor.PrepareServices(opts.runtime.encodedServices)
 	if err != nil {
 		return err
 	}
@@ -129,23 +129,23 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 		}
 	}
 
-	err = runtime.PrepareTranscriptScope(opts.supervisor.stateDirectory, opts.supervisor.transcriptScope)
+	err = rcsupervisor.PrepareTranscriptScope(opts.supervisor.stateDirectory, opts.supervisor.transcriptScope)
 	if err != nil {
 		return err
 	}
 
 	native := podlayout.Current()
 
-	supervisorOptions := []runtime.SupervisorOption{
-		runtime.WithRoots(native.Home, native.Workspace, native.Run),
-		runtime.WithMaxTranscriptBytes(opts.supervisor.maxTranscriptBytes),
-		runtime.WithServices(services, command.ErrOrStderr()),
+	supervisorOptions := []rcsupervisor.Option{
+		rcsupervisor.WithRoots(native.Home, native.Workspace, native.Run),
+		rcsupervisor.WithMaxTranscriptBytes(opts.supervisor.maxTranscriptBytes),
+		rcsupervisor.WithServices(services, command.ErrOrStderr()),
 	}
 	if opts.runtime.activationFile != "" {
-		supervisorOptions = append(supervisorOptions, runtime.WithShellActivation(activationDirectory))
+		supervisorOptions = append(supervisorOptions, rcsupervisor.WithShellActivation(activationDirectory))
 	}
 
-	supervisor := runtime.NewSupervisor(opts.supervisor.stateDirectory, opts.supervisor.stopGrace, supervisorOptions...)
+	supervisor := rcsupervisor.New(opts.supervisor.stateDirectory, opts.supervisor.stopGrace, supervisorOptions...)
 
 	err = supervisor.RecoverHistory(time.Now())
 	if err != nil {
@@ -202,7 +202,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	}
 	defer cleanupDataPlane()
 
-	supervisorServer := runtime.NewServer(supervisor)
+	supervisorServer := rcsupervisor.NewServer(supervisor)
 
 	if opts.supervisor.healthListen != "" {
 		opsServer := opshttp.New(

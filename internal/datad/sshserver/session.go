@@ -26,7 +26,7 @@ import (
 
 	charmssh "charm.land/ssh"
 
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
 
 func (s *Server) handleSession(sess charmssh.Session) {
@@ -76,7 +76,7 @@ func (s *Server) handleSession(sess charmssh.Session) {
 	sessCtx, sessCancel := context.WithCancel(sess.Context())
 	defer sessCancel()
 
-	info, sub, err := s.supervisor.StartDataPlaneProcess(sessCtx, rckube.DataPlaneProcessConfig{
+	info, sub, err := s.supervisor.StartDataPlaneProcess(sessCtx, rcsupervisor.DataPlaneProcessConfig{
 		Cmd:   cmd,
 		Args:  args,
 		Envs:  envs,
@@ -197,12 +197,12 @@ func (s *Server) copySessionInput(sess charmssh.Session, pid uint32, hasPTY bool
 	}
 }
 
-func writeSessionChunk(sess charmssh.Session, chunk *rckube.DataPlaneChunk, hasPTY bool) error {
+func writeSessionChunk(sess charmssh.Session, chunk *rcsupervisor.DataPlaneChunk, hasPTY bool) error {
 	if chunk == nil || len(chunk.Data) == 0 {
 		return nil
 	}
 
-	if chunk.Kind == rckube.DataPlaneStreamStderr && !hasPTY {
+	if chunk.Kind == rcsupervisor.DataPlaneStreamStderr && !hasPTY {
 		_, err := sess.Stderr().Write(chunk.Data)
 		if err != nil {
 			return fmt.Errorf("write: %w", err)
@@ -219,7 +219,7 @@ func writeSessionChunk(sess charmssh.Session, chunk *rckube.DataPlaneChunk, hasP
 	return nil
 }
 
-func drainSessionChunks(sess charmssh.Session, chunks <-chan *rckube.DataPlaneChunk, hasPTY bool) {
+func drainSessionChunks(sess charmssh.Session, chunks <-chan *rcsupervisor.DataPlaneChunk, hasPTY bool) {
 	for {
 		select {
 		case chunk, ok := <-chunks:

@@ -28,7 +28,7 @@ import (
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
 
 type processHandler struct {
@@ -85,7 +85,7 @@ func (h *processHandler) Start(ctx context.Context, req *procpb.StartRequest, st
 		stdinEnabled = req.GetStdin()
 	}
 
-	cfg := rckube.DataPlaneProcessConfig{
+	cfg := rcsupervisor.DataPlaneProcessConfig{
 		Cmd:   procCfg.GetCmd(),
 		Args:  procCfg.GetArgs(),
 		Envs:  procCfg.GetEnvs(),
@@ -238,7 +238,7 @@ func (h *processHandler) SendSignal(ctx context.Context, req *procpb.SendSignalR
 	return &procpb.SendSignalResponse{}, nil
 }
 
-func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, sub *rckube.DataPlaneSubscription, send func(*procpb.ProcessEvent) error) error {
+func streamProcessEvents(ctx context.Context, info rcsupervisor.DataPlaneProcessInfo, sub *rcsupervisor.DataPlaneSubscription, send func(*procpb.ProcessEvent) error) error {
 	err := send(&procpb.ProcessEvent{
 		Event: &procpb.ProcessEvent_Start{
 			Start: &procpb.ProcessEvent_StartEvent{Pid: info.PID},
@@ -294,7 +294,7 @@ func streamProcessEvents(ctx context.Context, info rckube.DataPlaneProcessInfo, 
 	}
 }
 
-func chunkToEvent(chunk *rckube.DataPlaneChunk) *procpb.ProcessEvent {
+func chunkToEvent(chunk *rcsupervisor.DataPlaneChunk) *procpb.ProcessEvent {
 	if chunk == nil {
 		return &procpb.ProcessEvent{}
 	}
@@ -302,11 +302,11 @@ func chunkToEvent(chunk *rckube.DataPlaneChunk) *procpb.ProcessEvent {
 	var dataEvent *procpb.ProcessEvent_DataEvent
 
 	switch chunk.Kind {
-	case rckube.DataPlaneStreamStderr:
+	case rcsupervisor.DataPlaneStreamStderr:
 		dataEvent = &procpb.ProcessEvent_DataEvent{
 			Output: &procpb.ProcessEvent_DataEvent_Stderr{Stderr: chunk.Data},
 		}
-	case rckube.DataPlaneStreamPTY:
+	case rcsupervisor.DataPlaneStreamPTY:
 		dataEvent = &procpb.ProcessEvent_DataEvent{
 			Output: &procpb.ProcessEvent_DataEvent_Pty{Pty: chunk.Data},
 		}
@@ -321,7 +321,7 @@ func chunkToEvent(chunk *rckube.DataPlaneChunk) *procpb.ProcessEvent {
 	}
 }
 
-func outcomeToEndEvent(outcome rckube.DataPlaneProcessInfo) *procpb.ProcessEvent {
+func outcomeToEndEvent(outcome rcsupervisor.DataPlaneProcessInfo) *procpb.ProcessEvent {
 	var errMsg *string
 
 	if outcome.Error != "" {

@@ -46,12 +46,12 @@ import (
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	"github.com/nekomeowww/rc/internal/datad/envdserver"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-func startTestEnvdServer(t *testing.T) (string, *http.Client, *rckube.Supervisor, string) {
+func startTestEnvdServer(t *testing.T) (string, *http.Client, *rcsupervisor.Supervisor, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
@@ -70,7 +70,7 @@ func startTestEnvdServer(t *testing.T) (string, *http.Client, *rckube.Supervisor
 	gwSrc := ca.CreateX509Source(t, gwID)
 	wsSrc := ca.CreateX509Source(t, wsID)
 
-	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
+	supervisor := rcsupervisor.New(stateDir, 2*time.Second, rcsupervisor.WithRoots(homeDir, workspaceDir, runDir))
 	t.Cleanup(supervisor.Shutdown)
 
 	srv := envdserver.NewServer(supervisor, homeDir, "agent")

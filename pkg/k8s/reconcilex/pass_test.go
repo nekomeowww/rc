@@ -51,7 +51,10 @@ const (
 type staleCache struct {
 	mu     sync.Mutex
 	frozen bool
-	pods   map[client.ObjectKey]*corev1.Pod
+	// getsCaughtUp lets Get read the API server while List stays frozen:
+	// the informer caught up between a List and a Get of the same pass.
+	getsCaughtUp bool
+	pods         map[client.ObjectKey]*corev1.Pod
 }
 
 func (c *staleCache) freeze(t *testing.T, reader client.Client) {
@@ -85,7 +88,7 @@ func (c *staleCache) funcs() interceptor.Funcs {
 			defer c.mu.Unlock()
 
 			pod, isPod := obj.(*corev1.Pod)
-			if !isPod || !c.frozen {
+			if !isPod || !c.frozen || c.getsCaughtUp {
 				return cl.Get(ctx, key, obj, opts...)
 			}
 
@@ -222,6 +225,42 @@ func TestPassList(t *testing.T) {
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)
 		assert.Equal(t, 2, created, "the deleted replica no longer counts")
+	})
+
+	// ROOT CAUSE:
+	//
+	// When the cached List missed a created replica and the cache caught up
+	// before List read the replica by key, the overlay returned the cached
+	// copy and dropped the expectation. List treated "same as cached" as
+	// "already in the list" and did not add it, so the caller counted one
+	// replica short and created another.
+	//
+	// List now adds an expected child that the list lacks whenever the
+	// child it believes in matches the selector.
+	t.Run("counts a replica the cache shows only after the List", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(2, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 2, created)
+
+		cache.mu.Lock()
+		cache.getsCaughtUp = true
+		cache.mu.Unlock()
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 2, created, "the replicas the List missed still count")
 	})
 
 	t.Run("creates a replacement once the cache shows a replica that left the selector", func(t *testing.T) {

@@ -334,7 +334,7 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 			seen = p.exp.overlay(expKey, cached, p.now)
 		}
 
-		if seen == cached {
+		if seen == cached && index >= 0 {
 			// Unchanged, or marked as terminating in place.
 			continue
 		}

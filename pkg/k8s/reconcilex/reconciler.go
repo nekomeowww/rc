@@ -209,6 +209,7 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 		ready.Reason = ReasonNotObserved
 		ready.Message = fmt.Sprintf("Generation %d has not been observed", current)
 	}
+
 	setCondition(conds, ready, pass.now)
 
 	if passErr == nil && r.observedGenerationOf != nil {

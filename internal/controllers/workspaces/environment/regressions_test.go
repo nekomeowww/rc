@@ -105,6 +105,7 @@ func newRegressionFixture(t *testing.T, env *workspacesv1alpha1.WorkspaceEnviron
 	t.Helper()
 
 	scheme := workspacetest.NewScheme(t)
+
 	all := append([]client.Object{env}, objs...)
 	server := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -260,6 +261,7 @@ func TestPruneRevisions(t *testing.T) {
 		r := fixture.reconciler(cached)
 
 		_ = fixture.reconcile(r)
+
 		require.True(t, conflicted, "the status write of the promotion conflicted")
 		assert.Equal(t, int64(1), fixture.environment().Status.CurrentRevision, "the promotion was not persisted")
 
@@ -563,6 +565,7 @@ func TestCommitRecovery(t *testing.T) {
 
 		// Once the cache delivers the ConfigMap, the promotion completes.
 		stale = false
+
 		require.NoError(t, fixture.reconcile(r))
 
 		rev := workspaceobj.FindEnvironmentRevision(fixture.environment().Status, 2)
@@ -709,6 +712,7 @@ func TestReadRevisionContent(t *testing.T) {
 
 		entry, record, err := environmentrevision.Render(env, 1, env.Status.CurrentVolumeClaimName, content)
 		require.NoError(t, err)
+
 		env.Status.Revisions = []workspacesv1alpha1.EnvironmentRevision{entry}
 		env.Status.Activation = entry.Activation.DeepCopy()
 		env.Spec.PathPrepend = []string{"/opt/tools/bin"}

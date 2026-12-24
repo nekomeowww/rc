@@ -17,11 +17,13 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"context"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
@@ -33,11 +35,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 func TestWorkspacesForRepositoryLease(t *testing.T) {
@@ -265,5 +269,78 @@ func TestWorkspacesForStorageClass(t *testing.T) {
 		assert.Equal(t, []reconcile.Request{
 			{NamespacedName: client.ObjectKeyFromObject(waiting)},
 		}, r.workspacesForStorageClass(t.Context(), class))
+	})
+}
+
+func TestWorkspacesForRuntimeDefinition(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// workspacesForRuntimeDefinition listed every cached Workspace and
+	// filtered by namespace on each RuntimeDefinition event, even for a
+	// definition that names one namespace, and its index held only the
+	// applied definition. A Workspace that recorded the definition as
+	// skipped outside its match was never woken (ADR 0016 "Which workloads
+	// a change wakes").
+	//
+	// The fix indexes skipped definitions too and lists only the namespaces
+	// a definition names literally.
+	t.Run("wakes recorded and selected Workspaces through indexed lookups", func(t *testing.T) {
+		t.Parallel()
+
+		def := &configsv1alpha1.RuntimeDefinition{
+			Name: "team-runtime",
+			Spec: configsv1alpha1.RuntimeDefinitionSpec{
+				Match: configsv1alpha1.RuntimeDefinitionMatch{
+					Namespaces: []string{"ns-alpha"},
+				},
+			},
+		}
+		selected := &workspacesv1alpha1.Workspace{Name: "selected", Namespace: "ns-alpha"}
+		skipped := &workspacesv1alpha1.Workspace{
+			Name:      "skipped",
+			Namespace: "ns-gamma",
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Runtime: &runtimedef.ResolvedRuntime{
+					Skipped: []runtimedef.SkippedDefinition{
+						{
+							Name:   def.Name,
+							Reason: "NotAccepted",
+						},
+					},
+				},
+			},
+		}
+		unrelated := &workspacesv1alpha1.Workspace{Name: "unrelated", Namespace: "ns-beta"}
+
+		unscopedLists := 0
+		kube := interceptor.NewClient(
+			fake.NewClientBuilder().
+				WithScheme(newTestScheme(t)).
+				WithObjects(selected, skipped, unrelated).
+				WithIndex(&workspacesv1alpha1.Workspace{}, workspaceRuntimeDefinitionIndex.Field, func(obj client.Object) []string {
+					return workspaceRuntimeDefinitionIndex.Extract(obj.(*workspacesv1alpha1.Workspace))
+				}).
+				Build(),
+			interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					applied := new(client.ListOptions)
+					applied.ApplyOptions(opts)
+					if _, ok := list.(*workspacesv1alpha1.WorkspaceList); ok && applied.Namespace == "" && applied.FieldSelector == nil {
+						unscopedLists++
+					}
+
+					return c.List(ctx, list, opts...)
+				},
+			},
+		)
+		r := &WorkspaceReconciler{Client: kube}
+
+		assert.ElementsMatch(t, []reconcile.Request{
+			{NamespacedName: client.ObjectKeyFromObject(selected)},
+			{NamespacedName: client.ObjectKeyFromObject(skipped)},
+		}, r.workspacesForRuntimeDefinition(t.Context(), def))
+		assert.Zero(t, unscopedLists, "a definition that names its namespaces must not list every Workspace")
 	})
 }

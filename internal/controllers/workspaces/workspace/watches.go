@@ -19,6 +19,7 @@ package workspacectrl
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
@@ -49,6 +50,7 @@ import (
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // Field indexes the Workspace controller registers and its watch mappers
@@ -79,15 +81,22 @@ var (
 		Extract: referencedObjects,
 	}
 	// workspaceRuntimeDefinitionIndex indexes Workspaces by the
-	// RuntimeDefinition their Pod runs on (status.runtime.definition.name).
+	// RuntimeDefinitions status.runtime records, applied
+	// (status.runtime.definition.name) or skipped.
 	workspaceRuntimeDefinitionIndex = reconcilex.FieldIndex[*workspacesv1alpha1.Workspace]{
 		Field: "rc.workspace.status.runtime.definition",
 		Extract: func(ws *workspacesv1alpha1.Workspace) []string {
-			if ws.Status.Runtime == nil || ws.Status.Runtime.Definition == nil {
+			recorded := ws.Status.Runtime
+			if recorded == nil {
 				return nil
 			}
 
-			return []string{ws.Status.Runtime.Definition.Name}
+			names := lo.Map(recorded.Skipped, func(skipped runtimedef.SkippedDefinition, _ int) string { return skipped.Name })
+			if recorded.Definition != nil {
+				names = append(names, recorded.Definition.Name)
+			}
+
+			return lo.Uniq(names)
 		},
 	}
 	// worktreeHolderIndex indexes Worktrees by the UIDs of the Workspaces
@@ -492,41 +501,67 @@ func (r *WorkspaceReconciler) workspaceForClaimEvent(ctx context.Context, obj cl
 	return []reconcile.Request{{Namespace: claim.Namespace, Name: owner.Name}}
 }
 
-// workspacesForRuntimeDefinition wakes the Workspaces whose Pod runs on the
-// definitions and the Workspaces in the namespaces they select (ADR 0016). An
-// Update passes the old and the new definition, so a narrowed match still
-// wakes the Workspaces it no longer selects.
+// workspacesForRuntimeDefinition wakes the Workspaces that recorded the
+// definitions, applied or skipped, and the Workspaces in the namespaces they
+// select (ADR 0016). An Update passes the old and the new definition, so a
+// narrowed match still wakes the Workspaces it no longer selects.
 func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []reconcile.Request {
 	names := lo.Uniq(lo.Map(defs, func(def *configsv1alpha1.RuntimeDefinition, _ int) string { return def.Name }))
-	items := make([]workspacesv1alpha1.Workspace, 0, len(names))
+	listOpts := [][]client.ListOption{}
 
 	for _, name := range names {
-		recorded := new(workspacesv1alpha1.WorkspaceList)
+		listOpts = append(listOpts, []client.ListOption{workspaceRuntimeDefinitionIndex.Matching(name)})
+	}
 
-		err := r.List(ctx, recorded, workspaceRuntimeDefinitionIndex.Matching(name))
+	namespaces, all := selectedNamespaces(defs)
+	if all {
+		// NOTICE: a definition without namespaces, or with a namespace glob,
+		// can select a Workspace in any namespace, so the selected set is
+		// the cached Workspaces of every namespace, filtered below.
+		listOpts = append(listOpts, nil)
+	}
+
+	for _, namespace := range namespaces {
+		listOpts = append(listOpts, []client.ListOption{client.InNamespace(namespace)})
+	}
+
+	var requests []reconcile.Request
+
+	for _, opts := range listOpts {
+		list := new(workspacesv1alpha1.WorkspaceList)
+
+		err := r.List(ctx, list, opts...)
 		if err != nil {
-			logf.FromContext(ctx).Error(err, "Failed to list Workspaces running on RuntimeDefinition", "runtimeDefinition", name)
+			logf.FromContext(ctx).Error(err, "Failed to list Workspaces for RuntimeDefinition watch")
+			continue
 		}
 
-		items = append(items, recorded.Items...)
+		requests = append(requests, lo.FilterMap(list.Items, func(ws workspacesv1alpha1.Workspace, _ int) (reconcile.Request, bool) {
+			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ws)}
+
+			return request, opts != nil || workspaceobj.RuntimeDefinitionMatchesAnyNamespace(ws.Namespace, defs...)
+		})...)
 	}
 
-	var selected workspacesv1alpha1.WorkspaceList
+	return lo.Uniq(requests)
+}
 
-	// TODO: a RuntimeDefinition selects by namespace only, and the cache has
-	// no namespace index of Workspaces beyond the namespace itself, so this
-	// lists every cached Workspace and filters. Index by namespace selector
-	// once definitions select by more than namespace.
-	err := r.List(ctx, &selected)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list Workspaces for RuntimeDefinition watch")
+// selectedNamespaces returns the namespaces defs name literally, or all when
+// one of them can select any namespace (no namespaces, or a glob).
+//
+// Reference: https://pkg.go.dev/path#Match (the metacharacters of the
+// patterns managerconfig.MatchesAnyGlob matches namespaces with).
+func selectedNamespaces(defs []*configsv1alpha1.RuntimeDefinition) ([]string, bool) {
+	var namespaces []string
+
+	for _, def := range defs {
+		patterns := def.Spec.Match.Namespaces
+		if len(patterns) == 0 || lo.SomeBy(patterns, func(pattern string) bool { return strings.ContainsAny(pattern, `*?[\`) }) {
+			return nil, true
+		}
+
+		namespaces = append(namespaces, patterns...)
 	}
 
-	items = append(items, lo.Filter(selected.Items, func(ws workspacesv1alpha1.Workspace, _ int) bool {
-		return workspaceobj.RuntimeDefinitionMatchesAnyNamespace(ws.Namespace, defs...)
-	})...)
-
-	return lo.Uniq(lo.Map(items, func(ws workspacesv1alpha1.Workspace, _ int) reconcile.Request {
-		return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ws)}
-	}))
+	return lo.Uniq(namespaces), false
 }

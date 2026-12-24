@@ -3,7 +3,9 @@ package fspath
 import (
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -166,4 +168,55 @@ func TestRelText(t *testing.T) {
 
 	require.ErrorIs(t, json.Unmarshal([]byte(`{"path":"../b"}`), &d), ErrNotLocal)
 	require.ErrorIs(t, json.Unmarshal([]byte(`{"path":"a\\b"}`), &d), ErrForbidden)
+}
+
+func FuzzNewRel(f *testing.F) {
+	for _, seed := range []string{
+		".",
+		"a/b",
+		".config/app",
+		"../x",
+		testWindowsTraversal,
+		`a\..\..\b`,
+		testWindowsDrive,
+		testDriveRelative,
+		testUNC,
+		"con",
+		"a/nul.txt",
+		"a:b",
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, s string) {
+		r, err := NewRel(s)
+		if err != nil {
+			return
+		}
+
+		assert.Equal(t, s, r.String())
+
+		// A Rel that localizes stays local and converts back to itself.
+		// On non-Windows, every valid UTF-8 Rel must localize cleanly; invalid
+		// UTF-8 (on darwin) or Windows reserved names/colons must fail with
+		// *Error naming r.String().
+		local, err := r.Localize("")
+		if err != nil {
+			if utf8.ValidString(s) && runtime.GOOS != runtimeOSWindows {
+				require.NoError(t, err, "valid UTF-8 Rel(%q) must localize on %s", s, runtime.GOOS)
+			}
+
+			var pathErr *Error
+
+			require.ErrorAs(t, err, &pathErr)
+			assert.Equal(t, r.String(), pathErr.Path)
+
+			return
+		}
+
+		assert.True(t, filepath.IsLocal(local) || local == ".", "Localize(%q) = %q is not local", s, local)
+		back, err := NewRelFromLocal(local)
+		require.NoError(t, err)
+		assert.Equal(t, r, back)
+	})
 }

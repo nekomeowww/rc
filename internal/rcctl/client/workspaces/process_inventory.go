@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -226,7 +227,7 @@ func (inventory *ProcessInventory) RuntimeTarget(ctx context.Context, target Inv
 }
 
 func (inventory *ProcessInventory) targets(ctx context.Context, request InventoryRequest) ([]inventoryTarget, error) {
-	options := []client.ListOption{}
+	options := make([]client.ListOption, 0)
 	if request.Namespace != "" {
 		options = append(options, client.InNamespace(request.Namespace))
 	}
@@ -307,12 +308,9 @@ func (inventory *ProcessInventory) listTarget(ctx context.Context, target invent
 		return nil, err
 	}
 
-	processes := make([]InventoryProcess, 0, len(entries))
-	for _, entry := range entries {
-		processes = append(processes, InventoryProcess{Target: target.InventoryTarget, HistoryEntry: entry, Agent: agentForCommand(entry.Command)})
-	}
-
-	return processes, nil
+	return lo.Map(entries, func(entry processwire.HistoryEntry, _ int) InventoryProcess {
+		return InventoryProcess{Target: target.InventoryTarget, HistoryEntry: entry, Agent: agentForCommand(entry.Command)}
+	}), nil
 }
 
 func agentForCommand(command []string) string {

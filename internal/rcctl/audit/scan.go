@@ -60,7 +60,7 @@ func Scan(ctx context.Context, reader client.Reader, namespace string, policy Po
 
 // scanInventory performs doctor's single pass over every evidence kind.
 func scanInventory(ctx context.Context, reader client.Reader, namespace string, now time.Time) (Inventory, error) {
-	inventory := Inventory{Namespace: namespace, ObservedAt: metav1.NewTime(now.UTC().Truncate(time.Second)), Complete: true, Resources: []Resource{}, Coverage: []Observation{}}
+	inventory := Inventory{Namespace: namespace, ObservedAt: metav1.NewTime(now.UTC().Truncate(time.Second)), Complete: true, Resources: make([]Resource, 0), Coverage: make([]Observation, 0)}
 
 	for _, list := range evidenceLists() {
 		err := ctx.Err()

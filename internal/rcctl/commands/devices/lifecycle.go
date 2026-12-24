@@ -23,6 +23,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -377,14 +378,9 @@ func detachWorkspace(
 			return fmt.Errorf("get Device %s: %w", deviceName, getErr)
 		}
 
-		filtered := make([]devicesv1alpha1.DeviceWorkspaceAttachment, 0, len(dev.Spec.Attachments))
-		for _, att := range dev.Spec.Attachments {
-			if att.WorkspaceName != workspaceName {
-				filtered = append(filtered, att)
-			}
-		}
-
-		dev.Spec.Attachments = filtered
+		dev.Spec.Attachments = lo.Filter(dev.Spec.Attachments, func(att devicesv1alpha1.DeviceWorkspaceAttachment, _ int) bool {
+			return att.WorkspaceName != workspaceName
+		})
 
 		return kube.Update(ctx, &dev)
 	})

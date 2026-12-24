@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -77,11 +78,7 @@ func ResolveRepository(ctx context.Context, kubeClient client.Client, namespace,
 	}
 
 	if len(matches) > 1 {
-		names := make([]string, 0, len(matches))
-		for _, match := range matches {
-			names = append(names, match.Name)
-		}
-
+		names := lo.Map(matches, func(match repositoriesv1alpha1.Repository, _ int) string { return match.Name })
 		slices.Sort(names)
 
 		return nil, fmt.Errorf("repository selector %q is ambiguous; matches %s", input, strings.Join(names, ", "))

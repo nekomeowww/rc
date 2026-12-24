@@ -18,31 +18,78 @@ package workspaces
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"golang.org/x/exp/collection/set"
 )
 
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-var excludedCallerEnvironment = map[string]struct{}{
-	"PATH": {}, "HOME": {}, "USERPROFILE": {}, "HOMEDRIVE": {}, "HOMEPATH": {},
-	"APPDATA": {}, "LOCALAPPDATA": {}, "SYSTEMROOT": {}, "WINDIR": {}, "COMSPEC": {},
-	"PROGRAMFILES": {}, "PROGRAMFILES(X86)": {}, "PROGRAMDATA": {}, "PATHEXT": {}, "PWD": {}, "OLDPWD": {}, "USER": {}, "LOGNAME": {}, "SHELL": {},
-	"SHLVL": {}, "_": {}, "KUBECONFIG": {}, "XDG_RUNTIME_DIR": {}, "SSH_AUTH_SOCK": {},
-	"TERM": {}, "COLORTERM": {}, "LINES": {}, "COLUMNS": {}, "CODEX_HOME": {},
-	"TMP": {}, "TEMP": {}, "TMPDIR": {}, "COMMAND_MODE": {}, "GIT_ASKPASS": {},
-	"NODE_OPTIONS": {}, "PYTHONSTARTUP": {}, "PYTHON_BASIC_REPL": {}, "TERMINFO": {},
-	"TERMINFO_DIRS": {}, "USER_ZDOTDIR": {}, "ZDOTDIR": {}, "MALLOCNANOZONE": {},
-	"OSLOGRATELIMIT": {},
-	"CDPATH":         {}, "CLASSPATH": {}, "FPATH": {}, "GOPATH": {}, "GOROOT": {},
-	"INFOPATH": {}, "MANPATH": {}, "PERL5LIB": {}, "PYTHONHOME": {}, "PYTHONPATH": {},
-	"RUBYLIB": {}, "BUN_INSTALL": {}, "CURL_CA_BUNDLE": {}, "REQUESTS_CA_BUNDLE": {},
-	"OSC7577_TOKEN": {},
-}
+var excludedCallerEnvironment = set.Of[string](
+	"PATH",
+	"HOME",
+	"USERPROFILE",
+	"HOMEDRIVE",
+	"HOMEPATH",
+	"APPDATA",
+	"LOCALAPPDATA",
+	"SYSTEMROOT",
+	"WINDIR",
+	"COMSPEC",
+	"PROGRAMFILES",
+	"PROGRAMFILES(X86)",
+	"PROGRAMDATA",
+	"PATHEXT",
+	"PWD",
+	"OLDPWD",
+	"USER",
+	"LOGNAME",
+	"SHELL",
+	"SHLVL",
+	"_",
+	"KUBECONFIG",
+	"XDG_RUNTIME_DIR",
+	"SSH_AUTH_SOCK",
+	"TERM",
+	"COLORTERM",
+	"LINES",
+	"COLUMNS",
+	"CODEX_HOME",
+	"TMP",
+	"TEMP",
+	"TMPDIR",
+	"COMMAND_MODE",
+	"GIT_ASKPASS",
+	"NODE_OPTIONS",
+	"PYTHONSTARTUP",
+	"PYTHON_BASIC_REPL",
+	"TERMINFO",
+	"TERMINFO_DIRS",
+	"USER_ZDOTDIR",
+	"ZDOTDIR",
+	"MALLOCNANOZONE",
+	"OSLOGRATELIMIT",
+	"CDPATH",
+	"CLASSPATH",
+	"FPATH",
+	"GOPATH",
+	"GOROOT",
+	"INFOPATH",
+	"MANPATH",
+	"PERL5LIB",
+	"PYTHONHOME",
+	"PYTHONPATH",
+	"RUBYLIB",
+	"BUN_INSTALL",
+	"CURL_CA_BUNDLE",
+	"REQUESTS_CA_BUNDLE",
+	"OSC7577_TOKEN",
+)
 
 var excludedCallerEnvironmentPrefixes = []string{
 	"ATUIN_", "CLAUDE_CODE_", "CODELLDB_", "CODEX_", "COPILOT_", "GEMINI_CLI_IDE_", "GHOSTTY_",
@@ -108,7 +155,7 @@ func BuildProcessEnvironment(options EnvironmentOptions) (map[string]string, err
 
 			value, ok = lookup(name)
 			if !ok {
-				return nil, fmt.Errorf("environment variable %s is not set", name)
+				return nil, errors.New("environment variable " + name + " is not set")
 			}
 		}
 
@@ -133,7 +180,7 @@ func parseEnvironment(entries []string) map[string]string {
 
 func callerEnvironmentExcluded(name string) bool {
 	name = strings.ToUpper(name)
-	if _, excluded := excludedCallerEnvironment[name]; excluded {
+	if excludedCallerEnvironment.Contains(name) {
 		return true
 	}
 

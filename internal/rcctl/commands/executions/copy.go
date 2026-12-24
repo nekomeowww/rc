@@ -70,7 +70,7 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			if remote.path == "" {
-				return fmt.Errorf("%s: name a path after the colon", remote.workspace)
+				return errors.New(remote.workspace + ": name a path after the colon")
 			}
 
 			processes, namespace, err := processClient(kubeconfigFlags)

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -85,7 +86,7 @@ func reportTable(report audit.Report) clioutput.Table {
 	}
 
 	for _, r := range report.Inventory.Resources {
-		messages := []string{}
+		messages := make([]string, 0)
 
 		for _, finding := range report.Findings {
 			if finding.Resource == r.ObjectRef {
@@ -112,7 +113,7 @@ func reportTable(report audit.Report) clioutput.Table {
 // could not be read and one row per finding, with the definitions it names
 // as evidence.
 func runtimeRows(report audit.RuntimeReport) [][]any {
-	rows := [][]any{}
+	rows := make([][]any, 0)
 
 	for _, observation := range report.Coverage {
 		if !observation.Complete {
@@ -121,10 +122,7 @@ func runtimeRows(report audit.RuntimeReport) [][]any {
 	}
 
 	for _, finding := range report.Findings {
-		related := make([]string, 0, len(finding.Related))
-		for _, ref := range finding.Related {
-			related = append(related, objectName(ref))
-		}
+		related := lo.Map(finding.Related, func(ref audit.ObjectRef, _ int) string { return objectName(ref) })
 
 		rows = append(rows, []any{objectName(finding.Resource), finding.Severity, "-", clioutput.ValueOrDash(strings.Join(related, "\n")), finding.Code + ": " + finding.Message})
 	}

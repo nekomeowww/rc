@@ -226,7 +226,7 @@ func commitEnvironment(
 				"review with --dry-run, then pass --yes", key.Name)
 		}
 
-		accepted, err := cli.PromptConfirm(prompts, cmd.ErrOrStderr(), fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
+		accepted, err := cli.PromptConfirm(prompts, cmd.ErrOrStderr(), "Commit this EnvSpec to "+key.Name+"? [y/N] ")
 		if err != nil {
 			return err
 		}
@@ -280,7 +280,7 @@ func writeCommitWarnings(w io.Writer, environment *workspacesv1alpha1.WorkspaceE
 
 	switch {
 	case environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix:
-		warning = fmt.Sprintf("The EnvSpec changes the system, but Prefix environment %s never applies the system part; move it to the Home environment", environment.Name)
+		warning = "The EnvSpec changes the system, but Prefix environment " + environment.Name + " never applies the system part; move it to the Home environment"
 	case environment.Spec.Distribution == nil || environment.Spec.Distribution.Image == nil:
 		warning = fmt.Sprintf("The EnvSpec changes the system, but WorkspaceEnvironment %s has no spec.distribution.image, so no image captures the system part "+
 			"and Workspaces refuse the revision; set spec.distribution.image, or drop the system part with --edit", environment.Name)
@@ -551,7 +551,7 @@ func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey
 
 		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
 		if condition != nil && condition.ObservedGeneration == current.Generation && workspacesv1alpha1.IsEnvironmentCommitRejection(condition.Reason) {
-			return false, fmt.Errorf("environment commit rejected: %s", condition.Message)
+			return false, errors.New("environment commit rejected: " + condition.Message)
 		}
 
 		return false, nil

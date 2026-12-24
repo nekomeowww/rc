@@ -79,7 +79,7 @@ func (c *ExecClient) Wait(ctx context.Context, exec *repositoriesv1alpha1.Reposi
 	}
 
 	if outcome.condition.Status != metav1.ConditionTrue {
-		return errors.Join(fmt.Errorf("repository exec failed: %s", outcome.condition.Message), outcome.logError)
+		return errors.Join(errors.New("repository exec failed: "+outcome.condition.Message), outcome.logError)
 	}
 
 	return outcome.logError

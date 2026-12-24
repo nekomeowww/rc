@@ -200,7 +200,7 @@ func countPinnedWorkspaces(ctx context.Context, kube client.Client, environment 
 		return nil, fmt.Errorf("list Workspaces: %w", err)
 	}
 
-	pinned := map[int64]int{}
+	pinned := make(map[int64]int)
 
 	for _, workspace := range workspaces.Items {
 		for _, pin := range workspace.Status.Environments {
@@ -268,7 +268,7 @@ func environmentDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironmen
 		},
 		{
 			Name:  "Storage",
-			Value: fmt.Sprintf("class=%s, size=%s", clioutput.ValueOrDash(environment.Spec.Storage.StorageClassName), environment.Spec.Storage.Size.String()),
+			Value: "class=" + clioutput.ValueOrDash(environment.Spec.Storage.StorageClassName) + ", size=" + environment.Spec.Storage.Size.String(),
 		},
 		{
 			Name:  "EnvSpec",

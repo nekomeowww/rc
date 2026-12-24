@@ -1188,19 +1188,19 @@ func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, work
 				return nil, fmt.Errorf("worktree %q is also mounted by Workspaces %q; unmount there or run rcctl worktree detach %s --workspace %s before deleting the owner", worktree.Name, strings.Join(blockers, ", "), worktree.Name, workspace.Name)
 			}
 
-			report = append(report, fmt.Sprintf("cascade delete worktree/%s (Workspace-owned; asynchronous GC)", worktree.Name))
+			report = append(report, "cascade delete worktree/"+worktree.Name+" (Workspace-owned; asynchronous GC)")
 
 			continue
 		}
 
 		if worktree.Labels[worktreeobj.GeneratedForLabel] == workspace.Name {
-			report = append(report, fmt.Sprintf("retain worktree/%s (legacy label is not ownership; use worktree adopt explicitly)", worktree.Name))
+			report = append(report, "retain worktree/"+worktree.Name+" (legacy label is not ownership; use worktree adopt explicitly)")
 			continue
 		}
 
 		for _, mount := range workspace.Spec.Mounts {
 			if mount.WorktreeRef != nil && mount.WorktreeRef.Name == worktree.Name {
-				report = append(report, fmt.Sprintf("retain worktree/%s (not owned by this Workspace)", worktree.Name))
+				report = append(report, "retain worktree/"+worktree.Name+" (not owned by this Workspace)")
 				break
 			}
 		}
@@ -1239,7 +1239,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("parse: %w", err)
 			}
 
-			serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, workspace.Status.PodName)
+			serverURL.Path = "/api/v1/namespaces/" + namespace + "/pods/" + workspace.Status.PodName + "/portforward"
 			dialer := spdy.NewDialer(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, serverURL)
 
 			port := args[1]
@@ -1441,10 +1441,7 @@ func podMetadataSummary(values map[string]string) string {
 }
 
 func workspaceEnvironmentNames(environment []corev1.EnvVar) string {
-	names := make([]string, len(environment))
-	for index, variable := range environment {
-		names[index] = variable.Name
-	}
+	names := lo.Map(environment, func(variable corev1.EnvVar, _ int) string { return variable.Name })
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }
@@ -1452,47 +1449,41 @@ func workspaceEnvironmentNames(environment []corev1.EnvVar) string {
 // workspaceServiceSummary names each service with its command. Environment
 // values are left out, as for the Workspace env.
 func workspaceServiceSummary(services []workspacesv1alpha1.WorkspaceService) string {
-	summaries := make([]string, len(services))
-	for index, service := range services {
-		summaries[index] = fmt.Sprintf("%s (%s)", service.Name, strings.Join(service.Command, " "))
-	}
+	summaries := lo.Map(services, func(service workspacesv1alpha1.WorkspaceService, _ int) string {
+		return service.Name + " (" + strings.Join(service.Command, " ") + ")"
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func workspaceEnvironmentSummary(entries []workspacesv1alpha1.WorkspaceEnvironmentReference) string {
-	summaries := make([]string, len(entries))
-	for index, entry := range entries {
-		summaries[index] = entry.Name
+	summaries := lo.Map(entries, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference, _ int) string {
 		if entry.Default {
-			summaries[index] += " (default)"
+			return entry.Name + " (default)"
 		}
-	}
+
+		return entry.Name
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func pinnedEnvironmentSummary(pinned []workspacesv1alpha1.PinnedEnvironment) string {
-	summaries := make([]string, len(pinned))
-	for index, environment := range pinned {
-		summaries[index] = fmt.Sprintf("%s@%d (%s)", environment.Name, environment.Revision, clioutput.ValueOrDash(string(environment.Materialization)))
-	}
+	summaries := lo.Map(pinned, func(environment workspacesv1alpha1.PinnedEnvironment, _ int) string {
+		return fmt.Sprintf("%s@%d (%s)", environment.Name, environment.Revision, clioutput.ValueOrDash(string(environment.Materialization)))
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func workspaceStorageSummary(storage workspacesv1alpha1.PersistentStorageSpec) string {
-	modes := make([]string, len(storage.AccessModes))
-	for index, mode := range storage.AccessModes {
-		modes[index] = string(mode)
-	}
+	modes := lo.Map(storage.AccessModes, func(mode corev1.PersistentVolumeAccessMode, _ int) string { return string(mode) })
 
 	return fmt.Sprintf("class=%s, size=%s, access=%s", clioutput.ValueOrDash(storage.StorageClassName), storage.Size.String(), clioutput.ValueOrDash(strings.Join(modes, ",")))
 }
 
 func workspaceMountSummary(mounts []workspacesv1alpha1.WorkspaceMount) string {
-	summaries := make([]string, 0, len(mounts))
-	for _, mount := range mounts {
+	summaries := lo.Map(mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) string {
 		source := "-"
 		if mount.WorktreeRef != nil {
 			source = "worktree/" + mount.WorktreeRef.Name
@@ -1502,17 +1493,14 @@ func workspaceMountSummary(mounts []workspacesv1alpha1.WorkspaceMount) string {
 			source = "repository/" + mount.RepositoryRef.Name
 		}
 
-		summaries = append(summaries, fmt.Sprintf("%s=%s@%s (readOnly=%t)", mount.Name, source, mount.Path, mount.ReadOnly))
-	}
+		return fmt.Sprintf("%s=%s@%s (readOnly=%t)", mount.Name, source, mount.Path, mount.ReadOnly)
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func workspaceReferenceNames(references []workspacesv1alpha1.LocalReference) string {
-	names := make([]string, len(references))
-	for index, reference := range references {
-		names[index] = reference.Name
-	}
+	names := lo.Map(references, func(reference workspacesv1alpha1.LocalReference, _ int) string { return reference.Name })
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }
@@ -1625,7 +1613,7 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 			return false, fmt.Errorf("workspace %q runtime cannot be resolved for generation %d: %s: %s", current.Name, generation, readiness.Condition.Reason, readiness.Condition.Message)
 		case workspaceclient.ReadinessUnschedulable:
 			if unschedulable == "" && warn != nil {
-				warn(fmt.Sprintf("warning: workspace/%s keeps waiting for a node that can run it; check its resource requests and node selector: %s", current.Name, readiness.Condition.Message))
+				warn("warning: workspace/" + current.Name + " keeps waiting for a node that can run it; check its resource requests and node selector: " + readiness.Condition.Message)
 			}
 
 			unschedulable = readiness.Condition.Message

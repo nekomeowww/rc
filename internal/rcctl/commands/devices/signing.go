@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	"howett.net/plist"
 )
 
@@ -494,12 +495,7 @@ func expandPlaceholdersInValue(val any, teamID, bundleID string) any {
 
 		return out
 	case map[string]any:
-		cloned := make(map[string]any, len(typed))
-		for k, v := range typed {
-			cloned[k] = expandPlaceholdersInValue(v, teamID, bundleID)
-		}
-
-		return cloned
+		return lo.MapValues(typed, func(v any, _ string) any { return expandPlaceholdersInValue(v, teamID, bundleID) })
 	default:
 		return val
 	}

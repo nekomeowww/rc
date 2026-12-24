@@ -127,7 +127,7 @@ func positiveWholeQuantity(flag string, value string) (resource.Quantity, error)
 	}
 
 	if _, exact := quantity.AsInt64(); !exact {
-		return resource.Quantity{}, fmt.Errorf("parse %s: extended resource quantity must be a whole number", flag)
+		return resource.Quantity{}, errors.New("parse " + flag + ": extended resource quantity must be a whole number")
 	}
 
 	return quantity, nil
@@ -135,7 +135,7 @@ func positiveWholeQuantity(flag string, value string) (resource.Quantity, error)
 
 func validateExtendedResourceName(name string) error {
 	if problems := validation.IsQualifiedName(name); len(problems) > 0 {
-		return fmt.Errorf("invalid Kubernetes resource name: %s", strings.Join(problems, ", "))
+		return errors.New("invalid Kubernetes resource name: " + strings.Join(problems, ", "))
 	}
 
 	namespace, _, qualified := strings.Cut(name, "/")

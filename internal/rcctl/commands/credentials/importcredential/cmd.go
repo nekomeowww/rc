@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -222,7 +223,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 func parseCredentialEnvironment(values []string) ([]configsv1alpha1.CredentialEnv, error) {
 	environment := make([]configsv1alpha1.CredentialEnv, 0, len(values))
 
-	seen := make(map[string]struct{}, len(values))
+	seen := make(set.Set[string], len(values))
 
 	for i, value := range values {
 		name, literal, found := strings.Cut(value, "=")
@@ -234,11 +235,11 @@ func parseCredentialEnvironment(values []string) ([]configsv1alpha1.CredentialEn
 			return nil, fmt.Errorf("invalid credential environment variable %q: %s", name, validationErrors[0])
 		}
 
-		if _, exists := seen[name]; exists {
+		if seen.Contains(name) {
 			return nil, fmt.Errorf("credential environment variable %q is repeated", name)
 		}
 
-		seen[name] = struct{}{}
+		seen.Insert(name)
 
 		environment = append(environment, configsv1alpha1.CredentialEnv{Name: name, Value: literal})
 	}

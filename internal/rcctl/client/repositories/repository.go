@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,23 +23,23 @@ const bootstrapFailedReason = "BootstrapFailed"
 // storageFailureReasons are the StorageReady reasons that stay false until the
 // Repository spec or its cluster state changes. Other false reasons are
 // progress, such as provisioning or waiting for an old PVC to be deleted.
-var storageFailureReasons = map[string]bool{
-	"VolumeClaimConflict":           true,
-	"StorageClassChangeUnsupported": true,
-	"VolumeShrinkUnsupported":       true,
-	"CredentialNotFound":            true,
-	bootstrapFailedReason:           true,
-	"BootstrapJobConflict":          true,
-}
+var storageFailureReasons = set.Of[string](
+	"VolumeClaimConflict",
+	"StorageClassChangeUnsupported",
+	"VolumeShrinkUnsupported",
+	"CredentialNotFound",
+	bootstrapFailedReason,
+	"BootstrapJobConflict",
+)
 
 // storageFailure returns the Repository's error when condition reports a
 // failure that waiting cannot resolve.
 func storageFailure(condition *metav1.Condition) error {
-	if condition == nil || condition.Status != metav1.ConditionFalse || !storageFailureReasons[condition.Reason] {
+	if condition == nil || condition.Status != metav1.ConditionFalse || !storageFailureReasons.Contains(condition.Reason) {
 		return nil
 	}
 
-	return fmt.Errorf("repository failed: %s", condition.Message)
+	return errors.New("repository failed: " + condition.Message)
 }
 
 // CloneRequest describes one Repository resource to create from a Git remote.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -86,11 +87,9 @@ func runRepositoryList(ctx context.Context, writer io.Writer, kubeClient client.
 
 	list.Items = repositoryListItems(list.Items)
 
-	rows := make([][]any, 0, len(list.Items))
-
-	for _, row := range repositoryListRows(list.Items) {
-		rows = append(rows, []any{row.name, row.ready, row.remote, row.ref, row.volume, row.updated})
-	}
+	rows := lo.Map(repositoryListRows(list.Items), func(row repositoryListRow, _ int) []any {
+		return []any{row.name, row.ready, row.remote, row.ref, row.volume, row.updated}
+	})
 
 	return options.PrintList(writer, list, kubeClient.Scheme(), clioutput.Table{
 		Columns: []clioutput.Column{

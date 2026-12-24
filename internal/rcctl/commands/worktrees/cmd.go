@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -86,10 +87,7 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return nil
 			}
 
-			names := make([]string, 0, len(holders))
-			for _, holder := range holders {
-				names = append(names, holder.Kind+"/"+holder.Name)
-			}
+			names := lo.Map(holders, func(holder holdset.Holder, _ int) string { return holder.Kind + "/" + holder.Name })
 
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "deletion waits for %s to release it; check the DeletionBlocked condition with: kubectl get worktree %s -o wide\n", strings.Join(names, ", "), args[0])
 			if err != nil {

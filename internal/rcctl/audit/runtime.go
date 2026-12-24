@@ -107,7 +107,7 @@ type RuntimeReport struct {
 // reader must be uncached. Unavailable lists become incomplete observations;
 // only cancellation is returned as an error.
 func ScanRuntime(ctx context.Context, reader client.Reader, namespace string, ref ManagerConfigRef) (RuntimeReport, error) {
-	report := RuntimeReport{ManagerConfig: ref, Coverage: []Observation{}, Findings: []Finding{}}
+	report := RuntimeReport{ManagerConfig: ref, Coverage: make([]Observation, 0), Findings: make([]Finding, 0)}
 
 	store, err := report.loadManagerConfig(ctx, reader)
 	if err != nil {
@@ -205,7 +205,7 @@ func (r *RuntimeReport) addConfigUnavailable(cm ObjectRef, message string) {
 // docker.tolerations. Strict decoding rejects them since ADR 0016, so leaving
 // them in would hide every other setting of the document.
 func (r *RuntimeReport) dropLegacyDockerPlacement(configMap ObjectRef, raw []byte) []byte {
-	document := map[string]any{}
+	document := make(map[string]any)
 	if yaml.Unmarshal(raw, &document) != nil {
 		// NewStore reports the decode error.
 		return raw

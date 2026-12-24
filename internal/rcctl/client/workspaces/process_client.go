@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -181,14 +182,7 @@ func (processes *ProcessClient) Start(ctx context.Context, request ProcessStartR
 	if len(request.Environment) > 0 {
 		envSecretName = boundedDNSName(name + "-env")
 
-		names := make([]string, 0, len(request.Environment))
-		for variable := range request.Environment {
-			names = append(names, variable)
-		}
-
-		slices.Sort(names)
-
-		for _, variable := range names {
+		for _, variable := range slices.Sorted(maps.Keys(request.Environment)) {
 			variables = append(variables, workspacesv1alpha1.ProcessEnvironmentVariable{Name: variable, Key: variable})
 		}
 	}
@@ -415,7 +409,7 @@ func (processes *ProcessClient) Resolve(ctx context.Context, namespace string, i
 
 func (processes *ProcessClient) Attach(ctx context.Context, process *workspacesv1alpha1.WorkspaceExec, streams AttachStreams) error {
 	if process.Status.RuntimePodName == "" {
-		return fmt.Errorf("process %s has no runtime Pod", process.Name)
+		return errors.New("process " + process.Name + " has no runtime Pod")
 	}
 
 	pod := new(corev1.Pod)

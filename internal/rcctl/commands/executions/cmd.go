@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
@@ -534,7 +535,7 @@ func selectAgentCredentials(ctx context.Context, kubeClient client.Client, names
 		}
 
 		if selectedName == "" {
-			return nil, "", "", fmt.Errorf("none of the selected AgentCredentials are for %s", agentType)
+			return nil, "", "", errors.New("none of the selected AgentCredentials are for " + agentType)
 		}
 
 		return append([]string(nil), explicit...), selectedName, selectedType, nil
@@ -551,15 +552,12 @@ func selectAgentCredentials(ctx context.Context, kubeClient client.Client, names
 		return nil, "", "", fmt.Errorf("list compatible AgentCredentials: %w", err)
 	}
 
-	matches := make([]string, 0, len(list.Items))
-	for _, credential := range list.Items {
-		if string(credential.Spec.Agent) == agentType {
-			matches = append(matches, credential.Name)
-		}
-	}
+	matches := lo.FilterMap(list.Items, func(credential configsv1alpha1.AgentCredential, _ int) (string, bool) {
+		return credential.Name, string(credential.Spec.Agent) == agentType
+	})
 
 	if len(matches) > 1 {
-		return nil, "", "", fmt.Errorf("multiple %s AgentCredentials exist; select an ordered credential with --agent-credential", agentType)
+		return nil, "", "", errors.New("multiple " + agentType + " AgentCredentials exist; select an ordered credential with --agent-credential")
 	}
 
 	selected := ""
@@ -1015,10 +1013,7 @@ func processDetailFields(process *workspacesv1alpha1.WorkspaceExec) []clioutput.
 }
 
 func quotedArguments(arguments []string) string {
-	quoted := make([]string, len(arguments))
-	for index, argument := range arguments {
-		quoted[index] = strconv.Quote(argument)
-	}
+	quoted := lo.Map(arguments, func(argument string, _ int) string { return strconv.Quote(argument) })
 
 	return strings.Join(quoted, " ")
 }
@@ -1032,24 +1027,20 @@ func localReferenceName(reference *workspacesv1alpha1.LocalReference) string {
 }
 
 func localReferenceNames(references []workspacesv1alpha1.LocalReference) string {
-	names := make([]string, 0, len(references))
-	for _, reference := range references {
-		names = append(names, reference.Name)
-	}
+	names := lo.Map(references, func(reference workspacesv1alpha1.LocalReference, _ int) string { return reference.Name })
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }
 
 func processEnvironmentNames(environment []workspacesv1alpha1.ProcessEnvironmentVariable) string {
-	names := make([]string, 0, len(environment))
-	for _, variable := range environment {
+	names := lo.Map(environment, func(variable workspacesv1alpha1.ProcessEnvironmentVariable, _ int) string {
 		name := variable.Name
 		if variable.Key != "" && variable.Key != variable.Name {
 			name += "=" + variable.Key
 		}
 
-		names = append(names, name)
-	}
+		return name
+	})
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -104,10 +105,7 @@ func runHardwareInfo(
 		return fmt.Errorf("get hardware info: %w", err)
 	}
 
-	buttons := make([]string, 0, len(resp.GetSupportedButtons()))
-	for _, btn := range resp.GetSupportedButtons() {
-		buttons = append(buttons, formatButtonName(btn))
-	}
+	buttons := lo.Map(resp.GetSupportedButtons(), func(btn devicev1alpha1.HardwareButton, _ int) string { return formatButtonName(btn) })
 
 	info := hardwareInfoOutput{
 		Model:            resp.GetModel(),

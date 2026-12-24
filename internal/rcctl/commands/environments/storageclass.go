@@ -18,11 +18,13 @@ package environments
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -59,11 +61,11 @@ func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interf
 		return "", fmt.Errorf("list CSIDrivers to choose a StorageClass; pass --storage-class: %w", err)
 	}
 
-	csiDrivers := lo.SliceToMap(drivers.Items, func(driver storagev1.CSIDriver) (string, bool) {
-		return driver.Name, true
-	})
+	csiDrivers := set.Of(lo.Map(drivers.Items, func(driver storagev1.CSIDriver, _ int) string {
+		return driver.Name
+	})...)
 	candidates := lo.FilterMap(classes.Items, func(class storagev1.StorageClass, _ int) (string, bool) {
-		return class.Name, csiDrivers[class.Provisioner]
+		return class.Name, csiDrivers.Contains(class.Provisioner)
 	})
 	slices.Sort(candidates)
 
@@ -78,7 +80,7 @@ func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interf
 
 	switch {
 	case len(defaults) == 0:
-		return "", fmt.Errorf("--storage-class is not set and the cluster has no default StorageClass; %s", choose)
+		return "", errors.New("--storage-class is not set and the cluster has no default StorageClass; " + choose)
 	case len(defaults) > 1:
 		names := lo.Map(defaults, func(class storagev1.StorageClass, _ int) string {
 			return class.Name
@@ -86,7 +88,7 @@ func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interf
 		slices.Sort(names)
 
 		return "", fmt.Errorf("--storage-class is not set and the cluster has several default StorageClasses (%s); %s", strings.Join(names, ", "), choose)
-	case !csiDrivers[defaults[0].Provisioner]:
+	case !csiDrivers.Contains(defaults[0].Provisioner):
 		return "", fmt.Errorf("--storage-class is not set and the default StorageClass %q cannot clone volumes: its provisioner %s is not a CSI driver; %s",
 			defaults[0].Name, defaults[0].Provisioner, choose)
 	default:

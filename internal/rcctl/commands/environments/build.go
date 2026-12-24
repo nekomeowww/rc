@@ -29,6 +29,7 @@ import (
 
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -128,7 +129,7 @@ func newBuildCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 					return fmt.Errorf("fprintf: %w", err)
 				}
 			case options.retry:
-				return fmt.Errorf("the last build of WorkspaceEnvironment %s did not fail, so there is nothing to retry", key.Name)
+				return errors.New("the last build of WorkspaceEnvironment " + key.Name + " did not fail, so there is nothing to retry")
 			}
 
 			environment := new(workspacesv1alpha1.WorkspaceEnvironment)
@@ -307,7 +308,7 @@ func buildPhase(environment *workspacesv1alpha1.WorkspaceEnvironment, digest str
 // writing each step as it completes to w. It fails with the Built
 // condition's message when the build fails.
 func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey, digest string, request int64, w io.Writer, interval time.Duration) error {
-	printed := make(map[string]bool)
+	printed := make(set.Set[string])
 	marks := map[workspacesv1alpha1.EnvironmentBuildStepStatus]string{
 		workspacesv1alpha1.EnvironmentBuildStepStatusCompleted: "✓",
 		workspacesv1alpha1.EnvironmentBuildStepStatusCached:    "✓",
@@ -325,11 +326,11 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 		if build := environment.Status.Build; build != nil && build.EnvSpecDigest == digest && build.Request >= request {
 			for _, step := range build.Steps {
 				mark, finished := marks[step.Status]
-				if !finished || printed[step.Name] {
+				if !finished || printed.Contains(step.Name) {
 					continue
 				}
 
-				printed[step.Name] = true
+				printed.Insert(step.Name)
 
 				_, err := fmt.Fprintf(w, "  %s %s\n", mark, step.Name)
 				if err != nil {
@@ -474,10 +475,9 @@ func writeBuildLogs(ctx context.Context, kube client.Client, clientset kubernete
 		options.container,
 	}
 	if options.container == "" {
-		containers = nil
-		for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
-			containers = append(containers, container.Name)
-		}
+		containers = lo.Map(slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers), func(container corev1.Container, _ int) string {
+			return container.Name
+		})
 	}
 
 	for _, container := range containers {

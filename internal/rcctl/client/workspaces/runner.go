@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -340,7 +341,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 	}
 
 	mounts := make([]workspacesv1alpha1.WorkspaceMount, 0, len(request.Repositories)+len(request.Worktrees))
-	mountNames := make(map[string]struct{})
+	mountNames := make(set.Set[string])
 	generatedWorktrees := make([]*repositoriesv1alpha1.Worktree, 0, len(request.Repositories))
 	createdWorktrees := make([]*repositoriesv1alpha1.Worktree, 0, len(request.Repositories))
 
@@ -369,11 +370,11 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			return RunTarget{}, err
 		}
 
-		if _, exists := mountNames[mountName]; exists {
+		if mountNames.Contains(mountName) {
 			return RunTarget{}, fmt.Errorf("mount name %q is selected more than once", mountName)
 		}
 
-		mountNames[mountName] = struct{}{}
+		mountNames.Insert(mountName)
 		worktreeName := boundedDNSName(workspaceName + "-" + mountName)
 		worktree := &repositoriesv1alpha1.Worktree{
 			Name: worktreeName, Namespace: request.Namespace,
@@ -411,11 +412,11 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 			return RunTarget{}, err
 		}
 
-		if _, exists := mountNames[mountName]; exists {
+		if mountNames.Contains(mountName) {
 			return RunTarget{}, fmt.Errorf("mount name %q is selected more than once", mountName)
 		}
 
-		mountNames[mountName] = struct{}{}
+		mountNames.Insert(mountName)
 
 		mounts = append(mounts, workspacesv1alpha1.WorkspaceMount{
 			Name: mountName, Path: mountPath, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}, ReadOnly: source.ReadOnly,

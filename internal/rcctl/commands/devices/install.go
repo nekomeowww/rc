@@ -293,7 +293,7 @@ func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptio
 		return signingPlan{}, errors.New("assisted signing (--sign, --entitlements, --team-id) requires a local .app bundle, not a remote URL")
 	case installSourceArchiveFile:
 		if opts.requiresSigning() {
-			return signingPlan{}, fmt.Errorf("cannot sign %s: --sign=force, --entitlements, and --team-id require an unpacked .app bundle", source.BaseName)
+			return signingPlan{}, errors.New("cannot sign " + source.BaseName + ": --sign=force, --entitlements, and --team-id require an unpacked .app bundle")
 		}
 
 		return signingPlan{
@@ -305,13 +305,13 @@ func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptio
 	case installSourceAppBundle, installSourceXCArchive:
 		if source.Bundle == nil {
 			if opts.requiresSigning() {
-				return signingPlan{}, fmt.Errorf("cannot sign %s: no single readable .app bundle found inside", source.BaseName)
+				return signingPlan{}, errors.New("cannot sign " + source.BaseName + ": no single readable .app bundle found inside")
 			}
 
 			return signingPlan{
 				BundleID: bundleID,
 				Warnings: []string{
-					fmt.Sprintf("no .app bundle found inside %s; skipping rcodesign", source.BaseName),
+					"no .app bundle found inside " + source.BaseName + "; skipping rcodesign",
 				},
 			}, nil
 		}

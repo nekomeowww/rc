@@ -649,7 +649,7 @@ func deleteEnvironment(ctx context.Context, kube client.Client, key client.Objec
 			return fmt.Errorf("refusing to delete WorkspaceEnvironment %q without confirmation: standard input is not a terminal; pass --yes", key.Name)
 		}
 
-		accepted, err := cli.PromptConfirm(input, status, fmt.Sprintf("Delete WorkspaceEnvironment %s with its revisions and volumes? [y/N] ", key.Name))
+		accepted, err := cli.PromptConfirm(input, status, "Delete WorkspaceEnvironment "+key.Name+" with its revisions and volumes? [y/N] ")
 		if err != nil || !accepted {
 			return err
 		}

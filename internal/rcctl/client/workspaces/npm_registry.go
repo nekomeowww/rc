@@ -18,7 +18,6 @@ package workspaces
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -80,14 +79,14 @@ func ValidateNPMRegistryEnvironmentConflicts(files []map[string]string, explicit
 	for _, variable := range registry {
 		for _, file := range files {
 			if _, exists := file[variable.Name]; exists {
-				return fmt.Errorf("--npm-registry conflicts with --env-file value %s", variable.Name)
+				return errors.New("--npm-registry conflicts with --env-file value " + variable.Name)
 			}
 		}
 
 		for _, entry := range explicit {
 			name, _, _ := strings.Cut(entry, "=")
 			if name == variable.Name {
-				return fmt.Errorf("--npm-registry conflicts with --env value %s", variable.Name)
+				return errors.New("--npm-registry conflicts with --env value " + variable.Name)
 			}
 		}
 	}

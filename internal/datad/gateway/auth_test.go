@@ -643,58 +643,58 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 	}
 
 	// 1. Execd Host-routed request with user API key succeeds and caches positive decision.
-	status, body := doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
+	statusCode, body := doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
 		execd.AccessTokenHeader: userAPIKey,
 	})
-	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, http.StatusOK, statusCode)
 	assert.Equal(t, "execd:/command", body)
 	assert.Equal(t, int32(1), plugin.execdCalls.Load())
 
 	// Second identical execd request hits cache.
-	status, body = doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
+	statusCode, body = doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
 		execd.AccessTokenHeader: userAPIKey,
 	})
-	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, http.StatusOK, statusCode)
 	assert.Equal(t, "execd:/command", body)
 	assert.Equal(t, int32(1), plugin.execdCalls.Load())
 
 	// 2. Execd wrong API key is rejected (not cached).
-	status, _ = doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
+	statusCode, _ = doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
 		execd.AccessTokenHeader: "wrong-key",
 	})
-	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.Equal(t, http.StatusUnauthorized, statusCode)
 
 	// 3. Execd invalid plugin namespace fails closed.
-	status, _ = doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
+	statusCode, _ = doReq(http.MethodPost, ts.URL+"/command", testAuthority, map[string]string{
 		execd.AccessTokenHeader: testBadPluginToken,
 	})
-	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.Equal(t, http.StatusUnauthorized, statusCode)
 
 	// 4. E2B envd path-routed request with user API key succeeds.
-	status, body = doReq(
+	statusCode, body = doReq(
 		http.MethodGet,
 		ts.URL+"/namespaces/"+testSSHNamespace+"/workspaces/"+testSSHWorkspace+"/envd/files",
 		"",
 		map[string]string{envd.AccessTokenHeader: userAPIKey},
 	)
-	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, http.StatusOK, statusCode)
 	assert.Equal(t, "envd:/files", body)
 	assert.Equal(t, int32(1), plugin.e2bCalls.Load())
 
 	// 5. E2B envd Host-routed signed /files URL succeeds.
-	status, body = doReq(
+	statusCode, body = doReq(
 		http.MethodGet,
 		ts.URL+"/files?path=/workspace/hello.txt&signature="+fileSignature+"&signature_expiration=9999999999&username=user",
 		testAuthority,
 		nil,
 	)
-	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, http.StatusOK, statusCode)
 	assert.Equal(t, "envd:/files", body)
 	assert.Equal(t, int32(2), plugin.e2bCalls.Load())
 
 	// 6. E2B envd unknown Host is rejected.
-	status, _ = doReq(http.MethodGet, ts.URL+"/files", "unknown.example.com", map[string]string{
+	statusCode, _ = doReq(http.MethodGet, ts.URL+"/files", "unknown.example.com", map[string]string{
 		envd.AccessTokenHeader: userAPIKey,
 	})
-	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.Equal(t, http.StatusUnauthorized, statusCode)
 }

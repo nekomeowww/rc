@@ -752,22 +752,22 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 func TestWorkspaceNeedyExecutorService(t *testing.T) {
 	t.Parallel()
 
-	workspace := serviceWorkspace()
-	workspace.Spec.Needy = &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}
-	services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(workspace)
+	ws := serviceWorkspace()
+	ws.Spec.Needy = &workspacesv1alpha1.WorkspaceNeedy{Executor: &workspacesv1alpha1.WorkspaceNeedyExecutor{}}
+	services, environment, reason, _ := workspaceobj.CompileWorkspaceServices(ws)
 	require.Empty(t, reason)
 	require.Len(t, services, 2)
 	service := services[1]
 	assert.Equal(t, workspaceobj.NeedyExecutorServiceName, service.Name)
 	assert.Equal(t, "/opt/needy/bin/needy runner serve --address tcp://needy-daemon."+testNamespace+".svc:7400 "+
-		"--name ws-"+workspace.Name+" "+
+		"--name ws-"+ws.Name+" "+
 		"--credential-env "+workspaceobj.NeedyCredentialVariable+" --roles executor --activity-hook /opt/rc/bin/rc-kube process touch",
 		strings.Join(service.Command, " "))
 
 	var credential *corev1.EnvVar
 
 	for i := range environment {
-		if source := environment[i].ValueFrom; source != nil && source.SecretKeyRef != nil && source.SecretKeyRef.Name == workspace.Name+"-needy-runner" {
+		if source := environment[i].ValueFrom; source != nil && source.SecretKeyRef != nil && source.SecretKeyRef.Name == ws.Name+"-needy-runner" {
 			credential = &environment[i]
 		}
 	}
@@ -775,8 +775,8 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 	require.NotNil(t, credential)
 	assert.Equal(t, needypod.CredentialKey, credential.ValueFrom.SecretKeyRef.Key)
 
-	workspace.Spec.Services[0].Name = workspaceobj.NeedyExecutorServiceName
-	_, _, reason, _ = workspaceobj.CompileWorkspaceServices(workspace) //nolint:dogsled // test only inspects failure reason
+	ws.Spec.Services[0].Name = workspaceobj.NeedyExecutorServiceName
+	_, _, reason, _ = workspaceobj.CompileWorkspaceServices(ws) //nolint:dogsled // test only inspects failure reason
 	assert.Equal(t, workspaceobj.ReasonInvalidServiceEnvironment, reason)
 }
 
@@ -3754,7 +3754,7 @@ func TestWorkspaceImage(t *testing.T) {
 func TestWorkspaceImagePullOptions(t *testing.T) {
 	t.Parallel()
 
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name:      "pull-options-ws",
 		Namespace: testNamespace,
 		UID:       types.UID("uid-pull-options"),
@@ -3767,12 +3767,12 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 		},
 	}
 	resolved := &workspaceobj.ResolvedWorkspace{
-		Image:         workspace.Spec.Image,
+		Image:         ws.Spec.Image,
 		HomeClaimName: "workspace-pull-options-ws-home",
 		RCKubeImage:   "registry.example.com/rc-kube:v1",
 	}
 
-	pod, err := workspaceobj.BuildRuntimePod(workspace, resolved)
+	pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
 	require.NoError(t, err)
 	require.Len(t, pod.Spec.Containers, 1)
 	assert.Equal(t, corev1.PullIfNotPresent, pod.Spec.Containers[0].ImagePullPolicy)
@@ -3781,7 +3781,7 @@ func TestWorkspaceImagePullOptions(t *testing.T) {
 	hashWithPullOpts := pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation]
 	require.NotEmpty(t, hashWithPullOpts)
 
-	workspaceDefault := workspace.DeepCopy()
+	workspaceDefault := ws.DeepCopy()
 	workspaceDefault.Spec.ImagePullPolicy = ""
 	workspaceDefault.Spec.ImagePullSecrets = nil
 

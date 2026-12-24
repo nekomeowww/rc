@@ -750,8 +750,8 @@ func TestWorkspaceDetailShowsRuntimePodMetadataAndPriority(t *testing.T) {
 	assert.Equal(t, "-", podMetadataSummary(nil), "show absent metadata")
 
 	command := newCreateCommand(kubeconfig.NewFlags())
-	for _, flag := range []string{"pod-label", "pod-annotation", "priority-class"} {
-		assert.NotNil(t, command.Flag(flag), "workspace create exposes --%s", flag)
+	for _, flagName := range []string{"pod-label", "pod-annotation", "priority-class"} {
+		assert.NotNil(t, command.Flag(flagName), "workspace create exposes --%s", flagName)
 	}
 }
 

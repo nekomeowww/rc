@@ -240,7 +240,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 
 	scheme := newTestScheme(t)
 
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name:       "quota",
 		Namespace:  testNamespace,
 		UID:        "quota-workspace-uid",
@@ -255,26 +255,26 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 		},
 	}
 
-	objects := []client.Object{workspace}
+	objects := []client.Object{ws}
 
 	if homeBound {
 		objects = append(objects, &corev1.PersistentVolumeClaim{
-			Name:            workspace.Name,
-			Namespace:       workspace.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{UID: workspace.UID, Controller: new(true)}},
+			Name:            ws.Name,
+			Namespace:       ws.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
 			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		})
 	}
 
 	base := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
+		WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
 		WithObjects(objects...).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		Build()
 	fixture := &admissionFixture{
 		ctx:       context.Background(),
 		client:    base,
-		workspace: workspace,
+		workspace: ws,
 		clock:     clocktesting.NewFakeClock(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
 	}
 	kubeClient := interceptor.NewClient(base, interceptor.Funcs{
@@ -443,7 +443,7 @@ func lifecycleWorkspace(now time.Time) *workspacesv1alpha1.Workspace {
 // runningWorkspace is Ready since readySince. Its Pod is a placeholder:
 // newRetentionTestClient replaces it with a real Ready runtime Pod.
 func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Workspace, *corev1.Pod) {
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name:              name,
 		Namespace:         testNamespace,
 		UID:               types.UID(name + "-uid"),
@@ -471,7 +471,7 @@ func runningWorkspace(name string, readySince time.Time) (*workspacesv1alpha1.Wo
 		Labels: map[string]string{placeholderPodLabel: testTrueValue},
 	}
 
-	return workspace, pod
+	return ws, pod
 }
 
 func newRetentionTestClient(t *testing.T, objects ...client.Object) client.Client {
@@ -625,23 +625,23 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 		StorageClassName: testStorageClass,
 		Size:             resource.MustParse("20Gi"),
 	}
-	workspace := &workspacesv1alpha1.Workspace{
+	ws := &workspacesv1alpha1.Workspace{
 		Name: testPodMetadataSubject, Namespace: testNamespace, UID: types.UID("metadata-uid"),
 		Spec: spec,
 	}
 	home := &corev1.PersistentVolumeClaim{
-		Name:      workspace.Name,
-		Namespace: workspace.Namespace,
+		Name:      ws.Name,
+		Namespace: ws.Namespace,
 		OwnerReferences: []metav1.OwnerReference{{
-			UID:        workspace.UID,
+			UID:        ws.UID,
 			Controller: new(true),
 		}},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	podDeletes := new(atomic.Int32)
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(workspace, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
-		WithObjects(workspace, home).
+		WithStatusSubresource(ws, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
+		WithObjects(ws, home).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, kubeClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
@@ -657,8 +657,8 @@ func newPodMetadataFixture(t *testing.T, spec workspacesv1alpha1.WorkspaceSpec) 
 	return podMetadataFixture{
 		client:     kubeClient,
 		reconciler: &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)},
-		key:        client.ObjectKeyFromObject(workspace),
-		workspace:  workspace,
+		key:        client.ObjectKeyFromObject(ws),
+		workspace:  ws,
 		podDeletes: podDeletes,
 	}
 }

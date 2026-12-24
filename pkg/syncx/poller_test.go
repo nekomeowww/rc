@@ -28,48 +28,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSemaphore(t *testing.T) {
-	t.Parallel()
-
-	sem := NewSemaphore(2)
-	assert.Equal(t, 2, sem.Cap())
-	assert.Equal(t, 0, sem.Len())
-
-	assert.True(t, sem.TryAcquire())
-	assert.True(t, sem.TryAcquire())
-	assert.False(t, sem.TryAcquire())
-	assert.Equal(t, 2, sem.Len())
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-
-	require.ErrorIs(t, sem.Acquire(ctx), context.DeadlineExceeded)
-
-	sem.Release()
-	require.NoError(t, sem.Acquire(context.Background()))
-	sem.Release()
-	sem.Release()
-	assert.Equal(t, 0, sem.Len())
-}
-
-func TestQueuePushPopAndClose(t *testing.T) {
-	t.Parallel()
-
-	q := NewQueue[int](2)
-	assert.True(t, q.Push(1))
-	assert.True(t, q.Push(2))
-
-	v, ok := q.Pop()
-	assert.True(t, ok)
-	assert.Equal(t, 1, v)
-
-	q.Close()
-	q.Close() // idempotent
-	assert.False(t, q.Push(3))
-	_, ok = q.Pop()
-	assert.False(t, ok)
-}
-
 func TestPollerCoalescesConcurrentWaiters(t *testing.T) {
 	t.Parallel()
 

@@ -412,6 +412,38 @@ func TestReconcilerErrors(t *testing.T) {
 		assert.Empty(t, recorder.Events, "an Event must not describe an unrecorded decision")
 	})
 
+	// ROOT CAUSE:
+	//
+	// isOnlyConflict called errors.As before it looked for a joined error,
+	// and errors.As walks into joined errors. A phase error that joined an
+	// object patch conflict with an independent failure counted as only a
+	// conflict, so the pass ended with no error and the failure lost its
+	// backoff.
+	//
+	// A joined error is now never only a conflict.
+	t.Run("returns a failure joined to an object patch conflict", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return apierrors.NewConflict(widgetsResource, "w", errors.New("stale"))
+			},
+		}, newWidget("w", "busybox"))
+		failure := errors.New("delete Service: connection refused")
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "JoinedLabel",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				err := s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
+				return reconcilex.Observation{}, errors.Join(err, failure)
+			},
+		})
+		r := h.reconciler(c)
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, failure)
+	})
+
 	t.Run("emits queued Events after the status write", func(t *testing.T) {
 		t.Parallel()
 

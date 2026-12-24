@@ -787,9 +787,10 @@ func (p *Pass[T]) expectationKey(obj client.Object, key client.ObjectKey) (expec
 // isOnlyConflict reports whether err is a status or object conflict of this
 // pass with nothing else joined to it.
 func isOnlyConflict(err error) bool {
+	// Walk the single-error chain by hand: errors.As would also walk into
+	// joined errors and find a conflict next to an independent failure.
 	for err != nil {
-		statusConflictError := &statusConflictError{}
-		if errors.As(err, &statusConflictError) {
+		if _, conflict := err.(*statusConflictError); conflict { //nolint:errorlint // the loop unwraps by hand; see above
 			return true
 		}
 

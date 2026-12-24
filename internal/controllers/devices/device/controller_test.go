@@ -600,7 +600,7 @@ func TestDeviceReconcilerGuestBootStates(t *testing.T) {
 				State: devicev1alpha1.GuestState_GUEST_STATE_STOPPED,
 			},
 		}
-		h := newHarness(t, []client.Object{sampleDeviceDefinition(), dev}, withLifecycle(lc))
+		h := newHarness(t, []client.Object{sampleDeviceDefinition(), dev}, withLifecycle(lc), withClock(clocktesting.NewFakeClock(time.Now())))
 
 		h.mustReconcile(dev.Name)
 		h.markPodReady(h.device(dev.Name).Status.RuntimePodName, "10.0.0.77")
@@ -682,7 +682,7 @@ func TestDeviceReconcilerGuestBootStates(t *testing.T) {
 				State: devicev1alpha1.GuestState_GUEST_STATE_STOPPED,
 			},
 		}
-		h := newHarness(t, []client.Object{sampleDeviceDefinition(), dev}, withLifecycle(lc))
+		h := newHarness(t, []client.Object{sampleDeviceDefinition(), dev}, withLifecycle(lc), withClock(clocktesting.NewFakeClock(time.Now())))
 
 		h.mustReconcile(dev.Name)
 		h.markPodReady(h.device(dev.Name).Status.RuntimePodName, "10.0.0.78")

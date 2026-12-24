@@ -268,6 +268,8 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(conflictedDevicesMapper(mgr.GetClient()))).
 		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(conflictedDevicesMapper(mgr.GetClient()))).
 		Watches(&resourcev1.ResourceClaimTemplate{}, handler.EnqueueRequestsFromMapFunc(conflictedDevicesMapper(mgr.GetClient()))).
+		// Workspace devices Secrets have no controller owner.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(workspaceDevicesMapper(mgr.GetClient()))).
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
 			reconcilex.NewWatchHandler(runtimeDefinitionMapper(mgr.GetClient())),

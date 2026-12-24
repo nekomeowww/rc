@@ -30,6 +30,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -159,6 +160,42 @@ func conflictedDevicesMapper(reader client.Reader) handler.MapFunc {
 		for i := range list.Items {
 			dev := &list.Items[i]
 			if slices.ContainsFunc(dev.Status.Conditions, func(c metav1.Condition) bool { return slices.Contains(conflictReasons, c.Reason) }) {
+				requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dev)})
+			}
+		}
+
+		return requests
+	}
+}
+
+// workspaceDevicesMapper enqueues the Devices that attach to, or still
+// record, the Workspace of a Workspace devices Secret. The Secret is shared
+// by those Devices and has no controller owner, so the Owns handler never
+// maps it.
+func workspaceDevicesMapper(reader client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []ctrl.Request {
+		workspace := obj.GetLabels()[deviceobj.LabelWorkspaceDevices]
+		if workspace == "" {
+			return nil
+		}
+
+		var list devicesv1alpha1.DeviceList
+
+		err := reader.List(ctx, &list, client.InNamespace(obj.GetNamespace()))
+		if err != nil {
+			log.FromContext(ctx).Error(err, "Could not list Devices for a Workspace devices Secret", "name", obj.GetName())
+			return nil
+		}
+
+		var requests []ctrl.Request
+
+		for i := range list.Items {
+			dev := &list.Items[i]
+
+			attached := slices.ContainsFunc(dev.Spec.Attachments, func(att devicesv1alpha1.DeviceWorkspaceAttachment) bool {
+				return att.WorkspaceName == workspace
+			})
+			if attached || slices.Contains(dev.Status.AttachedWorkspaces, workspace) {
 				requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dev)})
 			}
 		}

@@ -31,7 +31,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -216,9 +215,9 @@ func takeOver(t *testing.T, c client.Client, obj client.Object) {
 	require.NoError(t, c.Update(t.Context(), obj))
 }
 
-func conditionReason(t *testing.T, c client.Client, obj client.Object, conds func() []metav1.Condition, condType string) func() string {
+func conditionReason(c client.Client, obj client.Object, conds func() []metav1.Condition, condType string) func() string {
 	return func() string {
-		if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
 			return err.Error()
 		}
 
@@ -232,17 +231,34 @@ func conditionReason(t *testing.T, c client.Client, obj client.Object, conds fun
 
 // controlledBy reports whether the object at key exists and owner controls
 // it.
-func controlledBy(t *testing.T, c client.Client, obj client.Object, owner metav1.Object) func() bool {
+func controlledBy(c client.Client, obj client.Object, owner metav1.Object) func() bool {
 	return func() bool {
-		err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj)
-		if apierrors.IsNotFound(err) {
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
 			return false
 		}
 
-		require.NoError(t, err)
-
 		return metav1.IsControlledBy(obj, owner) && obj.GetDeletionTimestamp() == nil
 	}
+}
+
+// settle waits until obj has not changed for two seconds, so its controller
+// has nothing left to do.
+func settle(t *testing.T, c client.Client, obj client.Object) {
+	t.Helper()
+
+	last, since := "", time.Now()
+
+	require.Eventually(t, func() bool {
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
+			return false
+		}
+
+		if rv := obj.GetResourceVersion(); rv != last {
+			last, since = rv, time.Now()
+		}
+
+		return time.Since(since) > 2*time.Second
+	}, waitTimeout, waitInterval, "%T %s settles", obj, obj.GetName())
 }
 
 func TestOwnershipConflictWatches(t *testing.T) {
@@ -272,17 +288,18 @@ func TestOwnershipConflictWatches(t *testing.T) {
 		require.NoError(t, c.Create(t.Context(), dev))
 
 		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: deviceobj.DeviceServiceName(dev.Name), Namespace: ns}}
-		require.Eventually(t, controlledBy(t, c, svc, dev), waitTimeout, waitInterval, "the Device creates its Service")
+		require.Eventually(t, controlledBy(c, svc, dev), waitTimeout, waitInterval, "the Device creates its Service")
 
 		takeOver(t, c, svc)
 		require.Eventually(t, func() bool {
-			return conditionReason(t, c, dev, func() []metav1.Condition { return dev.Status.Conditions }, devicesv1alpha1.DeviceConditionEndpointsReady)() == "ServiceConflict"
+			return conditionReason(c, dev, func() []metav1.Condition { return dev.Status.Conditions }, devicesv1alpha1.DeviceConditionEndpointsReady)() == "ServiceConflict"
 		}, waitTimeout, waitInterval, "the Device reports the conflict")
 
+		settle(t, c, dev)
 		require.NoError(t, c.Delete(t.Context(), svc))
 
 		svc = &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: deviceobj.DeviceServiceName(dev.Name), Namespace: ns}}
-		assert.Eventually(t, controlledBy(t, c, svc, dev), waitTimeout, waitInterval, "the Device wakes and creates its Service again")
+		assert.Eventually(t, controlledBy(c, svc, dev), waitTimeout, waitInterval, "the Device wakes and creates its Service again")
 	})
 
 	t.Run("recreates the pool GPU template after a foreign template is deleted", func(t *testing.T) {
@@ -299,8 +316,7 @@ func TestOwnershipConflictWatches(t *testing.T) {
 
 		var templates resourcev1.ResourceClaimTemplateList
 		require.Eventually(t, func() bool {
-			require.NoError(t, c.List(t.Context(), &templates, client.InNamespace(ns)))
-			return len(templates.Items) == 1
+			return c.List(context.Background(), &templates, client.InNamespace(ns)) == nil && len(templates.Items) == 1
 		}, waitTimeout, waitInterval, "the pool creates its GPU template")
 
 		tmpl := templates.Items[0].DeepCopy()
@@ -314,12 +330,67 @@ func TestOwnershipConflictWatches(t *testing.T) {
 		}
 
 		require.Eventually(t, func() bool {
-			return conditionReason(t, c, pool, func() []metav1.Condition { return pool.Status.Conditions }, devicesv1alpha1.DeviceWarmPoolConditionReplicasReady)() == "GPUTemplateUnavailable"
+			return conditionReason(c, pool, func() []metav1.Condition { return pool.Status.Conditions }, devicesv1alpha1.DeviceWarmPoolConditionReplicasReady)() == "GPUTemplateUnavailable"
 		}, waitTimeout, waitInterval, "the pool reports the conflict")
 
+		settle(t, c, pool)
 		require.NoError(t, c.Delete(t.Context(), tmpl))
 
 		tmpl = &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: tmpl.Name, Namespace: ns}}
-		assert.Eventually(t, controlledBy(t, c, tmpl, pool), waitTimeout, waitInterval, "the pool wakes and creates its GPU template again")
+		assert.Eventually(t, controlledBy(c, tmpl, pool), waitTimeout, waitInterval, "the pool wakes and creates its GPU template again")
+	})
+}
+
+func TestWorkspaceManifestWatch(t *testing.T) {
+	c := startEnv(t)
+	require.NoError(t, c.Create(t.Context(), deviceDefinition()))
+
+	// ROOT CAUSE:
+	//
+	// The Workspace devices Secret is shared by every Device attached to the
+	// Workspace, so it has no controller owner, and the Device controller
+	// watched Secrets only through Owns. Deleting or editing the Secret woke
+	// no Device. A Device that does not poll its guest (paused, or still
+	// provisioning) left the Workspace without its manifest and token until
+	// an unrelated event.
+	//
+	// A change to a Secret labeled as a Workspace devices Secret now wakes
+	// the Devices of its namespace that attach to that Workspace.
+	t.Run("restores a deleted Workspace devices Secret", func(t *testing.T) {
+		ns := newNamespace(t, c)
+		dev := &devicesv1alpha1.Device{
+			ObjectMeta: metav1.ObjectMeta{Name: "duo-manifest", Namespace: ns},
+			Spec: devicesv1alpha1.DeviceSpec{
+				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: deviceDefinition().Name},
+				Attachments: []devicesv1alpha1.DeviceWorkspaceAttachment{
+					{
+						WorkspaceName: "ws-manifest",
+						Alias:         "primary",
+					},
+				},
+			},
+		}
+		require.NoError(t, c.Create(t.Context(), dev))
+
+		key := client.ObjectKey{Namespace: ns, Name: deviceobj.WorkspaceDevicesSecretName("ws-manifest")}
+		hasToken := func() bool {
+			var sec corev1.Secret
+
+			if err := c.Get(context.Background(), key, &sec); err != nil {
+				return false
+			}
+
+			return len(sec.Data["token-primary"]) > 0
+		}
+		require.Eventually(t, hasToken, waitTimeout, waitInterval, "the Device writes the Workspace devices Secret")
+
+		var sec corev1.Secret
+		require.NoError(t, c.Get(t.Context(), key, &sec))
+		// The Device must be idle, so that only the Secret's deletion can
+		// start its next pass.
+		settle(t, c, dev)
+		require.NoError(t, c.Delete(t.Context(), &sec))
+
+		assert.Eventually(t, hasToken, waitTimeout, waitInterval, "the Device wakes and writes the Secret again")
 	})
 }

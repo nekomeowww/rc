@@ -1400,6 +1400,26 @@ func TestEnvironmentPruneHistory(t *testing.T) {
 		_, err = reconciler.Reconcile(t.Context(), req)
 		require.NoError(t, err)
 		assert.Equal(t, 1, pruner.calls, "a second pass inside the interval must not prune again")
+
+		// ROOT CAUSE:
+		//
+		// The prune clock lived in the reconciler's memory, so a manager
+		// restart pruned every running editor once more.
+		//
+		// The clock is now status.lastHistoryPruneTime, which a new
+		// reconciler reads back.
+		restarted := &WorkspaceEnvironmentReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    kubeClient.Scheme(),
+			History:   pruner,
+			Clock:     clocktesting.NewFakeClock(now.Add(time.Minute)),
+			Config:    workspacetest.NewManagerConfigStore(t),
+		}
+		res, err = restarted.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, 1, pruner.calls, "a restarted manager must not prune inside the interval")
+		assert.Positive(t, res.RequeueAfter)
 	})
 }
 

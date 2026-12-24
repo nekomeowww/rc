@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"time"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -159,7 +158,6 @@ type WorkspaceEnvironmentReconciler struct {
 	buildOnce  sync.Once
 	buildErr   error
 	reconciler *reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceEnvironment]
-	pruned     historyClock
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceenvironments,verbs=get;list;watch;create;update;patch;delete
@@ -457,13 +455,6 @@ func (logs clientsetPodLogs) OpenContainerLog(ctx context.Context, namespace, po
 	}
 
 	return stream, nil
-}
-
-// historyClock remembers when PruneHistory last pruned each editor Pod, by
-// UID, so a replaced editor is pruned at once.
-type historyClock struct {
-	mu     sync.Mutex
-	pruned map[types.UID]time.Time
 }
 
 // deleteOwned deletes the child named name when this Environment controls

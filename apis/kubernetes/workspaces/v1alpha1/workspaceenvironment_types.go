@@ -248,6 +248,12 @@ type WorkspaceEnvironmentStatus struct {
 	// +optional
 	LastExecutionCompletedAt *metav1.Time `json:"lastExecutionCompletedAt,omitempty"`
 
+	// lastHistoryPruneTime is when the controller last applied
+	// spec.executionRetention to the running editor's process history. An
+	// editor created after it is pruned at once.
+	// +optional
+	LastHistoryPruneTime *metav1.Time `json:"lastHistoryPruneTime,omitempty"`
+
 	// observedGeneration is the latest generation reflected by status.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

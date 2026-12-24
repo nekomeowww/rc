@@ -37,6 +37,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
+	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
@@ -582,4 +584,105 @@ func assertCommittedContent(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvir
 	require.NotNil(t, rev.EnvSpecRef, "the promoted revision keeps the committed EnvSpec")
 	assert.Equal(t, name, rev.EnvSpecRef.Name)
 	assert.Equal(t, digest, rev.EnvSpecDigest)
+}
+
+const (
+	regressionSystemSpecA = "schemaVersion: envspec/v1\nplatform:\n  os: linux\n  arch: amd64\nbase:\n  image: ubuntu:24.04\nsystem:\n  packageManager: apt\n  packages:\n    - curl\n"
+	regressionSystemSpecB = "schemaVersion: envspec/v1\nplatform:\n  os: linux\n  arch: amd64\nbase:\n  image: ubuntu:24.04\nsystem:\n  packageManager: apt\n  packages:\n    - jq\n"
+)
+
+// succeededCapturePod returns a capture Pod of env for commit request 1 of
+// content with digest, which published image.
+func succeededCapturePod(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment, digest, image string) *corev1.Pod {
+	t.Helper()
+
+	published, err := json.Marshal(report.BuildResult{
+		Outcome:     report.OutcomeSucceeded,
+		ResolvedEnv: &envspec.ResolvedEnv{Image: image},
+	})
+	require.NoError(t, err)
+	applied, err := json.Marshal(builder.ApplyResult{})
+	require.NoError(t, err)
+
+	return owned(t, env, &corev1.Pod{
+		Name:      workspaceobj.EnvironmentBuildName(env.Name),
+		Namespace: env.Namespace,
+		Annotations: map[string]string{
+			environmentbuild.DigestAnnotation: digest,
+			environmentbuild.CommitAnnotation: "1",
+		},
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{
+				{Name: rcplatform.BuildPublishContainerName},
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodSucceeded,
+			InitContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: rcplatform.BuildPublishContainerName,
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{Message: string(published)},
+					},
+				},
+			},
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: rcplatform.BuildApplyContainerName,
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{Message: string(applied)},
+					},
+				},
+			},
+		},
+	})
+}
+
+// ROOT CAUSE:
+//
+// captureSystem matched the kept capture Pod to the commit only by the
+// commit request annotation. When the pending commit ConfigMap was
+// rewritten with other content under the same request, as a second
+// `rcctl env commit` does before it increments spec.commit, the capture of
+// the earlier content satisfied the commit, and the new content was
+// promoted with an image captured from the old one.
+//
+// captureSystem now also requires the capture Pod's digest annotation to
+// match the pending content, and replaces a Pod that captured other
+// content.
+func TestCommitCapture(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not promote content with an image captured from other content", func(t *testing.T) {
+		t.Parallel()
+
+		env, children := committingEnvironment(t, "commit-capture-digest")
+		env.Spec.Distribution = &workspacesv1alpha1.EnvironmentDistribution{
+			Image: &workspacesv1alpha1.EnvironmentImageDistribution{
+				Repository: "registry.example.com/envs/capture",
+			},
+		}
+
+		earlier, err := workspaceobj.DecodeEnvironmentRevisionContent(pendingCommit(t, env, regressionSystemSpecA))
+		require.NoError(t, err)
+
+		const imageA = "registry.example.com/envs/capture@sha256:aaaa"
+
+		capture := succeededCapturePod(t, env, earlier.Digest(), imageA)
+		fixture := newRegressionFixture(t, env, append(children, pendingCommit(t, env, regressionSystemSpecB), capture)...)
+
+		_ = fixture.reconcile(fixture.reconciler(fixture.server))
+
+		persisted := fixture.environment()
+		if rev := workspaceobj.FindEnvironmentRevision(persisted.Status, 2); rev != nil {
+			assert.NotEqual(t, imageA, rev.Image, "the revision of content B does not run the image captured from content A")
+		}
+
+		assert.NotEqual(t, imageA, persisted.Status.CurrentImage)
+
+		pod := new(corev1.Pod)
+		if fixture.exists(pod, capture.Name) {
+			assert.NotEqual(t, earlier.Digest(), pod.Annotations[environmentbuild.DigestAnnotation], "the capture of content A is replaced")
+		}
+	})
 }

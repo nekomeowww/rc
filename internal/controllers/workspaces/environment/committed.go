@@ -312,8 +312,9 @@ func captureSystem(pass *environmentPass, draft *corev1.PersistentVolumeClaim, c
 		return "", reconcilex.Unhealthy(reasonBuildPodConflict, "Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, env.Name), nil
 	case pod != nil && !pod.DeletionTimestamp.IsZero():
 		return "", reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonCapturingSystem, "Waiting for the earlier build Pod %s to stop before capturing the system part", pod.Name), nil
-	case pod != nil && pod.Annotations[environmentbuild.CommitAnnotation] != request:
-		// The kept Pod of an earlier build or capture makes room.
+	case pod != nil && (pod.Annotations[environmentbuild.CommitAnnotation] != request || pod.Annotations[environmentbuild.DigestAnnotation] != digest):
+		// The kept Pod of an earlier build or capture makes room, as does a
+		// capture of other content that rcctl rewrote under this request.
 		return "", reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonCapturingSystem, "Replacing the earlier build Pod before capturing the system part"), deleteBuild(pass, pod)
 	case pod == nil:
 		applyCfg, buildCfg := workspaceobj.NewEnvironmentBuildConfigs(env, content.Spec, pass.platform)

@@ -224,7 +224,7 @@ func TestReconciler(t *testing.T) {
 
 		exec := acceptedExec()
 		pod := &corev1.Pod{Name: "orphaned-command-pod", Namespace: namespace, Labels: map[string]string{
-			batchv1.JobNameLabel:          exec.Status.JobName,
+			batchv1.JobNameLabel:         exec.Status.JobName,
 			repoobj.WorktreeExecUIDLabel: string(exec.UID),
 		}}
 		c := repotest.FakeBuilder(t, readyWorktree(repoobj.ExecHolder(exec)), exec, pod).Build()

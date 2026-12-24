@@ -332,10 +332,10 @@ func TestHookPhaseOutcome(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, map[string]reconcilex.Outcome{
-			stepImageObserve: reconcilex.OutcomeUnhealthy,
+			stepImageObserve:    reconcilex.OutcomeUnhealthy,
 			stepPodObserve:      reconcilex.OutcomeUnhealthy,
 			stepPodAct:          reconcilex.OutcomeBlocked,
-			stepOutdatedObserve:      reconcilex.OutcomeHealthy,
+			stepOutdatedObserve: reconcilex.OutcomeHealthy,
 		}, log.outcomes())
 		assert.Zero(t, log.step(t, stepPodAct).Duration, "a blocked step does not run")
 	})
@@ -451,10 +451,10 @@ func TestHookPhaseOutcome(t *testing.T) {
 		require.ErrorIs(t, err, broken)
 
 		assert.Equal(t, map[string]reconcilex.Outcome{
-			stepImageObserve: reconcilex.OutcomeHealthy,
+			stepImageObserve:    reconcilex.OutcomeHealthy,
 			stepPodObserve:      reconcilex.OutcomeError,
 			stepPodAct:          reconcilex.OutcomeSkipped,
-			stepOutdatedObserve:      reconcilex.OutcomeSkipped,
+			stepOutdatedObserve: reconcilex.OutcomeSkipped,
 		}, log.outcomes())
 		require.ErrorIs(t, log.step(t, stepPodObserve).Err, broken)
 	})
@@ -496,10 +496,10 @@ func TestHookPhaseOutcome(t *testing.T) {
 		require.ErrorIs(t, err, broken)
 
 		assert.Equal(t, map[string]reconcilex.Outcome{
-			stepImageObserve: reconcilex.OutcomeSkipped,
+			stepImageObserve:    reconcilex.OutcomeSkipped,
 			stepPodObserve:      reconcilex.OutcomeSkipped,
 			stepPodAct:          reconcilex.OutcomeSkipped,
-			stepOutdatedObserve:      reconcilex.OutcomeSkipped,
+			stepOutdatedObserve: reconcilex.OutcomeSkipped,
 		}, log.outcomes())
 	})
 }

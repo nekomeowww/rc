@@ -23,6 +23,7 @@ words:
   - coordinationv1
   - corev1
   - deviceserver
+  - dockerlazy
   - editsession
   - envd
   - envdserver

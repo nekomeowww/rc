@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nekomeowww/rc/internal/rckube/dockerlazy"
 	"github.com/nekomeowww/rc/pkg/blockdev"
 )
 
@@ -72,7 +73,7 @@ func TestMountBlockRunnerLifecycle(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(readyFile)
 		return err == nil
-	}, blockdev.DefaultUnmountTimeout, defaultDockerLazyPollInterval, "ready file should be written after mount")
+	}, blockdev.DefaultUnmountTimeout, dockerlazy.DefaultPollInterval, "ready file should be written after mount")
 
 	cancel()
 	require.NoError(t, <-done)
@@ -166,7 +167,7 @@ func TestMountBlockRunnerInstallDir(t *testing.T) {
 		require.Eventually(t, func() bool {
 			_, err := os.Stat(readyFile)
 			return err == nil
-		}, blockdev.DefaultUnmountTimeout, defaultDockerLazyPollInterval)
+		}, blockdev.DefaultUnmountTimeout, dockerlazy.DefaultPollInterval)
 
 		cancel()
 		require.NoError(t, <-done)

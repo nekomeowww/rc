@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package dockerlazy
 
 import (
 	"context"
@@ -79,13 +79,13 @@ func TestDockerLazyProxyStartsOnFirstConnectionAndProxies(t *testing.T) {
 	)
 
 	p := &dockerLazyProxy{
-		opts: dockerLazyOptions{
-			listen:       listenPath,
-			upstream:     upstreamPath,
-			group:        -1,
-			blockDevice:  "/dev/fake-block",
-			mountPath:    "/tmp/fake-docker",
-			readyTimeout: 10 * time.Second,
+		opts: Options{
+			Listen:       listenPath,
+			Upstream:     upstreamPath,
+			Group:        -1,
+			BlockDevice:  "/dev/fake-block",
+			MountPath:    "/tmp/fake-docker",
+			ReadyTimeout: 10 * time.Second,
 		},
 		daemonArgs: []string{
 			os.Args[0],

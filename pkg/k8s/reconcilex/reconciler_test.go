@@ -486,7 +486,47 @@ func TestReconcilerStaleReads(t *testing.T) {
 		}
 
 		assert.Equal(t, 1, h.calls.get("create"))
+		assert.Equal(t, 2, h.calls.get("live-get"), "each later pass confirms the create the cache lags")
 		assert.Equal(t, reasonPodPending, condition(t, h.widget(), condPodReady).Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// A create expectation was dropped only when a pass read the key and
+	// the cache showed the object. A child that someone else deleted before
+	// any pass saw it in the cache never showed there, so Pass.Get kept
+	// returning the created copy for the whole expectation timeout. The
+	// passes the child's own watch events started could not see the delete,
+	// and the stale-read guard skips the pass a lagging parent read starts,
+	// so the controller kept waiting on a child that did not exist, and
+	// nothing started a pass when the expectation expired.
+	//
+	// A pass after the creating one now confirms a create the cache does not
+	// show with one uncached read: a child that is gone is forgotten, and a
+	// child that exists is returned as the API server holds it.
+	t.Run("forgets a created child that was deleted before the cache showed it", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 1, h.calls.get("create"))
+
+		pod := new(corev1.Pod)
+		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "w"}, pod))
+		require.NoError(t, h.client.Delete(context.Background(), pod))
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 2, h.calls.get("create"), "the deleted child is created again")
+		assert.Equal(t, 1, h.calls.get("live-get"), "one uncached read confirms the unconfirmed create")
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 2, h.calls.get("create"))
+		assert.Equal(t, 1, h.calls.get("live-get"), "a pass reads the cache once it shows the child")
 	})
 
 	t.Run("trusts the cache again once an expectation expires", func(t *testing.T) {

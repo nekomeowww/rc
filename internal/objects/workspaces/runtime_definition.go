@@ -109,11 +109,8 @@ func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDe
 // the workload (ADR 0016), decides the requested Features (Docker, GPU, Data
 // Plane identity) against its Capabilities and Feature Gates, merges its Pod
 // requirements with the workload's, and plans the home volume in one pure
-// pass.
-//
-// TODO: the warm pool still reports a rejection as a
-// reconcilex.PermanentRejection. Move it to ResolveRuntimePlan when the warm
-// pool controller runs on a phase table.
+// pass. A rejection is a reconcilex.PermanentRejection; controllers that act
+// on a rejection use ResolveRuntimePlan.
 func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	plan, err := ResolveRuntimePlan(in)
 	if err != nil {
@@ -146,13 +143,7 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 		}, nil
 	}
 
-	decision := runtimedefinition.Resolve(runtimedefinition.Input{
-		Workload:    in.workload(),
-		Preset:      runtimedef.ResolveDefault(rcName),
-		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
-		Gates:       in.gates(),
-		Current:     in.Current,
-	})
+	decision := in.decide()
 	if !decision.Resolved() {
 		return &PlannedRuntimeDefinition{Resolution: decision}, nil
 	}
@@ -184,6 +175,17 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 		UseBlockDocker:     in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock),
 		DockerUnprivileged: dockerMode == string(runtimedef.DockerModeUnprivileged),
 	}, nil
+}
+
+// decide runs the RuntimeDefinition resolver on a Linux workload.
+func (in runtimeDefinitionInput) decide() runtimedefinition.Decision {
+	return runtimedefinition.Resolve(runtimedefinition.Input{
+		Workload:    in.workload(),
+		Preset:      runtimedef.ResolveDefault(in.EvalContext.RuntimeClass),
+		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
+		Gates:       in.gates(),
+		Current:     in.Current,
+	})
 }
 
 // workload builds the resolver's view of the Workspace or warm pool.
@@ -386,13 +388,51 @@ func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 	runtimeDefs []configsv1alpha1.RuntimeDefinition,
 	hasPod bool,
 ) (*PlannedRuntimeDefinition, error) {
+	in := cfg.workspaceRuntimeInput(workspace, resolved.Runtime.OS(), runtimeDefs, hasPod)
+	in.HomeVolume = resolved.HomeVolume
+
+	return ResolveRuntimePlan(in)
+}
+
+// DecideRuntimeDefinition runs the RuntimeDefinition resolver for a Workspace
+// with the inputs the Workspace controller passes, without planning its home
+// volume. It reads only the manager config, the Workspace, and defs, and
+// treats a recorded status.podName as a running Pod. The bool is false when
+// the Workspace does not run on Linux, where no RuntimeDefinition applies.
+//
+// rcctl doctor calls it, so its report and the controller agree.
+func (cfg ReconciledManagerConfig) DecideRuntimeDefinition(
+	workspace *workspacesv1alpha1.Workspace,
+	runtimeDefs []configsv1alpha1.RuntimeDefinition,
+) (runtimedefinition.Decision, bool, error) {
+	platform, err := resolveWorkspacePlatform(workspace, cfg)
+	if err != nil {
+		return runtimedefinition.Decision{}, false, err
+	}
+
+	if platform.OS() != corev1.Linux {
+		return runtimedefinition.Decision{}, false, nil
+	}
+
+	in := cfg.workspaceRuntimeInput(workspace, corev1.Linux, runtimeDefs, workspace.Status.PodName != "")
+
+	return in.decide(), true, nil
+}
+
+// workspaceRuntimeInput builds the resolver input of a Workspace, without
+// its home volume.
+func (cfg ReconciledManagerConfig) workspaceRuntimeInput(
+	workspace *workspacesv1alpha1.Workspace,
+	os corev1.OSName,
+	runtimeDefs []configsv1alpha1.RuntimeDefinition,
+	hasPod bool,
+) runtimeDefinitionInput {
 	in := cfg.RuntimeInput(runtimeDefs)
 	in.Kind = "Workspace"
-	in.OS = resolved.Runtime.OS()
+	in.OS = os
 	in.NodeSelector = workspace.Spec.NodeSelector
 	in.Tolerations = workspace.Spec.Tolerations
 	in.Affinity = workspace.Spec.Affinity
-	in.HomeVolume = resolved.HomeVolume
 	in.DataPlaneEnabled = workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled
 	in.Current = runtimedefinition.Current{
 		HasPod:   hasPod,
@@ -406,7 +446,7 @@ func (cfg ReconciledManagerConfig) PlanRuntimeDefinitionForWorkspace(
 		in.Current.Recorded = nil
 	}
 
-	return ResolveRuntimePlan(in)
+	return in
 }
 
 // AppliedRuntimeDefinitionDeleted reports whether recorded names an applied

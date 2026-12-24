@@ -19,7 +19,6 @@ package workspacectrl
 import (
 	"context"
 	stderrors "errors"
-	"slices"
 
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
@@ -68,9 +67,9 @@ var (
 		Field:   "rc.workspace.spec.mounts",
 		Extract: mountedNames,
 	}
-	// workspaceObjectRefIndex indexes Workspaces by the ConfigMaps and
-	// Secrets their spec references, as "ConfigMap/<name>" and
-	// "Secret/<name>".
+	// workspaceObjectRefIndex indexes Workspaces by the ConfigMaps,
+	// Secrets, Credentials, and AgentCredentials their spec references, as
+	// "<Kind>/<name>".
 	workspaceObjectRefIndex = reconcilex.FieldIndex[*workspacesv1alpha1.Workspace]{
 		Field:   "rc.workspace.spec.objectRefs",
 		Extract: referencedObjects,
@@ -124,7 +123,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 
-	_, err := r.ensureRunner()
+	_, err := r.build()
 	if err != nil {
 		return err
 	}
@@ -146,13 +145,16 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
 		Watches(&corev1.ConfigMap{}, byIndex(workspaceObjectRefIndex, objectRefKey("ConfigMap")),
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
-		// TODO: the manager caches every Secret in the cluster. A Secret
-		// consumer label would let it cache only labeled Secrets, but Workspace
-		// spec.secretRefs, env and service secretKeyRefs, the data plane token,
-		// and device Secrets carry no label yet. Filter the cache once the label
-		// exists in this tree and this controller labels these Secrets or reads
-		// them live.
+		// NOTICE: the manager caches only Secrets labeled
+		// metadata.LabelSecretConsumer, so this watch sees only labeled
+		// Secrets. DependenciesReady labels the user Secrets a Workspace
+		// references (labelUserSecrets); the Device controller labels the
+		// devices Secret. Credential and AgentCredential Secrets are labeled
+		// by their own controllers, whose status change wakes the Workspace
+		// through the two watches below.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForSecret)).
+		Watches(&configsv1alpha1.Credential{}, byIndex(workspaceObjectRefIndex, objectRefKey("Credential"))).
+		Watches(&configsv1alpha1.AgentCredential{}, byIndex(workspaceObjectRefIndex, objectRefKey("AgentCredential"))).
 		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForClaimEvent),
 			builder.WithPredicates(claimWarningEvents())).
 		Watches(&configsv1alpha1.RuntimeDefinition{}, reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
@@ -195,25 +197,41 @@ func mountedNames(ws *workspacesv1alpha1.Workspace) []string {
 func repositoryMountKey(obj client.Object) string { return "Repository/" + obj.GetName() }
 
 func referencedObjects(ws *workspacesv1alpha1.Workspace) []string {
-	refs := make([]string, 0, len(ws.Spec.ConfigMapRefs)+len(ws.Spec.SecretRefs))
+	refs := make([]string, 0, len(ws.Spec.ConfigMapRefs)+len(ws.Spec.SecretRefs)+len(ws.Spec.CredentialRefs)+len(ws.Spec.AgentCredentialRefs))
 
 	for _, ref := range ws.Spec.ConfigMapRefs {
 		refs = append(refs, "ConfigMap/"+ref.Name)
 	}
 
-	for _, ref := range slices.Concat(ws.Spec.SecretRefs, ws.Spec.CredentialRefs, ws.Spec.AgentCredentialRefs) {
+	for _, ref := range ws.Spec.SecretRefs {
 		refs = append(refs, "Secret/"+ref.Name)
 	}
 
+	for _, ref := range ws.Spec.CredentialRefs {
+		refs = append(refs, "Credential/"+ref.Name)
+	}
+
+	for _, ref := range ws.Spec.AgentCredentialRefs {
+		refs = append(refs, "AgentCredential/"+ref.Name)
+	}
+
+	// Services inherit spec.env, so its references count only with services.
+	var variables []corev1.EnvVar
+	if len(ws.Spec.Services) > 0 {
+		variables = append(variables, ws.Spec.Env...)
+	}
+
 	for _, service := range ws.Spec.Services {
-		for _, variable := range service.Env {
-			switch from := variable.ValueFrom; {
-			case from == nil:
-			case from.SecretKeyRef != nil:
-				refs = append(refs, "Secret/"+from.SecretKeyRef.Name)
-			case from.ConfigMapKeyRef != nil:
-				refs = append(refs, "ConfigMap/"+from.ConfigMapKeyRef.Name)
-			}
+		variables = append(variables, service.Env...)
+	}
+
+	for _, variable := range variables {
+		switch from := variable.ValueFrom; {
+		case from == nil:
+		case from.SecretKeyRef != nil:
+			refs = append(refs, "Secret/"+from.SecretKeyRef.Name)
+		case from.ConfigMapKeyRef != nil:
+			refs = append(refs, "ConfigMap/"+from.ConfigMapKeyRef.Name)
 		}
 	}
 

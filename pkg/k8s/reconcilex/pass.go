@@ -21,10 +21,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -72,6 +78,9 @@ type Pass[T client.Object] struct {
 	before     T
 	generation int64
 	now        time.Time
+	// serial tells this pass from the earlier passes of the Reconciler, so
+	// expectations know which writes this pass made itself.
+	serial uint64
 
 	requeueAt  time.Time
 	events     []pendingEvent
@@ -138,9 +147,14 @@ func (p *Pass[T]) Eventf(related client.Object, eventType, reason, action, note 
 }
 
 // Get reads key from the cache and returns nil when it does not exist. It
-// reads this controller's own writes: a child created by Create that the
-// cache does not show yet is returned as created, and a child deleted by
-// Delete that the cache still shows is returned with a deletion timestamp.
+// reads this controller's own writes: a child created by Create in this pass
+// that the cache does not show yet is returned as created, and a child
+// deleted by Delete that the cache still shows is returned with a deletion
+// timestamp.
+//
+// A child an earlier pass created that the cache still does not show is
+// read once from the API server: someone else may have deleted it before
+// the cache saw it. That read happens only while the cache lags a create.
 func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 	obj := P(new(U))
 
@@ -160,12 +174,58 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, fmt.Errorf("get cached %T %s: %w", obj, key, err)
 	}
 
+	if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
+		return p.confirmCreate(expKey, key, obj)
+	}
+
 	seen, ok := p.exp.overlay(expKey, cached, p.now).(P)
 	if !ok {
 		return nil, nil
 	}
 
 	return seen, nil
+}
+
+// confirmCreate reads a created child the cache does not show from the API
+// server into obj, and records what it found.
+func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, key client.ObjectKey, obj P) (P, error) {
+	var zero P
+
+	err := p.kube.live.Get(p, key, obj)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			p.exp.confirmCreate(expKey, nil, p.serial)
+			return zero, nil
+		}
+
+		return zero, fmt.Errorf("confirm created %T %s: %w", obj, key, err)
+	}
+
+	p.exp.confirmCreate(expKey, obj, p.serial)
+
+	return obj, nil
+}
+
+// confirmListedCreate reads a created child that neither the list nor the
+// cache shows from the API server, and records what it found. It returns nil
+// when the child is gone.
+func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, error) {
+	created, err := p.kube.scheme.New(expKey.gvk)
+	if err != nil {
+		return nil, fmt.Errorf("new %s: %w", expKey.gvk, err)
+	}
+
+	obj, ok := created.(client.Object)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a client.Object", expKey.gvk)
+	}
+
+	confirmed, err := p.confirmCreate(expKey, expKey.key, obj)
+	if err != nil || confirmed == nil {
+		return nil, err
+	}
+
+	return confirmed, nil
 }
 
 // GetLive reads key from the API server, uncached, and returns nil when it
@@ -196,9 +256,16 @@ func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 	return obj, nil
 }
 
-// List lists objects from the cache. It does not add this controller's own
-// recent writes: find children by deterministic name with Get when a missed
-// create would cause a second one.
+// List lists objects from the cache and reads this controller's own writes,
+// as Get does: a child it created or adopted that the cache does not show
+// yet is in the list when it matches the namespace and label selector, and a
+// child it deleted is in the list with a deletion timestamp. A count of
+// children taken from List therefore never misses a create the cache lags,
+// so a scale-up does not create the same replica twice.
+//
+// NOTICE: a field selector cannot be evaluated outside the cache index, so
+// with one List does not add a created or adopted child the cache lacks. It
+// still replaces and marks the children the cache returned.
 func (p *Pass[T]) List[U any, P ObjectList[U]](opts ...client.ListOption) (P, error) {
 	list := P(new(U))
 
@@ -207,7 +274,132 @@ func (p *Pass[T]) List[U any, P ObjectList[U]](opts ...client.ListOption) (P, er
 		return nil, fmt.Errorf("list cached %T: %w", list, err)
 	}
 
+	err = p.overlayList(list, opts)
+	if err != nil {
+		return nil, fmt.Errorf("list cached %T: %w", list, err)
+	}
+
 	return list, nil
+}
+
+// overlayList applies the pending expectations of the list's item kind to
+// list. An expected child that is not in the list is read from the cache by
+// key, which tells a cache that lags the write from a child that no longer
+// matches the selector.
+func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) error {
+	listGVK, err := apiutil.GVKForObject(list, p.kube.scheme)
+	if err != nil {
+		return fmt.Errorf("resolve kind of %T: %w", list, err)
+	}
+
+	itemGVK := listGVK.GroupVersion().WithKind(strings.TrimSuffix(listGVK.Kind, "List"))
+
+	keys := p.exp.pending(itemGVK)
+	if len(keys) == 0 {
+		return nil
+	}
+
+	items, err := apimeta.ExtractList(list)
+	if err != nil {
+		return fmt.Errorf("extract items: %w", err)
+	}
+
+	var listOpts client.ListOptions
+	listOpts.ApplyOptions(opts)
+
+	canAdd := listOpts.FieldSelector == nil || listOpts.FieldSelector.Empty()
+	changed := false
+
+	for _, key := range keys {
+		index := slices.IndexFunc(items, func(item runtime.Object) bool {
+			obj, ok := item.(client.Object)
+			return ok && client.ObjectKeyFromObject(obj) == key
+		})
+
+		cached, err := p.cachedItem(itemGVK, key, items, index)
+		if err != nil {
+			return err
+		}
+
+		expKey := expectationKey{gvk: itemGVK, key: key}
+
+		var seen client.Object
+		if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
+			seen, err = p.confirmListedCreate(expKey)
+			if err != nil {
+				return err
+			}
+		} else {
+			seen = p.exp.overlay(expKey, cached, p.now)
+		}
+
+		if seen == cached {
+			// Unchanged, or marked as terminating in place.
+			continue
+		}
+
+		changed = true
+
+		if index >= 0 {
+			items = slices.Delete(items, index, index+1)
+		}
+
+		if seen != nil && listMatches(&listOpts, seen) && (index >= 0 || canAdd) {
+			items = append(items, seen)
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+
+	err = apimeta.SetList(list, items)
+	if err != nil {
+		return fmt.Errorf("set items: %w", err)
+	}
+
+	return nil
+}
+
+// cachedItem returns the cached copy of key: the list item at index, or a
+// cached Get when the list does not hold it. It returns nil when the cache
+// has no such object.
+func (p *Pass[T]) cachedItem(gvk schema.GroupVersionKind, key client.ObjectKey, items []runtime.Object, index int) (client.Object, error) {
+	if index >= 0 {
+		obj, _ := items[index].(client.Object)
+		return obj, nil
+	}
+
+	raw, err := p.kube.scheme.New(gvk)
+	if err != nil {
+		return nil, fmt.Errorf("new %s: %w", gvk, err)
+	}
+
+	obj, ok := raw.(client.Object)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a client.Object", gvk)
+	}
+
+	err = p.kube.cached.Get(p, key, obj)
+
+	switch {
+	case err == nil:
+		return obj, nil
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("get cached %s %s: %w", gvk.Kind, key, err)
+	}
+}
+
+// listMatches reports whether obj passes the namespace and label selector of
+// opts.
+func listMatches(opts *client.ListOptions, obj client.Object) bool {
+	if opts.Namespace != "" && obj.GetNamespace() != opts.Namespace {
+		return false
+	}
+
+	return opts.LabelSelector == nil || opts.LabelSelector.Matches(labels.Set(obj.GetLabels()))
 }
 
 // ListLive lists objects from the API server, uncached. The same rule as
@@ -246,7 +438,7 @@ func (p *Pass[T]) Create(child client.Object) error {
 	}
 
 	expKey.key = client.ObjectKeyFromObject(child)
-	p.exp.expectCreate(expKey, child, p.now)
+	p.exp.expectCreate(expKey, child, p.serial, p.now)
 
 	return nil
 }
@@ -291,6 +483,103 @@ func (p *Pass[T]) Delete(child client.Object) error {
 	}
 
 	return nil
+}
+
+// Adopt makes the reconciled object the controller of child, which another
+// owner made. It replaces the owner references of child with one controller
+// reference to the reconciled object, applies mutate (for example a state
+// label), and updates child with an optimistic lock on the resourceVersion
+// the pass read. Until the cache shows the update, Get and List return child
+// as adopted, so the next pass does not claim a second one.
+//
+// A conflict means someone else wrote child first, such as a competing
+// claim; check apierrors.IsConflict and try the next candidate. child holds
+// the adopted object after a successful call.
+//
+// NOTICE: the update is the write-ahead record of a claim. The owner
+// reference and labels it writes let a pass that crashed right after it
+// find the child again, so no status write has to come first.
+func (p *Pass[T]) Adopt[U any, P Object[U]](child P, mutate func(P)) error {
+	key := client.ObjectKeyFromObject(child)
+
+	replaced := child.GetResourceVersion()
+	if replaced == "" {
+		return fmt.Errorf("adopt %T %s: the child has no resourceVersion to lock on", child, key)
+	}
+
+	expKey, err := p.expectationKey(child, key)
+	if err != nil {
+		return err
+	}
+
+	child.SetOwnerReferences(nil)
+
+	err = controllerutil.SetControllerReference(p.obj, child, p.kube.scheme)
+	if err != nil {
+		return fmt.Errorf("adopt %T %s: set controller reference: %w", child, key, err)
+	}
+
+	if mutate != nil {
+		mutate(child)
+	}
+
+	err = p.kube.cached.Update(p, child)
+	if err != nil {
+		return fmt.Errorf("adopt %T %s: %w", child, key, err)
+	}
+
+	p.exp.expectAdopt(expKey, child, replaced, p.now)
+
+	return nil
+}
+
+// DeleteUnchanged deletes child as Delete does, preconditioned also on the
+// resourceVersion the pass read. Use it for a child another controller can
+// take over, such as a warm Pod that a Workspace can claim: a claim between
+// the read and the delete makes the delete fail instead of removing the
+// claimed child.
+//
+// It reports whether child is gone or going: true after the delete, when this
+// controller already deleted it, or when it does not exist; false, with no
+// error, when child changed since the pass read it.
+func (p *Pass[T]) DeleteUnchanged(child client.Object) (bool, error) {
+	key := client.ObjectKeyFromObject(child)
+
+	expKey, err := p.expectationKey(child, key)
+	if err != nil {
+		return false, err
+	}
+
+	uid := child.GetUID()
+	if uid != "" && p.exp.isDeleting(expKey, uid, p.now) {
+		return true, nil
+	}
+
+	rv := child.GetResourceVersion()
+	precondition := client.Preconditions{ResourceVersion: &rv}
+
+	if uid != "" {
+		precondition.UID = &uid
+	}
+
+	err = p.kube.cached.Delete(p, child, precondition)
+
+	switch {
+	case err == nil:
+	case apierrors.IsNotFound(err):
+		p.exp.forget(expKey)
+		return true, nil
+	case apierrors.IsConflict(err):
+		return false, nil
+	default:
+		return false, fmt.Errorf("delete %T %s: %w", child, key, err)
+	}
+
+	if uid != "" {
+		p.exp.expectDelete(expKey, uid, p.now)
+	}
+
+	return true, nil
 }
 
 // Apply makes the cluster hold desired, a child of the reconciled object,

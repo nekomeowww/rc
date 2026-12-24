@@ -42,6 +42,8 @@ const (
 	ReasonConfigMapNotFound            = "ConfigMapNotFound"
 	ReasonSecretNotFound               = "SecretNotFound"
 	ReasonSecretKeyNotFound            = "SecretKeyNotFound"
+	ReasonSecretLabeled                = "SecretLabeled"
+	ReasonSecretNotLabeled             = "SecretNotLabeled"
 	ReasonWorktreeNotFound             = "WorktreeNotFound"
 	ReasonWorktreeNotReady             = "WorktreeNotReady"
 	ReasonWorktreeDeleting             = "WorktreeDeleting"

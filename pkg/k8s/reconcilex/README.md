@@ -107,7 +107,10 @@ A Ready object with nothing to do makes no writes and no requeue.
 
 | Need | Use |
 | --- | --- |
-| Read a child | `pass.Get[corev1.Pod](key)`. It returns nil when the child does not exist. It reads this controller's own writes: a child it created that the cache does not show yet is returned, and a child it deleted is returned as terminating. |
+| Read a child | `pass.Get[corev1.Pod](key)`. It returns nil when the child does not exist. It reads this controller's own writes: a child it created that the cache does not show yet is returned, and a child it deleted is returned as terminating. A pass after the one that created the child confirms it with one uncached read while the cache still does not show it, so a child someone else deleted early is not trusted. |
+| Count children | `pass.List[corev1.PodList](opts...)`. It reads this controller's own creates, adoptions, and deletes as `Get` does, so a scale-up that counts from it never creates the same replica twice while the cache lags. |
+| Claim a child another owner made | `pass.Adopt(child, mutate)`. One update, locked on the resourceVersion the pass read, replaces the owner with the reconciled object and applies `mutate` (for example a state label). It is the claim's write-ahead record. A competing claim gets a conflict. |
+| Delete a child another controller can claim | `pass.DeleteUnchanged(child)`. It also preconditions on the resourceVersion, so a claim between the read and the delete wins. |
 | Read before an irreversible act | `pass.GetLive` or `pass.ListLive`, with a `NOTICE:` that names the act. |
 | Create, update, or delete a child | `pass.Create`, `pass.Apply`, `pass.Delete`. They set the controller owner, record expectations, and precondition deletes on the UID. Check `metav1.IsControlledBy` before you use or delete a child found by name. |
 | Report a status field | Set it on `pass.Object()`. The runner writes it at the end. |

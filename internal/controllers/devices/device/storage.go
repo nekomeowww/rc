@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -149,12 +150,15 @@ func warmEligible(dev *devicesv1alpha1.Device) bool {
 
 // claimWarmPod claims the oldest Ready warm replica whose pool key matches
 // the plan, by moving the Pod to the Device with a resourceVersion-guarded
-// update. A replica another Device claimed first is a conflict and the next
-// candidate is tried.
+// update (Pass.Adopt). A replica another Device claimed first is a conflict
+// and the next candidate is tried.
 //
-// NOTICE: no write-ahead record. A claimed Pod carries the Device's label
-// and owner reference, so a crash before the status write cannot lose it:
-// findPods finds it again by label.
+// NOTICE: the claim update is the write-ahead record; no status write comes
+// first. A claimed Pod carries the Device's label and owner reference, so a
+// crash before the status write cannot lose it: findPods finds it again by
+// label. Within the process, Pass.Adopt makes findPods see the claim before
+// the cache does, so a pass whose status write conflicted does not claim a
+// second replica.
 func (s *pass) claimWarmPod() (bool, error) {
 	dev := s.Object()
 	if !warmEligible(dev) {
@@ -187,9 +191,8 @@ func (s *pass) claimWarmPod() (bool, error) {
 			continue
 		}
 
-		err := s.Kube().AdoptInto(s, dev, candidate, func(p *corev1.Pod) error {
+		err := s.Adopt(candidate, func(p *corev1.Pod) {
 			markClaimed(p, dev.Name)
-			return nil
 		})
 		if apierrors.IsConflict(err) {
 			continue
@@ -246,9 +249,22 @@ func (s *pass) ownWarmCompanions(pod *corev1.Pod) error {
 		return nil
 	}
 
-	sec, err := s.Get[corev1.Secret](client.ObjectKey{Namespace: dev.Namespace, Name: name})
+	key := client.ObjectKey{Namespace: dev.Namespace, Name: name}
+
+	sec, err := s.Get[corev1.Secret](key)
 	if err != nil {
 		return fmt.Errorf("get warm internal token Secret %s: %w", name, err)
+	}
+
+	if sec == nil {
+		// NOTICE: uncached read before the adoption. The warm pool labels
+		// the token Secret at creation, so a miss is cache lag or a Secret
+		// created before the label-filtered cache, which the adoption below
+		// labels. It runs only on a cache miss, never in steady state.
+		sec, err = s.GetLive[corev1.Secret](key)
+		if err != nil {
+			return fmt.Errorf("get live warm internal token Secret %s: %w", name, err)
+		}
 	}
 
 	return ownWarmCompanion(s, pod, sec, "Secret")
@@ -268,7 +284,7 @@ func ownWarmCompanion[P interface {
 		return err
 	}
 
-	err = s.Kube().AdoptInto(s, dev, obj, func(o P) error {
+	err = s.Adopt(obj, func(o P) {
 		labels := o.GetLabels()
 		if labels == nil {
 			labels = map[string]string{}
@@ -276,9 +292,12 @@ func ownWarmCompanion[P interface {
 
 		labels[deviceobj.LabelWarmPoolState] = deviceobj.WarmPoolStateClaimed
 		labels[deviceobj.LabelDeviceName] = dev.Name
-		o.SetLabels(labels)
 
-		return nil
+		if _, isSecret := any(o).(*corev1.Secret); isSecret {
+			labels = configobj.WithCacheLabel(labels, configobj.SecretConsumerDevices)
+		}
+
+		o.SetLabels(labels)
 	})
 	if err != nil {
 		return fmt.Errorf("transfer warm %s %s: %w", kind, obj.GetName(), err)

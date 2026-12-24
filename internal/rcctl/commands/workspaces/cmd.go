@@ -44,6 +44,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -1379,7 +1380,7 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		status = &workspacesv1alpha1.WorkspaceLifecycleStatus{}
 	}
 
-	return []clioutput.Field{
+	fields := []clioutput.Field{
 		{Name: "Name", Value: workspace.Name},
 		{Name: "Namespace", Value: workspace.Namespace},
 		{Name: "Created", Value: clioutput.Timestamp(workspace.CreationTimestamp)},
@@ -1418,8 +1419,15 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Environment variables", Value: workspaceEnvironmentNames(workspace.Spec.Env)},
 		{Name: "Lifecycle", Value: lifecycle},
 		{Name: "Services", Value: workspaceServiceSummary(workspace.Spec.Services)},
-		{Name: "Conditions", Value: clioutput.Conditions(workspace.Status.Conditions)},
 	}
+
+	fields = append(fields, command.ResolvedRuntimeFields(
+		workspace.Status.Runtime,
+		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeResolved),
+		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated),
+	)...)
+
+	return append(fields, clioutput.Field{Name: "Conditions", Value: clioutput.Conditions(workspace.Status.Conditions)})
 }
 
 // podMetadataSummary renders key=value pairs sorted by key.
@@ -1601,36 +1609,33 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		if workspaceReadyForGeneration(current, generation) {
+		readiness := workspaceservice.ClassifyReadiness(current, generation)
+		if readiness.State != workspaceservice.ReadinessUnschedulable {
+			unschedulable = ""
+		}
+
+		switch readiness.State {
+		case workspaceservice.ReadinessReady:
 			return true, nil
-		}
-
-		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == reasonWorktreeInUse {
-			return false, &worktreeInUseError{workspace: current.Name, message: condition.Message}
-		}
-
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == workspacesv1alpha1.WorkspaceReasonAdmissionRejected {
-			return false, admissionRejectedError(current.Name, condition.Message)
-		}
-
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == workspacesv1alpha1.WorkspaceReasonUnschedulable {
+		case workspaceservice.ReadinessWorktreeInUse:
+			return false, &worktreeInUseError{workspace: current.Name, message: readiness.Condition.Message}
+		case workspaceservice.ReadinessAdmissionRejected:
+			return false, admissionRejectedError(current.Name, readiness.Condition.Message)
+		case workspaceservice.ReadinessRuntimeUnresolved:
+			return false, fmt.Errorf("workspace %q runtime cannot be resolved for generation %d: %s: %s", current.Name, generation, readiness.Condition.Reason, readiness.Condition.Message)
+		case workspaceservice.ReadinessUnschedulable:
 			if unschedulable == "" && warn != nil {
-				warn(fmt.Sprintf("warning: workspace/%s keeps waiting for a node that can run it; check its resource requests and node selector: %s", current.Name, condition.Message))
+				warn(fmt.Sprintf("warning: workspace/%s keeps waiting for a node that can run it; check its resource requests and node selector: %s", current.Name, readiness.Condition.Message))
 			}
 
-			unschedulable = condition.Message
+			unschedulable = readiness.Condition.Message
 
 			return false, nil
+		case workspaceservice.ReadinessFailed:
+			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, readiness.Condition.Message)
+		default:
+			return false, nil
 		}
-
-		unschedulable = ""
-
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && !workspaceReadinessTransient(condition.Reason) {
-			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, condition.Message)
-		}
-
-		return false, nil
 	})
 	if err != nil && unschedulable != "" && ctx.Err() != nil {
 		return fmt.Errorf("workspace %q stayed Pending: %s: %w", workspace.Name, unschedulable, err)
@@ -1645,33 +1650,9 @@ func admissionRejectedError(workspace, message string) error {
 	return fmt.Errorf("workspace %q cannot start until the cause is fixed; rc keeps retrying: %s", workspace, message)
 }
 
-func workspaceReadinessTransient(reason string) bool {
-	switch reason {
-	case "Provisioning",
-		"DockerVolumeProvisioning",
-		"Restoring",
-		"Starting",
-		"Replacing",
-		"Stopping",
-		"Mounting",
-		"Unmounting",
-		"HotMountCleanup",
-		"WorktreeNotReady",
-		"RepositoryNotReady",
-		reasonWorktreeInUse:
-		return true
-	default:
-		return false
-	}
-}
-
-func workspaceReadyForGeneration(workspace *workspacesv1alpha1.Workspace, generation int64) bool {
-	return conditions.ReadyAtGeneration(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady, generation, workspace.Status.ObservedGeneration)
-}
-
 // reasonWorktreeInUse is the Workspace Ready reason for a writable mount whose
 // Worktree another writer holds. The mount stays in spec and starts later.
-const reasonWorktreeInUse = "WorktreeInUse"
+const reasonWorktreeInUse = workspaceobj.ReasonWorktreeInUse
 
 // worktreeInUseError ends a wait: the mount is accepted but pending.
 type worktreeInUseError struct {

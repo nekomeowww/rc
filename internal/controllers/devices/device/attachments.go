@@ -21,9 +21,11 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -110,30 +112,55 @@ func (s *pass) updateWorkspaceManifest(
 	case sec == nil:
 		// NOTICE: Pass.Create would make the Device the controller owner,
 		// but this Secret outlives any one Device, so it is created
-		// directly, without an owner and without an expectation. A pass
-		// that misses it in the cache fails with AlreadyExists and retries.
+		// directly, without an owner and without an expectation.
 		created := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
 				Name:      key.Name,
 				Namespace: key.Namespace,
-				Labels: map[string]string{
+				Labels: configobj.WithCacheLabel(map[string]string{
 					deviceobj.LabelWorkspaceDevices: workspace,
-				},
+				}, configobj.SecretConsumerDevices),
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: next,
 		}
 
 		err = s.Kube().Client().Create(s, created)
-		if err != nil {
+
+		switch {
+		case err == nil:
+			return nil
+		case !apierrors.IsAlreadyExists(err):
 			return fmt.Errorf("create Workspace devices Secret %s: %w", key.Name, err)
 		}
 
-		return nil
+		// NOTICE: uncached read. The cache lags a Secret another Device just
+		// created, or the Secret has no cache label and the label-filtered
+		// cache cannot show it. Either way the create fails with
+		// AlreadyExists, and the entries are edited again from what the API
+		// server holds; the update below also labels the Secret.
+		sec, err = s.GetLive[corev1.Secret](key)
+		if err != nil {
+			return fmt.Errorf("get live Workspace devices Secret %s: %w", key.Name, err)
+		}
+
+		if sec == nil {
+			return fmt.Errorf("workspace devices Secret %s was deleted while it was created", key.Name)
+		}
+
+		next, changed, err = edit(sec.Data)
+		if err != nil {
+			return fmt.Errorf("edit Workspace devices Secret %s: %w", key.Name, err)
+		}
+
+		if !changed && configobj.HasCacheLabel(sec) {
+			return nil
+		}
 	}
 
 	updated := sec.DeepCopy()
 	updated.Data = next
+	updated.Labels = configobj.WithCacheLabel(updated.Labels, configobj.SecretConsumerDevices)
 
 	err = s.Kube().Client().Update(s, updated)
 	if err != nil {

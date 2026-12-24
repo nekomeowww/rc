@@ -40,6 +40,8 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -54,9 +56,9 @@ import (
 	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
 	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
-	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
 	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
+	devicewarmpoolctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicewarmpool"
 	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
 	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
 	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
@@ -73,6 +75,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/needypod"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -224,6 +227,16 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		HealthProbeBindAddress: mgrOpts.Server.ProbeAddr,
 		LeaderElection:         mgrOpts.Server.EnableLeaderElection,
 		LeaderElectionID:       "9a17169b.rc.ayaka.io",
+		// NOTICE: the manager caches only Secrets labeled
+		// metadata.LabelSecretConsumer, so it does not hold every Secret in
+		// the cluster in memory (ADR 0017). Every Secret rc reads through the
+		// cache carries the label: the controller that reads or creates it
+		// adds it. Other Secrets are read live, right before use.
+		Cache: cache.Options{
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Secret{}: {Label: configobj.SecretCacheSelector()},
+			},
+		},
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
@@ -442,7 +455,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-warmpool",
-			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
+			Setup: (&devicewarmpoolctrl.DeviceWarmPoolReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),

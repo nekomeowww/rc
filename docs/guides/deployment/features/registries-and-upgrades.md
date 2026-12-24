@@ -77,6 +77,12 @@ kubectl -n rc-system get deployment rc-controller-manager \
   -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}' > rc-controller-image.backup.txt
 ```
 
+Then run the `rcctl` of the target release against the cluster. It checks the current RuntimeDefinitions, Workspaces, Devices, and manager config with the new rules, and reports ties, conflicts, definitions that relied on stacking, and removed manager config fields. Fix them before you upgrade (see [Doctor](../../../doctor.md)):
+
+```sh
+rcctl doctor -A
+```
+
 ### 2. Upgrade the Helm release
 
 ```sh

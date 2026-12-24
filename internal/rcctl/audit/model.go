@@ -104,11 +104,13 @@ type Finding struct {
 	Related  []ObjectRef `json:"related,omitempty"`
 }
 
-// Report is shared by doctor tables and JSON.
+// Report is shared by doctor tables and JSON. Runtime holds the
+// RuntimeDefinition checks, when they ran.
 type Report struct {
-	Inventory Inventory `json:"inventory"`
-	Summary   Summary   `json:"summary"`
-	Findings  []Finding `json:"findings"`
+	Inventory Inventory      `json:"inventory"`
+	Summary   Summary        `json:"summary"`
+	Findings  []Finding      `json:"findings"`
+	Runtime   *RuntimeReport `json:"runtime,omitempty"`
 }
 
 // Summary counts visible resources and PVC requests once per object, including

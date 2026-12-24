@@ -30,6 +30,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	"github.com/nekomeowww/rc/internal/models/gpuclaimtemplates"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -91,7 +92,7 @@ func (ws *Workspace) SyncDataPlane(session reconcilex.Session) error {
 	} else {
 		var err error
 
-		tokenSecretName, err = dataplanesecrets.UpsertGenerated(session, raw)
+		tokenSecretName, err = dataplanesecrets.UpsertGenerated(session, raw, configobj.SecretConsumerWorkspaces)
 		if err != nil {
 			return err
 		}

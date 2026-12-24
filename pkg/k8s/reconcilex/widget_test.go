@@ -234,7 +234,7 @@ func (c *calls) writes() int {
 
 	total := 0
 	for verb, n := range c.counts {
-		if verb != "get" && verb != "list" {
+		if verb != "get" && verb != "list" && verb != "live-get" {
 			total += n
 		}
 	}
@@ -243,10 +243,14 @@ func (c *calls) writes() int {
 }
 
 // harness is a fake API server with write counting and optional faults.
+// client is the reconciler's cached view and carries the faults; live is its
+// uncached reader, which reads the fake API server as it is and counts its
+// reads as "live-get".
 type harness struct {
 	t      *testing.T
 	scheme *runtime.Scheme
 	client client.Client
+	live   client.Reader
 	calls  *calls
 	clock  *clocktesting.FakePassiveClock
 }
@@ -284,6 +288,22 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 
 			return c.Create(ctx, obj, opts...)
 		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			h.calls.add("update")
+			if funcs.Update != nil {
+				return funcs.Update(ctx, c, obj, opts...)
+			}
+
+			return c.Update(ctx, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			h.calls.add("list")
+			if funcs.List != nil {
+				return funcs.List(ctx, c, list, opts...)
+			}
+
+			return c.List(ctx, list, opts...)
+		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			h.calls.add("delete")
 			if funcs.Delete != nil {
@@ -311,6 +331,12 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 	}
 
 	h.client = interceptor.NewClient(base, counting)
+	h.live = interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			h.calls.add("live-get")
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
 
 	return h
 }
@@ -318,7 +344,7 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 func (h *harness) reconciler(c reconcilex.Controller[*Widget, *widgetPass], opts ...reconcilex.Option) *reconcilex.Reconciler[*Widget] {
 	h.t.Helper()
 
-	kube := reconcilex.NewKube(h.client, reconcilex.WithScheme(h.scheme))
+	kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(h.live), reconcilex.WithScheme(h.scheme))
 	r, err := reconcilex.New("widget", kube, c, append([]reconcilex.Option{reconcilex.WithClock(h.clock)}, opts...)...)
 	require.NoError(h.t, err)
 

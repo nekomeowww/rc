@@ -23,10 +23,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -75,20 +77,34 @@ func (s *pass) ensureToken(name, key string) (string, error) {
 			ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
 				Name:      name,
 				Namespace: dev.Namespace,
-				Labels: map[string]string{
+				Labels: configobj.WithCacheLabel(map[string]string{
 					deviceobj.LabelDeviceName: dev.Name,
-				},
+				}, configobj.SecretConsumerDevices),
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: map[string][]byte{
 				key: []byte(token),
 			},
 		})
-		if err != nil {
+		if err == nil {
+			return token, nil
+		}
+
+		if !apierrors.IsAlreadyExists(err) {
 			return "", err
 		}
 
-		return token, nil
+		// NOTICE: uncached read. The Secret exists but the label-filtered
+		// cache does not show it, so it has no cache label yet. This read
+		// happens once; the patch below labels it.
+		sec, err = s.GetLive[corev1.Secret](client.ObjectKey{Namespace: dev.Namespace, Name: name})
+		if err != nil {
+			return "", fmt.Errorf("get live token Secret %s: %w", name, err)
+		}
+
+		if sec == nil {
+			return "", fmt.Errorf("token Secret %s was deleted while it was created", name)
+		}
 	}
 
 	if owner := metav1.GetControllerOf(sec); owner != nil && !metav1.IsControlledBy(sec, dev) {
@@ -117,6 +133,7 @@ func (s *pass) ensureToken(name, key string) (string, error) {
 	}
 
 	next.Labels[deviceobj.LabelDeviceName] = dev.Name
+	next.Labels = configobj.WithCacheLabel(next.Labels, configobj.SecretConsumerDevices)
 
 	err = controllerutil.SetControllerReference(dev, next, s.Kube().Scheme())
 	if err != nil {

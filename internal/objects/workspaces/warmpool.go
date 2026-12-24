@@ -17,8 +17,8 @@ limitations under the License.
 package workspaces
 
 import (
+	"errors"
 	"fmt"
-
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,7 +28,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
 )
 
@@ -160,7 +159,16 @@ func WarmPoolTemplateHash(
 // WarmRuntimeHash fingerprints adoption-sensitive runtime settings shared by
 // the pool and Workspace. Compare the planned placement before scheduling
 // adds node-specific fields to a live Pod.
+//
+// It keys on the Workspace Plan fingerprint of the resolver (ADR 0016), so a
+// pool and a Workspace that resolve the same runtime share one key, and a
+// warm Pod whose plan no longer matches the pool's is recycled. rtPlan must
+// be resolved.
 func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinition) (string, error) {
+	if rtPlan == nil || rtPlan.Resolution.Plan == nil {
+		return "", errors.New("hash warm runtime: the runtime is not resolved")
+	}
+
 	dockerEnabled := cfg.DockerEnabled().ToValue()
 
 	lxcfsDir := cfg.Effective.Runtime.LXCFSDir
@@ -174,7 +182,7 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		HomeVolumeMode    corev1.PersistentVolumeMode
 		PodLevelResources bool
 		LXCFSDir          string
-		EffectiveRC       string
+		Fingerprint       string
 		DockerEnabled     bool
 		DockerImage       string
 		DockerRC          string
@@ -183,16 +191,14 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		DockerBlock       bool
 		DockerLazy        bool
 		DockerMirror      string
-		RuntimeDefinition runtimedef.Definition
 	}{
 		RCKubeImage:       cfg.RCKubeImage().ToValue(),
 		Placement:         rtPlan.Placement,
 		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
 		PodLevelResources: cfg.PodLevelResources(),
 		LXCFSDir:          lxcfsDir,
-		EffectiveRC:       rtPlan.RuntimeClassName,
+		Fingerprint:       rtPlan.Resolution.Plan.Fingerprint,
 		DockerEnabled:     dockerEnabled,
-		RuntimeDefinition: rtPlan.Definition,
 	}
 
 	if dockerEnabled {
@@ -210,7 +216,9 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		return "", fmt.Errorf("hash warm runtime: %w", err)
 	}
 
-	return "v1:" + hash, nil
+	// NOTICE: the version prefix changes with the payload shape, so a
+	// Workspace never matches a warm Pod keyed by an older payload.
+	return "v2:" + hash, nil
 }
 
 func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {

@@ -136,9 +136,6 @@ func (s *workspaceState) loadHome() error {
 		return fmt.Errorf("get Workspace home PersistentVolumeClaim: %w", err)
 	}
 
-	// NOTICE: the claim is read through the pass even when the cache already
-	// holds it: only a pass read settles the create expectation, and an
-	// unsettled one would keep showing a claim deleted later by someone else.
 	var home *corev1.PersistentVolumeClaim
 	if name != "" {
 		home, err = s.Get[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: ws.Raw.Namespace, Name: name})

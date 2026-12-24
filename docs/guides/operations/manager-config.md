@@ -42,7 +42,7 @@ Read each row from lowest to highest precedence. A layer that omits a leaf leave
 | Workspace home volume mode | Filesystem → Workspace defaults and matching rules → rollout → explicit request | [Volume planning tests](../../../internal/controllers/workspaces/runtime_definition_test.go) |
 | WorkspaceEnvironment storage | Environment defaults → matching Environment rules → explicit storage fields | [Default rules](../../../internal/managerconfig/defaults_test.go) |
 | Device and DeviceWarmPool storage | Built-in capacity of 10Gi → DeviceDefinition defaults → supported request fields | [Device resolution](../../../internal/managerconfig/device.go) and [tests](../../../internal/controllers/devices/config_test.go) |
-| Device Pod requirements | RuntimeClass preset → matching RuntimeDefinitions → DeviceDefinition Pod defaults → Device Pod override | [Planner tests](../../../internal/controllers/devices/planner_test.go) |
+| Device Pod requirements | DeviceDefinition Pod defaults → Device Pod override, joined with the one RuntimeDefinition that applies over its RuntimeClass preset; a field set differently on both sides is a conflict | [Device runtime goldens](../../../internal/objects/devices/testdata/runtime/) |
 
 For Workspace placement, conditional defaults see the initial runtime class. Rollouts and RuntimeDefinitions see the class after conditional defaults. Each warm pool matches using its own metadata. Windows and Darwin targets use their platform image settings and skip Linux placement defaults.
 
@@ -101,15 +101,13 @@ The v1alpha1 manager overlay treats an empty string as omitted. Optional pointer
 ## `docker`
 
 <details>
-<summary><code>docker</code> fields (10)</summary>
+<summary><code>docker</code> fields (8)</summary>
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `runtimeClass` | `string` | `""` | `RuntimeClassName` required when Docker-in-Docker (`spec.docker.enabled: true`) is enabled (for example `kata-clh-runtime-rs`). |
 | `allowUnsafeDefaultRuntime` | `*bool` | `false` | Permits privileged DinD on the default `runc` runtime when `runtimeClass` is empty. Do not enable in multi-tenant clusters. |
 | `dindImage` | `string` | `docker:28-dind` | Docker-in-Docker sidecar image. |
-| `nodeSelector` | `map[string]string` | `{}` | Additional nodeSelector applied to Pods with Docker enabled. |
-| `tolerations` | `[]Toleration` | `[]` | Additional tolerations applied to Pods with Docker enabled. |
 | `storageClass` | `string` | `""` | StorageClass for the ephemeral DinD `/var/lib/docker` PVC (falls back to Workspace home StorageClass when empty). |
 | `storageVolumeMode` | `string` | `filesystem` | Volume mode for Docker PVC: `filesystem` or `block` (recommended for Kata `virtio-blk`). |
 | `defaultStorage` | `quantity` | `20Gi` | Default size of the Docker PVC. |
@@ -117,6 +115,8 @@ The v1alpha1 manager overlay treats an empty string as omitted. Optional pointer
 | `lazy` | `*bool` | `false` | Delays `dockerd` startup until the first Docker socket access inside the Workspace, saving memory and boot time. |
 
 </details>
+
+`docker.nodeSelector` and `docker.tolerations` are removed. Express Docker placement as a `RuntimeDefinition` that matches the Docker runtime build. `rcctl doctor` reports a manager config that still sets them.
 
 ## `needy`
 
@@ -225,7 +225,12 @@ Configure cohort-targeted and percentage-based progressive rollout flags (each w
 Cluster-wide RuntimeClass capabilities and Pod scheduling overlays live in the cluster-scoped `RuntimeDefinition` CRD rather than `rc-manager-config`, so platform operators can watch and manage per-runtime policies declaratively (or render them via `runtimeDefinitions` in the Helm chart).
 
 - **Built-in presets**: `sysbox-*` (unprivileged DinD, `hostUsers: false`, `Filesystem` volumes, `HostDevice` GPU), `kata-*` (privileged VM DinD, `Block`+`Filesystem`, `VFIO` GPU, `PodCertificate`-only SPIFFE), `gvisor`/`runsc*` (DinD disabled, `NVProxy` GPU), and default `runc` (in-place resize, LXCFS).
-- **Deterministic layering**: matching `RuntimeDefinition` CRs apply in ascending `(spec.priority, metadata.name)` order; setting any `oneof` capability union replaces that union atomically.
+- **One definition wins** ([ADR 0016](../../adr/0016-resolve-one-runtime-definition-per-workload.md)): among the accepted definitions that select a workload, only the one with the highest `spec.priority` applies, over the built-in preset of its RuntimeClass. Definitions do not stack. A tie at the highest priority fails resolution (`RuntimeResolved=False`, `RuntimeDefinitionTie`).
+- **Conflicts fail**: the definition's Pod requirements join the workload's. The same `nodeSelector` key with different values, `affinity` on both sides, or different `hostUsers` fails resolution with the field path. Tolerations are joined.
+- **Accepted**: the RuntimeDefinition controller validates each definition and sets `Accepted`. Only definitions accepted at their current generation are candidates; a workload lists the others under `status.runtime.skipped`.
+- **Update policy**: `spec.updatePolicy` is `ReplaceWhenIdle` (default; the Workspace Pod is replaced when no process runs) or `Pin` (the Pod keeps running). Both make the Workspace `Outdated` with reason `RuntimeDefinitionAdvanced`.
+- **Resolved Runtime**: each Workspace and Device records the applied definition and generation, the plan fingerprint, the enabled Features and their modes, the consulted Feature Gates, and the skipped definitions in `status.runtime`. `rcctl workspace get` and `rcctl device get` show it.
+- **Before an upgrade** from a release that stacked definitions, run `rcctl doctor -A` with the new `rcctl` to find ties, conflicts, and workloads that relied on stacking. See [Doctor](../../doctor.md).
 - **CEL matching**: `spec.match.when` evaluates against `name`, `uid`, `runtimeClass`, `labels`, `annotations`, `env`, `hasGPU`, `hasResourceClaims`, and `workspace` (including `workspace.namespace`).
 
 See [`config/samples/configs_v1alpha1_runtimedefinition.yaml`](../../../config/samples/configs_v1alpha1_runtimedefinition.yaml) and [Runtime Profiles & DRA GPU Design](../../design/runtime-profiles-and-dra-gpu.md).

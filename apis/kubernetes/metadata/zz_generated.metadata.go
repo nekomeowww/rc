@@ -7,10 +7,14 @@ const (
 	// LabelSecretConsumer: Marks a Secret that rc reads through its informer
 	// cache, and names the domain that reads it. The Credential and
 	// AgentCredential controllers add it to the Secrets they reference, and the
-	// needy controllers add it to the Secrets they create. rcctl adds it to the
-	// environment Secret of a WorkspaceExec. The manager may restrict its Secret
-	// cache to Secrets that carry this key, so a Secret without it is invisible to
-	// cached reads.
+	// needy controllers add it to the Secrets they create. The Workspace
+	// controller adds it to the Secrets a Workspace references (spec.secretRefs,
+	// service variables, and the Data Plane access token) and to the Data Plane
+	// token Secret it creates. The Device controller adds it to the token and
+	// Workspace devices Secrets it creates. rcctl adds it to the environment
+	// Secret of a WorkspaceExec. The manager caches only Secrets that carry this
+	// key, so a Secret without it is invisible to cached reads. rc adds the label
+	// only when the key is absent and never removes it.
 	LabelSecretConsumer = "rc.ayaka.io/secret-consumer"
 	// LabelDeviceDefinition: Identifies the DeviceDefinition backing a Device or
 	// DeviceWarmPool sub-resource.
@@ -229,13 +233,13 @@ func AllAnnotations() []Instance {
 
 var allLabels = []Instance{
 	{
-		Description: "Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. rcctl adds it to the environment Secret of a WorkspaceExec. The manager may restrict its Secret cache to Secrets that carry this key, so a Secret without it is invisible to cached reads.",
+		Description: "Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. The Workspace controller adds it to the Secrets a Workspace references (spec.secretRefs, service variables, and the Data Plane access token) and to the Data Plane token Secret it creates. The Device controller adds it to the token and Workspace devices Secrets it creates. rcctl adds it to the environment Secret of a WorkspaceExec. The manager caches only Secrets that carry this key, so a Secret without it is invisible to cached reads. rc adds the label only when the key is absent and never removes it.",
 		Group:       "configs",
 		Kind:        KindLabel,
 		Name:        LabelSecretConsumer,
 		Resources:   []string{"Secret"},
 		Stage:       StageAlpha,
-		Values:      []string{"credentials", "needy", "workspaceexec"},
+		Values:      []string{"credentials", "devices", "needy", "workspaceexec", "workspaces"},
 	},
 	{
 		Description: "Identifies the DeviceDefinition backing a Device or DeviceWarmPool sub-resource.",

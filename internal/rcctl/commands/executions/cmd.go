@@ -28,7 +28,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -629,6 +628,9 @@ func temporaryStorage(options runOptions) (*workspacesv1alpha1.PersistentStorage
 	return &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: options.storageClass, Size: size}, nil
 }
 
+// waitWorkspaceReady waits until the Workspace is Ready. It ends early only on
+// failures that waiting does not clear: a runtime that cannot be resolved and
+// an admission rejection.
 func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) error {
 	return command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
@@ -638,20 +640,18 @@ func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		if meta.IsStatusConditionTrue(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady) {
+		readiness := workspaceservice.ClassifyReadiness(current, workspace.Generation)
+
+		switch readiness.State {
+		case workspaceservice.ReadinessReady:
 			return true, nil
+		case workspaceservice.ReadinessRuntimeUnresolved:
+			return false, fmt.Errorf("workspace %q runtime cannot be resolved: %s: %s", current.Name, readiness.Condition.Reason, readiness.Condition.Message)
+		case workspaceservice.ReadinessAdmissionRejected:
+			return false, fmt.Errorf("workspace %q cannot start until the cause is fixed; rc keeps retrying: %s", current.Name, readiness.Condition.Message)
+		default:
+			return false, nil
 		}
-
-		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		if condition != nil && condition.Status == "False" && condition.Reason == "InvalidSpec" {
-			return false, fmt.Errorf("workspace %q is invalid: %s", current.Name, condition.Message)
-		}
-
-		if condition != nil && condition.Status == "False" && condition.Reason == workspacesv1alpha1.WorkspaceReasonAdmissionRejected {
-			return false, fmt.Errorf("workspace %q cannot start until the cause is fixed; rc keeps retrying: %s", current.Name, condition.Message)
-		}
-
-		return false, nil
 	})
 }
 

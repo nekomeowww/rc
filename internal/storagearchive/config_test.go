@@ -17,10 +17,7 @@ limitations under the License.
 package storagearchive
 
 import (
-	"context"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,25 +30,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
-
-const (
-	testBucket = "bucket-1"
-	testRegion = "us-west-2"
-)
-
-type stubClient struct {
-	id int
-}
-
-func (s *stubClient) MintScopedCredentials(context.Context, string, string, string, time.Duration) (*Credentials, error) {
-	return &Credentials{AccessKeyID: "stub"}, nil
-}
-
-func (s *stubClient) DeletePrefix(context.Context, string, string, string) error {
-	return nil
-}
 
 func TestLoadConfigFromEnv(t *testing.T) {
 	t.Run("parses valid RC_ARCHIVE_* env vars", func(t *testing.T) {
@@ -262,149 +241,6 @@ func TestTargetAndPassword(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestReactiveClient(t *testing.T) {
-	t.Parallel()
-
-	t.Run("caches client for same fingerprint and rebuilds on transport change", func(t *testing.T) {
-		t.Parallel()
-
-		var builds atomic.Int32
-
-		rc := NewReactiveClient(func(_ context.Context, cfg Config) (Client, error) {
-			if cfg.AccessRoleARN == "" {
-				return nil, nil
-			}
-
-			return &stubClient{id: int(builds.Add(1))}, nil
-		})
-
-		cfgA := Config{
-			DefaultRegion: testRegion,
-			AccessRoleARN: "arn:aws:iam::123456789012:role/archive-a",
-		}
-		cfgB := Config{
-			DefaultRegion: "us-east-1",
-			AccessRoleARN: "arn:aws:iam::123456789012:role/archive-a",
-		}
-
-		c1, err := rc.ResolveClient(t.Context(), cfgA)
-		require.NoError(t, err)
-		require.NotNil(t, c1)
-
-		c2, err := rc.ResolveClient(t.Context(), cfgA)
-		require.NoError(t, err)
-		assert.Same(t, c1, c2)
-		assert.Equal(t, int32(1), builds.Load())
-
-		c3, err := rc.ResolveClient(t.Context(), cfgB)
-		require.NoError(t, err)
-		require.NotNil(t, c3)
-		assert.NotSame(t, c1, c3)
-		assert.Equal(t, int32(2), builds.Load())
-
-		cNil, err := rc.ResolveClient(t.Context(), Config{})
-		require.NoError(t, err)
-		assert.Nil(t, cNil)
-	})
-
-	t.Run("reuses initial client and is safe under concurrent access", func(t *testing.T) {
-		t.Parallel()
-
-		initial := &stubClient{id: 42}
-		cfg := Config{
-			DefaultRegion: testRegion,
-			AccessRoleARN: "arn:aws:iam::123456789012:role/archive",
-		}
-
-		var builds atomic.Int32
-
-		rc := NewReactiveClient(
-			func(_ context.Context, _ Config) (Client, error) {
-				return &stubClient{id: int(builds.Add(1))}, nil
-			},
-			WithInitialClient(cfg, initial),
-		)
-
-		var wg sync.WaitGroup
-
-		results := make([]Client, 16)
-		errs := make([]error, 16)
-
-		for idx := range 16 {
-			wg.Go(func() {
-				results[idx], errs[idx] = rc.ResolveClient(t.Context(), cfg)
-			})
-		}
-
-		wg.Wait()
-
-		for idx := range 16 {
-			require.NoError(t, errs[idx])
-			assert.Same(t, initial, results[idx])
-		}
-
-		assert.Equal(t, int32(0), builds.Load())
-	})
-}
-
-func TestBuildersAndInjection(t *testing.T) {
-	t.Parallel()
-
-	ws := &workspacesv1alpha1.Workspace{
-		Name:      "ws-1",
-		Namespace: "default",
-	}
-	target := Target{
-		Bucket:     testBucket,
-		Region:     testRegion,
-		Prefix:     "cluster/default/ws-1",
-		SnapshotID: Ext4BlockSnapshotPrefix + "abc123",
-	}
-	placement := rcplatform.Placement{
-		NodeSelector: map[string]string{
-			"pool": "workers",
-		},
-	}
-
-	hold := BuildHoldPod(ws, "ws-1-home", true, Config{}, placement)
-	assert.Equal(t, HoldPodName(ws), hold.Name)
-	assert.Equal(t, ws.Name, hold.Labels[WorkspaceManagedByLabel])
-	assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
-	require.Len(t, hold.Spec.Containers, 1)
-	assert.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
-
-	pushBlock := BuildPushJob(ws, "ws-1-home", true, "rc-kube:test", Config{Format: FormatExt4Block}, target, placement)
-	assert.Equal(t, PushJobName(ws), pushBlock.Name)
-	require.Len(t, pushBlock.Spec.Template.Spec.Containers, 1)
-	assert.Equal(t, BlockPushContainerName, pushBlock.Spec.Template.Spec.Containers[0].Name)
-
-	restoreBlock := BuildRestoreJob(ws, "ws-1-home", true, "rc-kube:test", Config{}, target, placement)
-	assert.Equal(t, RestoreJobName(ws), restoreBlock.Name)
-	require.Len(t, restoreBlock.Spec.Template.Spec.Containers, 1)
-	assert.Equal(t, BlockRestoreContainerName, restoreBlock.Spec.Template.Spec.Containers[0].Name)
-
-	pod := &corev1.Pod{
-		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{
-				{Name: "mount-home"},
-				{Name: "other-init"},
-			},
-		},
-	}
-	InjectRestoreInitContainer(pod, &RestorePlan{
-		Target: Target{
-			Bucket: testBucket,
-			Region: testRegion,
-			Prefix: "cluster/default/ws-1",
-		},
-		SecretName:      CredsSecretName(ws),
-		HomeBlockVolume: true,
-	})
-	require.Len(t, pod.Spec.InitContainers, 3)
-	assert.Equal(t, RestoreInitName, pod.Spec.InitContainers[1].Name)
-	assert.True(t, PodHasRestoreInitContainer(pod))
-}
-
 func TestIsValidSnapshotID(t *testing.T) {
 	t.Parallel()
 
@@ -485,83 +321,6 @@ func TestArchiveJobNames(t *testing.T) {
 			pushA:    {},
 			restoreA: {},
 		}, 4)
-	})
-}
-
-// ROOT CAUSE:
-//
-// BuildHoldPod always mounted the home PVC so kube-scheduler placed the hold
-// Pod on the PVC's node. That forced the controller to delete the hold Pod
-// before launching an archive push Job or waking runtime Pod (and delete the
-// runtime Pod before creating a hold Pod), opening a zero-protected-Pod window
-// where Karpenter disrupted drifted nodes and local CSI wiped PVCs. Archive
-// helpers also lacked a karpenter.sh/disrupted:NoSchedule toleration.
-//
-// WithHoldNodeName pins the hold Pod to the PVC's node via hostname
-// NodeAffinity and HoldNodeAnnotation without mounting the PVC, and
-// archiveTolerations adds karpenter.sh/disrupted:NoSchedule.
-func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
-	t.Parallel()
-
-	ws := &workspacesv1alpha1.Workspace{
-		Name:      "ws-node-pin",
-		Namespace: "default",
-	}
-	placement := rcplatform.Placement{
-		NodeSelector: map[string]string{
-			"pool": "workers",
-		},
-	}
-
-	t.Run("pins node via hostname affinity without mounting the home PVC", func(t *testing.T) {
-		t.Parallel()
-
-		hold := BuildHoldPod(ws, "ws-node-pin-home", true, Config{}, placement, WithHoldNodeName("worker-node-1"))
-		assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
-		assert.Equal(t, "worker-node-1", hold.Annotations[HoldNodeAnnotation])
-		assert.True(t, IsNodePinnedHoldPod(hold, "ws-node-pin-home"))
-		assert.Empty(t, hold.Spec.Volumes)
-		require.Len(t, hold.Spec.Containers, 1)
-		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
-		assert.Empty(t, hold.Spec.Containers[0].VolumeDevices)
-
-		require.NotNil(t, hold.Spec.Affinity)
-		require.NotNil(t, hold.Spec.Affinity.NodeAffinity)
-		require.NotNil(t, hold.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution)
-		require.Len(t, hold.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms, 1)
-		assert.Contains(
-			t,
-			hold.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions,
-			corev1.NodeSelectorRequirement{
-				Key:      corev1.LabelHostname,
-				Operator: corev1.NodeSelectorOpIn,
-				Values: []string{
-					"worker-node-1",
-				},
-			},
-		)
-	})
-
-	t.Run("tolerates karpenter.sh/disrupted on hold Pod and archive push Job", func(t *testing.T) {
-		t.Parallel()
-
-		expected := corev1.Toleration{
-			Key:      KarpenterDisruptedKey,
-			Operator: corev1.TolerationOpExists,
-			Effect:   corev1.TaintEffectNoSchedule,
-		}
-
-		hold := BuildHoldPod(ws, "ws-node-pin-home", false, Config{}, placement, WithHoldNodeName("worker-node-1"))
-		assert.Contains(t, hold.Spec.Tolerations, expected)
-
-		target := Target{
-			Bucket: testBucket,
-			Region: testRegion,
-			Prefix: "cluster/default/ws-node-pin",
-		}
-		pushJob := BuildPushJob(ws, "ws-node-pin-home", true, "rc-kube:test", Config{Format: FormatExt4Block}, target, placement)
-		assert.Contains(t, pushJob.Spec.Template.Spec.Tolerations, expected)
-		assert.True(t, IsBlockPushJob(pushJob))
 	})
 }
 

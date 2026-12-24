@@ -27,6 +27,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 func TestKopiaPushScript(t *testing.T) {
@@ -560,5 +563,140 @@ func TestBlockArchiveScripts(t *testing.T) {
 		failCmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", blockRestoreScript)
 		failCmd.Env = cmd.Env
 		require.Error(t, failCmd.Run())
+	})
+}
+
+func TestBuildersAndInjection(t *testing.T) {
+	t.Parallel()
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      "ws-1",
+		Namespace: "default",
+	}
+	target := Target{
+		Bucket:     testBucket,
+		Region:     testRegion,
+		Prefix:     "cluster/default/ws-1",
+		SnapshotID: Ext4BlockSnapshotPrefix + "abc123",
+	}
+	placement := rcplatform.Placement{
+		NodeSelector: map[string]string{
+			"pool": "workers",
+		},
+	}
+
+	hold := BuildHoldPod(ws, "ws-1-home", true, Config{}, placement)
+	assert.Equal(t, HoldPodName(ws), hold.Name)
+	assert.Equal(t, ws.Name, hold.Labels[WorkspaceManagedByLabel])
+	assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
+	require.Len(t, hold.Spec.Containers, 1)
+	assert.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
+
+	pushBlock := BuildPushJob(ws, "ws-1-home", true, "rc-kube:test", Config{Format: FormatExt4Block}, target, placement)
+	assert.Equal(t, PushJobName(ws), pushBlock.Name)
+	require.Len(t, pushBlock.Spec.Template.Spec.Containers, 1)
+	assert.Equal(t, BlockPushContainerName, pushBlock.Spec.Template.Spec.Containers[0].Name)
+
+	restoreBlock := BuildRestoreJob(ws, "ws-1-home", true, "rc-kube:test", Config{}, target, placement)
+	assert.Equal(t, RestoreJobName(ws), restoreBlock.Name)
+	require.Len(t, restoreBlock.Spec.Template.Spec.Containers, 1)
+	assert.Equal(t, BlockRestoreContainerName, restoreBlock.Spec.Template.Spec.Containers[0].Name)
+
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{
+				{Name: "mount-home"},
+				{Name: "other-init"},
+			},
+		},
+	}
+	InjectRestoreInitContainer(pod, &RestorePlan{
+		Target: Target{
+			Bucket: testBucket,
+			Region: testRegion,
+			Prefix: "cluster/default/ws-1",
+		},
+		SecretName:      CredsSecretName(ws),
+		HomeBlockVolume: true,
+	})
+	require.Len(t, pod.Spec.InitContainers, 3)
+	assert.Equal(t, RestoreInitName, pod.Spec.InitContainers[1].Name)
+	assert.True(t, PodHasRestoreInitContainer(pod))
+}
+
+// ROOT CAUSE:
+//
+// BuildHoldPod always mounted the home PVC so kube-scheduler placed the hold
+// Pod on the PVC's node. That forced the controller to delete the hold Pod
+// before launching an archive push Job or waking runtime Pod (and delete the
+// runtime Pod before creating a hold Pod), opening a zero-protected-Pod window
+// where Karpenter disrupted drifted nodes and local CSI wiped PVCs. Archive
+// helpers also lacked a karpenter.sh/disrupted:NoSchedule toleration.
+//
+// WithHoldNodeName pins the hold Pod to the PVC's node via hostname
+// NodeAffinity and HoldNodeAnnotation without mounting the PVC, and
+// archiveTolerations adds karpenter.sh/disrupted:NoSchedule.
+func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
+	t.Parallel()
+
+	ws := &workspacesv1alpha1.Workspace{
+		Name:      "ws-node-pin",
+		Namespace: "default",
+	}
+	placement := rcplatform.Placement{
+		NodeSelector: map[string]string{
+			"pool": "workers",
+		},
+	}
+
+	t.Run("pins node via hostname affinity without mounting the home PVC", func(t *testing.T) {
+		t.Parallel()
+
+		hold := BuildHoldPod(ws, "ws-node-pin-home", true, Config{}, placement, WithHoldNodeName("worker-node-1"))
+		assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
+		assert.Equal(t, "worker-node-1", hold.Annotations[HoldNodeAnnotation])
+		assert.True(t, IsNodePinnedHoldPod(hold, "ws-node-pin-home"))
+		assert.Empty(t, hold.Spec.Volumes)
+		require.Len(t, hold.Spec.Containers, 1)
+		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
+		assert.Empty(t, hold.Spec.Containers[0].VolumeDevices)
+
+		require.NotNil(t, hold.Spec.Affinity)
+		require.NotNil(t, hold.Spec.Affinity.NodeAffinity)
+		require.NotNil(t, hold.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution)
+		require.Len(t, hold.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms, 1)
+		assert.Contains(
+			t,
+			hold.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions,
+			corev1.NodeSelectorRequirement{
+				Key:      corev1.LabelHostname,
+				Operator: corev1.NodeSelectorOpIn,
+				Values: []string{
+					"worker-node-1",
+				},
+			},
+		)
+	})
+
+	t.Run("tolerates karpenter.sh/disrupted on hold Pod and archive push Job", func(t *testing.T) {
+		t.Parallel()
+
+		expected := corev1.Toleration{
+			Key:      KarpenterDisruptedKey,
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		}
+
+		hold := BuildHoldPod(ws, "ws-node-pin-home", false, Config{}, placement, WithHoldNodeName("worker-node-1"))
+		assert.Contains(t, hold.Spec.Tolerations, expected)
+
+		target := Target{
+			Bucket: testBucket,
+			Region: testRegion,
+			Prefix: "cluster/default/ws-node-pin",
+		}
+		pushJob := BuildPushJob(ws, "ws-node-pin-home", true, "rc-kube:test", Config{Format: FormatExt4Block}, target, placement)
+		assert.Contains(t, pushJob.Spec.Template.Spec.Tolerations, expected)
+		assert.True(t, IsBlockPushJob(pushJob))
 	})
 }

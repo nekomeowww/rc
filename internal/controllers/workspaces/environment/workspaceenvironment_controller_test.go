@@ -1138,6 +1138,9 @@ func TestCommitRecoveryAndBuildPromotion(t *testing.T) {
 			},
 		}
 
+		// The controller creates revision ConfigMaps and controls them.
+		require.NoError(t, controllerutil.SetControllerReference(env, rev1CM, scheme))
+
 		draftPVC := &corev1.PersistentVolumeClaim{
 			Name:      "capture-env-draft",
 			Namespace: testNamespace,

@@ -686,3 +686,46 @@ func TestCommitCapture(t *testing.T) {
 		}
 	})
 }
+
+// ROOT CAUSE:
+//
+// readRevisionContent decoded the revision ConfigMap it found by name
+// without checking its owner. After the immutable revision ConfigMap was
+// deleted and an unrelated ConfigMap created under its name, an
+// activation-only revision or an inherited commit recorded the unrelated
+// ConfigMap's EnvSpec as revision content.
+//
+// readRevisionContent now refuses a revision ConfigMap this Environment
+// does not control.
+func TestReadRevisionContent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not record content of a foreign ConfigMap with a revision's name", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("revision-foreign-content")
+		content, err := workspaceobj.DecodeEnvironmentRevisionContent(pendingCommit(t, env, testValidEnvSpec))
+		require.NoError(t, err)
+
+		entry, record, err := environmentrevision.Render(env, 1, env.Status.CurrentVolumeClaimName, content)
+		require.NoError(t, err)
+		env.Status.Revisions = []workspacesv1alpha1.EnvironmentRevision{entry}
+		env.Status.Activation = entry.Activation.DeepCopy()
+		env.Spec.PathPrepend = []string{"/opt/tools/bin"}
+
+		// The revision ConfigMap was replaced by one this Environment does
+		// not control.
+		foreign := record.DeepCopy()
+		foreign.Data[workspacesv1alpha1.EnvironmentEnvSpecKey] = regressionSystemSpecA
+		fixture := newRegressionFixture(t, env, boundClaim(t, env, env.Status.CurrentVolumeClaimName), foreign)
+
+		_ = fixture.reconcile(fixture.reconciler(fixture.server))
+
+		foreignContent, err := workspaceobj.DecodeEnvironmentRevisionContent(foreign)
+		require.NoError(t, err)
+
+		for _, rev := range fixture.environment().Status.Revisions {
+			assert.NotEqual(t, foreignContent.Digest(), rev.EnvSpecDigest, "revision %d does not hold the foreign EnvSpec", rev.Revision)
+		}
+	})
+}

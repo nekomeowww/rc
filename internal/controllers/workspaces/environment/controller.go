@@ -536,5 +536,9 @@ func readRevisionContent(pass *environmentPass, entry *workspacesv1alpha1.Enviro
 		return workspaceobj.EnvironmentRevisionContent{}, fmt.Errorf("ConfigMap %s of revision %d does not exist", entry.EnvSpecRef.Name, entry.Revision)
 	}
 
+	if !metav1.IsControlledBy(configMap, pass.Object()) {
+		return workspaceobj.EnvironmentRevisionContent{}, fmt.Errorf("ConfigMap %s of revision %d is not owned by WorkspaceEnvironment %s", configMap.Name, entry.Revision, pass.Object().Name)
+	}
+
 	return workspaceobj.DecodeEnvironmentRevisionContent(configMap)
 }

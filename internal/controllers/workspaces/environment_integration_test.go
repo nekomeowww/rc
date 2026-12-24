@@ -917,10 +917,13 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			return fixture.reconcile(environment).Status.Build.EnvSpecDigest
 		}).ShouldNot(Equal(failedDigest), "the changed EnvSpec starts a new build")
 		fixture.finishBuild(environment, builder.ApplyResult{Steps: []report.BuildStepSummary{{Name: testCUDAStep, Status: report.StepStatusCompleted}}})
+		Expect(fixture.reconcile(environment).Status.CurrentRevision).To(Equal(int64(2)))
+		// The pass after the promotion is persisted collects the revision it
+		// replaced.
 		built := fixture.reconcile(environment)
 
 		Expect(built.Status.CurrentRevision).To(Equal(int64(2)))
-		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "nothing pins the blank revision, so it is collected at once")
+		Expect(revisionNumbers(built.Status.Revisions)).To(Equal([]int64{2}), "nothing pins the blank revision, so it is collected once the promotion is persisted")
 
 		claim := new(corev1.PersistentVolumeClaim)
 		err := k8sClient.Get(ctx, types.NamespacedName{Name: blankClaim, Namespace: fixture.namespace}, claim)
@@ -1389,6 +1392,8 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			fixture.reconcile(environment)
 		}
 
+		// The pass after the last promotion is persisted collects.
+		fixture.reconcile(environment)
 		Expect(revisionNumbers(fixture.get(environment).Status.Revisions)).To(Equal([]int64{5, 4, 3, 1}), "the newest three and the pinned one stay")
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: first, Namespace: fixture.namespace}, new(corev1.PersistentVolumeClaim))).To(Succeed(), "a pinned revision keeps its volume")
 		claim := new(corev1.PersistentVolumeClaim)

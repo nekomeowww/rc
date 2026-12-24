@@ -35,6 +35,14 @@ import (
 // them from status.revisions.
 func pruneRevisions(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
+	if env.Status.CurrentRevision != pass.persistedRevision {
+		// A phase promoted a revision in this pass. Until status records it,
+		// the previous current revision is the one Workspaces clone and the
+		// one a failed status write leaves current. The watch event of the
+		// status write starts the pass that collects.
+		return reconcilex.Observation{}, nil
+	}
+
 	if !environmentrevision.HasCandidates(env.Status) {
 		return reconcilex.Observation{}, nil
 	}

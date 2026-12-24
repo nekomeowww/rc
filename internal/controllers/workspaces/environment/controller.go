@@ -275,6 +275,9 @@ type environmentPass struct {
 	editor *corev1.Pod
 	// buildPod is the build or capture Pod, or nil.
 	buildPod *corev1.Pod
+	// persistedRevision is status.currentRevision as the pass read it, before
+	// any phase promoted a revision in memory.
+	persistedRevision int64
 }
 
 func (r *WorkspaceEnvironmentReconciler) newPass(base *reconcilex.Pass[*workspacesv1alpha1.WorkspaceEnvironment]) (*environmentPass, error) {
@@ -285,9 +288,10 @@ func (r *WorkspaceEnvironmentReconciler) newPass(base *reconcilex.Pass[*workspac
 
 	env := base.Object()
 	pass := &environmentPass{
-		Pass: base,
-		r:    r,
-		cfg:  snap.Resolved().ForEnvironment(env),
+		Pass:              base,
+		r:                 r,
+		cfg:               snap.Resolved().ForEnvironment(env),
+		persistedRevision: env.Status.CurrentRevision,
 	}
 	pass.platform, pass.platformErr = rcplatform.Resolve(rcplatform.Target{
 		OS: env.Spec.OS,

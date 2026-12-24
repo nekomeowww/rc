@@ -112,7 +112,8 @@ func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDe
 // pass.
 //
 // TODO: the warm pool still reports a rejection as a
-// reconcilex.PermanentRejection. Ticket T5 moves it to ResolveRuntimePlan.
+// reconcilex.PermanentRejection. Move it to ResolveRuntimePlan when the warm
+// pool controller runs on a phase table.
 func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	plan, err := ResolveRuntimePlan(in)
 	if err != nil {

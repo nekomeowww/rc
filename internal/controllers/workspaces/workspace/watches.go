@@ -147,12 +147,12 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
 		Watches(&corev1.ConfigMap{}, byIndex(workspaceObjectRefIndex, objectRefKey("ConfigMap")),
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
-		// TODO: the manager caches every Secret in the cluster. T8 adds the
-		// rc.ayaka.io/secret-consumer label for a label-filtered Secret cache,
-		// but Workspace spec.secretRefs, env and service secretKeyRefs, the
-		// data plane token, and device Secrets carry no label yet. Filter the
-		// cache once this controller labels them (or reads them live) and the
-		// T8 label is on the integration branch.
+		// TODO: the manager caches every Secret in the cluster. A Secret
+		// consumer label would let it cache only labeled Secrets, but Workspace
+		// spec.secretRefs, env and service secretKeyRefs, the data plane token,
+		// and device Secrets carry no label yet. Filter the cache once the label
+		// exists in this tree and this controller labels these Secrets or reads
+		// them live.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForSecret)).
 		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForClaimEvent),
 			builder.WithPredicates(claimWarningEvents())).

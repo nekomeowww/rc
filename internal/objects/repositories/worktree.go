@@ -298,7 +298,10 @@ func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
 // checked out must not run the checkout again: it would fail on an existing
 // branch, move HEAD, or, with no-checkout, clean the user's files. A volume
 // cloned from another Worktree carries that Worktree's UID and is checked
-// out normally.
+// out normally. A volume without a record whose HEAD is already the branch
+// that `checkout -b` or `--orphan` would create is a finished checkout from
+// before the record existed: the script records it instead of failing on the
+// existing branch.
 const WorktreeBootstrapScript = `
 git config --global --add safe.directory "$PWD"
 worktree_uid="$1"
@@ -307,6 +310,18 @@ shift 2
 record="$(git -C "$PWD" rev-parse --absolute-git-dir)/rc-worktree-checkout"
 if [ -f "$record" ] && [ "$(cat "$record")" = "$worktree_uid" ]; then
   echo "Worktree $worktree_uid is already checked out in this volume"
+  exit 0
+fi
+create_branch=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-b" ] || [ "$prev" = "--orphan" ]; then create_branch="$arg"; fi
+  prev="$arg"
+done
+if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
+  [ "$(git -C "$PWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$create_branch" ]; then
+  echo "Worktree $worktree_uid found branch $create_branch already checked out"
+  printf '%s' "$worktree_uid" > "$record"
   exit 0
 fi
 git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"

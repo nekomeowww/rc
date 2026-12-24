@@ -76,6 +76,41 @@ func TestWorktreeBootstrapJob(t *testing.T) {
 	})
 }
 
+// ROOT CAUSE:
+//
+// A volume checked out before the Job wrote its checkout record has no
+// record, so the Job ran `git checkout -b <branch>` again. The branch already
+// existed, the command failed, and a working Worktree reported a failed
+// checkout after an upgrade.
+//
+// The Job now treats a volume whose HEAD is already the branch it would create
+// as checked out, writes the record, and exits successfully.
+func TestWorktreeBootstrapJobWithoutRecord(t *testing.T) {
+	t.Parallel()
+
+	t.Run("adopts a volume already on the branch it would create", func(t *testing.T) {
+		t.Parallel()
+
+		worktree := newBootstrapWorktree("review", "uid-review", false)
+		root := newBootstrapRepository(t)
+		runGit(t, root, "checkout", "-b", "review")
+
+		userFile := filepath.Join(root, "notes.txt")
+		require.NoError(t, os.WriteFile(userFile, []byte("work in progress\n"), 0o600))
+
+		runBootstrapJob(t, worktree, root)
+
+		content, err := os.ReadFile(userFile)
+		require.NoError(t, err, "adopting the checkout must keep the user's files")
+		require.Equal(t, "work in progress\n", string(content))
+
+		gitDir := runGit(t, root, "rev-parse", "--absolute-git-dir")
+		record, err := os.ReadFile(filepath.Join(gitDir, "rc-worktree-checkout"))
+		require.NoError(t, err)
+		require.Equal(t, "uid-review", string(record))
+	})
+}
+
 func newBootstrapWorktree(name string, uid types.UID, noCheckout bool) *repositoriesv1alpha1.Worktree {
 	return &repositoriesv1alpha1.Worktree{
 		Name:      name,

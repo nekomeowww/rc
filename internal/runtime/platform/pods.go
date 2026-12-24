@@ -18,7 +18,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
@@ -72,7 +72,7 @@ func PodUsesBlockHomeVolume(pod *corev1.Pod) bool {
 		return false
 	}
 
-	mountHomeName := podvolume.BlockMount{Name: HomeVolumeName}.ContainerName()
+	mountHomeName := blockmount.BlockMount{Name: HomeVolumeName}.ContainerName()
 
 	return slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
 		return c.Name == mountHomeName
@@ -155,7 +155,7 @@ const seedHomeMountPath = "/mnt/rc/seed-home"
 
 // seedHome returns the init container that seeds the home volume from the
 // home of image once; rc-kube env seed records that in the volume.
-func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, homeBlock *podvolume.BlockMount) corev1.Container {
+func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, homeBlock *blockmount.BlockMount) corev1.Container {
 	targetDir := seedHomeMountPath
 	homeMount := corev1.VolumeMount{
 		Name:      homeVolumeName,
@@ -314,7 +314,7 @@ type WorkspacePodIntent struct {
 	// read-only Prefix environment disks) via per-volume mount-* Native
 	// Sidecars and guest-tmpfs bridge EmptyDirs. Each entry's PVCVolumeName
 	// must refer to a volume in AdditionalVolumes. Linux only.
-	AdditionalBlockMounts []podvolume.BlockMount
+	AdditionalBlockMounts []blockmount.BlockMount
 	// DevicesSecretName requires SupportsDevicesMount. It mounts the named
 	// same-namespace Secret as an optional read-only Projected volume at
 	// DevicesMountPath() so kubelet hot-syncs attached Device manifests and
@@ -675,20 +675,20 @@ func (runtime Runtime) linuxBlockMountWiring(
 	homeMount corev1.VolumeMount,
 	rcKubeMount corev1.VolumeMount,
 ) (corev1.VolumeMount, []corev1.Container, []corev1.Volume, []corev1.VolumeMount) {
-	blockSidecarResources := podvolume.SidecarResourcesForPod(intent.Resources, intent.PodLevelResources)
+	blockSidecarResources := blockmount.SidecarResourcesForPod(intent.Resources, intent.PodLevelResources)
 	podRes := podresize.ResizableOnlyResources(intent.Resources)
 	hasPodLevelResources := intent.PodLevelResources && (len(podRes.Requests) > 0 || len(podRes.Limits) > 0)
 
 	var (
 		initContainers []corev1.Container
 		volumes        []corev1.Volume
-		homeBlock      *podvolume.BlockMount
+		homeBlock      *blockmount.BlockMount
 	)
 
 	consumerMounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalBlockMounts))
 
 	if intent.HomeBlockVolume {
-		bm := podvolume.BlockMount{
+		bm := blockmount.BlockMount{
 			Name:          homeVolumeName,
 			PVCVolumeName: homeVolumeName,
 			MountPath:     runtime.MountPath(runtime.layout.home),
@@ -1124,14 +1124,14 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 				mountPath = runtime.MountPath(intent.PrefixPath)
 			}
 
-			bm := podvolume.BlockMount{
+			bm := blockmount.BlockMount{
 				Name:          homeVolumeName,
 				PVCVolumeName: homeVolumeName,
 				MountPath:     mountPath,
 				RCKubeImage:   intent.RCKubeImage,
 				UID:           AgentUserID,
 				GID:           AgentUserID,
-				Resources:     ptr.To(podvolume.SidecarResourcesForPod(intent.Resources, false)),
+				Resources:     ptr.To(blockmount.SidecarResourcesForPod(intent.Resources, false)),
 			}
 			mountSidecar, bridgeVol := bm.Sidecar()
 			initContainers = append(initContainers, mountSidecar)

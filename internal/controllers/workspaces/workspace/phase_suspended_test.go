@@ -29,10 +29,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -503,7 +503,7 @@ func TestArchiveHelperPods(t *testing.T) {
 			SnapshotID: "snap-block-1",
 		}
 
-		expectedBlock := podvolume.BlockMount{Name: storagearchive.HomeVolumeName, PVCVolumeName: storagearchive.HomeVolumeName}
+		expectedBlock := blockmount.BlockMount{Name: storagearchive.HomeVolumeName, PVCVolumeName: storagearchive.HomeVolumeName}
 
 		t.Run("ArchiveHoldPodUsesBlockDevice", func(t *testing.T) {
 			t.Parallel()

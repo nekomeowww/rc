@@ -14,11 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package podvolume compiles Kubernetes Pod volume wiring for Block-mode PVCs
+// Package blockmount compiles Kubernetes Pod volume wiring for Block-mode PVCs
 // (virtio-blk under Kata microVMs) shared across unprivileged containers via a
 // Native Sidecar and guest-tmpfs Bidirectional -> HostToContainer mount
 // propagation.
-package podvolume
+package blockmount
 
 import (
 	"cmp"

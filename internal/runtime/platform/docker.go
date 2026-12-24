@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
-	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
@@ -342,8 +342,8 @@ func dockerSidecarWiring(
 		// Keeping the block device exclusively on one Native Sidecar avoids
 		// Cloud Hypervisor flock / VirtioBlkPciMatcher races between a one-shot
 		// formatter initContainer and the docker sidecar.
-		blockSidecarResources := podvolume.SidecarResourcesForPod(intent.Resources, usePodLevel)
-		bm := podvolume.BlockMount{
+		blockSidecarResources := blockmount.SidecarResourcesForPod(intent.Resources, usePodLevel)
+		bm := blockmount.BlockMount{
 			Name:           dockerBlockMountName,
 			PVCVolumeName:  dockerDataVolumeName,
 			MountPath:      dockerBlockDataRoot,

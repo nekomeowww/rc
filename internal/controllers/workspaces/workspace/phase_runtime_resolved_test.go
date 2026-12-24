@@ -2538,7 +2538,7 @@ func TestMaterializedHome(t *testing.T) {
 // the PVC used volumeMode=Block, causing kubelet FailedMount on Kata/Block
 // clusters.
 //
-// MountEnvironments must attach Block-mode Prefix PVCs via podvolume.BlockMount
+// MountEnvironments must attach Block-mode Prefix PVCs via blockmount.BlockMount
 // (wired into WorkspacePodIntent.AdditionalBlockMounts) and reject multiple
 // Block-mode Prefix environments that would collide on the /opt/rc/envs parent
 // bridge mount.

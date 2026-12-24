@@ -16,7 +16,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 )
 
 const (
@@ -102,7 +102,7 @@ func TestValidateWorkspacePodIntent(t *testing.T) {
 			t.Parallel()
 
 			err := validateWorkspacePodIntent(osName, WorkspacePodIntent{
-				AdditionalBlockMounts: []podvolume.BlockMount{
+				AdditionalBlockMounts: []blockmount.BlockMount{
 					{
 						Name:          testBlockEnvName,
 						PVCVolumeName: testBlockEnvName,
@@ -712,7 +712,7 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	expectedBlock := podvolume.BlockMount{Name: homeVolumeName, PVCVolumeName: homeVolumeName, MountPath: "/home/agent"}
+	expectedBlock := blockmount.BlockMount{Name: homeVolumeName, PVCVolumeName: homeVolumeName, MountPath: "/home/agent"}
 
 	// Verify rc-mount-home and rc-runtime guest tmpfs volumes and rc-kube-bin ImageVolume exist alongside home PVC volume.
 	var hasHomePVC, hasHomeMount, hasRCKubeImage, hasRuntimeMem bool
@@ -995,7 +995,7 @@ func TestWorkspacePodBlockMountPodLevelResources(t *testing.T) {
 					},
 				},
 			},
-			AdditionalBlockMounts: []podvolume.BlockMount{
+			AdditionalBlockMounts: []blockmount.BlockMount{
 				{
 					Name:          testBlockEnvName,
 					PVCVolumeName: testBlockEnvName,
@@ -1032,7 +1032,7 @@ func TestWorkspacePodAdditionalBlockMounts(t *testing.T) {
 	runtime, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	inputMounts := []podvolume.BlockMount{
+	inputMounts := []blockmount.BlockMount{
 		{
 			Name:          testBlockEnvName,
 			PVCVolumeName: testBlockEnvPVCName,

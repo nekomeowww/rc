@@ -10,7 +10,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 )
 
 const (
@@ -259,14 +259,14 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	var initContainers []corev1.Container
 
 	if intent.BlockVolume && runtime.os == corev1.Linux {
-		bm := podvolume.BlockMount{
+		bm := blockmount.BlockMount{
 			Name:          homeVolumeName,
 			PVCVolumeName: homeVolumeName,
 			MountPath:     mountPath,
 			RCKubeImage:   intent.RCKubeImage,
 			UID:           AgentUserID,
 			GID:           AgentUserID,
-			Resources:     ptr.To(podvolume.SidecarResourcesForPod(intent.Resources, false)),
+			Resources:     ptr.To(blockmount.SidecarResourcesForPod(intent.Resources, false)),
 		}
 		mountSidecar, bridgeVol := bm.Sidecar()
 		initContainers = append(initContainers, mountSidecar)

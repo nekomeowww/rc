@@ -276,7 +276,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 	// hotplug timeouts.
 	//
 	// Mounting rc-docker-data exclusively inside a mount-docker-data Native
-	// Sidecar (podvolume.BlockMount) and propagating ext4 into the docker
+	// Sidecar (blockmount.BlockMount) and propagating ext4 into the docker
 	// sidecar via HostToContainer guest-tmpfs eliminates shared VolumeDevices
 	// while formatting, resizing, and passing --data-root=/run/rc/docker-storage/data
 	// to dockerd in both lazy and eager modes.

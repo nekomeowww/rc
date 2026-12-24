@@ -44,10 +44,10 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -660,7 +660,7 @@ rollouts:
 			rolloutTestRunner = "example.com/rc-runner:v1"
 		)
 
-		bridgeVolName := podvolume.BlockMount{Name: rcplatform.HomeVolumeName}.BridgeVolumeName()
+		bridgeVolName := blockmount.BlockMount{Name: rcplatform.HomeVolumeName}.BridgeVolumeName()
 
 		rawCfg := []byte(`
 apiVersion: config.rc.ayaka.io/v1alpha1

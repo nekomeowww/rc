@@ -31,7 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
@@ -438,7 +438,7 @@ func blockArchiveJob(
 	homeClaimName string,
 	resolved resolvedContainer,
 	placement rcplatform.Placement,
-	blockMount podvolume.BlockMount,
+	blockMount blockmount.BlockMount,
 ) *podspec.Job {
 	homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
 	rootID := int64(0)
@@ -526,7 +526,7 @@ func BuildHoldPod(
 		hasHomeAttach = true
 		homeVol := podspec.PVC(HomeVolumeName, homeClaimName)
 		if homeBlockVolume {
-			blockMount := podvolume.BlockMount{
+			blockMount := blockmount.BlockMount{
 				Name:          HomeVolumeName,
 				PVCVolumeName: HomeVolumeName,
 			}
@@ -602,7 +602,7 @@ func BuildPushJob(
 	var initContainers []podspec.ContainerSpec
 
 	if homeBlockVolume {
-		blockMount := podvolume.BlockMount{
+		blockMount := blockmount.BlockMount{
 			Name:           HomeVolumeName,
 			PVCVolumeName:  HomeVolumeName,
 			MountPath:      homeBlockMountPath,
@@ -656,7 +656,7 @@ func buildBlockPushJob(
 	pushTarget := target
 	pushTarget.SnapshotID = ""
 
-	blockMount := podvolume.BlockMount{
+	blockMount := blockmount.BlockMount{
 		Name:          HomeVolumeName,
 		PVCVolumeName: HomeVolumeName,
 	}
@@ -702,7 +702,7 @@ func BuildRestoreJob(
 	var initContainers []podspec.ContainerSpec
 
 	if homeBlockVolume {
-		blockMount := podvolume.BlockMount{
+		blockMount := blockmount.BlockMount{
 			Name:           HomeVolumeName,
 			PVCVolumeName:  HomeVolumeName,
 			MountPath:      homeBlockMountPath,
@@ -763,7 +763,7 @@ func buildBlockRestoreJob(
 		archiveOverride = workspace.Spec.Storage.Archive
 	}
 
-	blockMount := podvolume.BlockMount{
+	blockMount := blockmount.BlockMount{
 		Name:          HomeVolumeName,
 		PVCVolumeName: HomeVolumeName,
 	}
@@ -797,7 +797,7 @@ func InjectRestoreInitContainer(pod *corev1.Pod, plan *RestorePlan) {
 	homeDir := HomeMountPath
 	markerPath := RestoreMarkerPath
 
-	homeBlock := podvolume.BlockMount{
+	homeBlock := blockmount.BlockMount{
 		Name:           HomeVolumeName,
 		PVCVolumeName:  HomeVolumeName,
 		MountPath:      runtimeBlockHomeMountPath,

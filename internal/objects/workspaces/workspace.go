@@ -37,9 +37,9 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
-	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -107,7 +107,7 @@ type ResolvedWorkspace struct {
 	StorageArchiveStatus *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	VolumeMounts         []corev1.VolumeMount
 	Volumes              []corev1.Volume
-	BlockMounts          []podvolume.BlockMount
+	BlockMounts          []blockmount.BlockMount
 	// PinnedCloneNode is the node name required by a node-local
 	// WaitForFirstConsumer clone source PVC (such as TopoLVM), merged into the
 	// runtime Pod's required NodeAffinity to avoid cross-node split-brain

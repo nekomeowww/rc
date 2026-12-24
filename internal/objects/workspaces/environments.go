@@ -33,7 +33,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	"github.com/nekomeowww/rc/internal/podvolume"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
@@ -304,7 +304,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 				)
 			}
 
-			blockMount := podvolume.BlockMount{
+			blockMount := blockmount.BlockMount{
 				Name:          fmt.Sprintf("env-%d", index),
 				PVCVolumeName: volume.Name,
 				MountPath:     runtime.EnvironmentMountPath(name),

@@ -154,8 +154,9 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForClaim(cache, repoindex.CloningWorktrees))).
 		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForAccessLease(cache, repoindex.CloningWorktrees))).
 		// Pods of the child volume: labels, deferred checkout results,
-		// InUse, and the consumers deletion waits for.
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(repoindex.WorktreesUsingPod(cache))).
+		// InUse, and the consumers deletion waits for. Pods of the parent
+		// volume: the consumers clone admission waits for.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(worktreesForPod(cache))).
 		// Workspace mounts keep a deleting Worktree waiting, so a mount
 		// removed from a spec must wake it: the handler maps the old object
 		// of an update too.
@@ -164,6 +165,18 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		Watches(&repositoriesv1alpha1.WorktreeExec{}, handler.EnqueueRequestsFromMapFunc(holders.WorktreesOf), builder.WithPredicates(holders.OnDelete)).
 		Named("repositories-worktree").
 		Complete(reconciler)
+}
+
+// worktreesForPod maps a Pod event to the Worktrees whose volume it mounts,
+// and to the Worktrees that clone the Repository whose parent volume it
+// mounts: clone admission waits until such Pods stop.
+func worktreesForPod(cache client.Reader) handler.MapFunc {
+	children := repoindex.WorktreesUsingPod(cache)
+	clones := repoindex.ForPod(cache, repoindex.CloningWorktrees)
+
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return append(children(ctx, obj), clones(ctx, obj)...)
+	}
 }
 
 // worktreesOfWorkspaces maps Workspaces to the Worktrees their specs mount.

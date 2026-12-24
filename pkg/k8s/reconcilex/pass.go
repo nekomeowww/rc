@@ -230,7 +230,8 @@ func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, err
 }
 
 // GetLive reads key from the API server, uncached, and returns nil when it
-// does not exist. Use it only right before an irreversible act, such as
+// does not exist. A child this controller created or adopted stays expected
+// until the cache shows it, so a cached read after GetLive still finds it. Use it only right before an irreversible act, such as
 // confirming that no Pod exists before creating one that mounts a
 // ReadWriteOnce volume, and say so in a NOTICE: comment.
 func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
@@ -251,8 +252,9 @@ func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, fmt.Errorf("get live %T %s: %w", obj, key, err)
 	}
 
-	// The API server is the truth, so whatever was expected is settled.
-	p.exp.forget(expKey)
+	// The API server holds the child, but the cache may still lag it, so a
+	// created or adopted child stays expected, now as the server holds it.
+	p.exp.confirmCreate(expKey, obj, p.serial)
 
 	return obj, nil
 }

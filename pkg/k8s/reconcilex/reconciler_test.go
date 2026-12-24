@@ -532,6 +532,45 @@ func TestReconcilerStaleReads(t *testing.T) {
 		assert.Equal(t, 1, h.calls.get("live-get"), "a pass reads the cache once it shows the child")
 	})
 
+	// ROOT CAUSE:
+	//
+	// GetLive dropped the expectation of a child it found, as if the API
+	// server answer also meant the cache had caught up. A later cached read
+	// that the cache still lagged then reported the child absent, and the
+	// phase created it a second time.
+	//
+	// GetLive now keeps a create expectation and records the live copy in
+	// it; only a child the API server does not have is forgotten.
+	t.Run("keeps a create expectation after an uncached read finds the child", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: testPodsResource}, key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, newWidget("w", "busybox"))
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "Confirm",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				_, err := s.GetLive[corev1.Pod](s.Key())
+				return reconcilex.Observation{}, err
+			},
+		})
+		r := h.reconciler(c)
+
+		for range 3 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, 1, h.calls.get("create"))
+	})
+
 	t.Run("trusts the cache again once an expectation expires", func(t *testing.T) {
 		t.Parallel()
 

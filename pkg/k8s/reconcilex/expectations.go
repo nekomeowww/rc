@@ -92,9 +92,10 @@ func (e *expectations) unconfirmedCreate(k expectationKey, cached client.Object,
 	return ok && exp.written != nil && exp.replaced == "" && exp.pass != pass && now.Sub(exp.at) <= expectationTimeout
 }
 
-// confirmCreate records that pass read the created child at k from the API
-// server, so the rest of pass trusts that copy while the cache still lags. A
-// nil live child is gone, and the expectation is dropped.
+// confirmCreate records that pass read the created or adopted child at k
+// from the API server, so the rest of pass trusts that copy while the cache
+// still lags. A nil live child is gone, and the expectation is dropped. A
+// delete expectation is kept as it is for a live child.
 func (e *expectations) confirmCreate(k expectationKey, live client.Object, pass uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -106,6 +107,10 @@ func (e *expectations) confirmCreate(k expectationKey, live client.Object, pass 
 
 	if live == nil {
 		delete(e.entries, k)
+		return
+	}
+
+	if exp.written == nil {
 		return
 	}
 

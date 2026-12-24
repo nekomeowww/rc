@@ -146,6 +146,17 @@ func (s *workspaceState) loadHome() error {
 		}
 	}
 
+	// NOTICE: the read above may return a same-name claim that the cache
+	// delivered after FindOneOf checked it, so the object used as Home is
+	// checked again.
+	if home != nil {
+		err = volumeclaim.CheckOwner(home, ws.Raw)
+		if err != nil {
+			s.homeErr = err
+			return nil
+		}
+	}
+
 	ws.Home = home
 	if home != nil || ws.Raw.Status.HomeVolumeClaimName != "" {
 		ws.Plan.HomeClaimName = name

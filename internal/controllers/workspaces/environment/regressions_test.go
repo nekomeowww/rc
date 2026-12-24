@@ -269,3 +269,62 @@ func TestPruneRevisions(t *testing.T) {
 		assert.NotEqual(t, workspacesv1alpha1.ReasonVolumeClaimLost, storage.Reason)
 	})
 }
+
+// ROOT CAUSE:
+//
+// pruneRevisions read Workspace pins only from the informer cache. A
+// Workspace whose status already pinned a revision, but whose update the
+// cache had not delivered yet, looked unpinned, and the revision's PVC and
+// ConfigMap were deleted for good.
+//
+// pruneRevisions now confirms the pins on the API server before it deletes
+// anything.
+func TestPruneRevisionsPins(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps a revision whose pin the cache has not seen", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("prune-stale-pin")
+		blank := env.Status.CurrentVolumeClaimName
+		next := volumeclaim.Name(volumeclaim.EnvironmentDraft, env.Name, 2)
+		env.Status.CurrentRevision = 2
+		env.Status.CurrentVolumeClaimName = next
+		env.Status.Revisions = append(env.Status.Revisions, workspacesv1alpha1.EnvironmentRevision{
+			Revision:        2,
+			VolumeClaimName: next,
+		})
+
+		workspace := &workspacesv1alpha1.Workspace{
+			Name:      "pinning",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+					{Name: env.Name},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Environments: []workspacesv1alpha1.PinnedEnvironment{
+					{Name: env.Name, Revision: 1},
+				},
+			},
+		}
+		fixture := newRegressionFixture(t, env, boundClaim(t, env, blank), boundClaim(t, env, next), workspace)
+
+		// The cache has not delivered the Workspace yet.
+		cached := interceptor.NewClient(fixture.server, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*workspacesv1alpha1.WorkspaceList); ok {
+					return nil
+				}
+
+				return c.List(ctx, list, opts...)
+			},
+		})
+
+		require.NoError(t, fixture.reconcile(fixture.reconciler(cached)))
+
+		assert.True(t, fixture.exists(new(corev1.PersistentVolumeClaim), blank), "the pinned revision keeps its PVC")
+		assert.NotNil(t, workspaceobj.FindEnvironmentRevision(fixture.environment().Status, 1), "the pinned revision stays recorded")
+	})
+}

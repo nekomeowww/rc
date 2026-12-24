@@ -257,14 +257,10 @@ func (s *pass) ownWarmCompanions(pod *corev1.Pod) error {
 	}
 
 	if sec == nil {
-		// NOTICE: uncached read before the adoption. A warm pool token
-		// Secret created without the cache label is invisible to the
-		// label-filtered cache; the adoption below adds the label.
-		//
-		// TODO: the Device warm pool creates this Secret without
-		// metadata.LabelSecretConsumer. Label it at creation in the warm pool
-		// controller (owned by the warm pool redesign), then this read only
-		// covers cache lag.
+		// NOTICE: uncached read before the adoption. The warm pool labels
+		// the token Secret at creation, so a miss is cache lag or a Secret
+		// created before the label-filtered cache, which the adoption below
+		// labels. It runs only on a cache miss, never in steady state.
 		sec, err = s.GetLive[corev1.Secret](key)
 		if err != nil {
 			return fmt.Errorf("get live warm internal token Secret %s: %w", name, err)

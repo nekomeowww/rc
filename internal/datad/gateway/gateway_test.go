@@ -18,12 +18,14 @@ package gateway_test
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,14 +39,24 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	"github.com/nekomeowww/rc/pkg/envd"
+	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+	"github.com/nekomeowww/rc/pkg/telemetry"
 )
 
 type mapResolver struct {
@@ -269,4 +281,497 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	_ = execdResp.Body.Close()
 	require.Equal(t, http.StatusOK, execdResp.StatusCode)
 	assert.Contains(t, string(execdBody), "via-execd-gateway")
+}
+
+func TestHTTPGatewayCORS(t *testing.T) {
+	t.Parallel()
+
+	const (
+		allowedOrigin = "https://app.example.com"
+		deniedOrigin  = "https://evil.example.com"
+		accessToken   = "cors-test-token-0123456789abcdef"
+	)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(upstream.Close)
+
+	upstreamHost := strings.TrimPrefix(upstream.URL, "http://")
+	resolver := &mapResolver{
+		targets: map[string]gateway.Target{
+			testSSHTargetKey: {
+				Namespace:    testSSHNamespace,
+				Name:         testSSHWorkspace,
+				Ready:        true,
+				State:        testSSHStateRunning,
+				ExecdAddress: upstreamHost,
+				Address:      upstreamHost,
+				AccessToken:  accessToken,
+				Insecure:     true,
+			},
+		},
+	}
+
+	gw := gateway.NewServer(resolver, nil, gateway.WithCORSAllowedOrigins([]string{allowedOrigin}))
+	ts := httptest.NewServer(gw.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1. Preflight OPTIONS for execd succeeds without auth headers.
+	preReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodOptions,
+		ts.URL+"/namespaces/"+testSSHNamespace+"/workspaces/"+testSSHWorkspace+"/execd/command",
+		nil,
+	)
+	require.NoError(t, err)
+	preReq.Header.Set("Origin", allowedOrigin)
+	preReq.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	preReq.Header.Set("Access-Control-Request-Headers", execd.AccessTokenHeader+", Content-Type")
+
+	preResp, err := http.DefaultClient.Do(preReq)
+	require.NoError(t, err)
+
+	defer func() { _ = preResp.Body.Close() }()
+
+	assert.Equal(t, http.StatusNoContent, preResp.StatusCode)
+	assert.Equal(t, allowedOrigin, preResp.Header.Get("Access-Control-Allow-Origin"))
+	assert.Contains(t, preResp.Header.Get("Access-Control-Allow-Headers"), execd.AccessTokenHeader)
+	assert.Contains(t, preResp.Header.Get("Access-Control-Allow-Headers"), envd.AccessTokenHeader)
+	assert.Contains(t, preResp.Header.Get("Access-Control-Allow-Headers"), "Connect-Protocol-Version")
+
+	// 2. Actual proxied request carries Access-Control-Allow-Origin for allowed origin.
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		ts.URL+"/namespaces/"+testSSHNamespace+"/workspaces/"+testSSHWorkspace+"/execd/command",
+		nil,
+	)
+	require.NoError(t, err)
+	req.Header.Set("Origin", allowedOrigin)
+	req.Header.Set(execd.AccessTokenHeader, accessToken)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+
+	defer func() { _ = resp.Body.Close() }()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, allowedOrigin, resp.Header.Get("Access-Control-Allow-Origin"))
+
+	// 3. Disallowed origin does not receive Access-Control-Allow-Origin.
+	badReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodOptions,
+		ts.URL+"/namespaces/"+testSSHNamespace+"/workspaces/"+testSSHWorkspace+"/envd/files",
+		nil,
+	)
+	require.NoError(t, err)
+	badReq.Header.Set("Origin", deniedOrigin)
+	badReq.Header.Set("Access-Control-Request-Method", http.MethodGet)
+
+	badResp, err := http.DefaultClient.Do(badReq)
+	require.NoError(t, err)
+
+	defer func() { _ = badResp.Body.Close() }()
+
+	assert.Empty(t, badResp.Header.Get("Access-Control-Allow-Origin"))
+
+	// 4. Disabled by default when WithCORSAllowedOrigins is not set.
+	noCORSGW := gateway.NewServer(resolver, nil)
+	noCORSTS := httptest.NewServer(noCORSGW.Handler())
+	t.Cleanup(noCORSTS.Close)
+
+	defaultReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		noCORSTS.URL+"/healthz",
+		nil,
+	)
+	require.NoError(t, err)
+	defaultReq.Header.Set("Origin", allowedOrigin)
+
+	defaultResp, err := http.DefaultClient.Do(defaultReq)
+	require.NoError(t, err)
+
+	defer func() { _ = defaultResp.Body.Close() }()
+
+	assert.Equal(t, http.StatusOK, defaultResp.StatusCode)
+	assert.Empty(t, defaultResp.Header.Get("Access-Control-Allow-Origin"))
+}
+
+func TestGatewayTraceparentPropagationAndSkipper(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+	})
+	otel.SetTracerProvider(tp)
+	otel.SetTextMapPropagator(telemetry.NewPropagator())
+
+	var (
+		mu                sync.Mutex
+		upstreamTraceID   string
+		upstreamSpanID    string
+		upstreamRawHeader string
+	)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		extracted := telemetry.ExtractHTTPHeaders(r.Context(), r.Header)
+		sc := trace.SpanContextFromContext(extracted)
+
+		mu.Lock()
+		upstreamRawHeader = r.Header.Get(telemetry.TraceparentHeader)
+
+		if sc.IsValid() {
+			upstreamTraceID = sc.TraceID().String()
+			upstreamSpanID = sc.SpanID().String()
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+
+	resolver := &mapResolver{
+		targets: map[string]gateway.Target{
+			"team-otel/ws-1": {
+				Namespace:    "team-otel",
+				Name:         "ws-1",
+				Ready:        true,
+				ExecdAddress: upstreamURL.Host,
+				AccessToken:  "secret-token",
+				Insecure:     true,
+			},
+		},
+	}
+
+	gw := gateway.NewServer(resolver, nil)
+
+	gwSrv := httptest.NewServer(gw.Handler())
+	defer gwSrv.Close()
+
+	const (
+		incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+		incomingSpanID  = "00f067aa0ba902b7"
+	)
+
+	// 1. Proxied request propagates incoming traceparent through Echo v5 -> otelhttp -> upstream.
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		gwSrv.URL+"/namespaces/team-otel/workspaces/ws-1/execd/files/info",
+		nil,
+	)
+	require.NoError(t, err)
+	req.Header.Set(execd.AccessTokenHeader, "secret-token")
+	req.Header.Set(telemetry.TraceparentHeader, "00-"+incomingTraceID+"-"+incomingSpanID+"-01")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Gateway response header contains the active traceparent with the same trace ID.
+	respTP := resp.Header.Get(telemetry.TraceparentHeader)
+	require.NotEmpty(t, respTP)
+	assert.Contains(t, respTP, "00-"+incomingTraceID+"-")
+
+	// Upstream received a propagated traceparent with the same trace ID and a child span ID.
+	mu.Lock()
+	gotRaw := upstreamRawHeader
+	gotTraceID := upstreamTraceID
+	gotSpanID := upstreamSpanID
+	mu.Unlock()
+
+	require.NotEmpty(t, gotRaw)
+	assert.Equal(t, incomingTraceID, gotTraceID)
+	assert.NotEmpty(t, gotSpanID)
+	assert.NotEqual(t, incomingSpanID, gotSpanID)
+
+	// Verify both Echo server span and otelhttp client span were recorded under incomingTraceID.
+	// ROOT CAUSE:
+	// http.DefaultClient.Do returns once response headers are received, before the
+	// test server handler goroutine finishes echo-otel's deferred span.End().
+	// Wait briefly for the server goroutine to flush both spans to the in-memory exporter.
+	var spans tracetest.SpanStubs
+
+	require.Eventually(t, func() bool {
+		spans = exporter.GetSpans()
+		return len(spans) >= 2
+	}, 2*time.Second, 10*time.Millisecond)
+
+	var sawServer, sawClient bool
+
+	for _, s := range spans {
+		assert.Equal(t, incomingTraceID, s.SpanContext.TraceID().String())
+
+		switch s.SpanKind {
+		case trace.SpanKindServer:
+			sawServer = true
+		case trace.SpanKindClient:
+			sawClient = true
+		default:
+		}
+	}
+
+	assert.True(t, sawServer, "expected Echo server span")
+	assert.True(t, sawClient, "expected otelhttp client span")
+
+	// 2. /healthz and /readyz are skipped by echo-otel.
+	exporter.Reset()
+
+	for _, probePath := range []string{"/healthz", "/readyz"} {
+		probeReq, probeErr := http.NewRequestWithContext(context.Background(), http.MethodGet, gwSrv.URL+probePath, nil)
+		require.NoError(t, probeErr)
+		probeReq.Header.Set(telemetry.TraceparentHeader, "00-"+incomingTraceID+"-"+incomingSpanID+"-01")
+
+		probeResp, probeErr := http.DefaultClient.Do(probeReq)
+		require.NoError(t, probeErr)
+
+		_ = probeResp.Body.Close()
+		require.Equal(t, http.StatusOK, probeResp.StatusCode)
+		assert.Empty(t, probeResp.Header.Get(telemetry.TraceparentHeader), "probe %s should not emit traceparent", probePath)
+	}
+
+	assert.Empty(t, exporter.GetSpans(), "health probes should not record spans")
+}
+
+func TestHTTPGatewayMetrics(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	gm, err := metrics.NewGatewayMetrics(mp.Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok-payload")
+	}))
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+
+	resolver := &mapResolver{
+		targets: map[string]gateway.Target{
+			"team-metrics/ws-metrics": {
+				Namespace:    "team-metrics",
+				Name:         "ws-metrics",
+				Ready:        true,
+				Address:      upstreamURL.Host,
+				ExecdAddress: upstreamURL.Host,
+				AccessToken:  "valid-token-value",
+				Insecure:     true,
+			},
+		},
+	}
+
+	gw := gateway.NewServer(resolver, nil, gateway.WithMetrics(gm))
+
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	// 1. Authorized execd request -> 2xx
+	req1, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		srv.URL+"/namespaces/team-metrics/workspaces/ws-metrics/execd/files/info",
+		nil,
+	)
+	require.NoError(t, err)
+	req1.Header.Set(execd.AccessTokenHeader, "valid-token-value")
+	resp1, err := http.DefaultClient.Do(req1)
+	require.NoError(t, err)
+
+	_, _ = io.Copy(io.Discard, resp1.Body)
+	require.NoError(t, resp1.Body.Close())
+	assert.Equal(t, http.StatusOK, resp1.StatusCode)
+
+	// 2. Unauthorized envd request -> 4xx
+	req2, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		srv.URL+"/namespaces/team-metrics/workspaces/ws-metrics/envd/files",
+		nil,
+	)
+	require.NoError(t, err)
+	req2.Header.Set(envd.AccessTokenHeader, "wrong-token")
+	resp2, err := http.DefaultClient.Do(req2)
+	require.NoError(t, err)
+
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	require.NoError(t, resp2.Body.Close())
+	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
+
+	collected := collectGatewayMetrics(t, reader)
+
+	// Active connections returned to 0 for both protocols
+	activeM := collected[metrics.MetricDatadConnectionActive]
+	execdActive, found := findGWInt64DP(
+		t,
+		activeM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolExecd),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(0), execdActive.Value)
+
+	// Requests recorded with status class and request type
+	reqsM := collected[metrics.MetricDatadRequests]
+	execdReq, found := findGWInt64DP(
+		t,
+		reqsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolExecd),
+		metrics.AttrDatadStatus.String("2xx"),
+		metrics.AttrDatadRequestType.String("files"),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), execdReq.Value)
+
+	envdUnauth, found := findGWInt64DP(
+		t,
+		reqsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
+		metrics.AttrDatadStatus.String("4xx"),
+		metrics.AttrDatadRequestType.String("files"),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), envdUnauth.Value)
+
+	// Upstream connect duration recorded for execd
+	connDurM := collected[metrics.MetricDatadConnectionDuration]
+	upDur, found := findGWHistDP(
+		t,
+		connDurM.Data.(metricdata.Histogram[float64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolExecd),
+		metrics.AttrDatadPhase.String(metrics.PhaseUpstreamConnect),
+	)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), upDur.Count)
+
+	// Transmit bytes recorded for execd response payload
+	ioM := collected[metrics.MetricDatadIO]
+	txDP, found := findGWInt64DP(
+		t,
+		ioM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolExecd),
+		metrics.AttrNetworkIODirection.String(metrics.IODirectionTransmit),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(len("ok-payload")), txDP.Value)
+}
+
+func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
+	t.Parallel()
+
+	td := spiffeid.RequireTrustDomainFromString("cluster.example.com")
+	ca := providerspiffe.NewTestCA(t, td)
+
+	gwID := spiffeid.RequireFromString("spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, testNamespace, testWorkspaceName)
+	require.NoError(t, err)
+	wrongWsID, err := providerspiffe.WorkspaceID(td, testNamespace, "dev-impostor")
+	require.NoError(t, err)
+
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
+	wrongWsSrc := ca.CreateX509Source(t, wrongWsID)
+
+	startUpstream := func(src providerspiffe.X509Source) string {
+		ln, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, listenErr)
+
+		tlsLn := tls.NewListener(ln, providerspiffe.MTLSServerConfig(src, gwID, nil))
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		protocols.SetHTTP2(true)
+
+		srv := &http.Server{
+			Protocols: protocols,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("ok:" + r.URL.Path))
+			}),
+		}
+
+		go func() { _ = srv.Serve(tlsLn) }()
+
+		t.Cleanup(func() { _ = srv.Close() })
+
+		return ln.Addr().String()
+	}
+
+	validAddr := startUpstream(wsSrc)
+	impostorAddr := startUpstream(wrongWsSrc)
+
+	const accessToken = "0123456789abcdef0123456789abcdef"
+
+	resolver := staticResolver(map[string]gateway.Target{
+		"team-a/dev-1": {
+			Namespace:   testNamespace,
+			Name:        testWorkspaceName,
+			Ready:       true,
+			Address:     validAddr,
+			SPIFFEID:    wsID,
+			AccessToken: accessToken,
+		},
+		"team-a/dev-spoofed": {
+			Namespace:   testNamespace,
+			Name:        "dev-spoofed",
+			Ready:       true,
+			Address:     impostorAddr,
+			SPIFFEID:    wsID, // Gateway expects dev-1, but upstream presents dev-impostor!
+			AccessToken: accessToken,
+		},
+	})
+
+	gw := gateway.NewServer(resolver, gwSrc)
+
+	t.Run("valid SPIFFE mTLS request succeeds", func(t *testing.T) {
+		t.Parallel()
+
+		req := httptest.NewRequest(http.MethodGet, "/namespaces/team-a/workspaces/dev-1/health", nil)
+		rec := httptest.NewRecorder()
+		gw.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		body, readErr := io.ReadAll(rec.Body)
+		require.NoError(t, readErr)
+		require.Equal(t, "ok:/health", string(body))
+	})
+
+	t.Run("mismatched server SPIFFE ID is rejected with 502", func(t *testing.T) {
+		t.Parallel()
+
+		req := httptest.NewRequest(http.MethodGet, "/namespaces/team-a/workspaces/dev-spoofed/health", nil)
+		rec := httptest.NewRecorder()
+		gw.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+	})
+}
+
+type staticResolver map[string]gateway.Target
+
+func (r staticResolver) Resolve(_ context.Context, namespace, name string) (gateway.Target, error) {
+	if t, ok := r[namespace+"/"+name]; ok {
+		return t, nil
+	}
+
+	return gateway.Target{}, gateway.ErrNotFound
 }

@@ -1,0 +1,115 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package module
+
+import (
+	"context"
+	"time"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+)
+
+// Name identifies a Module, for example "supervisor" or "execd".
+type Name string
+
+// Module is one in-Pod part that the Runner can check, start, and report.
+// Everything else is optional and found by type assertion: Prober, Starter,
+// Server, Readier, and Stopper.
+type Module interface {
+	Name() Name
+}
+
+// Prober checks the host facts that the RuntimeDefinition claims for the
+// Module. It must not change the host. A *CapabilityMissingError says which
+// claim failed and makes the Module Unavailable.
+type Prober interface {
+	Probe(ctx context.Context, host *Host) (Facts, error)
+}
+
+// Starter acquires what the Module needs, for example a bound listener. It
+// must not block on the Module's long-running work. ctx lives until the
+// Runner stops the Module, so Start may hand it to background work.
+type Starter interface {
+	Start(ctx context.Context) error
+}
+
+// Server runs the Module's long-running loop until ctx ends. A return before
+// ctx ends moves the Module to Failed with reason Exited.
+type Server interface {
+	Serve(ctx context.Context) error
+}
+
+// Readier returns when a started Module serves.
+type Readier interface {
+	Ready(ctx context.Context) error
+}
+
+// Stopper releases what Start acquired. The Runner calls it after Serve
+// returned, in reverse start order.
+type Stopper interface {
+	Stop(ctx context.Context) error
+}
+
+// Registration describes one Module to the Runner. Requires is data, not a
+// method, so the Runner checks the graph before anything runs.
+type Registration struct {
+	Name Name
+	// Container is the Pod container the Module runs in, for example
+	// podmanifest.RuntimeContainerName.
+	Container string
+	// Requires lists Modules of the same container that must be Running
+	// before this one starts. An edge to a Module that is not enabled is
+	// ignored.
+	Requires []Name
+	// Core Modules belong to no Feature. Required applies only to them; a
+	// Module the manifest turns on is always required.
+	Core     bool
+	Required bool
+	// StartTimeout bounds Start and Ready together. Zero means no bound, for
+	// Modules whose start runs user work of unknown length.
+	StartTimeout time.Duration
+	// Enabled reports whether the Module runs. Nil means always, which only
+	// a Core Module may use.
+	Enabled func(m *podmanifest.Manifest) bool
+	// New builds the Module. It runs in start order, only for an enabled
+	// Module whose dependencies are Running.
+	New func(env Env) (Module, error)
+}
+
+// Env is what Registration.New receives: the manifest and the Modules
+// already built for this container.
+type Env struct {
+	Manifest *podmanifest.Manifest
+
+	built map[Name]Module
+}
+
+// Dependency returns the built Module name as T. It reports false when the
+// Module is not enabled or is not a T. A Module reads only Modules it
+// Requires, which the Runner builds first.
+func Dependency[T Module](env Env, name Name) (T, bool) {
+	built, found := env.built[name]
+	if !found {
+		var zero T
+
+		return zero, false
+	}
+
+	typed, ok := built.(T)
+
+	return typed, ok
+}

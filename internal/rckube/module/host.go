@@ -14,14 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package module holds the parts of the rc-kube Module contract that exist
-// today: the Host boundary that Probes read, and the Probe catalogue that
-// checks what a RuntimeDefinition claims against what the Pod really has.
+// Package module is the rc-kube Module contract: the Module interfaces and
+// registration table (module.go), the Runner that orders, starts, reports,
+// and stops the Modules of one container (runner.go), the Host boundary that
+// Probes read, and the Probe catalogue that checks what a RuntimeDefinition
+// claims against what the Pod really has.
 // See docs/ai/references/workspaces/2026-12-25-pod-modules-design.md,
-// sections 4 and 5.
-//
-// TODO: the Module interfaces, the registration table, ordering, and states
-// (design section 3 and 5) are not here yet; slice M2 adds them.
+// sections 3 to 5.
 package module
 
 import (
@@ -89,9 +88,9 @@ type Kernel interface {
 // Pod), the environment, and the Kernel. Tests point the root at a temporary
 // directory and replace the Kernel.
 //
-// REVIEW: the design also names the M2 Module host NewHost. That type needs
-// another name (for example Supervisor or Graph) when M2 lands, or this
-// boundary moves into its own type name.
+// NOTICE: the design calls the Module host NewHost. The Module host is Runner
+// (runner.go) instead, so Host keeps meaning what the Probes read, and
+// Supervisor keeps meaning the process supervisor.
 type Host struct {
 	root    string
 	environ []string

@@ -39,7 +39,12 @@ func newObject[T any]() T {
 // KubeOption configures a Kube client wrapper.
 type KubeOption func(*Kube)
 
-// WithLiveReader configures the uncached APIReader used for live reads.
+// WithLiveReader configures the uncached reader used for live reads, usually
+// mgr.GetAPIReader().
+//
+// Live means uncached: the read goes to the API server through the reader that
+// controller-runtime calls the API reader (mgr.GetAPIReader()). Pass that
+// reader with WithLiveReader; without it, live reads use the cache.
 func WithLiveReader(reader client.Reader) KubeOption {
 	return func(k *Kube) {
 		if reader != nil {

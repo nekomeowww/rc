@@ -43,6 +43,15 @@ import (
 //
 // A housekeeping phase, such as history pruning, owns no condition: it sets
 // Name and Act, and leaves Owns and Observe empty.
+//
+// An error from Observe or Act ends the pass: the later phases do not run,
+// not even their Observe step. Status is still written, and Ready is not True
+// after such a pass. An unhealthy need is not an error and does not stop the
+// later phases.
+//
+// A Phase is a row of code in the controller table, not a status.phase value.
+// reconcilex writes no phase field; it reports state with conditions, as the
+// Kubernetes API conventions ask.
 type Phase[S any] struct {
 	// Name identifies the phase in errors. It defaults to Owns and is
 	// required when Owns is empty.
@@ -50,7 +59,9 @@ type Phase[S any] struct {
 	// Owns is the condition type this phase sets, or empty.
 	Owns string
 	// Needs lists the conditions that must be healthy before Act runs. Each
-	// must be owned by an earlier phase of the table.
+	// must be owned by an earlier phase of the table. A value that an earlier
+	// Act writes into the pass state and this phase reads must be declared
+	// here too, so the table shows the dependency.
 	Needs []string
 	// Observe reads the cache and reports the owned condition. Required when
 	// Owns is set.

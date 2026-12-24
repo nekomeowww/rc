@@ -134,9 +134,9 @@ func (p *Pass[T]) RequeueAt(deadline time.Time) {
 }
 
 // Eventf queues an Event about the reconciled object, and about related when
-// it is not nil. Queued Events are emitted after the status write succeeds,
-// and dropped when it fails, so an Event never describes a decision that was
-// not recorded.
+// it is not nil. Queued Events are emitted after the status write succeeds or
+// when status did not change, and dropped when the write fails or conflicts,
+// so an Event never describes a decision that was not recorded.
 func (p *Pass[T]) Eventf(related client.Object, eventType, reason, action, note string, args ...any) {
 	p.events = append(p.events, pendingEvent{
 		related:   related,
@@ -231,9 +231,14 @@ func (p *Pass[T]) confirmListedCreate(expKey expectationKey, seq uint64) (client
 
 // GetLive reads key from the API server, uncached, and returns nil when it
 // does not exist. A child this controller created or adopted stays expected
-// until the cache shows it, so a cached read after GetLive still finds it. Use it only right before an irreversible act, such as
-// confirming that no Pod exists before creating one that mounts a
-// ReadWriteOnce volume, and say so in a NOTICE: comment.
+// until the cache shows it, so a cached read after GetLive still finds it.
+// Use it only right before an irreversible act, such as confirming that no
+// Pod exists before creating one that mounts a ReadWriteOnce volume, and say
+// so in a NOTICE: comment.
+//
+// Live means uncached: the read goes to the API server through the reader that
+// controller-runtime calls the API reader (mgr.GetAPIReader()). Pass that
+// reader with WithLiveReader; without it, live reads use the cache.
 func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 	obj := P(new(U))
 
@@ -476,6 +481,9 @@ func (p *Pass[T]) Create(child client.Object) error {
 // gone. A second Delete of the same child before then makes no API call. A
 // child that is already gone is not an error.
 //
+// A child without a UID is deleted without a precondition and is not
+// remembered, so a second Delete of it calls the API server again.
+//
 // Check that the reconciled object controls child (metav1.IsControlledBy)
 // before deleting a child found by name.
 func (p *Pass[T]) Delete(child client.Object) error {
@@ -524,6 +532,12 @@ func (p *Pass[T]) Delete(child client.Object) error {
 // claim; check apierrors.IsConflict and try the next candidate. child holds
 // the adopted object after a successful call.
 //
+// Adopt takes a child from another owner. This is not upstream adoption: a
+// Kubernetes controller adopts only orphans that match its selector and never
+// takes an object that another controller owns. Adopt removes every owner
+// reference of child, also those that are not the controller, and writes the
+// child with an Update.
+//
 // NOTICE: the update is the write-ahead record of a claim. The owner
 // reference and labels it writes let a pass that crashed right after it
 // find the child again, so no status write has to come first.
@@ -569,7 +583,8 @@ func (p *Pass[T]) Adopt[U any, P Object[U]](child P, mutate func(P)) error {
 //
 // It reports whether child is gone or going: true after the delete, when this
 // controller already deleted it, or when it does not exist; false, with no
-// error, when child changed since the pass read it.
+// error, when child changed since the pass read it. A child without a
+// resourceVersion always counts as changed, so it is never deleted.
 func (p *Pass[T]) DeleteUnchanged(child client.Object) (bool, error) {
 	key := client.ObjectKeyFromObject(child)
 
@@ -616,8 +631,18 @@ func (p *Pass[T]) DeleteUnchanged(child client.Object) (bool, error) {
 // into a copy of actual, sets the controller owner, and patches only when the
 // copy differs. It fails when another controller owns actual.
 //
+// Apply is not server-side apply. It sends no apply configuration and no field
+// manager. It syncs only the labels, annotations, and controller owner of an
+// existing child, and never its spec. It adds and overwrites labels and
+// annotations but never removes one.
+//
 // NOTICE: Apply never syncs spec. A change to the spec of a child, such as a
 // Pod's containers, is a replace protocol that the phase runs on purpose.
+//
+// REVIEW: the patch path records no expectation, unlike Create. While the
+// cache lags the patch, the next pass reads the copy from before it, sends a
+// patch locked on that stale resourceVersion, and fails with a conflict that
+// backs off. Decide whether the patch should be expected like an adoption.
 func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
 	if actual == nil {
 		err := p.Create(desired)
@@ -658,6 +683,10 @@ func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
 // must not change status. The status changes the pass made so far stay in
 // memory for the final write. A conflict ends the pass without a status
 // write; the watch event of the competing write starts the next one.
+//
+// PatchObject always patches the reconciled object, never a child. mutate runs
+// twice, once on the copy the patch is computed from and once on the object
+// the phases see, so it must make the same change both times.
 func (p *Pass[T]) PatchObject(mutate func(T)) error {
 	target, ok := p.before.DeepCopyObject().(T)
 	if !ok {
@@ -709,6 +738,11 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 // between two side effects would lose it. Put a NOTICE: comment at the call
 // that names the crash it prevents. A conflict ends the pass, as with
 // PatchObject.
+//
+// WriteAhead writes only status, not metadata or spec, and only the status as
+// it stands now. The name comes from a write-ahead record: a note that is
+// stored before the next side effect so that a crash between the two does not
+// lose it. It is not a Kubernetes term.
 func (p *Pass[T]) WriteAhead(record string) error {
 	err := p.writeStatus()
 	if err != nil {

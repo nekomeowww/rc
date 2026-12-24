@@ -31,7 +31,7 @@ import (
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 
-	sandboxdevice "github.com/nekomeowww/rc/internal/datad/sandbox/device"
+	"github.com/nekomeowww/rc/internal/datad/deviceserver"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
@@ -89,7 +89,7 @@ type serveDeviceOptions struct {
 }
 
 func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
-	defaultInternalListen := fmt.Sprintf("0.0.0.0:%d", sandboxdevice.DefaultInternalLifecyclePort)
+	defaultInternalListen := fmt.Sprintf("0.0.0.0:%d", deviceserver.DefaultInternalLifecyclePort)
 
 	fs.StringVar(&o.internalListen, "internal-listen", defaultInternalListen, "Listen address for controller-only DeviceLifecycleService gRPC")
 	fs.StringVar(&o.internalTokenFile, "internal-token-file", defaultInternalTokenFile, "Bearer token file for DeviceLifecycleService")
@@ -205,9 +205,9 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		}
 	}
 
-	tracker := sandboxdevice.NewActivityTracker()
+	tracker := deviceserver.NewActivityTracker()
 
-	drvCfg := sandboxdevice.X86SimDriverConfig{
+	drvCfg := deviceserver.X86SimDriverConfig{
 		Model:           opts.model,
 		BinaryPath:      opts.x86simBin,
 		RuntimeBuild:    opts.runtimeBuild,
@@ -220,10 +220,10 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		Listen:          opts.listen,
 	}
 
-	drv := sandboxdevice.NewX86SimDriver(drvCfg)
+	drv := deviceserver.NewX86SimDriver(drvCfg)
 
 	lifecycleOpts := buildDeviceServerOptions(internalToken, opts.allowUnauthenticated, tracker)
-	lifecycleSrv, err := sandboxdevice.NewLifecycleServer(drv, lifecycleOpts...)
+	lifecycleSrv, err := deviceserver.NewLifecycleServer(drv, lifecycleOpts...)
 	if err != nil {
 		return fmt.Errorf("create lifecycle gRPC server: %w", err)
 	}
@@ -236,7 +236,7 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 	if hardwareListen != "" {
 		hwOpts := buildDeviceServerOptions(hardwareToken, opts.allowUnauthenticated, tracker)
 
-		srv, srvErr := sandboxdevice.NewHardwareServer(drv, hwOpts...)
+		srv, srvErr := deviceserver.NewHardwareServer(drv, hwOpts...)
 		if srvErr != nil {
 			return fmt.Errorf("create hardware gRPC server: %w", srvErr)
 		}
@@ -305,14 +305,14 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 	}
 }
 
-func buildDeviceServerOptions(token string, allowUnauthenticated bool, tracker *sandboxdevice.ActivityTracker) []sandboxdevice.ServerOption {
-	opts := []sandboxdevice.ServerOption{
-		sandboxdevice.WithActivityTracker(tracker),
+func buildDeviceServerOptions(token string, allowUnauthenticated bool, tracker *deviceserver.ActivityTracker) []deviceserver.ServerOption {
+	opts := []deviceserver.ServerOption{
+		deviceserver.WithActivityTracker(tracker),
 	}
 	if token != "" {
-		opts = append(opts, sandboxdevice.WithBearerToken(token))
+		opts = append(opts, deviceserver.WithBearerToken(token))
 	} else if allowUnauthenticated {
-		opts = append(opts, sandboxdevice.WithAllowUnauthenticated())
+		opts = append(opts, deviceserver.WithAllowUnauthenticated())
 	}
 
 	return opts
@@ -345,7 +345,7 @@ func readTokenFile(path string, allowUnauthenticated bool) (string, error) {
 	return token, nil
 }
 
-func runDeviceAutoStart(ctx context.Context, drv *sandboxdevice.X86SimDriver, pauseWhenReady bool, errOut io.Writer) {
+func runDeviceAutoStart(ctx context.Context, drv *deviceserver.X86SimDriver, pauseWhenReady bool, errOut io.Writer) {
 	_, startErr := drv.Start(ctx)
 	if startErr != nil {
 		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: auto-start failed: %v\n", startErr)
@@ -384,7 +384,7 @@ func parseAssetLinks(rawLinks []string) ([]x86sim.AssetLink, error) {
 	return links, nil
 }
 
-func shutdownDeviceServer(drv *sandboxdevice.X86SimDriver, lifecycleSrv, hardwareSrv *grpc.Server) {
+func shutdownDeviceServer(drv *deviceserver.X86SimDriver, lifecycleSrv, hardwareSrv *grpc.Server) {
 	// Stop gRPC servers first so no concurrent Start/hardware RPCs can race with guest teardown.
 	stopGRPCServer(hardwareSrv)
 	stopGRPCServer(lifecycleSrv)

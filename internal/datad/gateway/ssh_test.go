@@ -42,7 +42,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/datad/sshserver"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -130,7 +130,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) { //nolint:parallelt
 	t.Cleanup(supervisor.Shutdown)
 
 	// Start in-Pod mTLS SSH server.
-	podSSH := datadssh.NewServer(supervisor, homeDir, workspaceDir)
+	podSSH := sshserver.NewServer(supervisor, homeDir, workspaceDir)
 	podLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
@@ -139,7 +139,7 @@ func TestSSHGatewayEndToEndWithEd25519AndMTLS(t *testing.T) { //nolint:parallelt
 	podErrCh := make(chan error, 1)
 
 	go func() {
-		podErrCh <- podSSH.ServeListener(ctx, podLn, datadssh.Config{
+		podErrCh <- podSSH.ServeListener(ctx, podLn, sshserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,

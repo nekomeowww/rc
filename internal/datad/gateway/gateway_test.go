@@ -48,9 +48,9 @@ import (
 
 	procpb "github.com/nekomeowww/rc/apis/sdk/go/envd/process"
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
+	"github.com/nekomeowww/rc/internal/datad/envdserver"
+	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/envd"
@@ -94,11 +94,11 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	supervisor := rckube.NewSupervisor(filepath.Join(tmp, "state"), 2*time.Second, rckube.WithRoots(homeDir, tmp, filepath.Join(tmp, "run")))
 	t.Cleanup(supervisor.Shutdown)
 
-	dpServer := envdconnectrpc.NewServer(supervisor, homeDir, "agent")
+	dpServer := envdserver.NewServer(supervisor, homeDir, "agent")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	execdServer := execdhttp.NewServer(supervisor, homeDir, homeDir, "agent")
+	execdServer := execdserver.NewServer(supervisor, homeDir, homeDir, "agent")
 	execdLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
@@ -107,7 +107,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	errCh := make(chan error, 1)
 
 	go func() {
-		errCh <- dpServer.ServeListener(ctx, ln, envdconnectrpc.Config{
+		errCh <- dpServer.ServeListener(ctx, ln, envdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,
@@ -117,7 +117,7 @@ func TestGatewayRoutingAuthRotationAndStreaming(t *testing.T) {
 	execdErrCh := make(chan error, 1)
 
 	go func() {
-		execdErrCh <- execdServer.ServeListener(ctx, execdLn, execdhttp.Config{
+		execdErrCh <- execdServer.ServeListener(ctx, execdLn, execdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,

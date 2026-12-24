@@ -35,9 +35,9 @@ import (
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
+	"github.com/nekomeowww/rc/internal/datad/envdserver"
+	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -150,11 +150,11 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 
-	execdSrv := execdhttp.NewServer(supervisor, homeDir, workspaceDir, "")
-	envdSrv := envdconnectrpc.NewServer(supervisor, homeDir, "")
+	execdSrv := execdserver.NewServer(supervisor, homeDir, workspaceDir, "")
+	envdSrv := envdserver.NewServer(supervisor, homeDir, "")
 
 	go func() {
-		_ = execdSrv.ServeListener(ctx, execdLn, execdhttp.Config{
+		_ = execdSrv.ServeListener(ctx, execdLn, execdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,
@@ -162,7 +162,7 @@ func run() error {
 		})
 	}()
 	go func() {
-		_ = envdSrv.ServeListener(ctx, envdLn, envdconnectrpc.Config{
+		_ = envdSrv.ServeListener(ctx, envdLn, envdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,

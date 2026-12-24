@@ -22,7 +22,10 @@ words:
   - controllerutil
   - coordinationv1
   - corev1
+  - deviceserver
   - envd
+  - envdserver
+  - execdserver
   - execrepository
   - executorlease
   - finalizer
@@ -80,6 +83,7 @@ words:
   - serviceaccounts
   - spiffe
   - SPIFFEID
+  - sshserver
   - stderrors
   - storagearchive
   - storageclasses

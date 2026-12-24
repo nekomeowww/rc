@@ -26,9 +26,9 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/nekomeowww/rc/internal/common/podlayout"
-	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/datad/envdserver"
+	"github.com/nekomeowww/rc/internal/datad/execdserver"
+	"github.com/nekomeowww/rc/internal/datad/sshserver"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -113,8 +113,8 @@ func (o *dataPlaneOptions) register(
 	}
 
 	if o.execdListen != "" {
-		execdServer := execdhttp.NewServer(supervisor, native.Home, native.Workspace, "")
-		execdCfg := execdhttp.Config{
+		execdServer := execdserver.NewServer(supervisor, native.Home, native.Workspace, "")
+		execdCfg := execdserver.Config{
 			ListenAddr:            o.execdListen,
 			SPIFFESource:          spiffeSource,
 			AllowedClientSPIFFEID: allowedClientID,
@@ -129,8 +129,8 @@ func (o *dataPlaneOptions) register(
 	}
 
 	if o.dataPlaneListen != "" {
-		dpServer := envdconnectrpc.NewServer(supervisor, native.Home, "")
-		dpCfg := envdconnectrpc.Config{
+		dpServer := envdserver.NewServer(supervisor, native.Home, "")
+		dpCfg := envdserver.Config{
 			ListenAddr:            o.dataPlaneListen,
 			SPIFFESource:          spiffeSource,
 			AllowedClientSPIFFEID: allowedClientID,
@@ -144,8 +144,8 @@ func (o *dataPlaneOptions) register(
 	}
 
 	if o.sshListen != "" {
-		sshServer := datadssh.NewServer(supervisor, native.Home, native.Workspace)
-		sshCfg := datadssh.Config{
+		sshServer := sshserver.NewServer(supervisor, native.Home, native.Workspace)
+		sshCfg := sshserver.Config{
 			ListenAddr:            o.sshListen,
 			SPIFFESource:          spiffeSource,
 			AllowedClientSPIFFEID: allowedClientID,

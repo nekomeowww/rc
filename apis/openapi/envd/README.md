@@ -7,4 +7,4 @@ Pinned copy of `packages/envd/spec/envd.yaml` from
 - Protobuf schemas: `apis/proto/envd/`
 - Generated Go + ConnectRPC stubs: `apis/sdk/go/envd/`
 - Protocol types and helpers: `pkg/envd`
-- In-Pod ConnectRPC + REST server implementation: `internal/datad/sandbox/protocol/envd/connectrpc`
+- In-Pod ConnectRPC + REST server implementation: `internal/datad/envdserver`

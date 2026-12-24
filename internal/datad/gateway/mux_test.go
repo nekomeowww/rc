@@ -34,10 +34,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/nekomeowww/rc/internal/datad/envdserver"
+	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
-	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
+	"github.com/nekomeowww/rc/internal/datad/sshserver"
 	"github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
@@ -85,7 +85,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	envdErrCh := make(chan error, 1)
 
 	go func() {
-		envdErrCh <- envdconnectrpc.NewServer(supervisor, homeDir, "agent").ServeListener(ctx, envdLn, envdconnectrpc.Config{
+		envdErrCh <- envdserver.NewServer(supervisor, homeDir, "agent").ServeListener(ctx, envdLn, envdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,
@@ -95,7 +95,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	execdErrCh := make(chan error, 1)
 
 	go func() {
-		execdErrCh <- execdhttp.NewServer(supervisor, homeDir, workspaceDir, "agent").ServeListener(ctx, execdLn, execdhttp.Config{
+		execdErrCh <- execdserver.NewServer(supervisor, homeDir, workspaceDir, "agent").ServeListener(ctx, execdLn, execdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,
@@ -106,7 +106,7 @@ func TestUnifiedTLSProtocolDemuxAndWakeWait(t *testing.T) {
 	sshErrCh := make(chan error, 1)
 
 	go func() {
-		sshErrCh <- datadssh.NewServer(supervisor, homeDir, workspaceDir).ServeListener(ctx, sshLn, datadssh.Config{
+		sshErrCh <- sshserver.NewServer(supervisor, homeDir, workspaceDir).ServeListener(ctx, sshLn, sshserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,

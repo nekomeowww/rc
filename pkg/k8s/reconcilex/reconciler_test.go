@@ -46,7 +46,7 @@ var widgetsResource = schema.GroupResource{Group: "example.com", Resource: "widg
 func runningPod(image string) *corev1.Pod {
 	return &corev1.Pod{
 		Namespace: testNamespace, Name: "w",
-		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: image}}},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: containerMain, Image: image}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 }

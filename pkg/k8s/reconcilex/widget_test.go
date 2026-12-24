@@ -111,6 +111,9 @@ const (
 	reasonImageMoved = "ImageChanged"
 )
 
+// containerMain names the one container of a widget Pod.
+const containerMain = "main"
+
 // widgetConditions returns the widget condition set: two conditions that
 // count toward Ready and one negative condition that does not. Each call
 // returns a new set, so a test that changes its set owns it.
@@ -169,7 +172,7 @@ func startPod(s *widgetPass) (reconcilex.Observation, error) {
 	pod := &corev1.Pod{
 		Namespace: w.Namespace, Name: w.Name,
 		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "main", Image: w.Spec.Image}},
+			Containers: []corev1.Container{{Name: containerMain, Image: w.Spec.Image}},
 		},
 	}
 

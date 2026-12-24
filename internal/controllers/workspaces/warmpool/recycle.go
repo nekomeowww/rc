@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -32,7 +33,8 @@ import (
 )
 
 // recycle deletes the idle warm Pods the pool should no longer keep:
-// terminal ones, ones built from an older plan, and the surplus over
+// terminal ones, ones whose rc-kube reported a required Module failure, ones
+// built from an older plan, and the surplus over
 // spec.replicas, not-Ready ones first. While the runtime is rejected there is
 // no current plan, so healthy idle Pods are kept unless they are surplus.
 //
@@ -52,6 +54,11 @@ func recycle(run *pass) (reconcilex.Observation, error) {
 		switch {
 		case conditions.IsPodTerminal(pod):
 			reason = "terminal"
+		case requiredModuleFailed(pod):
+			// A required Module that failed its Probe or Start fails again
+			// on the next container restart; a new Pod may land on a node
+			// that has what the Module needs (design decision R10).
+			reason = "module-failed"
 		case run.templateHash != "" && pod.Annotations[workspaceobj.WarmPoolTemplateHashAnnotation] != run.templateHash:
 			reason = "outdated"
 		}
@@ -96,6 +103,27 @@ func recycle(run *pass) (reconcilex.Observation, error) {
 	run.available = keep
 
 	return reconcilex.Observation{}, nil
+}
+
+// requiredModuleFailed reports whether a container of pod last exited
+// non-zero with a Module table that names the required Module that ended the
+// run. Termination messages that are not a Module table, such as a log tail,
+// are ignored.
+func requiredModuleFailed(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		terminated := status.State.Terminated
+		if terminated == nil {
+			terminated = status.LastTerminationState.Terminated
+		}
+
+		if terminated == nil || terminated.ExitCode == 0 {
+			return false
+		}
+
+		report, err := podmanifest.DecodeTerminationMessage(terminated.Message)
+
+		return err == nil && report.Cause != ""
+	})
 }
 
 // compareReady orders not-Ready Pods before Ready ones.

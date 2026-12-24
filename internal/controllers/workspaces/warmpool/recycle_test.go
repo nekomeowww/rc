@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -83,4 +85,82 @@ func TestWorkspaceWarmPoolRecycleCompanions(t *testing.T) {
 		require.NoError(t, h.server.List(t.Context(), &pvcs))
 		assert.Empty(t, pvcs.Items, "the recycled warm Pod's PVCs are deleted")
 	})
+}
+
+// failContainer records a terminated rc-kube container run on the warm Pod,
+// as the kubelet does after rc-kube wrote message and exited with exitCode.
+func (h *poolHarness) failContainer(pod *corev1.Pod, exitCode int32, message string) {
+	h.t.Helper()
+
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name:         podmanifest.RuntimeContainerName,
+		RestartCount: 1,
+		LastTerminationState: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode, Message: message},
+		},
+	}}
+	require.NoError(h.t, h.server.Status().Update(h.t.Context(), pod))
+}
+
+func TestWorkspaceWarmPoolRecycleModuleFailure(t *testing.T) {
+	t.Parallel()
+
+	failure := &podmanifest.ModuleReport{
+		Cause: "dataplane-identity",
+		Modules: []podmanifest.ModuleStatus{
+			{Name: "dataplane-identity", State: podmanifest.ModuleFailed, Reason: podmanifest.ReasonStartFailed, Message: "no SVID"},
+			{Name: "supervisor", State: podmanifest.ModuleUnavailable, Reason: podmanifest.ReasonDependencyUnavailable},
+		},
+	}
+	clean := &podmanifest.ModuleReport{
+		Modules: []podmanifest.ModuleStatus{{Name: "supervisor", State: podmanifest.ModuleRunning}},
+	}
+
+	for _, tc := range []struct {
+		name     string
+		exitCode int32
+		message  string
+		replaced bool
+	}{
+		{
+			name:     "replaces a warm Pod whose rc-kube reports a required Module failure",
+			exitCode: 2,
+			message:  string(failure.EncodeTerminationMessage()),
+			replaced: true,
+		},
+		{
+			name:     "keeps a warm Pod whose rc-kube stopped cleanly",
+			exitCode: 0,
+			message:  string(clean.EncodeTerminationMessage()),
+		},
+		{
+			name:     "keeps a warm Pod whose termination message is a log tail",
+			exitCode: 1,
+			message:  "panic: runtime error",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newPoolHarness(t, 1)
+			h.reconcile()
+
+			pods := h.availablePods()
+			require.Len(t, pods, 1)
+
+			first := pods[0]
+			h.failContainer(&first, tc.exitCode, tc.message)
+			h.reconcile()
+
+			pods = h.availablePods()
+			require.Len(t, pods, 1, "the pool keeps spec.replicas warm Pods")
+
+			if tc.replaced {
+				assert.NotEqual(t, first.Name, pods[0].Name, "the failed warm Pod is replaced")
+			} else {
+				assert.Equal(t, first.Name, pods[0].Name, "the warm Pod is kept")
+			}
+		})
+	}
 }

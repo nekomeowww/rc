@@ -19,6 +19,7 @@ package reconcilex_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -526,11 +528,18 @@ func TestReconcilerErrors(t *testing.T) {
 		require.ErrorIs(t, err, failure)
 	})
 
+	// ROOT CAUSE:
+	//
+	// The test checked only that one matching Event was recorded after the
+	// pass, so emitting the Events before the status write passed it too.
+	//
+	// The recorder now reads the Widget when the Event is emitted, and the
+	// test checks that the status the pass wrote was already there.
 	t.Run("emits queued Events after the status write", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
-		recorder := events.NewFakeRecorder(4)
+		recorder := &statusAtEvent{h: h}
 		c := widgetController()
 		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
 			Name: "Announce",
@@ -543,8 +552,8 @@ func TestReconcilerErrors(t *testing.T) {
 
 		_, err := reconcileWidget(t, r)
 		require.NoError(t, err)
-		require.Len(t, recorder.Events, 1)
-		assert.Contains(t, <-recorder.Events, "Started Pod w")
+		require.Equal(t, []string{"Started Pod w"}, recorder.notes)
+		assert.Equal(t, []string{"w"}, recorder.podNames, "the status write came before the Event")
 	})
 }
 
@@ -1026,4 +1035,17 @@ func TestReconcilerUndeclaredConditions(t *testing.T) {
 		require.ErrorContains(t, err, "Outdated is declared and retained")
 		assert.ErrorContains(t, err, "Ready is derived and must not be retained")
 	})
+}
+
+// statusAtEvent records each Event with the status.podName the Widget "w"
+// had on the fake API server when the Event was emitted.
+type statusAtEvent struct {
+	h        *harness
+	notes    []string
+	podNames []string
+}
+
+func (r *statusAtEvent) Eventf(_ runtime.Object, _ runtime.Object, _, _, _, note string, args ...any) {
+	r.notes = append(r.notes, fmt.Sprintf(note, args...))
+	r.podNames = append(r.podNames, r.h.widget().Status.PodName)
 }

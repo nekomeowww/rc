@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 )
 
 const runtimePlanPodName = "runtime"
@@ -90,4 +92,66 @@ func TestWorkspaceInitializationFailureReportsCrashLoopExit(t *testing.T) {
 	assert.Equal(t, "InitializationFailed", reason)
 	assert.Contains(t, message, "rc-initialize-0")
 	assert.Contains(t, message, "17")
+}
+
+func TestRuntimePodDiagnosisModuleTable(t *testing.T) {
+	t.Parallel()
+
+	failed := &podmanifest.ModuleReport{
+		Cause: "dataplane-identity",
+		Modules: []podmanifest.ModuleStatus{
+			{Name: "dataplane-identity", State: podmanifest.ModuleFailed, Reason: podmanifest.ReasonStartFailed, Message: "fetch X.509 SVID: context deadline exceeded"},
+			{Name: "supervisor", State: podmanifest.ModuleUnavailable, Reason: podmanifest.ReasonDependencyUnavailable, Message: "not started"},
+		},
+	}
+	clean := &podmanifest.ModuleReport{
+		Modules: []podmanifest.ModuleStatus{{Name: "supervisor", State: podmanifest.ModuleRunning}},
+	}
+
+	diagnose := func(exitCode int32, message string) string {
+		return RuntimePodDiagnosis(&corev1.Pod{
+			Name: runtimePlanPodName,
+			Status: corev1.PodStatus{
+				Phase: corev1.PodFailed,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  RuntimeContainerName,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode, Message: message}},
+				}},
+			},
+		})
+	}
+
+	t.Run("names the required Module that ended the run", func(t *testing.T) {
+		t.Parallel()
+
+		diagnosis := diagnose(2, string(failed.EncodeTerminationMessage()))
+		assert.Contains(t, diagnosis, "exitCode=2")
+		assert.Contains(t, diagnosis, ": Module dataplane-identity is Failed (StartFailed): fetch X.509 SVID: context deadline exceeded")
+		assert.NotContains(t, diagnosis, `"v":1`, "the raw table does not reach the condition")
+		assert.NotContains(t, diagnosis, "supervisor")
+	})
+
+	t.Run("ignores the table of a clean exit", func(t *testing.T) {
+		t.Parallel()
+
+		diagnosis := diagnose(0, string(clean.EncodeTerminationMessage()))
+		assert.Contains(t, diagnosis, "exitCode=0")
+		assert.NotContains(t, diagnosis, `"v":1`)
+		assert.NotContains(t, diagnosis, "supervisor")
+	})
+
+	t.Run("ignores a table without a cause", func(t *testing.T) {
+		t.Parallel()
+
+		diagnosis := diagnose(137, string(clean.EncodeTerminationMessage()))
+		assert.Contains(t, diagnosis, "exitCode=137")
+		assert.NotContains(t, diagnosis, `"v":1`)
+	})
+
+	t.Run("keeps a message that is not a Module table", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Contains(t, diagnose(1, "panic: runtime error"), "exitCode=1 signal=0 reason= finishedAt=")
+		assert.Contains(t, diagnose(1, "panic: runtime error"), ": panic: runtime error")
+	})
 }

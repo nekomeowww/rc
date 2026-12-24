@@ -595,7 +595,9 @@ Nothing else changes. Given `--features` (the JSON of
     `NotConfigured`. A manifest Module that is off keeps `NotInManifest`.
   - The termination table adds `"cause"`, the required Module that ended the
     run. The WarmPool controller replaces a Pod whose container exited
-    non-zero with a `cause` (R10).
+    non-zero with a `cause` (R10). `RuntimePodDiagnosis` turns that table
+    into one line naming the Module, its state, and reason, and drops the
+    table of any other exit, so the raw table never reaches a condition.
   - `--manifest` owns only the Data Plane flags in M2. Core flags such as
     `--health-listen` stay flags.
   - R7 is data: `Registration.AfterRunning`. The zero value

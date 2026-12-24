@@ -21,8 +21,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
@@ -54,6 +56,42 @@ func PlanTerminalRuntime(pod *corev1.Pod, boundActiveExec bool) *TerminalRuntime
 	return plan
 }
 
+// moduleDiagnosisMessageLimit bounds the Module message in one diagnosis
+// line.
+const moduleDiagnosisMessageLimit = 256
+
+// terminationDiagnosis renders a container's termination message for the
+// diagnosis. rc-kube writes its Module table there: a non-zero exit with a
+// cause becomes one line naming the required Module that ended the run, and
+// any other table says nothing worth keeping. Other messages pass unchanged.
+func terminationDiagnosis(terminated *corev1.ContainerStateTerminated) string {
+	report, err := podmanifest.DecodeTerminationMessage(terminated.Message)
+	if err != nil {
+		return terminated.Message
+	}
+
+	if terminated.ExitCode == 0 || report.Cause == "" {
+		return ""
+	}
+
+	cause, found := lo.Find(report.Modules, func(status podmanifest.ModuleStatus) bool { return status.Name == report.Cause })
+	if !found {
+		return "Module " + report.Cause + " ended the run"
+	}
+
+	line := fmt.Sprintf("Module %s is %s (%s)", cause.Name, cause.State, cause.Reason)
+	if cause.Message == "" {
+		return line
+	}
+
+	message := []rune(cause.Message)
+	if len(message) > moduleDiagnosisMessageLimit {
+		message = append(message[:moduleDiagnosisMessageLimit-3], []rune("...")...)
+	}
+
+	return line + ": " + string(message)
+}
+
 // RuntimePodDiagnosis retains node disruptions even when a graceful supervisor
 // exit produces Succeeded with no Pod-level reason. No workload logs are copied
 // into status; transcripts remain on home storage and Pod logs need a log sink.
@@ -77,7 +115,7 @@ func RuntimePodDiagnosis(pod *corev1.Pod) string {
 			}
 
 			if terminated != nil {
-				parts = append(parts, fmt.Sprintf("container %s exitCode=%d signal=%d reason=%s finishedAt=%s: %s", status.Name, terminated.ExitCode, terminated.Signal, terminated.Reason, terminated.FinishedAt.UTC().Format(time.RFC3339), terminated.Message))
+				parts = append(parts, fmt.Sprintf("container %s exitCode=%d signal=%d reason=%s finishedAt=%s: %s", status.Name, terminated.ExitCode, terminated.Signal, terminated.Reason, terminated.FinishedAt.UTC().Format(time.RFC3339), terminationDiagnosis(terminated)))
 			}
 
 			if waiting := status.State.Waiting; waiting != nil {

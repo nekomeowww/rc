@@ -246,3 +246,34 @@ func TestDeviceWarmClaimOwnership(t *testing.T) {
 		assert.Equal(t, deviceobj.DeviceStatePVCName(dev.Name), h.device(dev.Name).Status.StateVolumeClaimName)
 	})
 }
+
+func TestDeviceWarmClaimPaused(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// runRuntime assumed every newly claimed warm Pod was paused and set
+	// status.phase to Paused, and pause() skips the Pause RPC when the phase
+	// already says Paused. A pool with pauseWhenReady: false keeps its
+	// guests running, so a Device claimed from it with desiredState Paused
+	// reported Paused and Ready while its guest ran.
+	//
+	// pause() now always asks the guest to pause in the pass that claimed it.
+	t.Run("pauses a running guest claimed from a pool that does not pause when ready", func(t *testing.T) {
+		t.Parallel()
+
+		dev := sampleDevice("duo-claim-paused")
+		dev.Spec.WarmPoolName = testWarmPoolName
+		dev.Spec.DesiredState = devicesv1alpha1.DeviceDesiredStatePaused
+		h := newHarness(t, []client.Object{sampleDeviceDefinition()})
+		newWarmPoolWith(t, h, 1, func(pool *devicesv1alpha1.DeviceWarmPool) {
+			pool.Spec.PauseWhenReady = ptr.To(false)
+		})
+		require.NoError(t, h.base.Create(h.ctx, dev))
+
+		h.mustReconcile(dev.Name)
+
+		require.Equal(t, devicesv1alpha1.DevicePhasePaused, h.device(dev.Name).Status.Phase)
+		assert.Equal(t, 1, h.lc.pauseCalls, "the claimed guest is asked to pause")
+	})
+}

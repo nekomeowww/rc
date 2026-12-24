@@ -141,7 +141,8 @@ func runRuntime(run *pass) (reconcilex.Observation, error) {
 	run.recordRuntime()
 
 	if run.claimedWarmPod {
-		// A warm replica waits paused; resume it below.
+		// A warm replica usually waits paused; resume it below. pause()
+		// does not trust this for a pool that keeps its guests running.
 		dev.Status.Phase = devicesv1alpha1.DevicePhasePaused
 	}
 
@@ -409,7 +410,10 @@ func describeApplied(def *runtimedef.AppliedDefinition) string {
 func (s *pass) pause() (reconcilex.Observation, error) {
 	dev := s.Object()
 
-	if dev.Status.Phase != devicesv1alpha1.DevicePhasePaused && s.pod.Status.PodIP != "" {
+	// A just-claimed warm guest is recorded as Paused but runs when its pool
+	// sets pauseWhenReady: false, so it is always asked to pause. Pause is
+	// a no-op for a paused guest.
+	if (dev.Status.Phase != devicesv1alpha1.DevicePhasePaused || s.claimedWarmPod) && s.pod.Status.PodIP != "" {
 		lc, err := s.lifecycle(s.pod)
 		if err != nil {
 			return reconcilex.Observation{}, err

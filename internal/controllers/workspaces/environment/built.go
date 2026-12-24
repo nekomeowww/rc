@@ -125,8 +125,12 @@ func actBuilt(pass *environmentPass) (reconcilex.Observation, error) {
 	build.Request = workspaceobj.EnvironmentBuildPodRequest(pod)
 	build.Attempt = workspaceobj.EnvironmentBuildPodAttempt(pod)
 
-	if pod.Status.Phase == corev1.PodFailed && build.Request < env.Spec.BuildRequest {
-		// A retry of the same EnvSpec replaces the failed build.
+	finished := pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
+	if finished && build.Request < env.Spec.BuildRequest {
+		// A retry of the same EnvSpec replaces the finished build. A
+		// promoted build makes its digest current, so a Succeeded Pod here
+		// left a result that could not be promoted, or finished after the
+		// newer request; either way that request asks for a new build.
 		env.Status.Build = environmentbuild.NewStatus(workspacesv1alpha1.EnvironmentBuildPhasePending, "", digest, env.Spec.BuildRequest, 1)
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonBuilding, "Retrying the failed build of this EnvSpec for build request %d", env.Spec.BuildRequest), deleteBuild(pass, pod)

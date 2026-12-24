@@ -729,3 +729,52 @@ func TestReadRevisionContent(t *testing.T) {
 		}
 	})
 }
+
+// ROOT CAUSE:
+//
+// A build Pod that succeeded but left no readable result is reported as a
+// failed build. actBuilt replaced a build for a newer spec.buildRequest
+// only when the Pod phase was Failed, so the Succeeded Pod stayed, every
+// pass decoded the same unusable result, and the build could never be
+// retried.
+//
+// A newer spec.buildRequest now replaces a finished build Pod in either
+// terminal phase.
+func TestBuildRequestRetry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("replaces a succeeded build Pod whose result cannot be read", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("build-unreadable-result")
+		withRegressionEnvSpec(env)
+		env.Spec.BuildRequest = 1
+		env.Generation = 2
+
+		claimName := volumeclaim.Name(volumeclaim.EnvironmentBuild, env.Name, 2)
+		pod := succeededBuildPod(t, env, claimName)
+		pod.Status.ContainerStatuses = nil // The apply container wrote no result.
+		pod.Annotations[workspaceobj.EnvironmentBuildRequestAnnotation] = "0"
+		pod.Annotations[workspaceobj.EnvironmentBuildAttemptAnnotation] = "1"
+		env.Status.Build = environmentbuild.NewStatus(workspacesv1alpha1.EnvironmentBuildPhaseFailed, pod.Name, pod.Annotations[environmentbuild.DigestAnnotation], 0, 1)
+
+		fixture := newRegressionFixture(t, env,
+			regressionEnvSpecSource(),
+			boundClaim(t, env, env.Status.CurrentVolumeClaimName),
+			boundClaim(t, env, claimName),
+			pod,
+		)
+		r := fixture.reconciler(fixture.server)
+
+		for range 2 {
+			require.NoError(t, fixture.reconcile(r))
+		}
+
+		current := new(corev1.Pod)
+		if fixture.exists(current, pod.Name) {
+			assert.Equal(t, "1", current.Annotations[workspaceobj.EnvironmentBuildRequestAnnotation], "the build Pod is replaced for build request 1")
+		}
+
+		assert.Equal(t, int64(1), fixture.environment().Status.Build.Request, "status.build follows build request 1")
+	})
+}

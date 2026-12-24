@@ -79,6 +79,9 @@ type X86SimDriverConfig struct {
 	HingeMinAngle     int32
 	HingeMaxAngle     int32
 	SupportedButtons  []devicev1alpha1.HardwareButton
+	// Listen binds the display proxy port and the loopback port handed to
+	// x86sim serve. Nil uses net.ListenConfig.Listen.
+	Listen func(ctx context.Context, network, address string) (net.Listener, error)
 }
 
 // X86SimDriver drives a rootless x86sim process inside a Device Pod using pkg/x86sim.
@@ -130,6 +133,10 @@ func NewX86SimDriver(cfg X86SimDriverConfig) *X86SimDriver {
 	cfg.RuntimeBuild = strings.TrimSpace(cfg.RuntimeBuild)
 	cfg.DisplayListenHost = strings.TrimSpace(cfg.DisplayListenHost)
 	cfg.AssetLinks = append([]x86sim.AssetLink(nil), cfg.AssetLinks...)
+
+	if cfg.Listen == nil {
+		cfg.Listen = (&net.ListenConfig{}).Listen
+	}
 
 	if len(cfg.SupportedButtons) == 0 {
 		cfg.SupportedButtons = DefaultX86SimButtons()
@@ -702,7 +709,7 @@ func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan s
 
 	// Bind the external display port before allocating the ephemeral loopback
 	// upstream port so the kernel never hands out DisplayPort as upstreamAddr.
-	publicListener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", publicAddr)
+	publicListener, err := d.cfg.Listen(context.Background(), "tcp", publicAddr)
 	if err != nil {
 		_ = terminateProcessGroup(guestCmd.Process, true)
 		_ = guestCmd.Wait()
@@ -710,7 +717,7 @@ func (d *X86SimDriver) startDisplayServer(guestCmd *exec.Cmd) (*exec.Cmd, chan s
 		return nil, nil, nil, fmt.Errorf("listen display stream proxy %s: %w", publicAddr, err)
 	}
 
-	upstreamAddr, err := allocateLoopbackAddr()
+	upstreamAddr, err := d.allocateLoopbackAddr()
 	if err != nil {
 		_ = publicListener.Close()
 		_ = terminateProcessGroup(guestCmd.Process, true)
@@ -767,8 +774,14 @@ func (d *X86SimDriver) startServeProcess(listenAddr string, guestCmd *exec.Cmd) 
 	return serve, nil
 }
 
-func allocateLoopbackAddr() (string, error) {
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+// allocateLoopbackAddr picks a free loopback port for x86sim serve, which
+// binds it in its own process.
+//
+// NOTICE: the port is free between this close and the serve process's bind,
+// so another process can take it first. x86sim serve accepts only an
+// address, not an inherited socket, so the window cannot be closed here.
+func (d *X86SimDriver) allocateLoopbackAddr() (string, error) {
+	ln, err := d.cfg.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", fmt.Errorf("allocate loopback display port: %w", err)
 	}

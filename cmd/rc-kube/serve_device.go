@@ -83,7 +83,9 @@ type serveDeviceOptions struct {
 	autoStart            bool
 	pauseWhenReady       bool
 	allowUnauthenticated bool
-	listen               func(ctx context.Context, network, address string) (net.Listener, error)
+	// listen binds the lifecycle, hardware, and display sockets. Nil uses
+	// net.ListenConfig.Listen.
+	listen func(ctx context.Context, network, address string) (net.Listener, error)
 }
 
 func (o *serveDeviceOptions) AddFlags(fs *pflag.FlagSet) {
@@ -147,14 +149,18 @@ func (o *serveDeviceOptions) applyEnvDefaults(cmd *cobra.Command) error {
 }
 
 func newServeDeviceCommand() *cobra.Command {
-	var opts serveDeviceOptions
+	return newServeDeviceCommandFor(new(serveDeviceOptions))
+}
 
+// newServeDeviceCommandFor binds the command's flags to opts. Fields that are
+// not flags, such as the listen hook, keep the values opts already has.
+func newServeDeviceCommandFor(opts *serveDeviceOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "serve-device",
 		Short: "Serve internal DeviceLifecycleService and optional DeviceHardwareService gRPC endpoints",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runServeDevice(cmd, &opts)
+			return runServeDevice(cmd, opts)
 		},
 	}
 
@@ -211,6 +217,7 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		AssetLinks:      assetLinks,
 		Output:          cmd.ErrOrStderr(),
 		Foldable:        opts.foldable,
+		Listen:          opts.listen,
 	}
 
 	drv := sandboxdevice.NewX86SimDriver(drvCfg)

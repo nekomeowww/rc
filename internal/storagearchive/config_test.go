@@ -422,3 +422,56 @@ func TestCredentialsApplyToSecret(t *testing.T) {
 		assert.False(t, ok)
 	})
 }
+
+func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
+	t.Parallel()
+
+	envSecrets := Config{
+		StaticAccessKeyID:     "ak-env",
+		StaticSecretAccessKey: "sk-env",
+		RepoPasswordSecret:    "repo-pass",
+	}
+
+	merged := envSecrets.WithManagerConfig(managerconfig.StorageArchiveConfig{
+		ClusterName:   "cluster-a",
+		Bucket:        "archive-bucket",
+		Region:        "us-west-2",
+		Endpoint:      "https://s3.example.test",
+		AccessRoleARN: "arn:aws:iam::123456789012:role/archive",
+	})
+
+	assert.Equal(t, "cluster-a", merged.ClusterName)
+	assert.Equal(t, "archive-bucket", merged.DefaultBucket)
+	assert.Equal(t, "us-west-2", merged.DefaultRegion)
+	assert.Equal(t, "https://s3.example.test", merged.Endpoint)
+	assert.Equal(t, "arn:aws:iam::123456789012:role/archive", merged.AccessRoleARN)
+	assert.Equal(t, "ak-env", merged.StaticAccessKeyID)
+	assert.Equal(t, "sk-env", merged.StaticSecretAccessKey)
+	assert.Equal(t, "repo-pass", merged.RepoPasswordSecret)
+}
+
+func TestStorageArchiveSessionDurationConfig(t *testing.T) {
+	assert.Equal(t, time.Hour, (Config{}).SessionDurationOrDefault(), "default STS session duration is 1 hour")
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "2h")
+
+	cfg, err := LoadConfigFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour, cfg.SessionDuration)
+	assert.Equal(t, 2*time.Hour, cfg.SessionDurationOrDefault())
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "10m")
+
+	_, err = LoadConfigFromEnv()
+	require.Error(t, err)
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "13h")
+
+	_, err = LoadConfigFromEnv()
+	require.Error(t, err)
+
+	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "15m500ms")
+
+	_, err = LoadConfigFromEnv()
+	require.Error(t, err)
+}

@@ -47,6 +47,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
@@ -1042,3 +1043,56 @@ const (
 	testClaimEventKind         = "PersistentVolumeClaim"
 	testRuntimeContainerName   = "runtime"
 )
+
+func resolveWorkspaceBase(
+	ctx context.Context,
+	reconciler *WorkspaceReconciler,
+	ws *workspacesv1alpha1.Workspace,
+) (*workspaceobj.ResolvedWorkspace, error) {
+	mgrCfg, err := reconciler.resolveManagerConfig(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+
+	resolved, err := workspaceobj.PlanPlatform(ws, mgrCfg)
+	if err != nil {
+		return resolved, err
+	}
+
+	err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveEnvironments(ctx, reconciler.kube().Client())
+
+	return resolved, err
+}
+
+// newTestDomainWorkspace wraps ws for a direct domain call, with its current
+// status as the recorded status of the pass.
+func newTestDomainWorkspace(ws *workspacesv1alpha1.Workspace, resolved *workspaceobj.ResolvedWorkspace) *workspace.Workspace {
+	return &workspace.Workspace{
+		Raw:      ws,
+		Plan:     resolved,
+		Recorded: ws.Status.DeepCopy(),
+	}
+}
+
+// recordTestArchiveStatus stands in for the status write between two passes:
+// the archive status the last call planned becomes the recorded status.
+func recordTestArchiveStatus(ws *workspace.Workspace) {
+	ws.Recorded.StorageArchive = ws.Plan.StorageArchiveStatus.DeepCopy()
+}
+
+const worktreeHolderIndexName = workspace.WorktreeHolderIndex
+
+const repositoryHolderIndexName = workspace.RepositoryHolderIndex
+
+func repositoryHolderNames(obj client.Object) []string {
+	return workspace.RepositoryHolderIndexValues(obj)
+}
+
+func worktreeHolderNames(obj client.Object) []string {
+	worktree, ok := obj.(*repositoriesv1alpha1.Worktree)
+	if !ok {
+		return nil
+	}
+
+	return workspace.WorktreeHolderIndexValues(worktree)
+}

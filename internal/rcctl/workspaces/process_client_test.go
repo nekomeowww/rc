@@ -36,6 +36,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 )
 
@@ -154,7 +155,7 @@ func TestLogsNeverFallBackAfterALiveRead(t *testing.T) {
 		Status: workspacesv1alpha1.WorkspaceExecStatus{RuntimePodName: pod.Name, RuntimePodUID: string(pod.UID)},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
-	processes := &ProcessClient{Kube: kube, Runtime: processruntime.NewKubeRuntime(partialLogExecutor{}), Config: &rest.Config{}}
+	processes := &ProcessClient{Kube: kube, Runtime: podexec.NewKubeRuntime(partialLogExecutor{}), Config: &rest.Config{}}
 
 	var output, errorOutput bytes.Buffer
 
@@ -201,7 +202,7 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			processes := &ProcessClient{Kube: kube, Runtime: processruntime.NewKubeRuntime(stateExecutor{state: test.state})}
+			processes := &ProcessClient{Kube: kube, Runtime: podexec.NewKubeRuntime(stateExecutor{state: test.state})}
 			known, result := processes.RuntimeResult(t.Context(), process)
 			require.Equal(t, test.known, known)
 
@@ -220,7 +221,7 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 
 	replaced := process.DeepCopy()
 	replaced.Status.RuntimePodUID = "other-uid"
-	processes := &ProcessClient{Kube: kube, Runtime: processruntime.NewKubeRuntime(stateExecutor{state: processruntime.State{Phase: supervisorPhaseExited, ExitCode: &zero}})}
+	processes := &ProcessClient{Kube: kube, Runtime: podexec.NewKubeRuntime(stateExecutor{state: processruntime.State{Phase: supervisorPhaseExited, ExitCode: &zero}})}
 	known, _ := processes.RuntimeResult(t.Context(), replaced)
 	assert.False(t, known, "never report a result from a replacement runtime")
 }

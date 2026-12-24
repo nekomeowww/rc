@@ -17,7 +17,6 @@ limitations under the License.
 package execution
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -135,13 +134,6 @@ type HistoryPolicy struct {
 	TTLAfterFinished time.Duration `json:"ttlAfterFinished,omitempty"`
 	MaxEntries       int           `json:"maxEntries,omitempty"`
 	TranscriptTTL    time.Duration `json:"transcriptTTL,omitempty"`
-}
-
-// Runtime controls processes at the Pod exec system boundary.
-type Runtime interface {
-	Start(ctx context.Context, target Target, request StartRequest) (State, error)
-	Inspect(ctx context.Context, target Target, id string) (State, error)
-	Stop(ctx context.Context, target Target, id string) (State, error)
 }
 
 // ServiceEnvironmentPrefix names the runtime container variables that carry

@@ -40,6 +40,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
@@ -66,7 +67,7 @@ type ProcessStartRequest struct {
 
 type ProcessClient struct {
 	Kube          client.Client
-	Runtime       *processruntime.KubeRuntime
+	Runtime       *podexec.KubeRuntime
 	Config        *rest.Config
 	NameGenerator func(string) string
 }

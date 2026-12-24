@@ -39,6 +39,7 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -136,7 +137,7 @@ staged executable in-Pod with rcodesign before installing.`,
 				return err
 			}
 
-			podExecutor, err := processruntime.NewKubernetesPodExecutor(clusterClient.Config)
+			podExecutor, err := podexec.NewKubernetesPodExecutor(clusterClient.Config)
 			if err != nil {
 				return err
 			}
@@ -207,7 +208,7 @@ func resolveInstallOptions(opts installOptions) (resolvedInstallOptions, error) 
 func runInstallDevice(
 	ctx context.Context,
 	kube client.Client,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	namespace string,
 	deviceName string,
 	rawSource string,
@@ -382,7 +383,7 @@ func fetchSimulatorDeviceName(ctx context.Context, kube client.Client, namespace
 
 func runRemoteURLInstall(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	execTarget processruntime.Target,
 	x86CLI *x86sim.CLI,
 	deviceName string,
@@ -415,7 +416,7 @@ func runRemoteURLInstall(
 
 func runLocalInstall(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	execTarget processruntime.Target,
 	x86CLI *x86sim.CLI,
 	deviceName string,
@@ -492,7 +493,7 @@ func runLocalInstall(
 
 func terminateBestEffort(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	execTarget processruntime.Target,
 	x86CLI *x86sim.CLI,
 	bundleID string,
@@ -504,7 +505,7 @@ func terminateBestEffort(
 
 func cleanupStageDir(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	execTarget processruntime.Target,
 	stageDir string,
 ) {
@@ -669,7 +670,7 @@ func shouldSkipInstallEntry(baseName string) bool {
 
 func uploadInstallPayload(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	execTarget processruntime.Target,
 	stageDir string,
 	localPath string,

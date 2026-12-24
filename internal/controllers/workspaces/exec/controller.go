@@ -104,6 +104,13 @@ var execConditions = &reconcilex.ConditionSet{
 	},
 }
 
+// Runtime controls processes at the Pod exec system boundary.
+type Runtime interface {
+	Start(ctx context.Context, target processruntime.Target, request processruntime.StartRequest) (processruntime.State, error)
+	Inspect(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error)
+	Stop(ctx context.Context, target processruntime.Target, id string) (processruntime.State, error)
+}
+
 // WorkspaceExecReconciler reconciles an at-most-once command with rc-kube.
 //
 // Build it as a struct literal. The phase-table Reconciler is built once per
@@ -116,7 +123,7 @@ type WorkspaceExecReconciler struct {
 	APIReader client.Reader
 	// Scheme defaults to the scheme of Client.
 	Scheme  *runtime.Scheme
-	Runtime processruntime.Runtime
+	Runtime Runtime
 	// Config supplies hot-reloaded cluster-level defaults. SetupWithManager
 	// requires it.
 	Config *managerconfig.Store

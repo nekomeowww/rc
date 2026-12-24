@@ -72,7 +72,7 @@ import (
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/needypod"
@@ -249,13 +249,13 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	podExecutor, err := processruntime.NewKubernetesPodExecutor(mgr.GetConfig())
+	podExecutor, err := podexec.NewKubernetesPodExecutor(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "Failed to create process Pod executor")
 		os.Exit(1)
 	}
 
-	processRuntime := processruntime.NewKubeRuntime(podExecutor)
+	processRuntime := podexec.NewKubeRuntime(podExecutor)
 
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
@@ -383,7 +383,7 @@ type controllerRegistrationDeps struct {
 	archiveConfig  storagearchive.Config
 	archiveClient  storagearchive.Client
 	wsMetrics      *metrics.WorkspaceMetrics
-	processRuntime *processruntime.KubeRuntime
+	processRuntime *podexec.KubeRuntime
 }
 
 func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.Registration {

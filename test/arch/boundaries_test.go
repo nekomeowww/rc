@@ -313,48 +313,6 @@ type exception struct {
 
 var exceptions = []exception{
 	{
-		Rule:   "P2",
-		From:   "internal/execution",
-		To:     "net/http",
-		Reason: "kube_runtime.go is the Pod exec client and still lives with the process wire contract",
-	},
-	{
-		Rule:   "P2",
-		From:   "internal/execution",
-		To:     "k8s.io/client-go/kubernetes",
-		Reason: "kube_runtime.go is the Pod exec client and still lives with the process wire contract",
-	},
-	{
-		Rule:   "P2",
-		From:   "internal/execution",
-		To:     "k8s.io/client-go/kubernetes/scheme",
-		Reason: "kube_runtime.go is the Pod exec client and still lives with the process wire contract",
-	},
-	{
-		Rule:   "P2",
-		From:   "internal/execution",
-		To:     "k8s.io/client-go/rest",
-		Reason: "kube_runtime.go is the Pod exec client and still lives with the process wire contract",
-	},
-	{
-		Rule:   "P2",
-		From:   "internal/execution",
-		To:     "k8s.io/client-go/tools/remotecommand",
-		Reason: "kube_runtime.go is the Pod exec client and still lives with the process wire contract",
-	},
-	{
-		Rule:   "P2",
-		From:   "internal/execution",
-		To:     "k8s.io/streaming/pkg/httpstream",
-		Reason: "kube_runtime.go is the Pod exec client and still lives with the process wire contract",
-	},
-	{
-		Rule:   "B4",
-		From:   "cmd/rc-kube",
-		To:     "k8s.io/client-go/tools/remotecommand",
-		Reason: "rc-kube links the Pod exec client through internal/execution until it moves out of the wire contract",
-	},
-	{
 		Rule:   "P8",
 		From:   "internal/rcctl/audit",
 		To:     "internal/managerconfig",

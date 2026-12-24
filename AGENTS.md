@@ -22,7 +22,8 @@ internal/common/*              Wire contract shared by rc-manager, rc-kube, and 
 internal/rckube/*              In-Pod rc-kube daemon (actions, osprocess)
 internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, rckube)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
-internal/execution/*           Workspace execution runtime, activation, and service specs
+internal/execution/*           Workspace execution wire contract: process, activation, environment, and service specs
+internal/k8s/*                 Manager-side and rcctl Kubernetes rendering and clients that know the rc wire contract (podexec)
 internal/metrics/*             Manager-only OpenTelemetry metrics
 internal/testutil/*            Shared unit-test fixtures (k8stest scheme, fake client, call counters)
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)

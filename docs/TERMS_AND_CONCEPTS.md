@@ -384,18 +384,21 @@ name.
 
 ### Pod Manifest
 
-**Proposed.** The document the manager renders from a Workspace Plan to tell
+The typed, versioned document (`internal/common/podmanifest`) that tells
 `rc-kube` which Modules run in each container of a Pod, and in which mode.
 It holds no secrets and only values that the WarmPool claim match covers.
+`rc-kube serve --manifest` reads it; until the manager renders it (slice M5),
+`rc-kube serve` builds the same document from its legacy flags.
 
 *Avoid*: Pod config, runtime manifest.
 
 ### Module
 
-**Proposed.** One part of `rc-kube` inside a Pod that can be checked,
-started, and reported, such as the Docker daemon proxy or an SSH Data Plane
-listener. A Feature can need several Modules. Core Modules belong to no
-Feature and always run.
+One part of `rc-kube` inside a Pod that can be checked, started, and
+reported, such as the Supervisor or an SSH Data Plane listener
+(`internal/rckube/module`). A Feature can need several Modules. Core Modules
+belong to no Feature. The Runner starts the Modules of one container in
+dependency order and stops them in reverse; `rc-kube modules` lists them.
 
 *Avoid*: plugin, unit, service, Feature.
 
@@ -411,8 +414,9 @@ they start.
 
 ### Module State
 
-**Proposed.** Where a Module is in its life in one container run:
-`Disabled` (not in the Pod Manifest), `Unavailable` (cannot run here),
+Where a Module is in its life in one container run:
+`Disabled` (not in the Pod Manifest, or a Core Module without settings),
+`Unavailable` (cannot run here),
 `Starting`, `Running`, or `Failed`. Each state except `Starting` and
 `Running` has a reason from a closed set.
 

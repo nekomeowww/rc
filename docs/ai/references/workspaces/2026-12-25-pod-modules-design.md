@@ -581,6 +581,23 @@ Nothing else changes. Given `--features` (the JSON of
   Module `Running`.
 - Done when: `rc-kube modules` lists the core and Data Plane Modules, and the
   manager decodes the table from a failed container.
+- As built:
+  - The Module host is `module.Runner` (`NewRunner`), not `NewHost`, so
+    `module.Host` keeps meaning the Probe boundary.
+  - `PrepareServices` stays a step before the Runner. It must clear the
+    service variables before any Module runs, and its result configures the
+    Supervisor that the Supervisor and Data Plane Modules share. The
+    `services` row of section 8 is part of the `supervisor` Module.
+  - Shell activation, the edit-session baseline, and initialize actions are
+    separate core Modules (`shell-activation`, `edit-session`,
+    `initialize-actions`), so the table names the step that failed.
+  - A core Module whose flag is absent is `Disabled` with reason
+    `NotConfigured`. A manifest Module that is off keeps `NotInManifest`.
+  - The termination table adds `"cause"`, the required Module that ended the
+    run. The WarmPool controller replaces a Pod whose container exited
+    non-zero with a `cause` (R10).
+  - `--manifest` owns only the Data Plane flags in M2. Core flags such as
+    `--health-listen` stay flags.
 
 ### M3: Docker Module
 

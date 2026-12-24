@@ -24,9 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -41,10 +39,12 @@ import (
 
 const condReachable = "Reachable"
 
-var reachableConditions = &reconcilex.ConditionSet{
-	Ready:       condReady,
-	ReadyReason: condReady,
-	Types:       []*reconcilex.ConditionType{{Name: condReachable, CountsTowardReady: true}},
+func reachableConditions() *reconcilex.ConditionSet {
+	return &reconcilex.ConditionSet{
+		Ready:       condReady,
+		ReadyReason: condReady,
+		Types:       []*reconcilex.ConditionType{{Name: condReachable, CountsTowardReady: true}},
+	}
 }
 
 type widgetState = *reconcilex.Pass[*Widget]
@@ -64,34 +64,6 @@ func reachablePhases(runs *int) []*reconcilex.Phase[widgetState] {
 	}
 }
 
-// cluster is a fake API server holding objs, and a Reconcile for the Widget
-// "w" through the Reconciler New builds from ctl.
-func cluster(t *testing.T, ctl *reconcilex.Controller[*Widget, widgetState], objs ...client.Object) (client.Client, func()) {
-	t.Helper()
-
-	scheme := widgetScheme(t)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&Widget{}).WithObjects(objs...).Build()
-
-	r, err := reconcilex.New("widget", reconcilex.NewKube(c, reconcilex.WithScheme(scheme)), ctl)
-	require.NoError(t, err)
-
-	return c, func() {
-		t.Helper()
-
-		_, err := r.Reconcile(context.Background(), ctrl.Request{Namespace: testNamespace, Name: "w"})
-		require.NoError(t, err)
-	}
-}
-
-func getWidget(t *testing.T, c client.Client) *Widget {
-	t.Helper()
-
-	var w Widget
-	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "w"}, &w))
-
-	return &w
-}
-
 func TestNewController(t *testing.T) {
 	t.Parallel()
 
@@ -100,13 +72,15 @@ func TestNewController(t *testing.T) {
 
 		var runs int
 
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, reachablePhases(&runs))
-		c, reconcile := cluster(t, ctl, newWidget("w", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"))
+		r := h.reconciler(reconcilex.NewController(reachableConditions(), widgetConditionsOf, passAsState, reachablePhases(&runs)))
 
-		reconcile()
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
 
-		w := getWidget(t, c)
 		assert.Equal(t, 1, runs)
+
+		w := h.widget()
 		assert.Equal(t, metav1.ConditionTrue, condition(t, w, condReachable).Status)
 		assert.Equal(t, "Answered", condition(t, w, condReachable).Reason)
 		assert.Equal(t, metav1.ConditionTrue, condition(t, w, condReady).Status, "Ready is derived from Reachable")
@@ -121,16 +95,17 @@ func TestWithObservedGeneration(t *testing.T) {
 	t.Run("records the generation a complete pass observed", func(t *testing.T) {
 		t.Parallel()
 
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, reachablePhases(new(int)),
-			reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
-		)
 		widget := newWidget("w", "busybox")
 		widget.Generation = 3
-		c, reconcile := cluster(t, ctl, widget)
+		h := newHarness(t, widget)
+		r := h.reconciler(reconcilex.NewController(reachableConditions(), widgetConditionsOf, passAsState, reachablePhases(new(int)),
+			reconcilex.WithObservedGeneration(widgetObservedGeneration),
+		))
 
-		reconcile()
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
 
-		assert.Equal(t, int64(3), getWidget(t, c).Status.ObservedGeneration)
+		assert.Equal(t, int64(3), h.widget().Status.ObservedGeneration)
 	})
 }
 
@@ -142,49 +117,56 @@ func TestWithFinalizer(t *testing.T) {
 	t.Run("adds the finalizer on the first pass", func(t *testing.T) {
 		t.Parallel()
 
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, reachablePhases(new(int)),
+		h := newHarness(t, newWidget("w", "busybox"))
+		r := h.reconciler(reconcilex.NewController(reachableConditions(), widgetConditionsOf, passAsState, reachablePhases(new(int)),
 			reconcilex.WithFinalizer(finalizer, func(*reconcilex.Pass[*Widget]) (bool, error) { return true, nil }),
-		)
-		c, reconcile := cluster(t, ctl, newWidget("w", "busybox"))
+		))
 
-		reconcile()
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
 
-		assert.Equal(t, []string{finalizer}, getWidget(t, c).Finalizers)
+		assert.Equal(t, []string{finalizer}, h.widget().Finalizers)
 	})
 
 	t.Run("runs the cleanup instead of the phases until it reports done", func(t *testing.T) {
 		t.Parallel()
 
 		var (
-			phaseRuns    int
-			cleanupRuns  int
-			cleanupReady bool
+			phaseRuns   int
+			cleanupRuns int
+			cleanupDone bool
 		)
 
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, reachablePhases(&phaseRuns),
+		h := newHarness(t, newWidget("w", "busybox"))
+		r := h.reconciler(reconcilex.NewController(reachableConditions(), widgetConditionsOf, passAsState, reachablePhases(&phaseRuns),
 			reconcilex.WithFinalizer(finalizer, func(*reconcilex.Pass[*Widget]) (bool, error) {
 				cleanupRuns++
-				return cleanupReady, nil
+				return cleanupDone, nil
 			}),
-		)
-		c, reconcile := cluster(t, ctl, newWidget("w", "busybox"))
+		))
 
-		reconcile()
-		require.NoError(t, c.Delete(context.Background(), getWidget(t, c)))
+		// The first pass adds the finalizer; then the Widget is deleted.
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
 
 		phaseRuns = 0
 
-		reconcile()
+		// The cleanup is not done yet.
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
 
 		assert.Equal(t, 1, cleanupRuns)
 		assert.Zero(t, phaseRuns, "the phases do not run while the object is deleted")
-		assert.Equal(t, []string{finalizer}, getWidget(t, c).Finalizers, "the finalizer stays until the cleanup is done")
+		assert.Equal(t, []string{finalizer}, h.widget().Finalizers, "the finalizer stays until the cleanup is done")
 
-		cleanupReady = true
+		// The cleanup reports done.
+		cleanupDone = true
 
-		reconcile()
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
 
-		err := c.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "w"}, &Widget{})
+		err = h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "w"}, &Widget{})
 		assert.True(t, apierrors.IsNotFound(err), "removing the last finalizer lets the API server delete the object")
 	})
 }
@@ -196,16 +178,16 @@ func TestWithObserveDeletion(t *testing.T) {
 
 	// deletedWidget is a Widget that is being deleted but that another
 	// controller still holds with its own finalizer.
-	deletedWidget := func(t *testing.T, ctl *reconcilex.Controller[*Widget, widgetState]) (client.Client, func()) {
+	deletedWidget := func(t *testing.T) *harness {
 		t.Helper()
 
 		w := newWidget("w", "busybox")
 		w.Finalizers = []string{foreign}
 
-		c, reconcile := cluster(t, ctl, w)
-		require.NoError(t, c.Delete(context.Background(), getWidget(t, c)))
+		h := newHarness(t, w)
+		require.NoError(t, h.client.Delete(context.Background(), h.widget()))
 
-		return c, reconcile
+		return h
 	}
 
 	t.Run("reports why an object others hold still exists", func(t *testing.T) {
@@ -213,18 +195,19 @@ func TestWithObserveDeletion(t *testing.T) {
 
 		var phaseRuns int
 
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, reachablePhases(&phaseRuns),
+		h := deletedWidget(t)
+		r := h.reconciler(reconcilex.NewController(reachableConditions(), widgetConditionsOf, passAsState, reachablePhases(&phaseRuns),
 			reconcilex.WithObserveDeletion(func(p *reconcilex.Pass[*Widget]) error {
 				// Change status in memory only; the runner writes it once.
 				p.Object().Status.PodName = "waiting for " + foreign
 				return nil
 			}),
-		)
-		c, reconcile := deletedWidget(t, ctl)
+		))
 
-		reconcile()
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
 
-		w := getWidget(t, c)
+		w := h.widget()
 		assert.Equal(t, "waiting for "+foreign, w.Status.PodName)
 		assert.Zero(t, phaseRuns, "the phases do not run while the object is deleted")
 		assert.Equal(t, []string{foreign}, w.Finalizers, "the runner adds no finalizer of its own")
@@ -235,13 +218,13 @@ func TestWithObserveDeletion(t *testing.T) {
 
 		var phaseRuns int
 
-		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, reachablePhases(&phaseRuns))
-		c, reconcile := deletedWidget(t, ctl)
+		h := deletedWidget(t)
+		r := h.reconciler(reconcilex.NewController(reachableConditions(), widgetConditionsOf, passAsState, reachablePhases(&phaseRuns)))
 
-		reconcile()
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
 
-		w := getWidget(t, c)
 		assert.Zero(t, phaseRuns)
-		assert.Empty(t, w.Status.Conditions, "nothing is written")
+		assert.Empty(t, h.widget().Status.Conditions, "nothing is written")
 	})
 }

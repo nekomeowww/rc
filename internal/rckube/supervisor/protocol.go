@@ -19,6 +19,7 @@ package supervisor
 import (
 	"time"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
@@ -51,6 +52,8 @@ type protocolResponse struct {
 	// recorded since the supervisor started.
 	LastActivity *time.Time   `json:"lastActivity,omitempty"`
 	Diagnostics  *Diagnostics `json:"diagnostics,omitempty"`
-	Error        string       `json:"error,omitempty"`
-	Code         string       `json:"code,omitempty"`
+	// Modules answers the modules action.
+	Modules *podmanifest.ModuleReport `json:"modules,omitempty"`
+	Error   string                    `json:"error,omitempty"`
+	Code    string                    `json:"code,omitempty"`
 }

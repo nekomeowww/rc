@@ -25,12 +25,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 
+	"github.com/nekomeowww/rc/internal/common/podlayout"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/rckube/module"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/output"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -38,6 +42,7 @@ import (
 
 type modulesOptions struct {
 	probe             bool
+	socketPath        string
 	runtimeDefinition string
 	blockDevices      []string
 	spiffeDir         string
@@ -51,17 +56,17 @@ type probeReport struct {
 }
 
 // newModulesCommand returns the rc-kube modules subcommand.
-//
-// TODO: without --probe, the command is meant to list Module states from the
-// Supervisor socket (design section 5, "Listing"). The Module host that owns
-// those states lands in slice M2; until then --probe is required.
 func newModulesCommand() *cobra.Command {
 	var opts modulesOptions
 
 	cmd := &cobra.Command{
-		Use:   "modules --probe",
-		Short: "Report what this Pod provides for the Features its runtime claims",
-		Long: `Run every read-only Probe and print what it observed and which
+		Use:   "modules [--probe]",
+		Short: "List the Modules of this container, or report what this Pod provides",
+		Long: `Without --probe, print the Module table of the rc-kube serve that owns
+--socket: every Module with its container, whether it is required, its state,
+the reason, and since when.
+
+With --probe, run every read-only Probe and print what it observed and which
 RuntimeDefinition capability paths it confirms or contradicts.
 
 With --runtime-definition, also compare the claims in FILE with the Probe
@@ -78,6 +83,7 @@ the Probes find. Only invalid flags or an unreadable FILE make it fail.`,
 	}
 
 	cmd.Flags().BoolVar(&opts.probe, "probe", false, "Run the Probes without starting anything")
+	cmd.Flags().StringVar(&opts.socketPath, "socket", podlayout.Current().Endpoint, "Local Unix socket or Windows named pipe of rc-kube serve")
 	cmd.Flags().StringVar(&opts.runtimeDefinition, "runtime-definition", "", "Compare the claims of a Runtime Definition or Resolved Runtime file with the Probe results")
 	cmd.Flags().StringArrayVar(&opts.blockDevices, "block-device", nil, "Block device path the block Probe checks (repeatable; default: every block device under /dev)")
 	cmd.Flags().StringVar(&opts.spiffeDir, "spiffe-dir", "", "Directory of the SPIFFE Workload API socket or PodCertificate credentials (default "+strconv.Quote(providerspiffe.DefaultSocketDir)+")")
@@ -87,13 +93,22 @@ the Probes find. Only invalid flags or an unreadable FILE make it fail.`,
 }
 
 func runModules(cmd *cobra.Command, opts modulesOptions) error {
-	if !opts.probe {
-		return errors.New("rc-kube modules needs --probe: listing Module states is not available yet")
-	}
-
 	err := opts.output.Validate(false)
 	if err != nil {
 		return err
+	}
+
+	if !opts.probe {
+		if opts.runtimeDefinition != "" || len(opts.blockDevices) > 0 || opts.spiffeDir != "" {
+			return errors.New("--runtime-definition, --block-device, and --spiffe-dir need --probe")
+		}
+
+		report, err := rcsupervisor.NewClient(opts.socketPath).Modules(cmd.Context())
+		if err != nil {
+			return fmt.Errorf("list Modules: %w", err)
+		}
+
+		return opts.output.PrintValue(cmd.OutOrStdout(), report, moduleTable(report, time.Now()))
 	}
 
 	var claims []module.Claim
@@ -163,6 +178,31 @@ func writeProbeReport(writer io.Writer, opts output.Options, report probeReport)
 	}
 
 	return opts.PrintValue(writer, report, claimTable(report.Claims))
+}
+
+func moduleTable(report podmanifest.ModuleReport, now time.Time) output.Table {
+	return output.Table{
+		Columns: []output.Column{
+			{Name: "NAME"},
+			{Name: "CONTAINER"},
+			{Name: "REQUIRED"},
+			{Name: "STATE"},
+			{Name: "REASON"},
+			{Name: "SINCE"},
+			{Name: "MESSAGE", Flexible: true, MaxWidth: 80},
+		},
+		Rows: lo.Map(report.Modules, func(status podmanifest.ModuleStatus, _ int) []any {
+			return []any{
+				status.Name,
+				status.Container,
+				lo.Ternary(status.Required, "yes", "no"),
+				status.State,
+				status.Reason,
+				now.Sub(status.Since).Round(time.Second).String(),
+				status.Message,
+			}
+		}),
+	}
 }
 
 func probeTable(results []module.ProbeResult) output.Table {

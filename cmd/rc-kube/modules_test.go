@@ -55,12 +55,20 @@ func writeClaimsFile(t *testing.T, name, content string) string {
 func TestModulesCommand(t *testing.T) {
 	t.Parallel()
 
-	t.Run("needs --probe until Module states exist", func(t *testing.T) {
+	t.Run("fails to list Modules without a running rc-kube serve", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := runModulesCommand(t)
+		_, err := runModulesCommand(t, "--socket", filepath.Join(t.TempDir(), "missing.sock"))
 
-		assert.ErrorContains(t, err, "needs --probe")
+		assert.ErrorContains(t, err, "list Modules")
+	})
+
+	t.Run("rejects probe flags without --probe", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := runModulesCommand(t, "--spiffe-dir", "/spiffe-workload-api")
+
+		assert.ErrorContains(t, err, "need --probe")
 	})
 
 	t.Run("prints every probe as JSON and succeeds whatever they find", func(t *testing.T) {

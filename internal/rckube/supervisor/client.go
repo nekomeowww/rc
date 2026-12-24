@@ -26,6 +26,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
@@ -83,6 +84,27 @@ func (client *Client) LastActivity(ctx context.Context) (time.Time, error) {
 	}
 
 	return *response.LastActivity, nil
+}
+
+// Modules returns the Module table of the rc-kube serving the endpoint.
+func (client *Client) Modules(ctx context.Context) (podmanifest.ModuleReport, error) {
+	connection, _, response, err := client.open(ctx, protocolRequest{Action: "modules"})
+	if err != nil {
+		return podmanifest.ModuleReport{}, err
+	}
+
+	defer func() { _ = connection.Close() }()
+
+	err = responseError(response)
+	if err != nil {
+		return podmanifest.ModuleReport{}, err
+	}
+
+	if response.Modules == nil {
+		return podmanifest.ModuleReport{}, errors.New("rc-kube answered the modules action without a Module table")
+	}
+
+	return *response.Modules, nil
 }
 
 // List returns every process the supervisor has recorded, newest first.

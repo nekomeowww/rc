@@ -17,35 +17,39 @@ limitations under the License.
 package main
 
 import (
-	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"sync"
-	"time"
+	"strings"
 
-	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
-	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/datad/dataplane"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	"github.com/nekomeowww/rc/internal/rckube/editsession"
+	"github.com/nekomeowww/rc/internal/rckube/module"
+	"github.com/nekomeowww/rc/internal/rckube/opsserver"
 	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
 	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
-	"github.com/nekomeowww/rc/pkg/opshttp"
 )
 
 // Supported `rc-kube serve` feature flag groups:
 //   - Supervisor (serve_supervisor.go): --socket, --health-listen, --state-dir, --transcript-scope, --stop-grace, --max-transcript-bytes
 //   - Runtime    (serve_runtime.go):    --initialize-actions, --services, --activation-file, --edit-session
-//   - DataPlane  (serve_dataplane.go):  --execd-listen, --data-plane-listen, --ssh-listen, --spiffe-socket, --gateway-spiffe-id, --data-plane-insecure
+//   - DataPlane  (internal/datad/dataplane): --execd-listen, --data-plane-listen, --ssh-listen, --spiffe-socket, --spiffe-credential-dir, --gateway-spiffe-id, --data-plane-insecure
+//   - Modules:  --manifest (owns the DataPlane flags), --termination-message-path
 type serveOptions struct {
 	supervisor supervisorOptions
 	runtime    runtimeOptions
 	dataPlane  dataplane.Options
+
+	manifest               string
+	terminationMessagePath string
 }
 
 func newServeCommand() *cobra.Command {
@@ -59,12 +63,36 @@ func newServeCommand() *cobra.Command {
 			return runServe(command, opts)
 		},
 	}
-	flags := command.Flags()
-	opts.supervisor.addFlags(flags)
-	opts.runtime.addFlags(flags)
-	opts.dataPlane.AddFlags(flags)
+	opts.addFlags(command.Flags())
 
 	return command
+}
+
+func (o *serveOptions) addFlags(flags *pflag.FlagSet) {
+	o.supervisor.addFlags(flags)
+	o.runtime.addFlags(flags)
+	o.dataPlane.AddFlags(flags)
+	flags.StringVar(&o.manifest, podmanifest.ManifestFlag, "",
+		"Base64url-encoded Pod Manifest; it is the only source of the Data Plane settings and cannot be combined with the Data Plane flags")
+	flags.StringVar(&o.terminationMessagePath, "termination-message-path", podmanifest.TerminationMessagePath,
+		"File the Module table is written to on every Module state change; nothing is written when the file does not exist")
+}
+
+// resolveManifest returns the Pod Manifest of --manifest, or the one the
+// legacy flags describe. The two never mix: there is no silent precedence.
+func (o *serveOptions) resolveManifest(flags *pflag.FlagSet) (*podmanifest.Manifest, error) {
+	if o.manifest == "" {
+		manifest := &podmanifest.Manifest{APIVersion: podmanifest.APIVersion}
+		o.dataPlane.AddToManifest(manifest)
+
+		return manifest, nil
+	}
+
+	if owned := dataplane.ChangedFlags(flags); len(owned) > 0 {
+		return nil, fmt.Errorf("--%s owns the Data Plane settings; remove %s", podmanifest.ManifestFlag, strings.Join(owned, ", "))
+	}
+
+	return podmanifest.Decode(o.manifest)
 }
 
 func runServe(command *cobra.Command, opts serveOptions) error {
@@ -72,45 +100,18 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
-	// Before anything else runs, so no other process inherits the
-	// service values Kubernetes placed in the environment.
-	services, err := rcsupervisor.PrepareServices(opts.runtime.encodedServices)
+
+	manifest, err := opts.resolveManifest(command.Flags())
 	if err != nil {
 		return err
 	}
-	// Before the initialize actions and the supervisor, so every
-	// process started without a shell inherits the Home and default
-	// activations.
-	activationDirectory := filepath.Join(podlayout.Current().Run, rcshell.ActivationDirectoryName)
-
-	if opts.runtime.activationFile != "" {
-		executableDir, err := resolveExecutableDir()
-		if err != nil {
-			return err
-		}
-
-		var activationOptions []rcshell.ActivationOption
-		if executableDir != "" {
-			activationOptions = append(activationOptions, rcshell.WithRCPath(executableDir))
-		}
-
-		err = rcshell.PrepareActivation(opts.runtime.activationFile, activationDirectory, activationOptions...)
-		if err != nil {
-			return err
-		}
-	}
-	// An edit session starts from a snapshot of its files, which
-	// `env propose` compares with its end.
-	if opts.runtime.editSession {
-		tracking := editsession.NewSessionTracking(
-			podlayout.Current().Home,
-			editsession.WithTrackedPrefix(os.Getenv(processwire.PrefixVariable)),
-		)
-
-		err := editsession.PrepareSessionBaseline(editsession.BaselineFile(), tracking)
-		if err != nil {
-			return err
-		}
+	// NOTICE: PrepareServices is not a Module. It must run before anything
+	// else, so no other process inherits the service values Kubernetes
+	// placed in the environment, and its result configures the Supervisor
+	// that the Supervisor and Data Plane Modules share.
+	services, err := rcsupervisor.PrepareServices(opts.runtime.encodedServices)
+	if err != nil {
+		return err
 	}
 
 	err = os.MkdirAll(podlayout.Current().Workspace, 0o755)
@@ -118,29 +119,35 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 		return fmt.Errorf("mkdir all: %w", err)
 	}
 
-	if opts.runtime.initializeActions != "" {
-		actions, err := lifecycle.Decode(opts.runtime.initializeActions)
-		if err != nil {
-			return err
-		}
-
-		err = lifecycleactions.Run(command.Context(), actions, nil, command.OutOrStdout(), command.ErrOrStderr())
-		if err != nil {
-			return err
-		}
-	}
-
-	err = rcsupervisor.PrepareTranscriptScope(opts.supervisor.stateDirectory, opts.supervisor.transcriptScope)
+	runner, err := newServeRunner(opts, manifest, serveDependencies{
+		services: services,
+		stdout:   command.OutOrStdout(),
+		stderr:   command.ErrOrStderr(),
+	})
 	if err != nil {
 		return err
 	}
 
+	return runner.Run(command.Context())
+}
+
+// serveDependencies are the process-level inputs of the serve Modules.
+type serveDependencies struct {
+	services []processwire.Service
+	stdout   io.Writer
+	stderr   io.Writer
+}
+
+// newServeRunner builds the Module table of the runtime container and its
+// Runner. It starts nothing.
+func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serveDependencies) (*module.Runner, error) {
 	native := podlayout.Current()
+	activationDirectory := filepath.Join(native.Run, rcshell.ActivationDirectoryName)
 
 	supervisorOptions := []rcsupervisor.Option{
 		rcsupervisor.WithRoots(native.Home, native.Workspace, native.Run),
 		rcsupervisor.WithMaxTranscriptBytes(opts.supervisor.maxTranscriptBytes),
-		rcsupervisor.WithServices(services, command.ErrOrStderr()),
+		rcsupervisor.WithServices(deps.services, deps.stderr),
 	}
 	if opts.runtime.activationFile != "" {
 		supervisorOptions = append(supervisorOptions, rcsupervisor.WithShellActivation(activationDirectory))
@@ -148,80 +155,136 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 
 	supervisor := rcsupervisor.New(opts.supervisor.stateDirectory, opts.supervisor.stopGrace, supervisorOptions...)
 
-	err = supervisor.RecoverHistory(time.Now())
-	if err != nil {
-		return fmt.Errorf("recover process history: %w", err)
-	}
+	// runner is set before Run, which is the first caller of these closures.
+	var runner *module.Runner
 
-	app := bo.New()
+	dataPlaneListener := func(name module.Name, address func(*podmanifest.DataPlane) string, newModule func() func(dataplane.NewListenerModuleParams) (*dataplane.ListenerModule, error)) module.Registration {
+		return module.Registration{
+			Name:      name,
+			Container: podmanifest.RuntimeContainerName,
+			Requires:  []module.Name{rcsupervisor.ModuleName, dataplane.IdentityModuleName},
+			Enabled: func(m *podmanifest.Manifest) bool {
+				return m.DataPlane != nil && address(m.DataPlane) != ""
+			},
+			New: func(env module.Env) (module.Module, error) {
+				identity, _ := module.Dependency[*dataplane.IdentityModule](env, dataplane.IdentityModuleName)
 
-	var (
-		serveErrMu sync.Mutex
-		serveErr   error
-	)
-
-	recordErr := func(err error) error {
-		if err != nil {
-			serveErrMu.Lock()
-			if serveErr == nil {
-				serveErr = err
-			}
-			serveErrMu.Unlock()
+				return newModule()(dataplane.NewListenerModuleParams{
+					Address:    address(env.Manifest.DataPlane),
+					Identity:   identity,
+					Insecure:   env.Manifest.InsecureDataPlane(),
+					Supervisor: supervisor,
+					Layout:     native,
+				})
+			},
 		}
-
-		return err
-	}
-	addServer := func(serve func(context.Context) error) {
-		app.Add(func(_ context.Context, lc bo.LifeCycle) error {
-			srvCtx, srvCancel := context.WithCancel(command.Context())
-			done := make(chan struct{})
-
-			lc.Append(bo.Hook{
-				OnStart: func(_ context.Context) error {
-					defer close(done)
-					return recordErr(serve(srvCtx))
-				},
-				OnStop: func(stopCtx context.Context) error {
-					srvCancel()
-
-					select {
-					case <-done:
-						return nil
-					case <-stopCtx.Done():
-						return stopCtx.Err()
-					}
-				},
-			})
-
-			return nil
-		})
 	}
 
-	cleanupDataPlane, err := opts.dataPlane.Register(command.Context(), supervisor, native, addServer)
+	// The table order is the start order wherever Requires leaves a choice.
+	// It keeps the order rc-kube serve had before Modules: activation, edit
+	// session baseline, initialize actions, the Data Plane identity, the
+	// Supervisor, the Data Plane listeners, and the health listener.
+	table := []module.Registration{
+		{
+			Name:      rcshell.ModuleName,
+			Container: podmanifest.RuntimeContainerName,
+			Core:      true,
+			Required:  true,
+			Enabled:   func(*podmanifest.Manifest) bool { return opts.runtime.activationFile != "" },
+			New: func(module.Env) (module.Module, error) {
+				executableDir, err := resolveExecutableDir()
+				if err != nil {
+					return nil, err
+				}
+
+				return rcshell.NewModule()(rcshell.NewModuleParams{
+					ActivationFile: opts.runtime.activationFile,
+					Directory:      activationDirectory,
+					RCPath:         executableDir,
+				})
+			},
+		},
+		{
+			Name:      editsession.ModuleName,
+			Container: podmanifest.RuntimeContainerName,
+			Core:      true,
+			Required:  true,
+			Enabled:   func(*podmanifest.Manifest) bool { return opts.runtime.editSession },
+			New: func(module.Env) (module.Module, error) {
+				return editsession.NewModule()(editsession.NewModuleParams{
+					Home:          native.Home,
+					TrackedPrefix: os.Getenv(processwire.PrefixVariable),
+				})
+			},
+		},
+		{
+			Name:      lifecycleactions.ModuleName,
+			Container: podmanifest.RuntimeContainerName,
+			Requires:  []module.Name{rcshell.ModuleName, editsession.ModuleName},
+			Core:      true,
+			Required:  true,
+			// NOTICE: no start timeout. Initialize actions run user work of
+			// unknown length, and rc-kube serve never bounded them.
+			Enabled: func(*podmanifest.Manifest) bool { return opts.runtime.initializeActions != "" },
+			New: func(module.Env) (module.Module, error) {
+				return lifecycleactions.NewModule()(lifecycleactions.NewModuleParams{
+					EncodedActions: opts.runtime.initializeActions,
+					Stdout:         deps.stdout,
+					Stderr:         deps.stderr,
+				})
+			},
+		},
+		{
+			Name:      dataplane.IdentityModuleName,
+			Container: podmanifest.RuntimeContainerName,
+			Enabled: func(m *podmanifest.Manifest) bool {
+				return m.DataPlane != nil && !m.InsecureDataPlane()
+			},
+			New: func(env module.Env) (module.Module, error) {
+				return dataplane.NewIdentityModule()(dataplane.NewIdentityModuleParams{Config: env.Manifest.DataPlane})
+			},
+		},
+		{
+			Name:      rcsupervisor.ModuleName,
+			Container: podmanifest.RuntimeContainerName,
+			Requires:  []module.Name{lifecycleactions.ModuleName},
+			Core:      true,
+			Required:  true,
+			New: func(module.Env) (module.Module, error) {
+				return rcsupervisor.NewModule()(rcsupervisor.NewModuleParams{
+					Supervisor:      supervisor,
+					SocketPath:      opts.supervisor.socketPath,
+					StateDirectory:  opts.supervisor.stateDirectory,
+					TranscriptScope: opts.supervisor.transcriptScope,
+					Modules:         func() podmanifest.ModuleReport { return runner.Report() },
+				})
+			},
+		},
+		dataPlaneListener(dataplane.ExecdModuleName, func(d *podmanifest.DataPlane) string { return d.ExecdListen }, dataplane.NewExecdModule),
+		dataPlaneListener(dataplane.EnvdModuleName, func(d *podmanifest.DataPlane) string { return d.EnvdListen }, dataplane.NewEnvdModule),
+		dataPlaneListener(dataplane.SSHModuleName, func(d *podmanifest.DataPlane) string { return d.SSHListen }, dataplane.NewSSHModule),
+		{
+			Name:      opsserver.ModuleName,
+			Container: podmanifest.RuntimeContainerName,
+			Core:      true,
+			Required:  true,
+			Enabled:   func(*podmanifest.Manifest) bool { return opts.supervisor.healthListen != "" },
+			New: func(module.Env) (module.Module, error) {
+				return opsserver.NewModule()(opsserver.NewModuleParams{
+					Address: opts.supervisor.healthListen,
+					Ready:   func() bool { return runner.Ready() },
+				})
+			},
+		},
+	}
+
+	var err error
+
+	runner, err = module.NewRunner(podmanifest.RuntimeContainerName, manifest, table,
+		module.WithTerminationMessagePath(opts.terminationMessagePath))
 	if err != nil {
-		return err
-	}
-	defer cleanupDataPlane()
-
-	supervisorServer := rcsupervisor.NewServer(supervisor)
-
-	if opts.supervisor.healthListen != "" {
-		opsServer := opshttp.New(
-			opts.supervisor.healthListen,
-			opshttp.WithReadinessCheck(supervisorServer.Ready),
-		)
-
-		addServer(opsServer.Start)
+		return nil, fmt.Errorf("build the rc-kube serve Module table: %w", err)
 	}
 
-	addServer(func(ctx context.Context) error {
-		return supervisorServer.Serve(ctx, opts.supervisor.socketPath)
-	})
-
-	app.Start()
-	serveErrMu.Lock()
-	err = serveErr
-	serveErrMu.Unlock()
-
-	return err
+	return runner, nil
 }

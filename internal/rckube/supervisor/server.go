@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
@@ -36,12 +37,27 @@ const protocolCodeBadRequest = "bad_request"
 // Server exposes one Supervisor over an OS-local endpoint.
 type Server struct {
 	supervisor *Supervisor
+	modules    func() podmanifest.ModuleReport
 	ready      atomic.Bool
 }
 
+// ServerOption configures NewServer.
+type ServerOption func(*Server)
+
+// WithModuleReport makes the server answer the modules action with report.
+// Without it the action answers "unknown action", like an older rc-kube.
+func WithModuleReport(report func() podmanifest.ModuleReport) ServerOption {
+	return func(server *Server) { server.modules = report }
+}
+
 // NewServer creates a local protocol server.
-func NewServer(supervisor *Supervisor) *Server {
-	return &Server{supervisor: supervisor}
+func NewServer(supervisor *Supervisor, options ...ServerOption) *Server {
+	server := &Server{supervisor: supervisor}
+	for _, option := range options {
+		option(server)
+	}
+
+	return server
 }
 
 // Ready reports whether the local supervisor endpoint is bound and accepting
@@ -52,14 +68,34 @@ func (server *Server) Ready() bool {
 
 // Serve accepts local protocol requests until ctx is cancelled.
 func (server *Server) Serve(ctx context.Context, socketPath string) error {
+	listener, err := Listen(socketPath)
+	if err != nil {
+		defer server.supervisor.Shutdown()
+
+		return err
+	}
+
+	return server.ServeListener(ctx, listener, socketPath)
+}
+
+// Listen binds the local endpoint at socketPath: a Unix socket, or a named
+// pipe on Windows.
+func Listen(socketPath string) (net.Listener, error) {
+	listener, err := listenLocal(socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("listen on rc-kube local endpoint: %w", err)
+	}
+
+	return listener, nil
+}
+
+// ServeListener accepts local protocol requests on listener, bound at
+// socketPath, until ctx is cancelled. It then stops the Supervisor's
+// processes.
+func (server *Server) ServeListener(ctx context.Context, listener net.Listener, socketPath string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer server.supervisor.Shutdown()
-
-	listener, err := listenLocal(socketPath)
-	if err != nil {
-		return fmt.Errorf("listen on rc-kube local endpoint: %w", err)
-	}
 
 	server.ready.Store(true)
 	defer server.ready.Store(false)
@@ -162,6 +198,14 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 	case "diagnostics":
 		diagnostics := server.supervisor.Diagnostics()
 		_ = writeProtocolResponse(connection, protocolResponse{Diagnostics: &diagnostics})
+	case "modules":
+		if server.modules == nil {
+			_ = writeProtocolResponse(connection, protocolResponse{Error: "unknown action", Code: protocolCodeBadRequest})
+			return
+		}
+
+		report := server.modules()
+		_ = writeProtocolResponse(connection, protocolResponse{Modules: &report})
 	case "list":
 		entries, err := server.supervisor.List()
 		if err != nil {

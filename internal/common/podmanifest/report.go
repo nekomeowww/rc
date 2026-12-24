@@ -105,6 +105,13 @@ type ModuleReport struct {
 // greater than 4096 bytes").
 const TerminationMessageLimit = 4096
 
+// TerminationMessagePath is the kubelet's default terminationMessagePath,
+// where rc-kube writes the Module table.
+//
+// Source: https://github.com/kubernetes/api/blob/v0.37.4/core/v1/types.go
+// (TerminationMessagePathDefault).
+const TerminationMessagePath = "/dev/termination-log"
+
 // terminationVersion is the "v" field of the compact termination form.
 const terminationVersion = 1
 

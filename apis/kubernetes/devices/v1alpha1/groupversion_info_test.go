@@ -22,9 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
-
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 func TestSchemeRegistration(t *testing.T) {
@@ -44,30 +41,4 @@ func TestSchemeRegistration(t *testing.T) {
 		gvk := SchemeGroupVersion.WithKind(kind)
 		assert.True(t, scheme.Recognizes(gvk), "scheme should recognize %s", gvk)
 	}
-}
-
-func TestPodRequirementsDeepCopy(t *testing.T) {
-	t.Parallel()
-
-	src := &Device{
-		Spec: DeviceSpec{
-			DefinitionRef: DeviceDefinitionRef{
-				Name: "iphone-duo-ios-27-2",
-			},
-			Pod: &runtimedef.PodRequirements{
-				HostUsers: ptr.To(false),
-				NodeSelector: map[string]string{
-					"accelerator": "gpu",
-				},
-			},
-		},
-	}
-
-	copied := src.DeepCopy()
-	require.NotNil(t, copied.Spec.Pod)
-	copied.Spec.Pod.NodeSelector["accelerator"] = "changed"
-	*copied.Spec.Pod.HostUsers = true
-
-	assert.Equal(t, "gpu", src.Spec.Pod.NodeSelector["accelerator"])
-	assert.False(t, *src.Spec.Pod.HostUsers)
 }

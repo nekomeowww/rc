@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -420,4 +421,19 @@ func condition(t *testing.T, w *Widget, condType string) metav1.Condition {
 	require.GreaterOrEqual(t, i, 0, "condition %s is missing", condType)
 
 	return w.Status.Conditions[i]
+}
+
+type stubManager struct {
+	ctrl.Manager
+
+	mapper  meta.RESTMapper
+	indexer client.FieldIndexer
+}
+
+func (m *stubManager) GetRESTMapper() meta.RESTMapper {
+	return m.mapper
+}
+
+func (m *stubManager) GetFieldIndexer() client.FieldIndexer {
+	return m.indexer
 }

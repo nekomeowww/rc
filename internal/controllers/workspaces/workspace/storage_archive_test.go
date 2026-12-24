@@ -2007,9 +2007,9 @@ func TestStorageArchiveWake(t *testing.T) {
 				Namespace: testNamespace,
 				OwnerReferences: []metav1.OwnerReference{
 					{
-						APIVersion: "apps/v1",
+						APIVersion: testForeignOwnerAPIVersion,
 						Kind:       "Deployment",
-						Name:       "other-app",
+						Name:       testForeignOwnerName,
 						UID:        types.UID("other-app-uid"),
 						Controller: new(true),
 					},
@@ -4487,7 +4487,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 				NodeName: auditTestNodeName,
 				Containers: []corev1.Container{
 					{
-						Name:  "runtime",
+						Name:  testRuntimeContainerName,
 						Image: testRuntimeImage,
 					},
 				},

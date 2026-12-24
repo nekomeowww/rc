@@ -506,9 +506,9 @@ func TestWarmPoolClaim(t *testing.T) {
 		check.NoError(f.kube.Delete(ctx, home))
 
 		foreignOwner := metav1.OwnerReference{
-			APIVersion: "apps/v1",
+			APIVersion: testForeignOwnerAPIVersion,
 			Kind:       "StatefulSet",
-			Name:       "other-app",
+			Name:       testForeignOwnerName,
 			UID:        "other-app-uid",
 			Controller: new(true),
 		}

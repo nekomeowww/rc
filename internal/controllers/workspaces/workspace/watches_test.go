@@ -44,6 +44,16 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
+const (
+	// testForeignOwnerAPIVersion and testForeignOwnerName name a controller
+	// other than rc that owns an object with a name rc derives.
+	testForeignOwnerAPIVersion = "apps/v1"
+	testForeignOwnerName       = "other-app"
+	testLateStorageClass       = "late"
+	testClaimEventKind         = "PersistentVolumeClaim"
+	testRuntimeContainerName   = "runtime"
+)
+
 func TestWorkspacesForRepositoryLease(t *testing.T) {
 	t.Parallel()
 
@@ -81,7 +91,7 @@ func TestWorkspacesForRepositoryLease(t *testing.T) {
 func TestRepositoryLeaseHandler(t *testing.T) {
 	t.Parallel()
 
-	repository := &repositoriesv1alpha1.Repository{Name: "repo", Namespace: testNamespace, UID: "repo-uid"}
+	repository := &repositoriesv1alpha1.Repository{Name: "mounted-repo", Namespace: testNamespace, UID: "repo-uid"}
 	waiting := &workspacesv1alpha1.Workspace{
 		Name:      "waiting",
 		Namespace: testNamespace,
@@ -89,17 +99,17 @@ func TestRepositoryLeaseHandler(t *testing.T) {
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Mounts: []workspacesv1alpha1.WorkspaceMount{
 				{
-					Name:          "repo",
-					Path:          "/workspace/repo",
+					Name:          "mounted-repo",
+					Path:          "/workspace/mounted-repo",
 					RepositoryRef: &workspacesv1alpha1.LocalReference{Name: repository.Name},
 				},
 			},
 		},
 	}
-	unrelated := &workspacesv1alpha1.Workspace{Name: "unrelated", Namespace: testNamespace, UID: "unrelated-uid"}
+	bystander := &workspacesv1alpha1.Workspace{Name: "bystander", Namespace: testNamespace, UID: "bystander-uid"}
 	kube := fake.NewClientBuilder().
 		WithScheme(newTestScheme(t)).
-		WithObjects(waiting, unrelated).
+		WithObjects(waiting, bystander).
 		WithIndex(&workspacesv1alpha1.Workspace{}, workspaceMountIndex.Field, func(obj client.Object) []string {
 			return mountedNames(obj.(*workspacesv1alpha1.Workspace))
 		}).
@@ -125,7 +135,7 @@ func TestRepositoryLeaseHandler(t *testing.T) {
 
 		return lease
 	}
-	sync := holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: repositoryaccess.Write}
+	sync := holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "repo-sync", UID: "repo-sync-uid", Mode: repositoryaccess.Write}
 
 	update := func(old, current *coordinationv1.Lease) []reconcile.Request {
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
@@ -176,7 +186,7 @@ func TestWorkspacesForConfigMap(t *testing.T) {
 		Namespace: testNamespace,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
-				{Name: "env"},
+				{Name: "team-env"},
 			},
 		},
 	}
@@ -207,10 +217,10 @@ func TestWorkspacesForConfigMap(t *testing.T) {
 		t.Parallel()
 
 		revision := &corev1.ConfigMap{
-			Name:      workspaceobj.EnvironmentRevisionConfigMapName("env", 2),
+			Name:      workspaceobj.EnvironmentRevisionConfigMapName("team-env", 2),
 			Namespace: testNamespace,
 			Labels: map[string]string{
-				workspaceobj.EnvironmentManagedByLabel: "env",
+				workspaceobj.EnvironmentManagedByLabel: "team-env",
 			},
 		}
 
@@ -233,7 +243,7 @@ func TestWorkspacesForStorageClass(t *testing.T) {
 			Name:      "workspace-" + owner.Name + "-home",
 			Namespace: testNamespace,
 			Spec: corev1.PersistentVolumeClaimSpec{
-				StorageClassName: new("late"),
+				StorageClassName: new(testLateStorageClass),
 			},
 			Status: corev1.PersistentVolumeClaimStatus{Phase: phase},
 		}
@@ -264,7 +274,7 @@ func TestWorkspacesForStorageClass(t *testing.T) {
 	t.Run("wakes the Workspaces whose Pending PVCs name the class", func(t *testing.T) {
 		t.Parallel()
 
-		class := &storagev1.StorageClass{Name: "late", Provisioner: "example.com/csi"}
+		class := &storagev1.StorageClass{Name: testLateStorageClass, Provisioner: "example.com/csi"}
 
 		assert.Equal(t, []reconcile.Request{
 			{NamespacedName: client.ObjectKeyFromObject(waiting)},

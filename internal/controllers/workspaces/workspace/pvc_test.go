@@ -272,9 +272,9 @@ func TestVolumeClaimExpansion(t *testing.T) {
 				Namespace: testNamespace,
 				OwnerReferences: []metav1.OwnerReference{
 					{
-						APIVersion: "apps/v1",
+						APIVersion: testForeignOwnerAPIVersion,
 						Kind:       "StatefulSet",
-						Name:       "other-app",
+						Name:       testForeignOwnerName,
 						UID:        types.UID("other-app-uid"),
 						Controller: new(true),
 					},
@@ -477,7 +477,7 @@ func TestWorkspaceHomeStorageClass(t *testing.T) {
 			Spec: workspacesv1alpha1.WorkspaceSpec{
 				Image: testRuntimeImage,
 				Storage: &workspacesv1alpha1.PersistentStorageSpec{
-					StorageClassName: "late",
+					StorageClassName: testLateStorageClass,
 					Size:             resource.MustParse("5Gi"),
 				},
 			},
@@ -509,7 +509,7 @@ func TestWorkspaceHomeStorageClass(t *testing.T) {
 			Name:      home.Name + ".missing-class",
 			Namespace: testNamespace,
 			InvolvedObject: corev1.ObjectReference{
-				Kind:      "PersistentVolumeClaim",
+				Kind:      testClaimEventKind,
 				Namespace: testNamespace,
 				Name:      home.Name,
 				UID:       home.UID,
@@ -525,7 +525,7 @@ func TestWorkspaceHomeStorageClass(t *testing.T) {
 
 		mode := storagev1.VolumeBindingWaitForFirstConsumer
 		requirements.NoError(kubeClient.Create(ctx, &storagev1.StorageClass{
-			Name: "late",
+			Name: testLateStorageClass,
 			// The fake client keeps the creationTimestamp; the API server sets it.
 			CreationTimestamp: metav1.NewTime(missingSince.Add(time.Minute)),
 			Provisioner:       "example.com/csi",

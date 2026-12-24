@@ -263,6 +263,11 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&resourcev1.ResourceClaimTemplate{}).
+		// A child name another owner holds: its change wakes the Devices
+		// that wait on the conflict.
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(conflictedDevicesMapper(mgr.GetClient()))).
+		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(conflictedDevicesMapper(mgr.GetClient()))).
+		Watches(&resourcev1.ResourceClaimTemplate{}, handler.EnqueueRequestsFromMapFunc(conflictedDevicesMapper(mgr.GetClient()))).
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
 			reconcilex.NewWatchHandler(runtimeDefinitionMapper(mgr.GetClient())),

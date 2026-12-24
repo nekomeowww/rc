@@ -21,8 +21,10 @@ import (
 	"slices"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -116,6 +118,49 @@ func runtimeDefinitionMapper(reader client.Reader) func(context.Context, ...*con
 		requests := make([]ctrl.Request, 0, len(keys))
 		for key := range keys {
 			requests = append(requests, ctrl.Request{NamespacedName: key})
+		}
+
+		return requests
+	}
+}
+
+// conflictReasons are the condition reasons a Device reports while another
+// owner controls a child name it needs: the state PVC, the Service, or the
+// GPU ResourceClaimTemplate.
+var conflictReasons = []string{
+	reasonStorageConflict,
+	reasonServiceConflict,
+	reasonGPUTemplate,
+}
+
+// conflictedDevicesMapper enqueues the Devices in the namespace of a PVC,
+// Service, or ResourceClaimTemplate that report an ownership conflict, when
+// the object is not controlled by a Device. The Owns handlers enqueue only
+// the controller owner, so without this watch the deletion or release of a
+// conflicting object would wake its owner and never the waiting Device.
+func conflictedDevicesMapper(reader client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []ctrl.Request {
+		if owner := metav1.GetControllerOf(obj); owner != nil &&
+			owner.Kind == "Device" &&
+			owner.APIVersion == devicesv1alpha1.GroupVersion.String() {
+			return nil
+		}
+
+		var list devicesv1alpha1.DeviceList
+
+		err := reader.List(ctx, &list, client.InNamespace(obj.GetNamespace()))
+		if err != nil {
+			log.FromContext(ctx).Error(err, "Could not list Devices for a conflicting object", "name", obj.GetName())
+			return nil
+		}
+
+		var requests []ctrl.Request
+
+		for i := range list.Items {
+			dev := &list.Items[i]
+			if slices.ContainsFunc(dev.Status.Conditions, func(c metav1.Condition) bool { return slices.Contains(conflictReasons, c.Reason) }) {
+				requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dev)})
+			}
 		}
 
 		return requests

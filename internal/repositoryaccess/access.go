@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -46,6 +47,13 @@ const (
 	StateAnnotation = metadata.AnnotationRepositoryAccess
 	gateLabel       = metadata.LabelRepositoryAccessGate
 )
+
+// LeaseCacheSelector selects the Repository access Leases, the only Leases
+// the manager reads through its cache. Leader election and other Leases in
+// the cluster never enter the manager's memory.
+func LeaseCacheSelector() labels.Selector {
+	return labels.SelectorFromSet(labels.Set{gateLabel: "true"})
+}
 
 // Holder kinds are the Kubernetes kinds of Repository consumers.
 const (

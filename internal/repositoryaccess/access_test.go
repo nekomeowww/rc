@@ -10,6 +10,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -186,4 +187,23 @@ func TestHeldByMatchesAnyKindForUID(t *testing.T) {
 	lease.Annotations[StateAnnotation] = "{"
 	_, err = HeldBy(lease, owner.UID)
 	require.Error(t, err)
+}
+
+func TestLeaseCacheSelector(t *testing.T) {
+	t.Parallel()
+
+	t.Run("selects the access Lease the Gate creates", func(t *testing.T) {
+		t.Parallel()
+
+		repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID}
+		lease := &coordinationv1.Lease{Labels: Gate{}.Store(repository).Labels}
+
+		require.True(t, LeaseCacheSelector().Matches(labels.Set(lease.Labels)))
+	})
+
+	t.Run("skips other Leases", func(t *testing.T) {
+		t.Parallel()
+
+		require.False(t, LeaseCacheSelector().Matches(labels.Set{"app": "leader-election"}))
+	})
 }

@@ -38,8 +38,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -50,10 +53,12 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentrevision"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
-	controllerName = "workspaces-workspaceenvironment"
+	controllerName  = "workspaces-workspaceenvironment"
+	environmentKind = "WorkspaceEnvironment"
 
 	condReady                  = workspacesv1alpha1.WorkspaceEnvironmentConditionReady
 	condRuntimeResolved        = workspacesv1alpha1.WorkspaceEnvironmentConditionRuntimeResolved
@@ -203,7 +208,14 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		return fmt.Errorf("index field: %w", err)
 	}
 
-	envSpecMapper := EnvSpecSourceIndex.EnqueueMapper(r.Client, func() client.ObjectList { return new(workspacesv1alpha1.WorkspaceEnvironmentList) }, nil)
+	err = ChildNameIndex.Register(context.Background(), mgr)
+	if err != nil {
+		return fmt.Errorf("index field: %w", err)
+	}
+
+	newEnvironmentList := func() client.ObjectList { return new(workspacesv1alpha1.WorkspaceEnvironmentList) }
+	envSpecMapper := EnvSpecSourceIndex.EnqueueMapper(r.Client, newEnvironmentList, nil)
+	childNameMapper := ChildNameIndex.EnqueueMapper(r.Client, newEnvironmentList, nil)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.WorkspaceEnvironment{}).
@@ -216,6 +228,14 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Watches(&workspacesv1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(environmentsForWorkspace)).
 		// A change to the EnvSpec ConfigMap of spec.envSpec starts a build.
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(envSpecMapper)).
+		// A provisioner that fails reports it in a Warning Event and leaves
+		// the PVC unchanged; StorageReady and DraftReady read the Event.
+		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.environmentForClaimEvent), builder.WithPredicates(claimWarningEvents())).
+		// Deleting a foreign Pod or PVC that takes a child's name ends a
+		// BuildPodConflict, EditorPodConflict, or VolumeClaimConflict. Owns
+		// maps only children the Environment controls.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(childNameMapper), builder.WithPredicates(foreignDeletes())).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(childNameMapper), builder.WithPredicates(foreignDeletes())).
 		Named(controllerName).
 		Complete(r)
 }
@@ -275,6 +295,9 @@ type environmentPass struct {
 	editor *corev1.Pod
 	// buildPod is the build or capture Pod, or nil.
 	buildPod *corev1.Pod
+	// persistedRevision is status.currentRevision as the pass read it, before
+	// any phase promoted a revision in memory.
+	persistedRevision int64
 }
 
 func (r *WorkspaceEnvironmentReconciler) newPass(base *reconcilex.Pass[*workspacesv1alpha1.WorkspaceEnvironment]) (*environmentPass, error) {
@@ -285,9 +308,10 @@ func (r *WorkspaceEnvironmentReconciler) newPass(base *reconcilex.Pass[*workspac
 
 	env := base.Object()
 	pass := &environmentPass{
-		Pass: base,
-		r:    r,
-		cfg:  snap.Resolved().ForEnvironment(env),
+		Pass:              base,
+		r:                 r,
+		cfg:               snap.Resolved().ForEnvironment(env),
+		persistedRevision: env.Status.CurrentRevision,
 	}
 	pass.platform, pass.platformErr = rcplatform.Resolve(rcplatform.Target{
 		OS: env.Spec.OS,
@@ -371,6 +395,8 @@ const (
 
 	envSpecSourceIndexField = "workspaces.rc.ayaka.io/envspec-configmap"
 
+	childNameIndexField = "workspaces.rc.ayaka.io/environment-child-names"
+
 	// applyResultLogTailLines is how much of the end of a build Pod's log
 	// PodLogReader reads. `rc-kube env apply` prints its result last, so the
 	// tail holds it even after the kubelet rotated the log of a long build.
@@ -388,6 +414,79 @@ var WorkspaceReferenceIndex = reconcilex.FieldIndex[*workspacesv1alpha1.Workspac
 var EnvSpecSourceIndex = reconcilex.FieldIndex[*workspacesv1alpha1.WorkspaceEnvironment]{
 	Field:   envSpecSourceIndexField,
 	Extract: extractEnvSpecSources,
+}
+
+// ChildNameIndex indexes WorkspaceEnvironments by the names of the Pods and
+// PVCs they create or record: a foreign object with one of these names
+// blocks the Environment until it is deleted.
+var ChildNameIndex = reconcilex.FieldIndex[*workspacesv1alpha1.WorkspaceEnvironment]{
+	Field:   childNameIndexField,
+	Extract: extractChildNames,
+}
+
+func extractChildNames(env *workspacesv1alpha1.WorkspaceEnvironment) []string {
+	if env == nil {
+		return nil
+	}
+
+	next := env.Status.CurrentRevision + 1
+
+	return lo.Uniq(lo.Compact([]string{
+		workspaceobj.EnvironmentBuildName(env.Name),
+		environmenteditor.Name(env),
+		env.Status.CurrentVolumeClaimName,
+		env.Status.DraftVolumeClaimName,
+		volumeclaim.Name(volumeclaim.EnvironmentCurrent, env.Name, max(env.Status.CurrentRevision, 1)),
+		volumeclaim.Name(volumeclaim.EnvironmentDraft, env.Name, next),
+		volumeclaim.Name(volumeclaim.EnvironmentBuild, env.Name, next),
+	}))
+}
+
+// foreignDeletes passes the deletion of an object no WorkspaceEnvironment
+// controls. Owns already maps the children an Environment controls.
+func foreignDeletes() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc: func(deleted event.DeleteEvent) bool {
+			owner := metav1.GetControllerOf(deleted.Object)
+
+			return owner == nil || owner.Kind != environmentKind || owner.APIVersion != workspacesv1alpha1.GroupVersion.String()
+		},
+	}
+}
+
+// claimWarningEvents passes the Warning Events about a PVC.
+func claimWarningEvents() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		ev, ok := obj.(*corev1.Event)
+
+		return ok && ev.Type == corev1.EventTypeWarning && ev.InvolvedObject.Kind == "PersistentVolumeClaim"
+	})
+}
+
+// environmentForClaimEvent wakes the WorkspaceEnvironment that controls the
+// PVC an Event is about.
+func (r *WorkspaceEnvironmentReconciler) environmentForClaimEvent(ctx context.Context, obj client.Object) []reconcile.Request {
+	ev, ok := obj.(*corev1.Event)
+	if !ok {
+		return nil
+	}
+
+	claim := new(corev1.PersistentVolumeClaim)
+
+	err := r.Get(ctx, client.ObjectKey{Namespace: ev.InvolvedObject.Namespace, Name: ev.InvolvedObject.Name}, claim)
+	if err != nil {
+		return nil
+	}
+
+	owner := metav1.GetControllerOf(claim)
+	if owner == nil || owner.Kind != environmentKind || owner.APIVersion != workspacesv1alpha1.GroupVersion.String() {
+		return nil
+	}
+
+	return []reconcile.Request{{Namespace: claim.Namespace, Name: owner.Name}}
 }
 
 // ExtractWorkspaceReferences extracts the unique WorkspaceEnvironment names
@@ -530,6 +629,10 @@ func readRevisionContent(pass *environmentPass, entry *workspacesv1alpha1.Enviro
 
 	if configMap == nil {
 		return workspaceobj.EnvironmentRevisionContent{}, fmt.Errorf("ConfigMap %s of revision %d does not exist", entry.EnvSpecRef.Name, entry.Revision)
+	}
+
+	if !metav1.IsControlledBy(configMap, pass.Object()) {
+		return workspaceobj.EnvironmentRevisionContent{}, fmt.Errorf("ConfigMap %s of revision %d is not owned by WorkspaceEnvironment %s", configMap.Name, entry.Revision, pass.Object().Name)
 	}
 
 	return workspaceobj.DecodeEnvironmentRevisionContent(configMap)

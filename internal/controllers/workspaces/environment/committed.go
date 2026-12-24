@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -207,9 +208,23 @@ func readCommitSource(pass *environmentPass, nextRevision int64) (commitSource, 
 		return commitSource{kind: commitSourcePending, pending: pending}, nil
 	}
 
-	existing, err := pass.Get[corev1.ConfigMap](pass.key(workspaceobj.EnvironmentRevisionConfigMapName(env.Name, nextRevision)))
+	recordKey := pass.key(workspaceobj.EnvironmentRevisionConfigMapName(env.Name, nextRevision))
+
+	existing, err := pass.Get[corev1.ConfigMap](recordKey)
 	if err != nil {
 		return commitSource{}, err
+	}
+
+	if existing == nil {
+		// NOTICE: uncached read right before promoting a commit with the
+		// previous revision's content. After a crash between deleting the
+		// pending commit and the status write, the revision ConfigMap is
+		// the only record of the committed content, and a restarted
+		// controller's cache may not have delivered it yet.
+		existing, err = pass.GetLive[corev1.ConfigMap](recordKey)
+		if err != nil {
+			return commitSource{}, err
+		}
 	}
 
 	if existing != nil && metav1.IsControlledBy(existing, env) {
@@ -245,6 +260,14 @@ func readCommitSource(pass *environmentPass, nextRevision int64) (commitSource, 
 // returns the content and captured image, or what the commit waits for.
 func acceptPendingCommit(pass *environmentPass, draft *corev1.PersistentVolumeClaim, pending *corev1.ConfigMap) (workspaceobj.EnvironmentRevisionContent, string, reconcilex.Observation, error) {
 	env := pass.Object()
+
+	// rcctl sets a non-controller owner reference. A pending commit without
+	// one for this Environment's UID was left by an earlier Environment of
+	// the same name, or written by someone else.
+	if !lo.ContainsBy(pending.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.UID == env.UID }) {
+		return workspaceobj.EnvironmentRevisionContent{}, "", reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonInvalidPendingCommit,
+			"ConfigMap %s is not owned by WorkspaceEnvironment %s; write the commit again with rcctl env commit", pending.Name, env.Name), nil
+	}
 
 	content, err := workspaceobj.DecodeEnvironmentRevisionContent(pending)
 	if err != nil {
@@ -289,8 +312,9 @@ func captureSystem(pass *environmentPass, draft *corev1.PersistentVolumeClaim, c
 		return "", reconcilex.Unhealthy(reasonBuildPodConflict, "Pod %s is not owned by WorkspaceEnvironment %s", pod.Name, env.Name), nil
 	case pod != nil && !pod.DeletionTimestamp.IsZero():
 		return "", reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonCapturingSystem, "Waiting for the earlier build Pod %s to stop before capturing the system part", pod.Name), nil
-	case pod != nil && pod.Annotations[environmentbuild.CommitAnnotation] != request:
-		// The kept Pod of an earlier build or capture makes room.
+	case pod != nil && (pod.Annotations[environmentbuild.CommitAnnotation] != request || pod.Annotations[environmentbuild.DigestAnnotation] != digest):
+		// The kept Pod of an earlier build or capture makes room, as does a
+		// capture of other content that rcctl rewrote under this request.
 		return "", reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonCapturingSystem, "Replacing the earlier build Pod before capturing the system part"), deleteBuild(pass, pod)
 	case pod == nil:
 		applyCfg, buildCfg := workspaceobj.NewEnvironmentBuildConfigs(env, content.Spec, pass.platform)

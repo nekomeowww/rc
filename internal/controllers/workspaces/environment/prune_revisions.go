@@ -35,6 +35,14 @@ import (
 // them from status.revisions.
 func pruneRevisions(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
+	if env.Status.CurrentRevision != pass.persistedRevision {
+		// A phase promoted a revision in this pass. Until status records it,
+		// the previous current revision is the one Workspaces clone and the
+		// one a failed status write leaves current. The watch event of the
+		// status write starts the pass that collects.
+		return reconcilex.Observation{}, nil
+	}
+
 	if !environmentrevision.HasCandidates(env.Status) {
 		return reconcilex.Observation{}, nil
 	}
@@ -44,17 +52,21 @@ func pruneRevisions(pass *environmentPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	pinned := make(map[int64]bool)
-
-	for index := range workspaces.Items {
-		for _, pin := range workspaces.Items[index].Status.Environments {
-			if pin.Name == env.Name {
-				pinned[pin.Revision] = true
-			}
-		}
+	collection := environmentrevision.SelectCollected(env.Status, pinnedRevisions(env.Name, workspaces.Items))
+	if len(collection.Collected) == 0 {
+		return reconcilex.Observation{}, nil
 	}
 
-	collection := environmentrevision.SelectCollected(env.Status, pinned)
+	// NOTICE: uncached read right before deleting revisions, which cannot be
+	// undone. A Workspace that pinned a revision after the cache last saw it
+	// would lose the volume it clones. The API server does not serve the
+	// reference index, so this lists the namespace's Workspaces.
+	live, err := pass.ListLive[workspacesv1alpha1.WorkspaceList](client.InNamespace(env.Namespace))
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	collection = environmentrevision.SelectCollected(env.Status, pinnedRevisions(env.Name, live.Items))
 	if len(collection.Collected) == 0 {
 		return reconcilex.Observation{}, nil
 	}
@@ -82,4 +94,20 @@ func pruneRevisions(pass *environmentPass) (reconcilex.Observation, error) {
 	}))
 
 	return reconcilex.Observation{}, nil
+}
+
+// pinnedRevisions returns the revisions of the Environment named name that
+// workspaces pin in status.environments.
+func pinnedRevisions(name string, workspaces []workspacesv1alpha1.Workspace) map[int64]bool {
+	pinned := make(map[int64]bool)
+
+	for index := range workspaces {
+		for _, pin := range workspaces[index].Status.Environments {
+			if pin.Name == name {
+				pinned[pin.Revision] = true
+			}
+		}
+	}
+
+	return pinned
 }

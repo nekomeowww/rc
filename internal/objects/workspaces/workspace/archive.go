@@ -1356,6 +1356,23 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 		return time.Time{}, errors.New("storage archive client is not configured")
 	}
 
+	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
+
+	existing := new(corev1.Secret)
+	found, err := archiveartifacts.FindOneLive(ctx, live, key, existing)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
+	}
+	// NOTICE: security boundary. The name is deterministic, so a Secret of
+	// that name may belong to another controller; minted credentials and the
+	// repository password must never reach its consumers.
+	if found {
+		err = archiveartifacts.CheckOwner(ws, existing)
+		if err != nil {
+			return time.Time{}, err
+		}
+	}
+
 	sessionDuration := archiveCfg.SessionDurationOrDefault()
 
 	creds, err := a.client.MintScopedCredentials(ctx, target.Bucket, target.Region, target.Prefix, sessionDuration)
@@ -1364,15 +1381,8 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 	}
 
 	fallbackExpiry := a.clk.Now().UTC().Add(sessionDuration)
-	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
 
-	existing := new(corev1.Secret)
-	err = live.Get(ctx, key, existing)
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return time.Time{}, fmt.Errorf("get archive creds Secret: %w", err)
-		}
-
+	if !found {
 		secret := &corev1.Secret{
 			Name:      key.Name,
 			Namespace: ws.Namespace,

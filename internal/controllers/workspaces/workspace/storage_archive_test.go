@@ -1984,6 +1984,49 @@ func TestStorageArchiveWake(t *testing.T) {
 			assert.Equal(t, "token-2", string(recreated.Data[storagearchive.SecretKeySessionToken]))
 		})
 
+		// ROOT CAUSE:
+		//
+		// ensureCredsSecret read the creds Secret by its deterministic name and
+		// updated it with freshly minted STS credentials and the repository
+		// password without checking who controlled it. A Secret of that name
+		// owned by another controller received the credentials, so its
+		// consumers could read them.
+		//
+		// The fix checks the controller owner before the update and fails the
+		// pass, leaving the foreign Secret unchanged.
+		t.Run("does not write credentials into a foreign Secret", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+			_, wsObj, _, kubeClient, reconciler := newRestoreFixture(t, start)
+			key := client.ObjectKeyFromObject(wsObj)
+
+			foreign := &corev1.Secret{
+				Name:      storagearchive.CredsSecretName(wsObj),
+				Namespace: testNamespace,
+				OwnerReferences: []metav1.OwnerReference{
+					{
+						APIVersion: "apps/v1",
+						Kind:       "Deployment",
+						Name:       "other-app",
+						UID:        types.UID("other-app-uid"),
+						Controller: new(true),
+					},
+				},
+				Data: map[string][]byte{
+					"config": []byte("foreign"),
+				},
+			}
+			require.NoError(t, kubeClient.Create(ctx, foreign))
+
+			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+
+			got := new(corev1.Secret)
+			require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(foreign), got))
+			assert.Equal(t, map[string][]byte{"config": []byte("foreign")}, got.Data, "a foreign Secret must not receive archive credentials")
+		})
+
 		t.Run("SkipsRefreshAfterRestoreInitSucceeded", func(t *testing.T) {
 			t.Parallel()
 

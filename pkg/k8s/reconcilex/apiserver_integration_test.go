@@ -22,9 +22,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -170,5 +172,62 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 
 		err := cl.Get(ctx, client.ObjectKeyFromObject(pod), pod)
 		require.NoError(t, err, "the pass after the delete recreates the Pod")
+	})
+
+	// ROOT CAUSE:
+	//
+	// Ready was derived for the generation the pass started at. A phase that
+	// changed spec through PatchObject moved the object to a newer
+	// generation, and the runner still published Ready=True for the older
+	// one on it.
+	//
+	// Ready is now derived for the object's generation after the phases, so
+	// conditions observed for the older generation make it NotObserved.
+	t.Run("does not publish Ready for a generation the pass moved past", func(t *testing.T) { //nolint:paralleltest // shares the API server
+		createWidget(t, "moved", "old")
+
+		c := reconcilex.Controller[*Widget, *widgetPass]{
+			Conditions: reconcilex.ConditionSet{
+				Ready:       condReady,
+				ReadyReason: condReady,
+				Types:       []reconcilex.ConditionType{{Name: condImageResolved, CountsTowardReady: true}},
+			},
+			ConditionsOf:         func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
+			ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
+			NewState:             func(p *reconcilex.Pass[*Widget]) (*widgetPass, error) { return &widgetPass{Pass: p}, nil },
+			Phases: []reconcilex.Phase[*widgetPass]{
+				{
+					Owns:    condImageResolved,
+					Observe: observeImage,
+					Act: func(s *widgetPass) (reconcilex.Observation, error) {
+						if s.Object().Spec.Image != "old" {
+							return reconcilex.Observation{}, nil
+						}
+
+						return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Spec.Image = "new" })
+					},
+				},
+			},
+		}
+		r := newReconciler(t, c)
+
+		reconcileName(t, r, "moved")
+
+		var w Widget
+		require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "moved"}, &w))
+		require.Equal(t, int64(2), w.Generation, "the spec patch moved the generation")
+
+		ready := meta.FindStatusCondition(w.Status.Conditions, condReady)
+		require.NotNil(t, ready)
+		assert.NotEqual(t, metav1.ConditionTrue, ready.Status, "Ready=True observed generation %d", ready.ObservedGeneration)
+
+		reconcileName(t, r, "moved")
+
+		require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "moved"}, &w))
+		ready = meta.FindStatusCondition(w.Status.Conditions, condReady)
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionTrue, ready.Status)
+		assert.Equal(t, w.Generation, ready.ObservedGeneration)
+		assert.Equal(t, w.Generation, w.Status.ObservedGeneration)
 	})
 }

@@ -198,8 +198,11 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 		return ctrl.Result{}, err
 	}
 
+	// Ready describes the object's generation now, not the one the pass
+	// started at: a phase that changed spec through PatchObject moved it,
+	// and conditions observed for the older one leave Ready NotObserved.
 	conds := r.conditionsOf(pass.obj)
-	ready := r.conditions.DeriveReady(*conds, pass.generation, passErr == nil, passErr)
+	ready := r.conditions.DeriveReady(*conds, pass.obj.GetGeneration(), passErr == nil, passErr)
 	setCondition(conds, ready, pass.now)
 
 	if passErr == nil && r.observedGenerationOf != nil {

@@ -32,7 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/holders"
@@ -138,6 +140,9 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		For(&repositoriesv1alpha1.Repository{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&batchv1.Job{}).
+		// The Job of a RepositorySync keeps the sync's reservation until it
+		// stops; checkout Jobs name their Repository in a label.
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(checkoutJobRepository)).
 		// Consumers change the access Lease; it is owned, not controlled.
 		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForAccessLease(cache, repoindex.Repositories))).
 		// Pods of the parent volume keep a deleting Repository waiting and a
@@ -207,4 +212,15 @@ func (req *pass) reservations() holdset.State {
 // cachedReader reads from the manager cache.
 func (req *pass) cachedReader() client.Reader {
 	return req.Kube().Client()
+}
+
+// checkoutJobRepository maps a checkout Job to the Repository its label
+// names.
+func checkoutJobRepository(_ context.Context, obj client.Object) []reconcile.Request {
+	name := obj.GetLabels()[metadata.LabelRepository]
+	if name == "" {
+		return nil
+	}
+
+	return []reconcile.Request{{Namespace: obj.GetNamespace(), Name: name}}
 }

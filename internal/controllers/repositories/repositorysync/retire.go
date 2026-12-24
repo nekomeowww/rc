@@ -54,14 +54,14 @@ func finalize(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (bool, e
 	return settle(req)
 }
 
-// settle reports whether the sync's Job has stopped and the Repository no
-// longer holds the sync. The Repository controller releases a sync's
-// reservation once its status records the sync's result, and the Lease
-// change wakes the sync.
+// settle stops or retains the sync's Job and reports whether the Repository
+// no longer holds the sync. The Repository controller releases a sync's
+// reservation once its status records the sync's result and the Job and its
+// Pods have stopped, and the Lease change wakes the sync.
 func settle(req *pass) (bool, error) {
 	if jobName := req.Object().Status.JobName; jobName != "" {
-		stopped, err := oneshot.SettleJob(req.Pass, jobName)
-		if err != nil || !stopped {
+		_, err := oneshot.SettleJob(req.Pass, jobName, false)
+		if err != nil {
 			return false, err
 		}
 	}

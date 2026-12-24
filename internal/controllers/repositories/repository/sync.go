@@ -17,6 +17,7 @@ limitations under the License.
 package repositoryctrl
 
 import (
+	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -189,8 +190,16 @@ func releaseSync(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	// NOTICE: the release lets another writer in, so the stopped Pods of the
-	// sync Job are confirmed outside the cache.
+	// NOTICE: the release lets another writer in, so the stopped Job and
+	// Pods of the sync are confirmed outside the cache: a Job the cache has
+	// not delivered yet can still start a Pod.
+	if sync.Status.JobName != "" {
+		job, err := req.GetLive[batchv1.Job](client.ObjectKey{Namespace: sync.Namespace, Name: sync.Status.JobName})
+		if err != nil || (job != nil && metav1.IsControlledBy(job, sync) && !repoobj.JobFinished(job)) {
+			return reconcilex.Observation{}, err
+		}
+	}
+
 	stopped, err := req.gate().ConsumersStopped(req, req.persisted)
 	if err != nil || !stopped {
 		return reconcilex.Observation{}, err

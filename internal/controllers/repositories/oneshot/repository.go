@@ -97,13 +97,23 @@ func RetainJob[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job, seco
 // ReleaseRepository waits for the request's Job and its Pods to stop, then
 // drops holderKey from the Repository named repositoryName. While the request
 // is being deleted it stops the Job first. It reports done once nothing of
-// the request uses the parent volume any more.
+// the request uses the parent volume any more. A holder the cached Lease
+// does not show costs no API call.
 func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey, jobName string) (bool, error) {
+	held, err := Held(pass, repositoryName, holderKey)
+	if err != nil {
+		return false, err
+	}
+
 	if jobName != "" {
-		stopped, err := SettleJob(pass, jobName)
+		stopped, err := SettleJob(pass, jobName, held)
 		if err != nil || !stopped {
 			return false, err
 		}
+	}
+
+	if !held {
+		return true, nil
 	}
 
 	return true, ReleaseHolder(pass, repositoryName, holderKey)
@@ -111,11 +121,25 @@ func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName
 
 // SettleJob stops the request's Job while the request is being deleted, and
 // otherwise hands a finished Job to Kubernetes retention. It reports whether
-// every Pod of the Job has stopped.
-func SettleJob[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool, error) {
-	job, err := pass.Get[batchv1.Job](client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: jobName})
+// every Pod of the Job has stopped. With confirm, a Job or Pod that the cache
+// does not show is looked up outside the cache before the Job counts as
+// stopped.
+func SettleJob[T client.Object](pass *reconcilex.Pass[T], jobName string, confirm bool) (bool, error) {
+	key := client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: jobName}
+
+	job, err := pass.Get[batchv1.Job](key)
 	if err != nil {
 		return false, err
+	}
+
+	if job == nil && confirm {
+		// NOTICE: the caller releases the parent volume next, and a Job the
+		// cache has not delivered yet can still start a Pod beside the next
+		// writer, so its absence is confirmed outside the cache.
+		job, err = pass.GetLive[batchv1.Job](key)
+		if err != nil {
+			return false, err
+		}
 	}
 
 	if job != nil && metav1.IsControlledBy(job, pass.Object()) {
@@ -131,9 +155,34 @@ func SettleJob[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool,
 		if err != nil {
 			return false, err
 		}
+
+		// A finished Job starts no Pod, and its Pods have terminated.
+		return JobPodsStopped(pass, jobName)
 	}
 
-	return JobPodsStopped(pass, jobName)
+	stopped, err := JobPodsStopped(pass, jobName)
+	if err != nil || !stopped || !confirm {
+		return stopped, err
+	}
+
+	// NOTICE: Pods outlive a Job deleted in the background, so with the Job
+	// gone they are confirmed outside the cache.
+	return jobPodsStoppedLive(pass, jobName)
+}
+
+func jobPodsStoppedLive[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool, error) {
+	pods, err := pass.ListLive[corev1.PodList](client.InNamespace(pass.Object().GetNamespace()), client.MatchingLabels{batchv1.JobNameLabel: jobName})
+	if err != nil {
+		return false, err
+	}
+
+	for index := range pods.Items {
+		if !conditions.IsPodTerminal(&pods.Items[index]) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // Held reports whether the cached access Lease of the current Repository

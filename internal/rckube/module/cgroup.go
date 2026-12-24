@@ -46,7 +46,7 @@ const (
 // Reference: https://github.com/torvalds/linux/blob/v6.12/Documentation/admin-guide/cgroup-v2.rst
 // ("Mounting", "Organizing Processes and Threads", "Delegation").
 func checkCgroup(_ context.Context, host *Host) (Facts, error) {
-	facts := Facts{Attributes: map[string]string{}}
+	facts := Facts{Attributes: make(map[string]string)}
 
 	magic, err := host.Kernel().FilesystemMagic(host.path(cgroupMount))
 	if err != nil {

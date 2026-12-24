@@ -39,7 +39,7 @@ const (
 // but decides only by creating one: seccomp, AppArmor, and SELinux can refuse
 // the clone even when the sysctl allows it.
 func checkUserNamespace(ctx context.Context, host *Host) (Facts, error) {
-	facts := Facts{Attributes: map[string]string{}}
+	facts := Facts{Attributes: make(map[string]string)}
 
 	uidMap, err := host.readFile(procSelfUIDMap)
 	if err == nil {

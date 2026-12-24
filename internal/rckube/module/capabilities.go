@@ -50,14 +50,14 @@ const capSysAdminBit = 21
 // Reference: proc_pid_status(5), "CapInh, CapPrm, CapEff, CapBnd, CapAmb"
 // (https://man7.org/linux/man-pages/man5/proc_pid_status.5.html).
 func checkCapabilities(_ context.Context, host *Host) (Facts, error) {
-	facts := Facts{Attributes: map[string]string{}}
+	facts := Facts{Attributes: make(map[string]string)}
 
 	data, err := host.readFile(procSelfStatus)
 	if err != nil {
 		return facts, err
 	}
 
-	sets := map[string]uint64{}
+	sets := make(map[string]uint64)
 
 	for line := range strings.Lines(string(data)) {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")

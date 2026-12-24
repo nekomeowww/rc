@@ -18,7 +18,8 @@ internal/repositoryaccess/*    Repository volume access gate (hold set on a labe
 internal/worktrees/*           Worktree ownership, mount access hold set, bootstrap, and clone storage planning
 internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
-internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
+internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout)
+internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, rckube, osprocess)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
 internal/execution/*           Workspace execution runtime, activation, and service specs
 internal/metrics/*             Manager-only OpenTelemetry metrics

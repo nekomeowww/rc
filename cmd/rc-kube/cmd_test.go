@@ -29,9 +29,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
@@ -142,7 +142,7 @@ func TestResolveCopyPath(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	native := rcnative.Runtime{
+	native := podlayout.Runtime{
 		Home:      filepath.Join(root, "home", "agent"),
 		Workspace: filepath.Join(root, "workspace"),
 	}

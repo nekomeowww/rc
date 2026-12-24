@@ -25,10 +25,10 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
 	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
 	datadssh "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/ssh"
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -70,7 +70,7 @@ func (o *dataPlaneOptions) enabled() bool {
 func (o *dataPlaneOptions) register(
 	ctx context.Context,
 	supervisor *runtime.Supervisor,
-	native rcnative.Runtime,
+	native podlayout.Runtime,
 	addServer func(func(context.Context) error),
 ) (func(), error) {
 	if !o.enabled() {

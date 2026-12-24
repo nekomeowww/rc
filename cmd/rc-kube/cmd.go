@@ -31,9 +31,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/filecopy"
@@ -100,10 +100,10 @@ var (
 // volume root instead of joining under Workspace, and a relative path resolves
 // against the Workspace directory.
 func copyPath(name string) (string, error) {
-	return resolveCopyPath(rcnative.Current(), name)
+	return resolveCopyPath(podlayout.Current(), name)
 }
 
-func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
+func resolveCopyPath(native podlayout.Runtime, name string) (string, error) {
 	if filepath.IsAbs(name) {
 		return name, nil
 	}
@@ -120,7 +120,7 @@ func resolveCopyPath(native rcnative.Runtime, name string) (string, error) {
 	return filepath.Join(native.Workspace, filepath.FromSlash(name)), nil
 }
 
-func localizeContainerPath(native rcnative.Runtime, abs fspath.Abs) (string, error) {
+func localizeContainerPath(native podlayout.Runtime, abs fspath.Abs) (string, error) {
 	rel, err := containerWorkspaceAbs.Rel(abs)
 	if err == nil {
 		return rel.Localize(native.Workspace)
@@ -197,7 +197,7 @@ func defaultEndpoint() string {
 		return endpoint
 	}
 
-	return rcnative.Current().Endpoint
+	return podlayout.Current().Endpoint
 }
 
 func newLifecycleCommand() *cobra.Command {
@@ -509,7 +509,7 @@ func newTranscriptCommand() *cobra.Command {
 				return errors.New("process ID must be one safe path segment")
 			}
 
-			root, err := os.OpenRoot(rcnative.Current().StateDirectory())
+			root, err := os.OpenRoot(podlayout.Current().StateDirectory())
 			if err != nil {
 				return fmt.Errorf("open root: %w", err)
 			}

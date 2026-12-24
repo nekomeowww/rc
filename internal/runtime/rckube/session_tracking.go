@@ -36,7 +36,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 )
 
 const (
@@ -135,7 +135,7 @@ func NewSessionTracking(home string, opts ...SessionTrackingOption) SessionTrack
 }
 
 // EnvDirectoryName is the directory under rc-kube's runtime root,
-// rcnative.Runtime.Run, that holds the state of a Workspace's environments,
+// podlayout.Runtime.Run, that holds the state of a Workspace's environments,
 // such as /run/rc/env on Linux.
 const EnvDirectoryName = "env"
 
@@ -146,7 +146,7 @@ const baselineFileName = "baseline.gob"
 // BaselineFile is where an editor Pod keeps the snapshot that its rc-kube
 // takes when the edit session starts.
 func BaselineFile() string {
-	return filepath.Join(rcnative.Current().Run, EnvDirectoryName, baselineFileName)
+	return filepath.Join(podlayout.Current().Run, EnvDirectoryName, baselineFileName)
 }
 
 // PrepareSessionBaseline snapshots what tracking tracks into path when the

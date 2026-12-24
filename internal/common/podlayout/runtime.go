@@ -1,6 +1,6 @@
-// Package rcnative describes the filesystem and local endpoint of the current
+// Package podlayout describes the filesystem and local endpoint of the current
 // rc-kube binary. It deliberately has no Kubernetes dependencies.
-package rcnative
+package podlayout
 
 import "path/filepath"
 

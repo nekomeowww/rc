@@ -1,6 +1,6 @@
 //go:build !windows && !darwin
 
-package rcnative
+package podlayout
 
 func current() Runtime {
 	return Runtime{

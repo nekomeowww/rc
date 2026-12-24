@@ -32,8 +32,8 @@ import (
 	"github.com/samber/lo"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 )
 
 // ShellFormat selects the syntax rendered by EnvironmentDiff.Format.
@@ -74,7 +74,7 @@ func ParseShellFormat(name string) (ShellFormat, error) {
 func ActivationDirectory() string {
 	return cmp.Or(
 		strings.TrimSpace(os.Getenv(ActivationDirectoryVariable)),
-		filepath.Join(rcnative.Current().Run, ActivationDirectoryName),
+		filepath.Join(podlayout.Current().Run, ActivationDirectoryName),
 	)
 }
 

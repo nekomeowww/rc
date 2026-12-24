@@ -1,6 +1,6 @@
 //go:build windows
 
-package rcnative
+package podlayout
 
 import (
 	"encoding/base64"

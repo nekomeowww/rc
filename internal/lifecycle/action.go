@@ -26,7 +26,7 @@ import (
 	"io"
 	"os/exec"
 
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 )
 
 const DefaultWorkingDirectory = "/workspace"
@@ -105,13 +105,13 @@ func actionCommand(ctx context.Context, action Action) (*exec.Cmd, error) {
 
 		command = exec.CommandContext(ctx, action.Command[0], action.Command[1:]...)
 	} else {
-		arguments := rcnative.Current().ScriptCommand(action.Script)
+		arguments := podlayout.Current().ScriptCommand(action.Script)
 		command = exec.CommandContext(ctx, arguments[0], arguments[1:]...)
 	}
 
 	command.Dir = action.WorkingDirectory
 	if command.Dir == "" {
-		command.Dir = rcnative.Current().Workspace
+		command.Dir = podlayout.Current().Workspace
 	}
 
 	return command, nil

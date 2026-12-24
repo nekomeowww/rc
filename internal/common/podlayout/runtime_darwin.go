@@ -1,6 +1,6 @@
 //go:build darwin
 
-package rcnative
+package podlayout
 
 func current() Runtime {
 	const home = "/Volumes/My Shared Files/home"

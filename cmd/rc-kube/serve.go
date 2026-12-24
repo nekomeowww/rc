@@ -27,9 +27,9 @@ import (
 	"github.com/nekomeowww/bo"
 	"github.com/spf13/cobra"
 
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
-	rcnative "github.com/nekomeowww/rc/internal/runtime/native"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	rcservices "github.com/nekomeowww/rc/internal/services"
 )
@@ -77,7 +77,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	// Before the initialize actions and the supervisor, so every
 	// process started without a shell inherits the Home and default
 	// activations.
-	activationDirectory := filepath.Join(rcnative.Current().Run, runtime.ActivationDirectoryName)
+	activationDirectory := filepath.Join(podlayout.Current().Run, runtime.ActivationDirectoryName)
 
 	if opts.runtime.activationFile != "" {
 		executableDir, err := resolveExecutableDir()
@@ -99,7 +99,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	// `env propose` compares with its end.
 	if opts.runtime.editSession {
 		tracking := runtime.NewSessionTracking(
-			rcnative.Current().Home,
+			podlayout.Current().Home,
 			runtime.WithTrackedPrefix(os.Getenv(processruntime.PrefixVariable)),
 		)
 
@@ -109,7 +109,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 		}
 	}
 
-	err = os.MkdirAll(rcnative.Current().Workspace, 0o755)
+	err = os.MkdirAll(podlayout.Current().Workspace, 0o755)
 	if err != nil {
 		return fmt.Errorf("mkdir all: %w", err)
 	}
@@ -131,7 +131,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 		return err
 	}
 
-	native := rcnative.Current()
+	native := podlayout.Current()
 
 	supervisorOptions := []runtime.SupervisorOption{
 		runtime.WithRoots(native.Home, native.Workspace, native.Run),

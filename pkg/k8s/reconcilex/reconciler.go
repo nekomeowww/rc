@@ -179,6 +179,11 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 
 	if r.finalizer != "" && !controllerutil.ContainsFinalizer(pass.obj, r.finalizer) {
 		passErr = pass.PatchObject(func(obj T) { controllerutil.AddFinalizer(obj, r.finalizer) })
+		if apierrors.IsNotFound(passErr) {
+			// The object was deleted before it held the finalizer, so there
+			// is nothing to finalize and no status to write.
+			return ctrl.Result{}, nil
+		}
 	}
 
 	if passErr == nil {

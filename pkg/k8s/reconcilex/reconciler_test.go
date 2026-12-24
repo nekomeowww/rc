@@ -580,6 +580,34 @@ func TestReconcilerFinalizer(t *testing.T) {
 		assert.Equal(t, "w", w.Status.PodName)
 	})
 
+	// ROOT CAUSE:
+	//
+	// reconcileLive treated a NotFound from the finalizer patch as a pass
+	// error. An object deleted right after it was created, before the cache
+	// showed the deletion, ended its first pass in a reconcile error and a
+	// backoff retry, and the status write reported "metadata or spec changed
+	// in memory" because the finalizer was already added to the in-memory copy.
+	//
+	// A NotFound there now ends the pass: the object is gone, so there is
+	// nothing to finalize or report.
+	t.Run("ends the pass without an error when the object is gone before the finalizer is added", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				return apierrors.NewNotFound(schema.GroupResource{Group: "example.com", Resource: "widgets"}, obj.GetName())
+			},
+		}, newWidget("w", "busybox"))
+		done := false
+		r := h.reconciler(withFinalizer(&done))
+
+		res, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Zero(t, res)
+		assert.Zero(t, h.calls.get("create"), "the phases do not run for a deleted object")
+		assert.Zero(t, h.calls.get("status"), "a deleted object gets no status write")
+	})
+
 	t.Run("keeps the finalizer until Finalize reports done", func(t *testing.T) {
 		t.Parallel()
 

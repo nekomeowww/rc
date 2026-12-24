@@ -30,7 +30,8 @@ const ReasonRuntimeDefinitionAdvanced = "RuntimeDefinitionAdvanced"
 
 // NewCurrent builds the resolver's view of what a Device has now. It applies
 // the one ADR 0016 exception to "no fallback": a Device without a Pod whose
-// recorded RuntimeDefinition was deleted resolves fresh, because nothing runs
+// recorded RuntimeDefinition was deleted (or created again under the same
+// name, with another UID) resolves fresh, because nothing runs
 // to protect and the deletion was an explicit act. deleted names that
 // definition, so the caller can record a Warning Event.
 //
@@ -51,12 +52,12 @@ func NewCurrent(
 		return current, ""
 	}
 
-	name := recorded.Definition.Name
-	if slices.ContainsFunc(defs, func(def configsv1alpha1.RuntimeDefinition) bool { return def.Name == name }) {
+	applied := recorded.Definition
+	if slices.ContainsFunc(defs, func(def configsv1alpha1.RuntimeDefinition) bool { return applied.Identifies(def.Name, def.UID) }) {
 		return current, ""
 	}
 
 	current.Recorded = nil
 
-	return current, name
+	return current, applied.Name
 }

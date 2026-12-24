@@ -35,8 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -54,7 +54,7 @@ var genericBuiltReasons = []string{
 const shortDigestLength = 12
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewListCommand(kubeconfigFlags, "List WorkspaceEnvironments in the current namespace", listEnvironments)
+	return cli.NewListCommand(kubeconfigFlags, "List WorkspaceEnvironments in the current namespace", listEnvironments)
 }
 
 // listEnvironments prints the environments in namespace, sorted by name.

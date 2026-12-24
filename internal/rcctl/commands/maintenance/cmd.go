@@ -9,8 +9,8 @@ import (
 
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/audit"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -81,7 +81,7 @@ func (options *scanOptions) addFlags(cmd *cobra.Command) {
 // read resolves the requested scope and obtains fresh evidence for doctor.
 // Connection setup remains in the CLI; interpretation lives in audit.
 func (options *scanOptions) read(cmd *cobra.Command, flags *kubeconfig.Flags) (audit.Report, error) {
-	quantity, err := command.ParsePositiveSize(options.largePVC)
+	quantity, err := cli.ParsePositiveSize(options.largePVC)
 	if err != nil {
 		return audit.Report{}, errors.New("--large-pvc must be a positive Kubernetes capacity quantity")
 	}

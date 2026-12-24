@@ -6,9 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 )
 
 type execOptions struct {
@@ -56,9 +56,9 @@ func runRepositoryExec(
 		return err
 	}
 
-	execClient := &repositoryservice.ExecClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
+	execClient := &repositoryclient.ExecClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
 
-	exec, err := execClient.Start(cmd.Context(), repositoryservice.ExecRequest{
+	exec, err := execClient.Start(cmd.Context(), repositoryclient.ExecRequest{
 		Namespace:  namespace,
 		Repository: repositoryName,
 		Command:    command,

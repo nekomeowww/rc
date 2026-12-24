@@ -3,9 +3,9 @@ package repositories
 import (
 	"fmt"
 
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 	"github.com/spf13/cobra"
 )
 
@@ -23,7 +23,7 @@ func newSyncCommand(flags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			service := repositoryservice.SyncClient{Client: clusterClient.Kube}
+			service := repositoryclient.SyncClient{Client: clusterClient.Kube}
 
 			request, err := service.Start(cmd.Context(), namespace, args[0])
 			if err != nil {

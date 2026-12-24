@@ -36,8 +36,8 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/pkg/output"
 )
@@ -345,7 +345,7 @@ func withHardwareClient(
 			return fmt.Errorf("device %q has no running Pod (phase=%s)", deviceName, dev.Status.Phase)
 		}
 
-		localPort, stopPF, pfErr := command.StartEphemeralPortForward(
+		localPort, stopPF, pfErr := cli.StartEphemeralPortForward(
 			ctx,
 			clusterClient,
 			namespace,

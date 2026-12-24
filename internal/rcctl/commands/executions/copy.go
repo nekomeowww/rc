@@ -26,8 +26,8 @@ import (
 	"github.com/spf13/cobra"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
@@ -78,7 +78,7 @@ func newCopyCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			target, err := processInventory(processes).RuntimeTarget(cmd.Context(), workspaceservice.InventoryTarget{
+			target, err := processInventory(processes).RuntimeTarget(cmd.Context(), workspaceclient.InventoryTarget{
 				Namespace: namespace,
 				Kind:      workspacesv1alpha1.WorkspaceExecTargetWorkspace,
 				Name:      remote.workspace,

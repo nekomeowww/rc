@@ -155,6 +155,12 @@ linters:
           alias: rcshell
         - pkg: github.com/nekomeowww/rc/internal/rckube/supervisor
           alias: rcsupervisor
+        - pkg: github.com/nekomeowww/rc/internal/rcctl/client/workspaces
+          alias: workspaceclient
+        - pkg: github.com/nekomeowww/rc/internal/rcctl/client/repositories
+          alias: repositoryclient
+        - pkg: github.com/nekomeowww/rc/internal/rcctl/client/credentials
+          alias: credentialclient
     wsl_v5:
       allow-whole-block: true
       disable:

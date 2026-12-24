@@ -43,9 +43,9 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
-	commandutil "github.com/nekomeowww/rc/internal/rcctl/command"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
@@ -277,7 +277,7 @@ func TestWorkspaceMountRepositoryAcceptsRepeatedAndCommaSeparatedAccessModes(t *
 	values, err := repositoryCommand.Flags().GetStringSlice("access-mode")
 	require.NoError(t, err, "read parsed access modes")
 
-	modes, err := commandutil.ParseAccessModes(values)
+	modes, err := cli.ParseAccessModes(values)
 	require.NoError(t, err, "validate every supported access mode")
 	assert.Equal(t, []corev1.PersistentVolumeAccessMode{
 		corev1.ReadWriteOnce,
@@ -390,11 +390,11 @@ func TestWorkspaceReadyForGenerationRejectsStaleReadyCondition(t *testing.T) {
 		},
 	}
 
-	assert.NotEqual(t, workspaceservice.ReadinessReady, workspaceservice.ClassifyReadiness(workspace, 2).State, "reject Ready=True from the previous topology")
+	assert.NotEqual(t, workspaceclient.ReadinessReady, workspaceclient.ClassifyReadiness(workspace, 2).State, "reject Ready=True from the previous topology")
 	workspace.Status.ObservedGeneration = 2
-	assert.NotEqual(t, workspaceservice.ReadinessReady, workspaceservice.ClassifyReadiness(workspace, 2).State, "also require the Ready condition to observe the topology")
+	assert.NotEqual(t, workspaceclient.ReadinessReady, workspaceclient.ClassifyReadiness(workspace, 2).State, "also require the Ready condition to observe the topology")
 	workspace.Status.Conditions[0].ObservedGeneration = 2
-	assert.Equal(t, workspaceservice.ReadinessReady, workspaceservice.ClassifyReadiness(workspace, 2).State, "accept Ready=True for the requested topology")
+	assert.Equal(t, workspaceclient.ReadinessReady, workspaceclient.ClassifyReadiness(workspace, 2).State, "accept Ready=True for the requested topology")
 }
 
 func TestApplyWorktreeMountValidatesWorktreeBeforeStoppingProcesses(t *testing.T) {
@@ -1097,10 +1097,10 @@ func TestWorkspaceReadinessTransientReasons(t *testing.T) {
 	t.Parallel()
 
 	for _, reason := range []string{"DockerVolumeProvisioning", "Restoring", "Provisioning", "Starting"} {
-		assert.True(t, workspaceservice.ReadinessTransient(reason), "expected %q to be transient", reason)
+		assert.True(t, workspaceclient.ReadinessTransient(reason), "expected %q to be transient", reason)
 	}
 
-	assert.False(t, workspaceservice.ReadinessTransient("DockerUnavailable"))
+	assert.False(t, workspaceclient.ReadinessTransient("DockerUnavailable"))
 }
 
 // ROOT CAUSE:
@@ -1117,7 +1117,7 @@ func TestWaitWorkspaceGenerationReady(t *testing.T) {
 	t.Run("treats HotMountCleanup as transient and waits until Ready", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, workspaceservice.ReadinessTransient("HotMountCleanup"), "expected HotMountCleanup to be transient")
+		assert.True(t, workspaceclient.ReadinessTransient("HotMountCleanup"), "expected HotMountCleanup to be transient")
 
 		scheme := runtime.NewScheme()
 		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
@@ -1554,7 +1554,7 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 
 			switch source {
 			case ownershipRunRepository:
-				target, err := (&workspaceservice.Runner{Client: kube}).Prepare(ctx, workspaceservice.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Repositories: []workspaceservice.MountRequest{{Name: repo.Name}}})
+				target, err := (&workspaceclient.Runner{Client: kube}).Prepare(ctx, workspaceclient.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Repositories: []workspaceclient.MountRequest{{Name: repo.Name}}})
 				require.NoError(t, err)
 
 				workspace = target.Workspace
@@ -1571,7 +1571,7 @@ func TestGeneratedWorktreeLifecycle(t *testing.T) {
 			case ownershipRunWorktree:
 				worktree = &repositoriesv1alpha1.Worktree{Name: ownershipTestIndependent, Namespace: ownershipTestNamespace, UID: "independent-uid", Status: repositoriesv1alpha1.WorktreeStatus{Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue}}}}
 				require.NoError(t, kube.Create(ctx, worktree))
-				target, err := (&workspaceservice.Runner{Client: kube}).Prepare(ctx, workspaceservice.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Worktrees: []workspaceservice.MountRequest{{Name: worktree.Name}}})
+				target, err := (&workspaceclient.Runner{Client: kube}).Prepare(ctx, workspaceclient.RunRequest{Create: true, Namespace: workspace.Namespace, Name: workspace.Name, Worktrees: []workspaceclient.MountRequest{{Name: worktree.Name}}})
 				require.NoError(t, err)
 
 				workspace = target.Workspace

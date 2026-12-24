@@ -29,8 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
@@ -63,14 +63,14 @@ func (o createOptions) validate() error {
 	}
 
 	if o.gpuVRAM != "" {
-		_, err := command.ParsePositiveSize(o.gpuVRAM)
+		_, err := cli.ParsePositiveSize(o.gpuVRAM)
 		if err != nil {
 			return fmt.Errorf("parse --gpu-vram %q: %w", o.gpuVRAM, err)
 		}
 	}
 
 	if o.storageSize != "" {
-		_, err := command.ParsePositiveSize(o.storageSize)
+		_, err := cli.ParsePositiveSize(o.storageSize)
 		if err != nil {
 			return fmt.Errorf("parse --size %q: %w", o.storageSize, err)
 		}
@@ -182,7 +182,7 @@ func runCreateDevice(
 
 	var readyDevice devicesv1alpha1.Device
 
-	err = command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
+	err = cli.WaitUntil(waitCtx, cli.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 		var current devicesv1alpha1.Device
 
 		getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &current)
@@ -290,7 +290,7 @@ func buildDeviceFromOptions(
 			DeviceClassName: opts.deviceClassName,
 		}
 		if opts.gpuVRAM != "" {
-			qty, err := command.ParsePositiveSize(opts.gpuVRAM)
+			qty, err := cli.ParsePositiveSize(opts.gpuVRAM)
 			if err != nil {
 				return nil, fmt.Errorf("parse --gpu-vram %q: %w", opts.gpuVRAM, err)
 			}
@@ -309,7 +309,7 @@ func buildDeviceFromOptions(
 		}
 
 		if opts.storageSize != "" {
-			qty, err := command.ParsePositiveSize(opts.storageSize)
+			qty, err := cli.ParsePositiveSize(opts.storageSize)
 			if err != nil {
 				return nil, fmt.Errorf("parse --size %q: %w", opts.storageSize, err)
 			}

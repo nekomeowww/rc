@@ -12,8 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	credentialclient "github.com/nekomeowww/rc/internal/rcctl/client/credentials"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	credentialservice "github.com/nekomeowww/rc/internal/rcctl/credentials"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 )
 
@@ -91,7 +91,7 @@ func (options options) validate() error {
 			return errors.New("flag --mount-path is required")
 		}
 
-		err := credentialservice.ValidateMountPath(options.mountPath)
+		err := credentialclient.ValidateMountPath(options.mountPath)
 		if err != nil {
 			return err
 		}
@@ -146,9 +146,9 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		return err
 	}
 
-	importer := credentialservice.NewImporter(clusterClient.Kube, clusterClient.Kube.Scheme())
+	importer := credentialclient.NewImporter(clusterClient.Kube, clusterClient.Kube.Scheme())
 	if kind == credentialTypeGitHub {
-		result, err := importer.ImportGitHub(cmd.Context(), credentialservice.ImportGitHubRequest{
+		result, err := importer.ImportGitHub(cmd.Context(), credentialclient.ImportGitHubRequest{
 			Namespace: namespace,
 			Hostname:  options.hostname,
 			Name:      options.name,
@@ -177,7 +177,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 			return err
 		}
 
-		result, err := importer.ImportProcess(cmd.Context(), credentialservice.ImportProcessRequest{
+		result, err := importer.ImportProcess(cmd.Context(), credentialclient.ImportProcessRequest{
 			Namespace: namespace, Name: options.name, Data: data, MountPath: options.mountPath, Envs: environment,
 		})
 		if err != nil {
@@ -197,7 +197,7 @@ func run(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options options)
 		return nil
 	}
 
-	result, err := importer.ImportAgent(cmd.Context(), credentialservice.ImportAgentRequest{
+	result, err := importer.ImportAgent(cmd.Context(), credentialclient.ImportAgentRequest{
 		Namespace: namespace,
 		Agent:     configsv1alpha1.AgentType(options.agent),
 		Data:      data,

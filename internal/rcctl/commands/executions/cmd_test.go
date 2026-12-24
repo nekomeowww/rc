@@ -31,8 +31,8 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 )
 
 const testAgentCommand = "codex"
@@ -93,38 +93,38 @@ func TestNPMRegistryRoutingMatchesWorkspaceLifetime(t *testing.T) {
 	t.Parallel()
 
 	registry := []corev1.EnvVar{
-		{Name: workspaceservice.NPMRegistryEnvironmentName, Value: "https://registry.example.com/"},
-		{Name: workspaceservice.CorepackRegistryEnvironmentName, Value: "https://registry.example.com"},
+		{Name: workspaceclient.NPMRegistryEnvironmentName, Value: "https://registry.example.com/"},
+		{Name: workspaceclient.CorepackRegistryEnvironmentName, Value: "https://registry.example.com"},
 	}
 
 	t.Run("ExistingWorkspace", func(t *testing.T) {
 		t.Parallel()
 
-		request := new(workspaceservice.RunRequest)
+		request := new(workspaceclient.RunRequest)
 		processEnvironment := map[string]string{"OTHER": testEnvironmentValue}
 
 		routeNPMRegistryEnvironment(false, request, processEnvironment, registry)
 
 		assert.Empty(t, request.Env, "do not mutate an existing Workspace")
-		assert.Equal(t, "https://registry.example.com/", processEnvironment[workspaceservice.NPMRegistryEnvironmentName], "set npm for this WorkspaceExec")
-		assert.Equal(t, "https://registry.example.com", processEnvironment[workspaceservice.CorepackRegistryEnvironmentName], "set Corepack for this WorkspaceExec")
+		assert.Equal(t, "https://registry.example.com/", processEnvironment[workspaceclient.NPMRegistryEnvironmentName], "set npm for this WorkspaceExec")
+		assert.Equal(t, "https://registry.example.com", processEnvironment[workspaceclient.CorepackRegistryEnvironmentName], "set Corepack for this WorkspaceExec")
 	})
 	t.Run("TemporaryWorkspace", func(t *testing.T) {
 		t.Parallel()
 
-		request := new(workspaceservice.RunRequest)
+		request := new(workspaceclient.RunRequest)
 		processEnvironment := map[string]string{
-			workspaceservice.NPMRegistryEnvironmentName:      "caller-npm",
-			workspaceservice.CorepackRegistryEnvironmentName: "caller-corepack",
-			"npm_config_registry":                            "case-distinct",
-			"OTHER":                                          testEnvironmentValue,
+			workspaceclient.NPMRegistryEnvironmentName:      "caller-npm",
+			workspaceclient.CorepackRegistryEnvironmentName: "caller-corepack",
+			"npm_config_registry":                           "case-distinct",
+			"OTHER":                                         testEnvironmentValue,
 		}
 
 		routeNPMRegistryEnvironment(true, request, processEnvironment, registry)
 
 		assert.Equal(t, registry, request.Env, "put defaults on the temporary Workspace")
-		assert.NotContains(t, processEnvironment, workspaceservice.NPMRegistryEnvironmentName, "do not shadow the temporary Workspace npm default")
-		assert.NotContains(t, processEnvironment, workspaceservice.CorepackRegistryEnvironmentName, "do not shadow the temporary Workspace Corepack default")
+		assert.NotContains(t, processEnvironment, workspaceclient.NPMRegistryEnvironmentName, "do not shadow the temporary Workspace npm default")
+		assert.NotContains(t, processEnvironment, workspaceclient.CorepackRegistryEnvironmentName, "do not shadow the temporary Workspace Corepack default")
 		assert.Equal(t, "case-distinct", processEnvironment["npm_config_registry"], "leave case-only variants for existing Windows conflict detection")
 		assert.Equal(t, testEnvironmentValue, processEnvironment["OTHER"], "preserve unrelated process environment")
 	})
@@ -133,13 +133,13 @@ func TestNPMRegistryRoutingMatchesWorkspaceLifetime(t *testing.T) {
 func TestNPMRegistryRoutingWithoutFlagLeavesEnvironmentUnchanged(t *testing.T) {
 	t.Parallel()
 
-	request := &workspaceservice.RunRequest{Env: []corev1.EnvVar{{Name: "WORKSPACE_DEFAULT", Value: testEnvironmentValue}}}
-	processEnvironment := map[string]string{workspaceservice.NPMRegistryEnvironmentName: "caller-value"}
+	request := &workspaceclient.RunRequest{Env: []corev1.EnvVar{{Name: "WORKSPACE_DEFAULT", Value: testEnvironmentValue}}}
+	processEnvironment := map[string]string{workspaceclient.NPMRegistryEnvironmentName: "caller-value"}
 
 	routeNPMRegistryEnvironment(true, request, processEnvironment, nil)
 
 	assert.Equal(t, []corev1.EnvVar{{Name: "WORKSPACE_DEFAULT", Value: testEnvironmentValue}}, request.Env, "preserve the request when the flag is absent")
-	assert.Equal(t, map[string]string{workspaceservice.NPMRegistryEnvironmentName: "caller-value"}, processEnvironment, "preserve process environment when the flag is absent")
+	assert.Equal(t, map[string]string{workspaceclient.NPMRegistryEnvironmentName: "caller-value"}, processEnvironment, "preserve process environment when the flag is absent")
 }
 
 func TestRunCleanupFlagsAreExplicit(t *testing.T) {
@@ -200,7 +200,7 @@ func TestExecRejectsMissingCommandBeforeConnecting(t *testing.T) {
 func TestProcessListItemsFiltersAndSortsOldestFirst(t *testing.T) {
 	t.Parallel()
 
-	processes := []workspaceservice.InventoryProcess{
+	processes := []workspaceclient.InventoryProcess{
 		inventoryProcess("codex-new", "Running", nil, "codex"),
 		inventoryProcess("process-old", "Running", nil, "codex"),
 		inventoryProcess("process-filtered", "Running", nil, "shell"),
@@ -213,9 +213,9 @@ func TestProcessListItemsFiltersAndSortsOldestFirst(t *testing.T) {
 	assert.Equal(t, "process-old", items[1].ID)
 }
 
-func inventoryProcess(id, phase string, exitCode *int32, agent string) workspaceservice.InventoryProcess {
-	return workspaceservice.InventoryProcess{
-		Target: workspaceservice.InventoryTarget{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testDevelopmentName},
+func inventoryProcess(id, phase string, exitCode *int32, agent string) workspaceclient.InventoryProcess {
+	return workspaceclient.InventoryProcess{
+		Target: workspaceclient.InventoryTarget{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: testDevelopmentName},
 		ID:     id, Phase: phase, ExitCode: exitCode,
 		Agent: agent,
 	}
@@ -287,7 +287,7 @@ func TestProcessListFiltersPhase(t *testing.T) {
 	t.Parallel()
 
 	zero := int32(0)
-	processes := []workspaceservice.InventoryProcess{
+	processes := []workspaceclient.InventoryProcess{
 		inventoryProcess("running", "Running", nil, ""),
 		inventoryProcess("completed", "Exited", &zero, ""),
 		inventoryProcess("stopped", "Stopped", nil, ""),

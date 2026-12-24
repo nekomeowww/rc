@@ -30,8 +30,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 )
@@ -109,7 +109,7 @@ func waitForDevicePhase(
 	spinner := progress.Start(cmd.ErrOrStderr(), fmt.Sprintf("Waiting for Device %s to reach %s", name, targetPhase))
 	defer spinner.Stop()
 
-	err := command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
+	err := cli.WaitUntil(waitCtx, cli.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 		var current devicesv1alpha1.Device
 
 		getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &current)
@@ -242,7 +242,7 @@ func runDeleteDevice(
 		waitCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		err = command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
+		err = cli.WaitUntil(waitCtx, cli.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 			var existing devicesv1alpha1.Device
 
 			getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &existing)

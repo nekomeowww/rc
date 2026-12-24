@@ -32,8 +32,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/pkg/output"
 )
@@ -43,7 +43,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 	cmd := &cobra.Command{
 		Use:     "devices",
 		Aliases: []string{"device"},
-		GroupID: command.DevicesGroup,
+		GroupID: cli.DevicesGroup,
 		Short:   "Manage virtual and physical Devices",
 		Example: `  # Discover cluster-supported device profiles
   rcctl devices list-possible
@@ -292,7 +292,7 @@ func runListDevices(
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(
+	return cli.NewGetCommand(
 		kubeconfigFlags,
 		"Device",
 		func() *devicesv1alpha1.Device {
@@ -346,7 +346,7 @@ func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
 		},
 	}
 
-	fields = append(fields, command.ResolvedRuntimeFields(
+	fields = append(fields, cli.ResolvedRuntimeFields(
 		dev.Status.Runtime,
 		apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionRuntimeResolved),
 		apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionOutdated),

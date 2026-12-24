@@ -22,9 +22,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 )
 
 func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -38,9 +38,9 @@ func newExecCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			execClient := &repositoryservice.WorktreeExecClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
+			execClient := &repositoryclient.WorktreeExecClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
 
-			exec, err := execClient.Start(cmd.Context(), repositoryservice.WorktreeExecRequest{Namespace: namespace, Worktree: args[0], Command: args[1:]})
+			exec, err := execClient.Start(cmd.Context(), repositoryclient.WorktreeExecRequest{Namespace: namespace, Worktree: args[0], Command: args[1:]})
 			if err != nil {
 				return err
 			}

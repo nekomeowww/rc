@@ -17,10 +17,10 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -40,7 +40,7 @@ type addOptions struct {
 	size         string
 	accessModes  []string
 	wait         bool
-	labels       command.LabelOptions
+	labels       cli.LabelOptions
 }
 
 type worktreeListRow struct {
@@ -159,11 +159,11 @@ func mountedWorktreeError(name string, blockers []string) error {
 }
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewListCommand(kubeconfigFlags, "List Worktrees in the current namespace", runWorktreeList)
+	return cli.NewListCommand(kubeconfigFlags, "List Worktrees in the current namespace", runWorktreeList)
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(kubeconfigFlags, "Worktree", func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) }, worktreeDetailFields)
+	return cli.NewGetCommand(kubeconfigFlags, "Worktree", func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) }, worktreeDetailFields)
 }
 
 func runWorktreeList(ctx context.Context, writer io.Writer, kubeClient client.Client, namespace string, options clioutput.Options) error {
@@ -279,7 +279,7 @@ func NewCommand() *cobra.Command {
 		Use:     "worktree",
 		Aliases: []string{"worktrees"},
 		Short:   "Manage independent Git checkouts",
-		GroupID: command.WorktreesGroup,
+		GroupID: cli.WorktreesGroup,
 	}
 }
 
@@ -339,14 +339,14 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 		return err
 	}
 
-	accessModes, err := command.ParseAccessModes(options.accessModes)
+	accessModes, err := cli.ParseAccessModes(options.accessModes)
 	if err != nil {
 		return err
 	}
 
-	worktreeClient := &repositoryservice.WorktreeClient{Client: kubeClient, Kubernetes: clusterClient.Kubernetes}
+	worktreeClient := &repositoryclient.WorktreeClient{Client: kubeClient, Kubernetes: clusterClient.Kubernetes}
 
-	worktree, err := worktreeClient.Start(cmd.Context(), repositoryservice.WorktreeAddRequest{
+	worktree, err := worktreeClient.Start(cmd.Context(), repositoryclient.WorktreeAddRequest{
 		Namespace:    namespace,
 		Repository:   options.repository,
 		Name:         options.name,

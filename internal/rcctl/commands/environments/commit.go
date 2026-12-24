@@ -43,11 +43,11 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -226,7 +226,7 @@ func commitEnvironment(
 				"review with --dry-run, then pass --yes", key.Name)
 		}
 
-		accepted, err := command.PromptConfirm(prompts, cmd.ErrOrStderr(), fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
+		accepted, err := cli.PromptConfirm(prompts, cmd.ErrOrStderr(), fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
 		if err != nil {
 			return err
 		}
@@ -345,12 +345,12 @@ func (p podDraftProposer) Propose(
 		processCommand = append(processCommand, "--base-image", environment.EditorImage())
 	}
 
-	processClient := &workspaceservice.ProcessClient{
+	processClient := &workspaceclient.ProcessClient{
 		Kube:    p.clusterClient.Kube,
 		Runtime: p.clusterClient.Processes,
 		Config:  p.clusterClient.Config,
 	}
-	request := workspaceservice.ProcessStartRequest{
+	request := workspaceclient.ProcessStartRequest{
 		Namespace: environment.Namespace,
 		Target: workspacesv1alpha1.WorkspaceExecTargetReference{
 			Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
@@ -362,7 +362,7 @@ func (p podDraftProposer) Propose(
 	}
 	output := new(bytes.Buffer)
 
-	streams := workspaceservice.AttachStreams{
+	streams := workspaceclient.AttachStreams{
 		Input:           bytes.NewReader(current),
 		Output:          output,
 		ErrorOutput:     p.status,
@@ -432,7 +432,7 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 			return nil, fmt.Errorf("fprintf: %w", err)
 		}
 
-		again, err := command.PromptConfirm(prompts, status, "Edit it again? [y/N] ")
+		again, err := cli.PromptConfirm(prompts, status, "Edit it again? [y/N] ")
 		if err != nil {
 			return nil, err
 		}
@@ -536,7 +536,7 @@ func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey
 func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey, requested int64) (int64, error) {
 	var revision int64
 
-	err := command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
+	err := cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kube.Get(ctx, key, current)

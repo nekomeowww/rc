@@ -318,7 +318,7 @@ var exceptions = []exception{
 	},
 	{
 		Rule:   "P8",
-		From:   "internal/rcctl/workspaces",
+		From:   "internal/rcctl/client/workspaces",
 		To:     "internal/models/workspaces",
 		Reason: "the Workspace client reuses the stateless Workspace getters the controllers use",
 	},

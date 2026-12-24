@@ -21,7 +21,7 @@ internal/managerconfig/*       Manager configuration store, layering, and per-wo
 internal/datad/*               Data plane: gateway (manager-side Data Plane Gateway); sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane (Pod-side servers in rc-kube and their wiring)
 internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle, process)
 internal/rckube/*              In-Pod rc-kube daemon (supervisor, actions, dockerlazy, editsession, install, osprocess, shell)
-internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
+internal/rcctl/*               rcctl: commands/<noun> command groups, cli shared command helpers, client/<noun> client wrappers, cluster, kubeconfig, progress, audit
 internal/k8s/*                 Manager-side and rcctl Kubernetes rendering and clients that know the rc wire contract (podspec Pod rendering and OS placement, podspec/features/blockmount, podexec)
 internal/metrics/*             Manager-only OpenTelemetry metrics
 internal/testutil/*            Shared unit-test fixtures (k8stest scheme, fake client, call counters)

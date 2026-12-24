@@ -10,10 +10,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	commandutil "github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
 )
 
 const defaultRepositorySize = "20Gi"
@@ -28,7 +28,7 @@ type cloneOptions struct {
 	recursiveSubmodules bool
 	continueSubmodules  bool
 	wait                bool
-	labels              commandutil.LabelOptions
+	labels              cli.LabelOptions
 }
 
 // newCloneCommand creates the Repository clone command.
@@ -101,9 +101,9 @@ func runRepositoryClone(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, o
 
 	kubeClient := clusterClient.Kube
 
-	repositoryClient := &repositoryservice.RepositoryClient{Client: kubeClient}
+	repositoryClient := &repositoryclient.RepositoryClient{Client: kubeClient}
 
-	repository, err := repositoryClient.Clone(cmd.Context(), repositoryservice.CloneRequest{
+	repository, err := repositoryClient.Clone(cmd.Context(), repositoryclient.CloneRequest{
 		Namespace:           namespace,
 		URL:                 remoteURL,
 		Name:                options.name,

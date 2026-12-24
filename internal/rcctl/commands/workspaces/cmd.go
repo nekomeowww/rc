@@ -47,12 +47,12 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
@@ -61,10 +61,10 @@ import (
 const darwinOSName corev1.OSName = "darwin"
 
 type createOptions struct {
-	placement        command.PlacementOptions
-	runtimePod       command.RuntimePodOptions
-	labels           command.LabelOptions
-	compute          command.ComputeOptions
+	placement        cli.PlacementOptions
+	runtimePod       cli.RuntimePodOptions
+	labels           cli.LabelOptions
+	compute          cli.ComputeOptions
 	environments     []string
 	defaultEnv       string
 	image            string
@@ -78,9 +78,9 @@ type createOptions struct {
 	defaultCwd       string
 	serviceAccount   string
 	noServiceAccount bool
-	lifecycle        command.LifecycleOptions
+	lifecycle        cli.LifecycleOptions
 	wait             bool
-	gpu              command.GPUOptions
+	gpu              cli.GPUOptions
 	npmRegistry      string
 }
 
@@ -113,7 +113,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 }
 
 func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	root := &cobra.Command{Use: "workspace", Aliases: []string{"workspaces"}, Short: "Manage persistent development machines", GroupID: command.WorkspacesGroup}
+	root := &cobra.Command{Use: "workspace", Aliases: []string{"workspaces"}, Short: "Manage persistent development machines", GroupID: cli.WorkspacesGroup}
 	root.AddCommand(newCreateCommand(kubeconfigFlags), newMountCommand(kubeconfigFlags), newUnmountCommand(kubeconfigFlags), newStateCommand(kubeconfigFlags, true), newStateCommand(kubeconfigFlags, false), newDeleteCommand(kubeconfigFlags), newPortForwardCommand(kubeconfigFlags), newDefaultCommand(kubeconfigFlags), newListCommand(kubeconfigFlags), newGetCommand(kubeconfigFlags))
 
 	return root
@@ -208,9 +208,9 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					DesiredState:         workspacesv1alpha1.WorkspaceDesiredStateRunning,
 					RetentionPolicy:      workspacesv1alpha1.WorkspaceRetentionPolicyRetain,
-					IdleTimeout:          command.Duration(options.lifecycle.IdleTimeout),
-					MaxRunDuration:       command.Duration(options.lifecycle.MaxRunDuration),
-					DeleteAfterSuspended: command.Duration(options.lifecycle.DeleteAfterSuspended),
+					IdleTimeout:          cli.Duration(options.lifecycle.IdleTimeout),
+					MaxRunDuration:       cli.Duration(options.lifecycle.MaxRunDuration),
+					DeleteAfterSuspended: cli.Duration(options.lifecycle.DeleteAfterSuspended),
 					OS:                   osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
 					Image: options.image, DefaultWorkingDirectory: options.defaultCwd,
 					ServiceAccountName: options.serviceAccount,
@@ -259,7 +259,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			// Workspace keeps its own storage. Darwin and Hyper-V VM Workspaces
 			// use node-local VM storage and do not allocate a Home PVC.
 			if (placement == nil || placement.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix) && osName != darwinOSName && !isHyperVVM {
-				size, err := command.ParsePositiveSize(options.size)
+				size, err := cli.ParsePositiveSize(options.size)
 				if err != nil {
 					return fmt.Errorf("parse --size: %w", err)
 				}
@@ -368,7 +368,7 @@ func parseWorkspaceVolumeMode(raw string) (*corev1.PersistentVolumeMode, error) 
 }
 
 func applyWorkspaceNPMRegistry(workspace *workspacesv1alpha1.Workspace, value string) error {
-	environment, err := workspaceservice.NPMRegistryEnvironment(value)
+	environment, err := workspaceclient.NPMRegistryEnvironment(value)
 	if err != nil {
 		return err
 	}
@@ -456,7 +456,7 @@ func addMountFlags(cmd *cobra.Command, options *mountOptions) {
 }
 
 func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, selector string, options mountOptions) error {
-	accessModes, err := command.ParseAccessModes(options.accessModes)
+	accessModes, err := cli.ParseAccessModes(options.accessModes)
 	if err != nil {
 		return err
 	}
@@ -480,7 +480,7 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 		return err
 	}
 
-	repository, err := repositoryservice.ResolveRepository(cmd.Context(), clusterClient.Kube, namespace, selector)
+	repository, err := repositoryclient.ResolveRepository(cmd.Context(), clusterClient.Kube, namespace, selector)
 	if err != nil {
 		return err
 	}
@@ -522,7 +522,7 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 			return fmt.Errorf("create mounted Worktree: %w", err)
 		}
 
-		worktreeClient := &repositoryservice.WorktreeClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
+		worktreeClient := &repositoryclient.WorktreeClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
 
 		err = worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout())
 		if err != nil {
@@ -651,7 +651,7 @@ func applyWorktreeMounts(
 		}
 
 		if repositorySelector != "" {
-			repository, err := repositoryservice.ResolveRepository(ctx, kubeClient, namespace, repositorySelector)
+			repository, err := repositoryclient.ResolveRepository(ctx, kubeClient, namespace, repositorySelector)
 			if err != nil {
 				return workspaceMountResult{}, err
 			}
@@ -1263,7 +1263,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewDefaultCommand(kubeconfigFlags, "Set the XDG default Workspace for the current context and namespace", func(defaults *workspaceservice.Defaults, name string) {
+	return cli.NewDefaultCommand(kubeconfigFlags, "Set the XDG default Workspace for the current context and namespace", func(defaults *workspaceclient.Defaults, name string) {
 		defaults.Workspace = name
 	})
 }
@@ -1303,7 +1303,7 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(kubeconfigFlags, "Workspace", func() *workspacesv1alpha1.Workspace { return new(workspacesv1alpha1.Workspace) }, workspaceDetailFields)
+	return cli.NewGetCommand(kubeconfigFlags, "Workspace", func() *workspacesv1alpha1.Workspace { return new(workspacesv1alpha1.Workspace) }, workspaceDetailFields)
 }
 
 func workspaceListItems(workspaces []workspacesv1alpha1.Workspace) []workspacesv1alpha1.Workspace {
@@ -1421,7 +1421,7 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Services", Value: workspaceServiceSummary(workspace.Spec.Services)},
 	}
 
-	fields = append(fields, command.ResolvedRuntimeFields(
+	fields = append(fields, cli.ResolvedRuntimeFields(
 		workspace.Status.Runtime,
 		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeResolved),
 		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated),
@@ -1520,12 +1520,12 @@ func workspaceReferenceNames(references []workspacesv1alpha1.LocalReference) str
 func selectedWorkspace(ctx context.Context, kubeClient client.Client, namespace string, contextName string, explicit string) (*workspacesv1alpha1.Workspace, error) {
 	name := explicit
 	if name == "" {
-		path, err := workspaceservice.DefaultConfigPath()
+		path, err := workspaceclient.DefaultConfigPath()
 		if err != nil {
 			return nil, err
 		}
 
-		defaults, err := (workspaceservice.DefaultStore{Path: path}).Get(contextName, namespace)
+		defaults, err := (workspaceclient.DefaultStore{Path: path}).Get(contextName, namespace)
 		if err != nil {
 			return nil, err
 		}
@@ -1556,7 +1556,7 @@ func stopForTopologyChange(ctx context.Context, clusterClient *cluster.Client, w
 	}
 
 	stopped := make([]string, 0)
-	processClient := &workspaceservice.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: clusterClient.Config}
+	processClient := &workspaceclient.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: clusterClient.Config}
 
 	for index := range processes.Items {
 		process := &processes.Items[index]
@@ -1601,7 +1601,7 @@ func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace
 func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, generation int64, warn func(string)) error {
 	unschedulable := ""
 
-	err := command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
+	err := cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
@@ -1609,21 +1609,21 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		readiness := workspaceservice.ClassifyReadiness(current, generation)
-		if readiness.State != workspaceservice.ReadinessUnschedulable {
+		readiness := workspaceclient.ClassifyReadiness(current, generation)
+		if readiness.State != workspaceclient.ReadinessUnschedulable {
 			unschedulable = ""
 		}
 
 		switch readiness.State {
-		case workspaceservice.ReadinessReady:
+		case workspaceclient.ReadinessReady:
 			return true, nil
-		case workspaceservice.ReadinessWorktreeInUse:
+		case workspaceclient.ReadinessWorktreeInUse:
 			return false, &worktreeInUseError{workspace: current.Name, message: readiness.Condition.Message}
-		case workspaceservice.ReadinessAdmissionRejected:
+		case workspaceclient.ReadinessAdmissionRejected:
 			return false, admissionRejectedError(current.Name, readiness.Condition.Message)
-		case workspaceservice.ReadinessRuntimeUnresolved:
+		case workspaceclient.ReadinessRuntimeUnresolved:
 			return false, fmt.Errorf("workspace %q runtime cannot be resolved for generation %d: %s: %s", current.Name, generation, readiness.Condition.Reason, readiness.Condition.Message)
-		case workspaceservice.ReadinessUnschedulable:
+		case workspaceclient.ReadinessUnschedulable:
 			if unschedulable == "" && warn != nil {
 				warn(fmt.Sprintf("warning: workspace/%s keeps waiting for a node that can run it; check its resource requests and node selector: %s", current.Name, readiness.Condition.Message))
 			}
@@ -1631,7 +1631,7 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 			unschedulable = readiness.Condition.Message
 
 			return false, nil
-		case workspaceservice.ReadinessFailed:
+		case workspaceclient.ReadinessFailed:
 			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, readiness.Condition.Message)
 		default:
 			return false, nil

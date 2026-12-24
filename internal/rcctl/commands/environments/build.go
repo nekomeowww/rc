@@ -39,8 +39,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -314,7 +314,7 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 		workspacesv1alpha1.EnvironmentBuildStepStatusFailed:    "✗",
 	}
 
-	return command.WaitUntil(ctx, interval, func(ctx context.Context) (bool, error) {
+	return cli.WaitUntil(ctx, interval, func(ctx context.Context) (bool, error) {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kube.Get(ctx, key, environment)
@@ -415,7 +415,7 @@ func newLogsCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 // waitForContainer waits until container of the Pod at key has started, as
 // a log stream of a waiting container fails, such as in a Pending build Pod.
 func waitForContainer(ctx context.Context, kube client.Client, key client.ObjectKey, container string) error {
-	return command.WaitUntil(ctx, 200*time.Millisecond, func(ctx context.Context) (bool, error) {
+	return cli.WaitUntil(ctx, 200*time.Millisecond, func(ctx context.Context) (bool, error) {
 		pod := new(corev1.Pod)
 
 		err := kube.Get(ctx, key, pod)
@@ -465,7 +465,7 @@ func writeBuildLogs(ctx context.Context, kube client.Client, clientset kubernete
 		return true, nil
 	}
 
-	err := command.WaitUntil(ctx, time.Second, fetch)
+	err := cli.WaitUntil(ctx, time.Second, fetch)
 	if err != nil {
 		return err
 	}

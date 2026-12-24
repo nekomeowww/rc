@@ -34,23 +34,23 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
 type runOptions struct {
-	placement        command.PlacementOptions
-	runtimePod       command.RuntimePodOptions
+	placement        cli.PlacementOptions
+	runtimePod       cli.RuntimePodOptions
 	workspace        string
 	createWorkspace  bool
 	remove           bool
 	retain           bool
-	lifecycle        command.LifecycleOptions
+	lifecycle        cli.LifecycleOptions
 	name             string
 	interactive      bool
 	tty              bool
@@ -69,7 +69,7 @@ type runOptions struct {
 	size             string
 	serviceAccount   string
 	noServiceAccount bool
-	gpu              command.GPUOptions
+	gpu              cli.GPUOptions
 	npmRegistry      string
 }
 
@@ -93,7 +93,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 		newCopyCommand(kubeconfigFlags),
 	}
 	for _, cmd := range commands {
-		cmd.GroupID = command.ExecutionsGroup
+		cmd.GroupID = cli.ExecutionsGroup
 		root.AddCommand(cmd)
 	}
 }
@@ -183,7 +183,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 		return err
 	}
 
-	registryEnvironment, err := workspaceservice.NPMRegistryEnvironment(options.npmRegistry)
+	registryEnvironment, err := workspaceclient.NPMRegistryEnvironment(options.npmRegistry)
 	if err != nil {
 		return err
 	}
@@ -196,24 +196,24 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	environmentPrepared := false
 
 	if len(registryEnvironment) > 0 {
-		files, err = workspaceservice.ReadEnvironmentFiles(options.environmentFiles)
+		files, err = workspaceclient.ReadEnvironmentFiles(options.environmentFiles)
 		if err != nil {
 			return err
 		}
 
-		err := workspaceservice.ValidateNPMRegistryEnvironmentConflicts(files, options.environmentVars, registryEnvironment)
+		err := workspaceclient.ValidateNPMRegistryEnvironmentConflicts(files, options.environmentVars, registryEnvironment)
 		if err != nil {
 			return err
 		}
 
-		values, err = workspaceservice.BuildProcessEnvironment(workspaceservice.EnvironmentOptions{
+		values, err = workspaceclient.BuildProcessEnvironment(workspaceclient.EnvironmentOptions{
 			Caller: os.Environ(), NoPassthrough: options.noPassthrough, Files: files, Explicit: options.environmentVars, Lookup: os.LookupEnv,
 		})
 		if err != nil {
 			return err
 		}
 
-		workspaceservice.AddNPMRegistryEnvironment(values, registryEnvironment)
+		workspaceclient.AddNPMRegistryEnvironment(values, registryEnvironment)
 
 		environmentPrepared = true
 	}
@@ -248,7 +248,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 		return err
 	}
 
-	agentType := workspaceservice.AgentTypeForCommand(argv[0])
+	agentType := workspaceclient.AgentTypeForCommand(argv[0])
 
 	repositories, err := resolveRepositories(cmd.Context(), clusterClient.Kube, namespace, options.repositories)
 	if err != nil {
@@ -314,7 +314,7 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	runRequest.NamePrefix = agentType
 	routeNPMRegistryEnvironment(options.createWorkspace, &runRequest, values, registryEnvironment)
 
-	target, err := (&workspaceservice.Runner{Client: clusterClient.Kube}).Prepare(cmd.Context(), runRequest)
+	target, err := (&workspaceclient.Runner{Client: clusterClient.Kube}).Prepare(cmd.Context(), runRequest)
 	if err != nil {
 		return err
 	}
@@ -352,12 +352,12 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 	}
 
 	if !environmentPrepared {
-		files, err = workspaceservice.ReadEnvironmentFiles(options.environmentFiles)
+		files, err = workspaceclient.ReadEnvironmentFiles(options.environmentFiles)
 		if err != nil {
 			return err
 		}
 
-		values, err = workspaceservice.BuildProcessEnvironment(workspaceservice.EnvironmentOptions{
+		values, err = workspaceclient.BuildProcessEnvironment(workspaceclient.EnvironmentOptions{
 			Caller: os.Environ(), NoPassthrough: options.noPassthrough, Files: files, Explicit: options.environmentVars, Lookup: os.LookupEnv,
 		})
 		if err != nil {
@@ -365,9 +365,9 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 		}
 	}
 
-	processClient := &workspaceservice.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: config}
+	processClient := &workspaceclient.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: config}
 
-	process, err := processClient.Start(cmd.Context(), workspaceservice.ProcessStartRequest{
+	process, err := processClient.Start(cmd.Context(), workspaceclient.ProcessStartRequest{
 		Namespace: namespace, Target: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: target.Workspace.Name},
 		Command: argv, WorkingDirectory: options.cwd, TTY: options.tty, Stdin: options.interactive, AgentType: agentType,
 		AgentCredential: agentCredential, Credentials: credentialRefs, Environment: values,
@@ -402,12 +402,12 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 			return err
 		}
 	} else {
-		streams := workspaceservice.AttachStreams{
+		streams := workspaceclient.AttachStreams{
 			Output:      cmd.OutOrStdout(),
 			ErrorOutput: cmd.ErrOrStderr(),
 			// This caller consumes the output, so it must receive every byte.
 			Lossless:      true,
-			ResumeCommand: workspaceservice.BuildAttachResumeCommand(kubeconfigFlags.ConnectionArgs(ready.Namespace), ready.Name),
+			ResumeCommand: workspaceclient.BuildAttachResumeCommand(kubeconfigFlags.ConnectionArgs(ready.Namespace), ready.Name),
 		}
 		if options.interactive {
 			streams.Input, streams.CloseInputOnEOF = cmd.InOrStdin(), true
@@ -433,15 +433,15 @@ func runProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, argv []st
 		}
 	}
 
-	return workspaceservice.ResultError(finished)
+	return workspaceclient.ResultError(finished)
 }
 
 // targetRequest translates CLI creation intent once, before any cluster access.
 // It preserves the legacy explicit --rm=false form alongside --retain.
-func (options runOptions) targetRequest(flags *pflag.FlagSet) (workspaceservice.RunRequest, error) {
+func (options runOptions) targetRequest(flags *pflag.FlagSet) (workspaceclient.RunRequest, error) {
 	err := options.lifecycle.Validate()
 	if err != nil {
-		return workspaceservice.RunRequest{}, err
+		return workspaceclient.RunRequest{}, err
 	}
 
 	var retention workspacesv1alpha1.WorkspaceRetentionPolicy
@@ -454,13 +454,13 @@ func (options runOptions) targetRequest(flags *pflag.FlagSet) (workspaceservice.
 		retention = workspacesv1alpha1.WorkspaceRetentionPolicyRetain
 	}
 
-	return workspaceservice.RunRequest{
+	return workspaceclient.RunRequest{
 		Create: options.createWorkspace, Workspace: options.workspace, Name: options.name,
 		RetentionPolicy:      retention,
 		Environment:          options.environment,
-		IdleTimeout:          command.Duration(options.lifecycle.IdleTimeout),
-		MaxRunDuration:       command.Duration(options.lifecycle.MaxRunDuration),
-		DeleteAfterSuspended: command.Duration(options.lifecycle.DeleteAfterSuspended),
+		IdleTimeout:          cli.Duration(options.lifecycle.IdleTimeout),
+		MaxRunDuration:       cli.Duration(options.lifecycle.MaxRunDuration),
+		DeleteAfterSuspended: cli.Duration(options.lifecycle.DeleteAfterSuspended),
 	}, nil
 }
 
@@ -486,7 +486,7 @@ func durationNotice(name string, value *metav1.Duration) string {
 	return "; " + name + "=" + value.Duration.String()
 }
 
-func routeNPMRegistryEnvironment(temporary bool, request *workspaceservice.RunRequest, processEnvironment map[string]string, registry []corev1.EnvVar) {
+func routeNPMRegistryEnvironment(temporary bool, request *workspaceclient.RunRequest, processEnvironment map[string]string, registry []corev1.EnvVar) {
 	if len(registry) == 0 {
 		return
 	}
@@ -494,7 +494,7 @@ func routeNPMRegistryEnvironment(temporary bool, request *workspaceservice.RunRe
 	if temporary {
 		request.Env = append([]corev1.EnvVar(nil), registry...)
 
-		workspaceservice.RemoveNPMRegistryEnvironment(processEnvironment)
+		workspaceclient.RemoveNPMRegistryEnvironment(processEnvironment)
 
 		return
 	}
@@ -504,13 +504,13 @@ func routeNPMRegistryEnvironment(temporary bool, request *workspaceservice.RunRe
 	}
 }
 
-func loadDefaults(contextName string, namespace string) (workspaceservice.Defaults, error) {
-	path, err := workspaceservice.DefaultConfigPath()
+func loadDefaults(contextName string, namespace string) (workspaceclient.Defaults, error) {
+	path, err := workspaceclient.DefaultConfigPath()
 	if err != nil {
-		return workspaceservice.Defaults{}, err
+		return workspaceclient.Defaults{}, err
 	}
 
-	return (workspaceservice.DefaultStore{Path: path}).Get(contextName, namespace)
+	return (workspaceclient.DefaultStore{Path: path}).Get(contextName, namespace)
 }
 
 func selectAgentCredentials(ctx context.Context, kubeClient client.Client, namespace string, agentType string, explicit []string, temporary bool) ([]string, string, string, error) {
@@ -570,22 +570,22 @@ func selectAgentCredentials(ctx context.Context, kubeClient client.Client, names
 	return matches, selected, agentType, nil
 }
 
-func resolveRepositories(ctx context.Context, kubeClient client.Client, namespace string, selectors []string) ([]workspaceservice.MountRequest, error) {
-	result := make([]workspaceservice.MountRequest, 0, len(selectors))
+func resolveRepositories(ctx context.Context, kubeClient client.Client, namespace string, selectors []string) ([]workspaceclient.MountRequest, error) {
+	result := make([]workspaceclient.MountRequest, 0, len(selectors))
 	for _, selector := range selectors {
-		repository, err := repositoryservice.ResolveRepository(ctx, kubeClient, namespace, selector)
+		repository, err := repositoryclient.ResolveRepository(ctx, kubeClient, namespace, selector)
 		if err != nil {
 			return nil, err
 		}
 
-		result = append(result, workspaceservice.MountRequest{Name: repository.Name})
+		result = append(result, workspaceclient.MountRequest{Name: repository.Name})
 	}
 
 	return result, nil
 }
 
-func resolveWorktrees(ctx context.Context, kubeClient client.Client, namespace string, selectors []string) ([]workspaceservice.MountRequest, error) {
-	result := make([]workspaceservice.MountRequest, 0, len(selectors))
+func resolveWorktrees(ctx context.Context, kubeClient client.Client, namespace string, selectors []string) ([]workspaceclient.MountRequest, error) {
+	result := make([]workspaceclient.MountRequest, 0, len(selectors))
 	for _, selector := range selectors {
 		name := selector
 
@@ -603,7 +603,7 @@ func resolveWorktrees(ctx context.Context, kubeClient client.Client, namespace s
 		}
 
 		if repositorySelector != "" {
-			repository, err := repositoryservice.ResolveRepository(ctx, kubeClient, namespace, repositorySelector)
+			repository, err := repositoryclient.ResolveRepository(ctx, kubeClient, namespace, repositorySelector)
 			if err != nil {
 				return nil, err
 			}
@@ -613,14 +613,14 @@ func resolveWorktrees(ctx context.Context, kubeClient client.Client, namespace s
 			}
 		}
 
-		result = append(result, workspaceservice.MountRequest{Name: name})
+		result = append(result, workspaceclient.MountRequest{Name: name})
 	}
 
 	return result, nil
 }
 
 func temporaryStorage(options runOptions) (*workspacesv1alpha1.PersistentStorageSpec, error) {
-	size, err := command.ParsePositiveSize(options.size)
+	size, err := cli.ParsePositiveSize(options.size)
 	if err != nil {
 		return nil, fmt.Errorf("parse --size: %w", err)
 	}
@@ -632,7 +632,7 @@ func temporaryStorage(options runOptions) (*workspacesv1alpha1.PersistentStorage
 // failures that waiting does not clear: a runtime that cannot be resolved and
 // an admission rejection.
 func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) error {
-	return command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
+	return cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
@@ -640,14 +640,14 @@ func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		readiness := workspaceservice.ClassifyReadiness(current, workspace.Generation)
+		readiness := workspaceclient.ClassifyReadiness(current, workspace.Generation)
 
 		switch readiness.State {
-		case workspaceservice.ReadinessReady:
+		case workspaceclient.ReadinessReady:
 			return true, nil
-		case workspaceservice.ReadinessRuntimeUnresolved:
+		case workspaceclient.ReadinessRuntimeUnresolved:
 			return false, fmt.Errorf("workspace %q runtime cannot be resolved: %s: %s", current.Name, readiness.Condition.Reason, readiness.Condition.Message)
-		case workspaceservice.ReadinessAdmissionRejected:
+		case workspaceclient.ReadinessAdmissionRejected:
 			return false, fmt.Errorf("workspace %q cannot start until the cause is fixed; rc keeps retrying: %s", current.Name, readiness.Condition.Message)
 		default:
 			return false, nil
@@ -673,11 +673,11 @@ func newAttachCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("cannot connect to WorkspaceExec %s in phase %s", process.Name, process.Status.Phase)
 			}
 
-			streams := workspaceservice.AttachStreams{
+			streams := workspaceclient.AttachStreams{
 				Input:         cmd.InOrStdin(),
 				Output:        cmd.OutOrStdout(),
 				ErrorOutput:   cmd.ErrOrStderr(),
-				ResumeCommand: workspaceservice.BuildAttachResumeCommand(kubeconfigFlags.ConnectionArgs(process.Namespace), process.Name),
+				ResumeCommand: workspaceclient.BuildAttachResumeCommand(kubeconfigFlags.ConnectionArgs(process.Namespace), process.Name),
 			}
 
 			err = processClient.Attach(cmd.Context(), process, streams)
@@ -700,7 +700,7 @@ func newLogsCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			process, err := processClient.Resolve(cmd.Context(), namespace, args[0])
-			if errors.Is(err, workspaceservice.ErrProcessRecordNotFound) {
+			if errors.Is(err, workspaceclient.ErrProcessRecordNotFound) {
 				inventory := processInventory(processClient)
 
 				found, findErr := inventory.Find(cmd.Context(), namespace, args[0])
@@ -796,9 +796,9 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				namespace = ""
 			}
 
-			inventory := &workspaceservice.ProcessInventory{Kube: clusterClient.Kube, History: clusterClient.Processes}
+			inventory := &workspaceclient.ProcessInventory{Kube: clusterClient.Kube, History: clusterClient.Processes}
 
-			processes, warnings, err := inventory.List(cmd.Context(), workspaceservice.InventoryRequest{Namespace: namespace, Workspace: options.workspace})
+			processes, warnings, err := inventory.List(cmd.Context(), workspaceclient.InventoryRequest{Namespace: namespace, Workspace: options.workspace})
 			if err != nil {
 				return err
 			}
@@ -845,7 +845,7 @@ func newInspectCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			}
 
 			process, err := processClient.Resolve(cmd.Context(), namespace, args[0])
-			if errors.Is(err, workspaceservice.ErrProcessRecordNotFound) {
+			if errors.Is(err, workspaceclient.ErrProcessRecordNotFound) {
 				found, findErr := processInventory(processClient).Find(cmd.Context(), namespace, args[0])
 				if findErr != nil {
 					return findErr
@@ -870,11 +870,11 @@ const fieldTTY = "TTY"
 
 // processList is the structured ps output: what each supervisor reports.
 type processList struct {
-	Items []workspaceservice.InventoryProcess `json:"items"`
+	Items []workspaceclient.InventoryProcess `json:"items"`
 }
 
-func processListItems(processes []workspaceservice.InventoryProcess, options listOptions) []workspaceservice.InventoryProcess {
-	items := make([]workspaceservice.InventoryProcess, 0, len(processes))
+func processListItems(processes []workspaceclient.InventoryProcess, options listOptions) []workspaceclient.InventoryProcess {
+	items := make([]workspaceclient.InventoryProcess, 0, len(processes))
 	for _, process := range processes {
 		phase := process.DisplayPhase()
 		if !options.all && options.phase == "" && phase != string(workspacesv1alpha1.WorkspaceExecPhaseRunning) {
@@ -899,7 +899,7 @@ func processListItems(processes []workspaceservice.InventoryProcess, options lis
 	return items
 }
 
-func processListTable(processes []workspaceservice.InventoryProcess, includeNamespace bool, now time.Time) clioutput.Table {
+func processListTable(processes []workspaceclient.InventoryProcess, includeNamespace bool, now time.Time) clioutput.Table {
 	columns := make([]clioutput.Column, 0, 10)
 	if includeNamespace {
 		columns = append(columns, clioutput.Column{Name: "NAMESPACE", MaxWidth: 24})
@@ -955,12 +955,12 @@ func processListTable(processes []workspaceservice.InventoryProcess, includeName
 	return clioutput.Table{Columns: columns, Rows: rows}
 }
 
-func processInventory(processes *workspaceservice.ProcessClient) *workspaceservice.ProcessInventory {
-	return &workspaceservice.ProcessInventory{Kube: processes.Kube, History: processes.Runtime}
+func processInventory(processes *workspaceclient.ProcessClient) *workspaceclient.ProcessInventory {
+	return &workspaceclient.ProcessInventory{Kube: processes.Kube, History: processes.Runtime}
 }
 
 // historyDetailFields describes a process known only from its supervisor.
-func historyDetailFields(process workspaceservice.InventoryProcess) []clioutput.Field {
+func historyDetailFields(process workspaceclient.InventoryProcess) []clioutput.Field {
 	completed := "-"
 	if process.CompletedAt != nil {
 		completed = process.CompletedAt.UTC().Format(time.RFC3339)
@@ -1054,13 +1054,13 @@ func processEnvironmentNames(environment []workspacesv1alpha1.ProcessEnvironment
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }
 
-func processClient(kubeconfigFlags *kubeconfig.Flags) (*workspaceservice.ProcessClient, string, error) {
+func processClient(kubeconfigFlags *kubeconfig.Flags) (*workspaceclient.ProcessClient, string, error) {
 	clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
 	if err != nil {
 		return nil, "", err
 	}
 
-	return &workspaceservice.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: clusterClient.Config}, namespace, nil
+	return &workspaceclient.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: clusterClient.Config}, namespace, nil
 }
 
 func boolPointer(value bool) *bool {

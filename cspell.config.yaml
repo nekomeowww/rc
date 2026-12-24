@@ -22,6 +22,7 @@ words:
   - controllerutil
   - coordinationv1
   - corev1
+  - credentialclient
   - dataplane
   - deviceserver
   - dockerlazy
@@ -71,9 +72,9 @@ words:
   - regcred
   - repositoriesv1alpha1
   - repositoryaccess
+  - repositoryclient
   - repositoryexec
   - repositoryexecs
-  - repositoryservice
   - repositorysyncs
   - resourceclaimtemplates
   - resourcev1
@@ -105,6 +106,7 @@ words:
   - volumeclaim
   - warmpool
   - workspaceadmission
+  - workspaceclient
   - workspaceenvironments
   - workspaceexecs
   - workspacemodel

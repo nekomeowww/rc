@@ -13,7 +13,7 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 */
 
-package command
+package cli
 
 import (
 	"context"
@@ -23,9 +23,9 @@ import (
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -96,7 +96,7 @@ func NewGetCommand[T client.Object](
 
 // NewDefaultCommand creates a `default NAME` command that stores NAME in the
 // XDG defaults for the current context and namespace through set.
-func NewDefaultCommand(kubeconfigFlags *kubeconfig.Flags, short string, set func(*workspaceservice.Defaults, string)) *cobra.Command {
+func NewDefaultCommand(kubeconfigFlags *kubeconfig.Flags, short string, set func(*workspaceclient.Defaults, string)) *cobra.Command {
 	return &cobra.Command{
 		Use: "default NAME", Short: short, Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -105,12 +105,12 @@ func NewDefaultCommand(kubeconfigFlags *kubeconfig.Flags, short string, set func
 				return err
 			}
 
-			path, err := workspaceservice.DefaultConfigPath()
+			path, err := workspaceclient.DefaultConfigPath()
 			if err != nil {
 				return err
 			}
 
-			store := workspaceservice.DefaultStore{Path: path}
+			store := workspaceclient.DefaultStore{Path: path}
 
 			defaults, err := store.Get(contextName, namespace)
 			if err != nil {

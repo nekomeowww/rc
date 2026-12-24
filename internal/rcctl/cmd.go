@@ -3,7 +3,7 @@ package rcctl
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/nekomeowww/rc/internal/rcctl/command"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/commands/credentials"
 	devicecommands "github.com/nekomeowww/rc/internal/rcctl/commands/devices"
 	"github.com/nekomeowww/rc/internal/rcctl/commands/environments"
@@ -24,13 +24,13 @@ func NewCommand() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	root.AddGroup(&cobra.Group{ID: command.CredentialsGroup, Title: "Credential Commands:"})
-	root.AddGroup(&cobra.Group{ID: command.RepositoriesGroup, Title: "Repository Commands:"})
-	root.AddGroup(&cobra.Group{ID: command.WorktreesGroup, Title: "Worktree Commands:"})
-	root.AddGroup(&cobra.Group{ID: command.EnvironmentsGroup, Title: "Environment Commands:"})
-	root.AddGroup(&cobra.Group{ID: command.WorkspacesGroup, Title: "Workspace Commands:"})
-	root.AddGroup(&cobra.Group{ID: command.DevicesGroup, Title: "Device Commands:"})
-	root.AddGroup(&cobra.Group{ID: command.ExecutionsGroup, Title: "Execution Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.CredentialsGroup, Title: "Credential Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.RepositoriesGroup, Title: "Repository Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.WorktreesGroup, Title: "Worktree Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.EnvironmentsGroup, Title: "Environment Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.WorkspacesGroup, Title: "Workspace Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.DevicesGroup, Title: "Device Commands:"})
+	root.AddGroup(&cobra.Group{ID: cli.ExecutionsGroup, Title: "Execution Commands:"})
 	kubeconfigFlags.AddFlags(root.PersistentFlags())
 
 	// Attach every top-level rcctl command.

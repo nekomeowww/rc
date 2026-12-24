@@ -90,6 +90,10 @@ func newPass(p *reconcilex.Pass[*Widget]) (*pass, error) {
 | `WithObservedGeneration` | no, but recommended | Sets `status.observedGeneration` after a complete pass. |
 | `WithFinalizer` | no | Adds the finalizer and runs cleanup while the object is deleted. |
 | `WithObserveDeletion` | no | Reports why an object that others hold still exists. |
+| `WithStatusWritten` | no | Runs after a pass wrote a status change, for facts that must follow recorded status. |
+
+`New` takes Reconciler options: `WithClock`, `WithEventRecorder`, and
+`WithHooks` (see [Hooks](#hooks)).
 
 ## Concepts
 
@@ -116,7 +120,8 @@ A pass is one `Reconcile` call. From start to end it:
    phases in order.
 4. Derives `Ready`.
 5. Writes status once, and only when it changed. Then it emits the Events the
-   phases queued with `Pass.Eventf`.
+   phases queued with `Pass.Eventf`, and runs `WithStatusWritten` when status
+   was written.
 6. Returns the earliest `Pass.RequeueAt` deadline, or the error.
 
 A Ready object with nothing to do makes no writes and no requeue.
@@ -358,6 +363,54 @@ s.Eventf(pod, corev1.EventTypeNormal, "Created", "Create", "Created Pod %s", pod
 | Fail without a reason | Return the error. The pass ends, status is still written, and `Ready` is never True after it. |
 | Keep a condition `Act` set itself | Return the zero `Observation`; it keeps the condition `Act` set, also when `Act` then fails. |
 | Change metadata or spec of the object | `pass.PatchObject`. Changing them in memory any other way is an error. |
+
+## Hooks
+
+A `Hook` observes passes and phase steps, for tracing and metrics. It is a
+struct of optional funcs, shaped like `net/http/httptrace.ClientTrace`:
+
+```go
+r, err := reconcilex.New("widget", kube, widgets, reconcilex.WithHooks(tracing, metering))
+```
+
+| Func | Runs | Gets |
+| --- | --- | --- |
+| `PassStart` | when a pass starts | `PassInfo`: the controller name and the object key |
+| `PassEnd` | when the pass returns | `PassResult`: outcome, duration, whether status was written, conflict, requeue, error |
+| `PhaseStart` | before each Observe or Act step | `PhaseInfo`: the controller, the phase name, and the step |
+| `PhaseEnd` | after the step | `PhaseResult`: outcome, duration, API calls the step sent through the Pass, error |
+
+- **Hooks only observe.** There is no `next`. The runner uses only the context
+  a Start func returns, and nil keeps the old one. The pass, or the step, runs
+  with that context, so its API calls carry a span that the hook started.
+- **Order.** Start funcs run in list order, End funcs in reverse, like deferred
+  calls. Each End gets the context its own Start returned.
+- **Outcomes.** A step reports `healthy`, `unhealthy`, or `unknown` from what it
+  observed, `error` when it failed, `blocked` for an Act that waits for a need,
+  and `skipped` for a step after a phase error. A pass reports the Ready it
+  derived, `blocked` while a deletion waits, `skipped` when it ran nothing, and
+  `error`. Every outcome is reported, so a hook counts steps that did not run.
+- **API calls** count the writes and live reads sent through Pass methods.
+  Calls through `pass.Kube()` are not counted.
+- **Cost.** Without hooks a pass does no hook work and allocates nothing more.
+  `BenchmarkReconcileHooks` measures one pass with and without hooks.
+- **Metric attributes.** Use only the controller, phase, step, and outcome.
+  `PassInfo.Key` is for traces; one series per object grows without bound.
+
+`AttachHooks(mgr, hooks...)` returns a manager that carries hooks, and
+`WithManagerHooks(mgr)` is the `New` option that adds them, so the manager
+setup registers the hooks of every controller in one place.
+
+### WithStatusWritten
+
+`WithStatusWritten(func(p *Pass[T], before, after T))` is a controller option
+for facts that must follow recorded status, such as metrics of lifecycle
+transitions. It runs with the same rule as queued Events: only after the status
+write succeeded, where the Events are emitted. It does not run when status did
+not change, when the write conflicted or failed, or when a conflict ended the
+pass. `before` is the object as the pass read it, and `after` is the object as
+it was written. A transition seen in a pass whose write conflicted is seen
+again by the next pass, so recording it here counts it once.
 
 ## Testing a controller built on reconcilex
 

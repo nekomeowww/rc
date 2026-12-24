@@ -94,6 +94,7 @@ type Controller[T client.Object, S any] struct {
 	finalizer            string
 	finalize             func(*Pass[T]) (done bool, err error)
 	observeDeletion      func(*Pass[T]) error
+	statusWritten        func(p *Pass[T], before, after T)
 }
 
 // ControllerOption sets an optional hook of a Controller.
@@ -109,6 +110,7 @@ type controllerHooks[T client.Object] struct {
 	finalizer            string
 	finalize             func(*Pass[T]) (bool, error)
 	observeDeletion      func(*Pass[T]) error
+	statusWritten        func(p *Pass[T], before, after T)
 }
 
 // NewController returns the Controller of one object kind.
@@ -140,6 +142,7 @@ func NewController[T client.Object, S any](conditions *ConditionSet, conditionsO
 		finalizer:            hooks.finalizer,
 		finalize:             hooks.finalize,
 		observeDeletion:      hooks.observeDeletion,
+		statusWritten:        hooks.statusWritten,
 	}
 }
 
@@ -171,6 +174,24 @@ func WithObservedGeneration[T client.Object](observedGenerationOf func(T) *int64
 func WithObserveDeletion[T client.Object](observe func(*Pass[T]) error) ControllerOption[T] {
 	return func(h *controllerHooks[T]) {
 		h.observeDeletion = observe
+	}
+}
+
+// WithStatusWritten runs written after a pass wrote a status change, with the
+// same rule as the Events queued with Pass.Eventf: only once the write
+// succeeded, right where the queued Events are emitted. It does not run when
+// status did not change, when a write conflicted or failed, or when the pass
+// ended on a conflict. A pass that wrote status with Pass.WriteAhead and had
+// nothing left to write at the end counts as a pass that wrote status.
+//
+// before is the object as the pass read it from the cache, and after is the
+// object as the pass wrote it. Use it for facts that must follow recorded
+// status only, such as metrics of lifecycle transitions: a transition seen
+// in a pass whose write conflicted is seen again by the next pass. written
+// must not change before or after, and must not write to the cluster.
+func WithStatusWritten[T client.Object](written func(p *Pass[T], before, after T)) ControllerOption[T] {
+	return func(h *controllerHooks[T]) {
+		h.statusWritten = written
 	}
 }
 

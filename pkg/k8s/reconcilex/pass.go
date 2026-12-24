@@ -74,8 +74,13 @@ type Pass[T client.Object] struct {
 	kube     *Kube
 	exp      *expectations
 	recorder events.EventRecorder
+	// hooks is nil when the Reconciler has none.
+	hooks *hookSet
 
-	obj        T
+	obj T
+	// read is the object as the pass read it. Unlike before, writes of the
+	// pass never replace it.
+	read       T
 	before     T
 	generation int64
 	now        time.Time
@@ -86,6 +91,18 @@ type Pass[T client.Object] struct {
 	requeueAt  time.Time
 	events     []pendingEvent
 	superseded []string
+
+	// What the hooks report about the pass.
+	apiCalls      int
+	statusWritten bool
+	conflict      bool
+	outcome       Outcome
+}
+
+// endOnConflict marks a pass that a conflict ended before it derived Ready.
+func (p *Pass[T]) endOnConflict() {
+	p.conflict = true
+	p.outcome = OutcomeUnknown
 }
 
 // Object returns the reconciled object. Mutate its status in place.
@@ -192,6 +209,8 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, seq uint64, key client.ObjectKey, obj P) (P, error) {
 	var zero P
 
+	p.apiCalls++
+
 	err := p.kube.live.Get(p, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -248,6 +267,8 @@ func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 	}
 
 	seq := p.exp.current(expKey)
+
+	p.apiCalls++
 
 	err = p.kube.live.Get(p, key, obj)
 	if err != nil {
@@ -440,6 +461,8 @@ func listMatches(opts *client.ListOptions, obj client.Object) bool {
 func (p *Pass[T]) ListLive[U any, P ObjectList[U]](opts ...client.ListOption) (P, error) {
 	list := P(new(U))
 
+	p.apiCalls++
+
 	err := p.kube.live.List(p, list, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("list live %T: %w", list, err)
@@ -464,6 +487,8 @@ func (p *Pass[T]) Create(child client.Object) error {
 	if err != nil {
 		return fmt.Errorf("create %T %s: set controller reference: %w", child, client.ObjectKeyFromObject(child), err)
 	}
+
+	p.apiCalls++
 
 	err = p.kube.cached.Create(p, child)
 	if err != nil {
@@ -503,6 +528,8 @@ func (p *Pass[T]) Delete(child client.Object) error {
 	if uid != "" {
 		opts = append(opts, client.Preconditions{UID: &uid})
 	}
+
+	p.apiCalls++
 
 	err = p.kube.cached.Delete(p, child, opts...)
 	if err != nil {
@@ -565,6 +592,8 @@ func (p *Pass[T]) Adopt[U any, P Object[U]](child P, mutate func(P)) error {
 		mutate(child)
 	}
 
+	p.apiCalls++
+
 	err = p.kube.cached.Update(p, child)
 	if err != nil {
 		return fmt.Errorf("adopt %T %s: %w", child, key, err)
@@ -604,6 +633,8 @@ func (p *Pass[T]) DeleteUnchanged(child client.Object) (bool, error) {
 	if uid != "" {
 		precondition.UID = &uid
 	}
+
+	p.apiCalls++
 
 	err = p.kube.cached.Delete(p, child, precondition)
 
@@ -670,6 +701,8 @@ func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
 		return actual, nil
 	}
 
+	p.apiCalls++
+
 	err = p.kube.cached.Patch(p, next, client.MergeFromWithOptions(actual, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		return nil, fmt.Errorf("apply %T %s: %w", next, client.ObjectKeyFromObject(next), err)
@@ -697,6 +730,8 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 	mutate(p.obj)
 
 	from := p.before.GetResourceVersion()
+
+	p.apiCalls++
 
 	err := p.kube.cached.Patch(p, target, client.MergeFromWithOptions(p.before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
@@ -770,6 +805,8 @@ func (p *Pass[T]) writeStatus() error {
 
 	from := p.before.GetResourceVersion()
 
+	p.apiCalls++
+
 	err = p.kube.cached.Status().Patch(p, p.obj, client.MergeFromWithOptions(p.before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		patchErr := fmt.Errorf("patch status %s: %w", p.Key(), err)
@@ -779,6 +816,8 @@ func (p *Pass[T]) writeStatus() error {
 
 		return patchErr
 	}
+
+	p.statusWritten = true
 
 	// NOTICE: see PatchObject; a status patch the API server normalizes to
 	// no change keeps the resourceVersion.

@@ -41,6 +41,7 @@ type Option func(*options)
 type options struct {
 	clock    clock.PassiveClock
 	recorder events.EventRecorder
+	hooks    []*Hook
 }
 
 // WithClock sets the clock of Pass.Now. The default is the real clock.
@@ -74,8 +75,10 @@ func WithEventRecorder(recorder events.EventRecorder) Option {
 //  4. Derives Ready, and sets status.observedGeneration after a complete
 //     pass.
 //  5. Writes status once, with an optimistic lock, only when it changed, and
-//     then emits the queued Events.
+//     then emits the queued Events and runs the WithStatusWritten hook.
 //  6. Returns the earliest RequeueAt deadline, or the error with backoff.
+//
+// Hooks registered with WithHooks see the pass and each phase step.
 type Reconciler[T client.Object] struct {
 	name  string
 	kube  *Kube
@@ -88,7 +91,10 @@ type Reconciler[T client.Object] struct {
 	finalizer            string
 	finalize             func(*Pass[T]) (bool, error)
 	observeDeletion      func(*Pass[T]) error
+	statusWritten        func(p *Pass[T], before, after T)
 	runPhases            func(*Pass[T]) error
+	// hooks is nil without WithHooks.
+	hooks *hookSet
 
 	exp    expectations
 	stale  staleGuard
@@ -108,24 +114,26 @@ func New[T client.Object, S any](name string, kube *Kube, ctl *Controller[T, S],
 		return nil, fmt.Errorf("controller %s: Kube has no client", name)
 	}
 
-	var o options
+	var cfg options
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&o)
+			opt(&cfg)
 		}
 	}
 
 	r := &Reconciler[T]{
 		name:                 name,
 		kube:                 kube,
-		clock:                ClockOrReal(o.clock),
-		rec:                  o.recorder,
+		clock:                ClockOrReal(cfg.clock),
+		rec:                  cfg.recorder,
 		conditions:           ctl.conditions,
 		conditionsOf:         ctl.conditionsOf,
 		observedGenerationOf: ctl.observedGenerationOf,
 		finalizer:            ctl.finalizer,
 		finalize:             ctl.finalize,
 		observeDeletion:      ctl.observeDeletion,
+		statusWritten:        ctl.statusWritten,
+		hooks:                newHookSet(name, cfg.hooks),
 	}
 	r.runPhases = func(p *Pass[T]) error {
 		return runTable(p, r.conditions, r.conditionsOf(p.obj), ctl)
@@ -136,46 +144,82 @@ func New[T client.Object, S any](name string, kube *Kube, ctl *Controller[T, S],
 
 // Reconcile runs one pass over the object named by req.
 func (r *Reconciler[T]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if r.hooks == nil {
+		res, _, err := r.reconcile(ctx, req)
+		return res, err
+	}
+
+	var run passRun
+
+	ctx = r.hooks.startPass(ctx, req.NamespacedName, &run)
+	res, end, err := r.reconcile(ctx, req)
+
+	end.RequeueAfter = res.RequeueAfter
+	end.Err = err
+	if err != nil {
+		end.Outcome = OutcomeError
+	}
+
+	r.hooks.endPass(&run, end)
+
+	return res, err
+}
+
+// reconcile runs one pass and reports how it ended, for the hooks.
+func (r *Reconciler[T]) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, PassResult, error) {
 	obj := newObject[T]()
+
+	skipped := PassResult{Outcome: OutcomeSkipped}
 
 	err := r.kube.cached.Get(ctx, req.NamespacedName, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			r.stale.forget(req.NamespacedName)
-			return ctrl.Result{}, nil
+			return ctrl.Result{}, skipped, nil
 		}
 
-		return ctrl.Result{}, fmt.Errorf("get cached %T %s: %w", obj, req.NamespacedName, err)
+		return ctrl.Result{}, skipped, fmt.Errorf("get cached %T %s: %w", obj, req.NamespacedName, err)
 	}
 
 	if r.stale.isStale(req.NamespacedName, obj.GetResourceVersion()) {
 		logf.FromContext(ctx).V(1).Info("Skipped pass over a cached object older than the last write", "resourceVersion", obj.GetResourceVersion())
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, skipped, nil
 	}
 
 	before, ok := obj.DeepCopyObject().(T)
 	if !ok {
-		return ctrl.Result{}, fmt.Errorf("deep copy %T for pass", obj)
+		return ctrl.Result{}, skipped, fmt.Errorf("deep copy %T for pass", obj)
 	}
 
-	p := &Pass[T]{
+	pass := &Pass[T]{
 		Context:    ctx,
 		kube:       r.kube,
 		exp:        &r.exp,
 		recorder:   r.rec,
+		hooks:      r.hooks,
 		obj:        obj,
+		read:       before,
 		before:     before,
 		generation: obj.GetGeneration(),
 		now:        r.clock.Now(),
 		serial:     r.passes.Add(1),
+		outcome:    OutcomeSkipped,
 	}
-	defer func() { r.stale.record(req.NamespacedName, p.superseded) }()
+	defer func() { r.stale.record(req.NamespacedName, pass.superseded) }()
+
+	var res ctrl.Result
 
 	if !obj.GetDeletionTimestamp().IsZero() {
-		return r.reconcileDeletion(p)
+		res, err = r.reconcileDeletion(pass)
+	} else {
+		res, err = r.reconcileLive(pass)
 	}
 
-	return r.reconcileLive(p)
+	return res, PassResult{
+		Outcome:       pass.outcome,
+		StatusWritten: pass.statusWritten,
+		Conflict:      pass.conflict,
+	}, err
 }
 
 func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
@@ -195,6 +239,7 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 	}
 
 	if conflict, err := endOnConflict(passErr); conflict {
+		pass.endOnConflict()
 		return ctrl.Result{}, err
 	}
 
@@ -211,6 +256,7 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 	}
 
 	setCondition(conds, ready, pass.now)
+	pass.outcome = readyOutcome(ready)
 
 	if passErr == nil && r.observedGenerationOf != nil {
 		*r.observedGenerationOf(pass.obj) = pass.generation
@@ -225,15 +271,20 @@ func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 			return ctrl.Result{}, nil
 		}
 
+		// Others keep the object, so the pass waits for them.
+		pass.outcome = OutcomeBlocked
+
 		return r.finish(pass, r.observeDeletion(pass))
 	}
 
 	done, err := r.finalize(pass)
 	if conflict, conflictErr := endOnConflict(err); conflict {
+		pass.endOnConflict()
 		return ctrl.Result{}, conflictErr
 	}
 
 	if err != nil || !done {
+		pass.outcome = OutcomeBlocked
 		return r.finish(pass, err)
 	}
 
@@ -241,9 +292,15 @@ func (r *Reconciler[T]) reconcileDeletion(pass *Pass[T]) (ctrl.Result, error) {
 
 	switch {
 	case err == nil:
-		pass.emitEvents()
+		pass.outcome = OutcomeHealthy
+		r.recorded(pass)
+
 		return ctrl.Result{}, nil
-	case apierrors.IsNotFound(err), isOnlyConflict(err):
+	case apierrors.IsNotFound(err):
+		pass.outcome = OutcomeHealthy
+		return ctrl.Result{}, nil
+	case isOnlyConflict(err):
+		pass.endOnConflict()
 		return ctrl.Result{}, nil
 	default:
 		return ctrl.Result{}, fmt.Errorf("remove finalizer %s: %w", r.finalizer, err)
@@ -276,9 +333,10 @@ func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error
 
 	switch {
 	case writeErr == nil:
-		pass.emitEvents()
+		r.recorded(pass)
 	case isOnlyConflict(writeErr):
 		// NOTICE: see reconcileLive. The competing write wakes the next pass.
+		pass.conflict = true
 		writeErr = nil
 	case apierrors.IsNotFound(writeErr):
 		writeErr = nil
@@ -303,16 +361,34 @@ func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error
 	return ctrl.Result{RequeueAfter: max(pass.requeueAt.Sub(r.clock.Now()), time.Nanosecond)}, nil
 }
 
+// recorded runs what waits for the status of the pass to be recorded: the
+// queued Events, and the WithStatusWritten hook when the pass wrote status.
+func (r *Reconciler[T]) recorded(pass *Pass[T]) {
+	pass.emitEvents()
+
+	if pass.statusWritten && r.statusWritten != nil {
+		r.statusWritten(pass, pass.read, pass.obj)
+	}
+}
+
 // runTable builds the pass state and runs the phases in order.
 func runTable[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[]metav1.Condition, c *Controller[T, S]) error {
 	state, err := c.newState(pass)
 	if err != nil {
+		if pass.hooks != nil {
+			reportSkipped(pass, c.phases)
+		}
+
 		return fmt.Errorf("build pass state: %w", err)
 	}
 
-	for _, ph := range c.phases {
+	for i, ph := range c.phases {
 		err := runPhase(pass, set, conds, state, ph)
 		if err != nil {
+			if pass.hooks != nil {
+				reportSkipped(pass, c.phases[i+1:])
+			}
+
 			return fmt.Errorf("phase %s: %w", ph.name(), err)
 		}
 	}
@@ -339,21 +415,26 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 
 	var observed Observation
 
+	hooked := pass.hooks != nil
+
 	if phase.Observe != nil {
-		o, err := phase.Observe(state)
+		var err error
+
+		observed, err = observeStep(pass, state, phase)
 		if err != nil {
-			reportFailure(err)
+			if !errors.Is(err, errZeroObservation) {
+				reportFailure(err)
+			}
+
 			return err
 		}
-
-		if o.IsZero() {
-			return errors.New("observe step returned the zero Observation")
-		}
-
-		observed = o
 	}
 
 	if need, blocked := firstUnhealthyNeed(set, *conds, phase.Needs, pass.generation); blocked {
+		if hooked && phase.Act != nil {
+			pass.reportStep(phase.name(), StepAct, OutcomeBlocked)
+		}
+
 		if !observed.IsHealthy() {
 			observed = blockedObservation(phase, state, need)
 		}
@@ -366,15 +447,33 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 	if phase.Act != nil {
 		before := ownedCondition(*conds, phase.Owns)
 
+		// step is used only when the pass has hooks.
+		var step stepRun
+		if hooked {
+			pass.beginStep(phase.name(), StepAct, &step)
+		}
+
 		o, err := phase.Act(state)
+
+		outcome := observationOutcome(observed)
 
 		switch {
 		case !o.IsZero():
 			observed = o
+			outcome = observationOutcome(o)
 		case !equality.Semantic.DeepEqual(before, ownedCondition(*conds, phase.Owns)):
 			// Act set its owned condition itself, typically to write it
 			// ahead. The observation from before Act is older than it.
 			observed = Observation{}
+			outcome = conditionOutcome(set, ownedCondition(*conds, phase.Owns))
+		}
+
+		if hooked {
+			if err != nil {
+				outcome = OutcomeError
+			}
+
+			pass.endStep(&step, outcome, err)
 		}
 
 		if err != nil {
@@ -392,6 +491,18 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 	report(observed)
 
 	return nil
+}
+
+// errZeroObservation is the error of an Observe step that reported nothing.
+var errZeroObservation = errors.New("observe step returned the zero Observation")
+
+// stepOutcome is the outcome of a step that returned o and err.
+func stepOutcome(o Observation, err error) Outcome {
+	if err != nil {
+		return OutcomeError
+	}
+
+	return observationOutcome(o)
 }
 
 // ownedCondition returns a copy of the condition named owns, or nil.

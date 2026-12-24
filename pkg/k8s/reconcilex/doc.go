@@ -50,6 +50,11 @@ limitations under the License.
 // child this controller created as created and a child it deleted as
 // terminating, also while the cache lags.
 //
+// A Hook, registered with WithHooks, observes each pass and each Observe and
+// Act step, for tracing and metrics; it cannot change what the pass does.
+// WithStatusWritten runs code only after a pass wrote a status change, with
+// the same rule as the Events queued with Pass.Eventf.
+//
 // # Where to start
 //
 // The package example builds a whole controller. NewController and its

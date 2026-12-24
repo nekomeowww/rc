@@ -619,3 +619,93 @@ func ExamplePass_PatchObject() {
 	// label: true
 	// status.podName: demo
 }
+
+// WithHooks observes every pass and every phase step, for tracing and
+// metrics. A Start func may return a context, such as one that carries a
+// span; the runner runs the pass or the step with it and hands it to the
+// matching End. A hook cannot change what the pass does.
+func ExampleWithHooks() {
+	hook := &reconcilex.Hook{
+		PassStart: func(ctx context.Context, pass reconcilex.PassInfo) context.Context {
+			fmt.Println("pass start:", pass.Controller, pass.Key.Name)
+			return ctx
+		},
+		PassEnd: func(_ context.Context, _ reconcilex.PassInfo, res reconcilex.PassResult) {
+			fmt.Println("pass end:", res.Outcome, "status written:", res.StatusWritten)
+		},
+		PhaseEnd: func(_ context.Context, phase reconcilex.PhaseInfo, res reconcilex.PhaseResult) {
+			fmt.Println("step:", phase.Phase, phase.Step, res.Outcome, "API calls:", res.APICalls)
+		},
+	}
+
+	cluster := exampleCluster([]client.Object{newWidget(testDemoName, "busybox:1")})
+
+	r, err := reconcilex.New(
+		"widget",
+		reconcilex.NewKube(cluster, reconcilex.WithScheme(cluster.Scheme())),
+		newWidgetController(widgetPhases()),
+		reconcilex.WithHooks(hook),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	key := client.ObjectKey{Namespace: testNamespace, Name: testDemoName}
+	_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+
+	// Output:
+	// pass start: widget demo
+	// step: ImageResolved Observe healthy API calls: 0
+	// step: PodReady Observe unhealthy API calls: 0
+	// step: PodReady Act unhealthy API calls: 1
+	// step: Outdated Observe healthy API calls: 0
+	// pass end: unhealthy status written: true
+}
+
+// WithStatusWritten runs once the status a pass computed is written, so a
+// metric of a lifecycle transition counts only transitions that status
+// records. It does not run when status did not change.
+func ExampleWithStatusWritten() {
+	readyOf := func(w *Widget) string {
+		for _, c := range w.Status.Conditions {
+			if c.Type == condReady {
+				return string(c.Status) + " " + c.Reason
+			}
+		}
+
+		return "none"
+	}
+
+	ctl := newWidgetController(widgetPhases(), reconcilex.WithStatusWritten(func(_ *reconcilex.Pass[*Widget], before, after *Widget) {
+		fmt.Printf("Ready: %s -> %s\n", readyOf(before), readyOf(after))
+	}))
+
+	cluster := exampleCluster([]client.Object{newWidget(testDemoName, "busybox:1")})
+
+	r, err := reconcilex.New("widget", reconcilex.NewKube(cluster, reconcilex.WithScheme(cluster.Scheme())), ctl)
+	if err != nil {
+		panic(err)
+	}
+
+	ctx := context.Background()
+	key := client.ObjectKey{Namespace: testNamespace, Name: testDemoName}
+
+	// The first pass creates the Pod and writes status.
+	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+
+	// The Pod starts running.
+	var pod corev1.Pod
+
+	_ = cluster.Get(ctx, key, &pod)
+	pod.Status.Phase = corev1.PodRunning
+	_ = cluster.Status().Update(ctx, &pod)
+
+	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+
+	// Nothing changed, so nothing is written and the hook does not run.
+	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+
+	// Output:
+	// Ready: none -> False PodPending
+	// Ready: False PodPending -> True Ready
+}

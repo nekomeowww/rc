@@ -14,11 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package warmpods provides stateless live Kubernetes queries, getters, and
-// CAS-guarded deletion for WorkspaceWarmPool Pods.
+// Package warmpods provides selectors, live Kubernetes queries, and getters
+// for WorkspaceWarmPool Pods.
 package warmpods
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/samber/lo"
@@ -29,7 +30,6 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -43,56 +43,35 @@ const (
 	StateClaimed = "claimed"
 )
 
-// FindManyAvailableByName lists the available warm Pods for poolName in
-// namespace from the cache. A Pod the cache still shows as available may
-// already be claimed; adopting it then fails its compare-and-swap.
-func FindManyAvailableByName(s reconcilex.Session, namespace, poolName string) ([]corev1.Pod, error) {
-	list := new(corev1.PodList)
-
-	err := s.Kube().Client().List(
-		s,
-		list,
+// AvailableIn selects the available warm Pods of poolName in namespace.
+func AvailableIn(namespace, poolName string) []client.ListOption {
+	return []client.ListOption{
 		client.InNamespace(namespace),
 		client.MatchingLabels{
 			PoolNameLabel: poolName,
 			StateLabel:    StateAvailable,
 		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list available warm Pods for pool %s: %w", poolName, err)
 	}
-
-	return list.Items, nil
 }
 
-// FindOneClaimedLiveOf returns an active warm Pod already adopted by ws from
-// the live APIReader, or (nil, nil) if none exists.
-func FindOneClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
-	pods, err := FindManyClaimedLiveOf(s, ws)
-	if err != nil {
-		return nil, err
-	}
-
-	for i := range pods {
-		if pods[i].DeletionTimestamp.IsZero() {
-			return &pods[i], nil
-		}
-	}
-
-	return nil, nil
-}
-
-// FindManyClaimedLiveOf returns every warm Pod adopted by ws from the live
-// APIReader, terminating ones included.
-func FindManyClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
-	list, err := s.Kube().ListMany[*corev1.PodList](
-		s,
+// ClaimedBy selects the warm Pods labeled as claimed by ws. Callers still
+// check that ws controls each one.
+func ClaimedBy(ws *workspacesv1alpha1.Workspace) []client.ListOption {
+	return []client.ListOption{
 		client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			StateLabel: StateClaimed,
 		},
-	)
+	}
+}
+
+// FindManyClaimedLiveOf returns every warm Pod adopted by ws from the live
+// APIReader, terminating ones included.
+func FindManyClaimedLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+
+	err := live.List(ctx, list, ClaimedBy(ws)...)
 	if err != nil {
 		return nil, fmt.Errorf("list claimed warm Pods for Workspace %s: %w", ws.Name, err)
 	}

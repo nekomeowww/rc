@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **62** (**26** labels, **36** annotations) across **6** domains.
+Total registered keys: **60** (**26** labels, **34** annotations) across **6** domains.
 
 ## Configs
 
@@ -76,8 +76,6 @@ Total registered keys: **62** (**26** labels, **36** annotations) across **6** d
 | `repositories.rc.ayaka.io/access` | `Lease` | Yes | Alpha | — | Stores the JSON hold set coordinating exclusive write, shared mount, and shared clone access on a Repository access Lease. |
 | `repositories.rc.ayaka.io/expand-to` | `PersistentVolumeClaim` | Yes | Alpha | — | Records the target storage size to expand a cloned Worktree PersistentVolumeClaim to after it binds. |
 | `repositories.rc.ayaka.io/holders` | `Worktree` | Yes | Alpha | — | Stores the JSON hold set tracking active Workspace and WorktreeExec holders and the irreversible deletion fence on a Worktree. |
-| `repositories.rc.ayaka.io/mount-holders` _(deprecated)_ | `Worktree` | Yes | Alpha | — | Deprecated pre-holdset annotation tracking Worktree mount holders; migrated into repositories.rc.ayaka.io/holders on write. |
-| `repositories.rc.ayaka.io/mounts-closed` _(deprecated)_ | `Worktree` | Yes | Alpha | — | Deprecated pre-holdset deletion fence annotation on a Worktree; migrated into repositories.rc.ayaka.io/holders on write. |
 | `repositories.rc.ayaka.io/worktree-path` | `Job` | Yes | Alpha | — | Records the initialized repository mount path on a Worktree bootstrap Job. |
 
 ## Storage Archive

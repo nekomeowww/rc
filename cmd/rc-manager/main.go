@@ -30,6 +30,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"go.opentelemetry.io/otel"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -76,7 +77,9 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/needypod"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/internal/storagearchive/s3archive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/telemetry"
@@ -231,10 +234,13 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		// metadata.LabelSecretConsumer, so it does not hold every Secret in
 		// the cluster in memory (ADR 0017). Every Secret rc reads through the
 		// cache carries the label: the controller that reads or creates it
-		// adds it. Other Secrets are read live, right before use.
+		// adds it. Other Secrets are read live, right before use. Likewise,
+		// only Repository access Leases are cached; the Gate labels every
+		// Lease it creates.
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Secret{}: {Label: configobj.SecretCacheSelector()},
+				&corev1.Secret{}:        {Label: configobj.SecretCacheSelector()},
+				&coordinationv1.Lease{}: {Label: repositoryaccess.LeaseCacheSelector()},
 			},
 		},
 	})
@@ -298,7 +304,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	startup := cfgRuntime.store.Current().Config
 	effectiveArchiveConfig := archiveConfig.WithManagerConfig(startup.StorageArchive)
 
-	archiveClient, err := effectiveArchiveConfig.NewClient(context.Background())
+	archiveClient, err := s3archive.NewFromConfig(context.Background(), effectiveArchiveConfig)
 	if err != nil {
 		setupLog.Error(err, "Unable to initialize storage archive client")
 		os.Exit(1)

@@ -160,18 +160,17 @@ func TestHotMounterReadConsistencySeparation(t *testing.T) {
 		reconcilex.WithLiveReader(liveCounter.Wrap(liveClient)),
 		reconcilex.WithScheme(scheme),
 	)
-	session := reconcilex.NewSession(t.Context(), kube)
 
 	clk := testingclock.NewFakePassiveClock(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
 	mounter := NewHotMounter(clk, reconcilex.NewAdmissionRetries(reconcilex.WithAdmissionRetryClock(clk)))
 
 	// Sync uses cached listings only (0 live reads in steady-state Running).
-	err := mounter.Sync(session, ws, runtimePod, nil, false, "runner:test")
+	err := mounter.Sync(t.Context(), kube.Client(), kube.LiveReader(), ws, runtimePod, nil, false, "runner:test")
 	require.NoError(t, err)
 	assert.Zero(t, liveCounter.Snapshot().Reads(), "Sync must read only from informer cache")
 
 	// RemoveAll uses live APIReader listings so stale cache misses never report teardown complete.
-	removed, err := mounter.RemoveAll(session, ws, "runner:test")
+	removed, err := mounter.RemoveAll(t.Context(), kube.Client(), kube.LiveReader(), ws, "runner:test")
 	require.NoError(t, err)
 	assert.False(t, removed, "RemoveAll must observe live helper Pods even when cache is empty")
 	assert.Positive(t, liveCounter.Snapshot().Reads(), "RemoveAll must verify absence via live APIReader")
@@ -208,7 +207,6 @@ func TestStampAdoptedTopology(t *testing.T) {
 		}
 
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(raw, pod).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		// Simulate a stale cached snapshot of ws.Pod before a concurrent write.
 		staleSnapshot := new(corev1.Pod)
@@ -223,7 +221,7 @@ func TestStampAdoptedTopology(t *testing.T) {
 		ws := New(raw)
 		ws.Pod = staleSnapshot
 
-		err := ws.StampAdoptedTopology(session, "stale-topo")
+		err := ws.StampAdoptedTopology(t.Context(), kubeClient, "stale-topo")
 		require.Error(t, err, "StampAdoptedTopology must reject a stale cached Pod snapshot")
 		assert.True(t, apierrors.IsConflict(err), "expected Conflict error, got: %v", err)
 
@@ -251,7 +249,6 @@ func TestStampAdoptedTopology(t *testing.T) {
 		}
 
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(raw, pod).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		current := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), current))
@@ -259,7 +256,7 @@ func TestStampAdoptedTopology(t *testing.T) {
 		ws := New(raw)
 		ws.Pod = current
 
-		require.NoError(t, ws.StampAdoptedTopology(session, "expected-topo"))
+		require.NoError(t, ws.StampAdoptedTopology(t.Context(), kubeClient, "expected-topo"))
 
 		live := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), live))
@@ -303,7 +300,6 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secretWithDevice()).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		ws := New(raw)
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
@@ -313,7 +309,7 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 
-		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		needed, checkErr := ws.PodNeedsDevicesMount(t.Context(), kubeClient)
 		require.NoError(t, checkErr)
 		assert.False(t, needed)
 	})
@@ -328,13 +324,12 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		ws := New(raw)
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
 		ws.Pod = &corev1.Pod{}
 
-		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		needed, checkErr := ws.PodNeedsDevicesMount(t.Context(), kubeClient)
 		require.NoError(t, checkErr)
 		assert.False(t, needed)
 	})
@@ -358,13 +353,12 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(emptySecret).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		ws := New(raw)
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
 		ws.Pod = &corev1.Pod{}
 
-		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		needed, checkErr := ws.PodNeedsDevicesMount(t.Context(), kubeClient)
 		require.NoError(t, checkErr)
 		assert.False(t, needed)
 	})
@@ -379,13 +373,12 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secretWithDevice()).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		ws := New(raw)
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
 		ws.Pod = &corev1.Pod{}
 
-		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		needed, checkErr := ws.PodNeedsDevicesMount(t.Context(), kubeClient)
 		require.NoError(t, checkErr)
 		assert.True(t, needed)
 	})
@@ -400,13 +393,12 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secretWithDevice()).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		ws := New(raw)
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: darwinRT}
 		ws.Pod = &corev1.Pod{}
 
-		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		needed, checkErr := ws.PodNeedsDevicesMount(t.Context(), kubeClient)
 		require.NoError(t, checkErr)
 		assert.False(t, needed)
 	})
@@ -430,13 +422,12 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(malformedSecret).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
 		ws := New(raw)
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
 		ws.Pod = &corev1.Pod{}
 
-		needed, checkErr := ws.PodNeedsDevicesMount(session)
+		needed, checkErr := ws.PodNeedsDevicesMount(t.Context(), kubeClient)
 		require.NoError(t, checkErr)
 		assert.False(t, needed)
 	})

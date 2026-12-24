@@ -19,6 +19,7 @@ limitations under the License.
 package workspaceaccess
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -30,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -91,8 +91,8 @@ func RoleRules() []rbacv1.PolicyRule {
 // Upsert ensures the default ServiceAccount, Role, and RoleBinding exist and
 // match the desired rules in namespace. It reads from the informer cache first
 // and emits zero writes on a converged steady-state pass.
-func Upsert(session reconcilex.Session, namespace string) error {
-	kubeClient := session.Kube().Client()
+func Upsert(ctx context.Context, kube client.Client, namespace string) error {
+	kubeClient := kube
 	applyOpts := []client.ApplyOption{
 		client.FieldOwner(FieldOwner),
 		client.ForceOwnership,
@@ -101,7 +101,7 @@ func Upsert(session reconcilex.Session, namespace string) error {
 
 	existingSA := new(corev1.ServiceAccount)
 
-	err := kubeClient.Get(session, key, existingSA)
+	err := kubeClient.Get(ctx, key, existingSA)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			return fmt.Errorf("get Workspace ServiceAccount: %w", err)
@@ -109,7 +109,7 @@ func Upsert(session reconcilex.Session, namespace string) error {
 
 		serviceAccount := corev1ac.ServiceAccount(ServiceAccountName, namespace)
 
-		err = kubeClient.Apply(session, serviceAccount, applyOpts...)
+		err = kubeClient.Apply(ctx, serviceAccount, applyOpts...)
 		if err != nil {
 			return fmt.Errorf("ensure Workspace ServiceAccount: %w", err)
 		}
@@ -118,7 +118,7 @@ func Upsert(session reconcilex.Session, namespace string) error {
 	desiredRules := RoleRules()
 	existingRole := new(rbacv1.Role)
 
-	err = kubeClient.Get(session, key, existingRole)
+	err = kubeClient.Get(ctx, key, existingRole)
 
 	applyRole := false
 	if err != nil {
@@ -142,7 +142,7 @@ func Upsert(session reconcilex.Session, namespace string) error {
 
 		role := rbacv1ac.Role(ServiceAccountName, namespace).WithRules(ruleConfigs...)
 
-		err = kubeClient.Apply(session, role, applyOpts...)
+		err = kubeClient.Apply(ctx, role, applyOpts...)
 		if err != nil {
 			return fmt.Errorf("ensure Workspace Role: %w", err)
 		}
@@ -163,7 +163,7 @@ func Upsert(session reconcilex.Session, namespace string) error {
 
 	existingRB := new(rbacv1.RoleBinding)
 
-	err = kubeClient.Get(session, key, existingRB)
+	err = kubeClient.Get(ctx, key, existingRB)
 
 	applyRB := false
 	if err != nil {
@@ -194,7 +194,7 @@ func Upsert(session reconcilex.Session, namespace string) error {
 				WithNamespace(desiredSubjects[0].Namespace),
 		)
 
-	err = kubeClient.Apply(session, roleBinding, applyOpts...)
+	err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
 	if err == nil {
 		return nil
 	}
@@ -206,12 +206,12 @@ func Upsert(session reconcilex.Session, namespace string) error {
 			Namespace: namespace,
 		}
 
-		delErr := kubeClient.Delete(session, existing)
+		delErr := kubeClient.Delete(ctx, existing)
 		if delErr != nil && !apierrors.IsNotFound(delErr) {
 			return fmt.Errorf("delete drifted Workspace RoleBinding: %w", delErr)
 		}
 
-		err = kubeClient.Apply(session, roleBinding, applyOpts...)
+		err = kubeClient.Apply(ctx, roleBinding, applyOpts...)
 		if err == nil {
 			return nil
 		}

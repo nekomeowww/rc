@@ -20,10 +20,12 @@ limitations under the License.
 package environmentclaims
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strconv"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -64,21 +65,22 @@ type PrefixInputs struct {
 // FindOneLive reads a PVC by namespace and name directly from the live
 // APIReader. It returns (nil, nil) when name is empty or the claim does not
 // exist.
-func FindOneLive(s reconcilex.Session, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
+func FindOneLive(ctx context.Context, live client.Reader, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
 	if name == "" {
 		return nil, nil
 	}
 
-	claim, err := s.Kube().GetOne[*corev1.PersistentVolumeClaim](s, client.ObjectKey{
+	claim := new(corev1.PersistentVolumeClaim)
+	err := live.Get(ctx, client.ObjectKey{
 		Namespace: namespace,
 		Name:      name,
-	})
+	}, claim)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, fmt.Errorf("get environment PersistentVolumeClaim %s: %w", name, err)
 	}
 
 	return claim, nil
@@ -87,14 +89,14 @@ func FindOneLive(s reconcilex.Session, namespace, name string) (*corev1.Persiste
 // FindOnePrefixLiveOf resolves the Prefix environment PVC owned by ws for
 // envName and reads it directly from the live APIReader.
 func FindOnePrefixLiveOf(
-	s reconcilex.Session,
+	ctx context.Context, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	envName string,
 	recordedName string,
 ) (string, *corev1.PersistentVolumeClaim, error) {
 	return volumeclaim.ResolveWorkspaceEnvironment(
-		s,
-		s.Kube().LiveReader(),
+		ctx,
+		live,
 		ws,
 		ws.Name,
 		envName,
@@ -104,13 +106,13 @@ func FindOnePrefixLiveOf(
 
 // Create sets owner as the controller reference on claim and creates it.
 // AlreadyExists and other API errors are returned wrapped to the caller.
-func Create(s reconcilex.Session, owner client.Object, claim *corev1.PersistentVolumeClaim) error {
-	err := controllerutil.SetControllerReference(owner, claim, s.Kube().Scheme())
+func Create(ctx context.Context, kube client.Client, owner client.Object, claim *corev1.PersistentVolumeClaim) error {
+	err := controllerutil.SetControllerReference(owner, claim, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set owner on environment PersistentVolumeClaim %s: %w", claim.Name, err)
 	}
 
-	err = s.Kube().Client().Create(s, claim)
+	err = kube.Create(ctx, claim)
 	if err != nil {
 		return fmt.Errorf("create environment PersistentVolumeClaim %s: %w", claim.Name, err)
 	}
@@ -209,30 +211,28 @@ func ValidateCloneSource(
 	env *workspacesv1alpha1.WorkspaceEnvironment,
 	name string,
 	claim *corev1.PersistentVolumeClaim,
-	retryAfter time.Duration,
 ) (corev1.PersistentVolumeMode, error) {
 	if name == "" {
-		return "", reconcilex.PermanentRejection(
+		return "", conditions.Block(
 			workspacesv1alpha1.ReasonVolumeClaimLost,
 			"Environment revision has no source PVC",
 		)
 	}
 
 	if claim == nil {
-		return "", reconcilex.RetryableRejection(
+		return "", conditions.Block(
 			reasonEnvironmentNotReady,
 			fmt.Sprintf("Waiting for source PVC %s of WorkspaceEnvironment %s", name, env.Name),
-			retryAfter,
 		)
 	}
 
 	err := volumeclaim.CheckOwner(claim, env)
 	if err != nil {
-		return "", reconcilex.PermanentRejection(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
+		return "", conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 	}
 
 	if IsLost(claim) {
-		return "", reconcilex.PermanentRejection(
+		return "", conditions.Block(
 			workspacesv1alpha1.ReasonVolumeClaimLost,
 			fmt.Sprintf("Source PVC %s is lost or terminating", name),
 		)
@@ -240,7 +240,7 @@ func ValidateCloneSource(
 
 	mode := VolumeMode(claim)
 	if expected := env.Spec.Storage.VolumeMode; expected != nil && *expected != mode {
-		return "", reconcilex.PermanentRejection(
+		return "", conditions.Block(
 			workspacesv1alpha1.ReasonVolumeClaimConflict,
 			fmt.Sprintf("Source PVC %s volumeMode=%s conflicts with requested volumeMode=%s", name, mode, *expected),
 		)

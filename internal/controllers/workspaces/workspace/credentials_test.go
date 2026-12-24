@@ -162,7 +162,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		resolved := newResolved(t)
 
 		credentials, err := workspaceobj.ResolveWorkspaceCredentials(
-			newTestSession(t.Context(), r),
+			t.Context(), r.kube().Client(),
 			ws.Namespace,
 			ws.Spec.AgentCredentialRefs,
 			ws.Spec.CredentialRefs,
@@ -250,7 +250,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
 		credentials, err := workspaceobj.ResolveWorkspaceCredentials(
-			newTestSession(t.Context(), r),
+			t.Context(), r.kube().Client(),
 			ws.Namespace,
 			ws.Spec.AgentCredentialRefs,
 			ws.Spec.CredentialRefs,
@@ -288,7 +288,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		r := &WorkspaceReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()}
 
 		credentials, err := workspaceobj.ResolveWorkspaceCredentials(
-			newTestSession(t.Context(), r),
+			t.Context(), r.kube().Client(),
 			ws.Namespace,
 			ws.Spec.AgentCredentialRefs,
 			ws.Spec.CredentialRefs,
@@ -340,7 +340,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		r := &WorkspaceReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme}
 
 		credentials, err := workspaceobj.ResolveWorkspaceCredentials(
-			newTestSession(t.Context(), r),
+			t.Context(), r.kube().Client(),
 			ws.Namespace,
 			ws.Spec.AgentCredentialRefs,
 			ws.Spec.CredentialRefs,

@@ -19,26 +19,27 @@ limitations under the License.
 package runtimedefinitions
 
 import (
+	"context"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // FindAll lists all RuntimeDefinitions from the informer-backed client cache.
 // When the client is nil or RuntimeDefinition is not registered in the scheme
 // or cluster RESTMapper, it returns (nil, nil).
-func FindAll(session reconcilex.Session) ([]configsv1alpha1.RuntimeDefinition, error) {
-	if session == nil || session.Kube() == nil || session.Kube().Client() == nil {
+func FindAll(ctx context.Context, kube client.Client) ([]configsv1alpha1.RuntimeDefinition, error) {
+	if kube == nil {
 		return nil, nil
 	}
 
 	var list configsv1alpha1.RuntimeDefinitionList
 
-	err := session.Kube().Client().List(session, &list)
+	err := kube.List(ctx, &list)
 	if err != nil {
 		if runtime.IsNotRegisteredError(err) || meta.IsNoMatchError(err) {
 			return nil, nil

@@ -19,6 +19,7 @@ limitations under the License.
 package workspaces
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -26,7 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 var (
@@ -56,13 +56,13 @@ func CheckAdmission(workspace *workspacesv1alpha1.Workspace) error {
 // Retry through normal reconciliation. No caller may start the runtime when
 // admission returns an error.
 func AdmitExecution(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	expected *workspacesv1alpha1.Workspace,
 	process *workspacesv1alpha1.WorkspaceExec,
 ) error {
 	current := new(workspacesv1alpha1.Workspace)
 
-	err := session.Kube().LiveReader().Get(session, client.ObjectKeyFromObject(expected), current)
+	err := live.Get(ctx, client.ObjectKeyFromObject(expected), current)
 	if err != nil {
 		return fmt.Errorf("get Workspace for execution admission: %w", err)
 	}
@@ -84,7 +84,7 @@ func AdmitExecution(
 	// resourceVersion check orders admission against fence closure. Successful
 	// no-op updates need not increment resourceVersion; the already persisted
 	// execution protects the runtime in the post-closure active scan.
-	err = session.Kube().Client().Status().Update(session, current)
+	err = kube.Status().Update(ctx, current)
 	if err != nil {
 		return fmt.Errorf("admit Workspace execution: %w", err)
 	}
@@ -96,31 +96,31 @@ func AdmitExecution(
 // scan. The caller keeps the returned resourceVersion through DELETE;
 // refreshing it after that scan would lose protection against a concurrent
 // reopening.
-func CloseAdmission(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) error {
+func CloseAdmission(ctx context.Context, kube client.Client, live client.Reader, workspace *workspacesv1alpha1.Workspace) error {
 	if !workspace.Status.ExecutionAdmissionClosed {
 		before := workspace.DeepCopy()
 
 		workspace.Status.ExecutionAdmissionClosed = true
 
-		err := session.Kube().Client().Status().Patch(session, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		err := kube.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			return fmt.Errorf("close Workspace execution admission: %w", err)
 		}
 	}
 
-	return ConfirmAdmissionClosed(session, workspace)
+	return ConfirmAdmissionClosed(ctx, live, workspace)
 }
 
 // ConfirmAdmissionClosed checks through the live APIReader that the closed
 // execution admission fence of workspace is persisted at its
 // resourceVersion.
-func ConfirmAdmissionClosed(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) error {
+func ConfirmAdmissionClosed(ctx context.Context, live client.Reader, workspace *workspacesv1alpha1.Workspace) error {
 	// An older CRD can prune this field. Confirm using a fresh object so response
 	// decoding cannot leave an unpersisted value from the request in memory.
 	// Do not replace the closed snapshot or its DELETE precondition with this read.
 	confirmed := new(workspacesv1alpha1.Workspace)
 
-	err := session.Kube().LiveReader().Get(session, client.ObjectKeyFromObject(workspace), confirmed)
+	err := live.Get(ctx, client.ObjectKeyFromObject(workspace), confirmed)
 	if err != nil {
 		return fmt.Errorf("confirm Workspace execution admission fence: %w", err)
 	}
@@ -136,10 +136,10 @@ func ConfirmAdmissionClosed(session reconcilex.Session, workspace *workspacesv1a
 // fence after controller restart. A successful DELETE leaves deletionTimestamp
 // set, so it cannot reopen. Reopening itself changes resourceVersion,
 // invalidating any concurrent DELETE prepared under the old closed state.
-func ReopenAdmission(session reconcilex.Session, expected *workspacesv1alpha1.Workspace) error {
+func ReopenAdmission(ctx context.Context, kube client.Client, live client.Reader, expected *workspacesv1alpha1.Workspace) error {
 	current := new(workspacesv1alpha1.Workspace)
 
-	err := session.Kube().LiveReader().Get(session, client.ObjectKeyFromObject(expected), current)
+	err := live.Get(ctx, client.ObjectKeyFromObject(expected), current)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -152,7 +152,7 @@ func ReopenAdmission(session reconcilex.Session, expected *workspacesv1alpha1.Wo
 
 	current.Status.ExecutionAdmissionClosed = false
 
-	err = session.Kube().Client().Status().Patch(session, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	err = kube.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		return fmt.Errorf("reopen Workspace execution admission: %w", err)
 	}

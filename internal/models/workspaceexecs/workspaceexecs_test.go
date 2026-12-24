@@ -34,7 +34,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWorkspaceExecs(t *testing.T) {
@@ -109,20 +108,18 @@ func TestWorkspaceExecs(t *testing.T) {
 		WithObjects(wsActive, wsDone, envExec).
 		Build()
 
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
-
-	wsItems, err := workspaceexecs.FindManyInWorkspace(session, ws)
+	wsItems, err := workspaceexecs.FindManyInWorkspace(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, wsItems, 2)
 	assert.True(t, workspaceexecs.HasActive(wsItems))
 	assert.True(t, workspaceexecs.HasActiveOnPod(wsItems, pod))
 	assert.False(t, workspaceexecs.HasActiveOnPod(wsItems, &corev1.Pod{Name: pod.Name, UID: "other-uid"}))
 
-	liveItems, err := workspaceexecs.FindManyLiveInWorkspace(session, ws)
+	liveItems, err := workspaceexecs.FindManyLiveInWorkspace(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, liveItems, 2)
 
-	envItems, err := workspaceexecs.FindManyInEnvironment(session, testNamespace, targetName)
+	envItems, err := workspaceexecs.FindManyInEnvironment(t.Context(), kubeClient, testNamespace, targetName)
 	require.NoError(t, err)
 	require.Len(t, envItems, 1)
 	assert.Equal(t, envExec.Name, envItems[0].Name)
@@ -392,10 +389,8 @@ func TestSummarizeForWorkspace(t *testing.T) {
 		WithObjects(cachedExec, liveActive, liveNewerDone).
 		Build()
 
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
-
 	// Cached summary reads only cachedClient (0 active, t1 completion).
-	cachedSummary, err := workspaceexecs.SummarizeForWorkspace(session, ws)
+	cachedSummary, err := workspaceexecs.SummarizeForWorkspace(t.Context(), cachedClient, ws)
 	require.NoError(t, err)
 	assert.Equal(t, 0, cachedSummary.Active)
 	assert.True(t, cachedSummary.Any)
@@ -403,7 +398,7 @@ func TestSummarizeForWorkspace(t *testing.T) {
 	assert.True(t, cachedSummary.LastCompletion.Equal(&t1))
 
 	// Live summary reads liveClient (1 active, t2 completion).
-	liveSummary, err := workspaceexecs.SummarizeLiveForWorkspace(session, ws)
+	liveSummary, err := workspaceexecs.SummarizeLiveForWorkspace(t.Context(), liveClient, ws)
 	require.NoError(t, err)
 	assert.Equal(t, 1, liveSummary.Active)
 	assert.True(t, liveSummary.Any)
@@ -419,7 +414,7 @@ func TestSummarizeForWorkspace(t *testing.T) {
 		},
 	}
 
-	historySummary, err := workspaceexecs.SummarizeForWorkspace(session, emptyWS)
+	historySummary, err := workspaceexecs.SummarizeForWorkspace(t.Context(), cachedClient, emptyWS)
 	require.NoError(t, err)
 	assert.Equal(t, 0, historySummary.Active)
 	assert.True(t, historySummary.Any)

@@ -33,7 +33,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func newTestScheme(t *testing.T) *runtime.Scheme {
@@ -89,28 +88,27 @@ func TestRuntimePods(t *testing.T) {
 
 		cachedClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cachedPod).Build()
 		liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(livePod).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
 
 		assert.Equal(t, types.NamespacedName{Namespace: testNamespace, Name: adoptedPod}, runtimepods.KeyOf(ws))
 
-		gotCached, err := runtimepods.FindOneOf(session, ws)
+		gotCached, err := runtimepods.FindOneOf(t.Context(), cachedClient, ws)
 		require.NoError(t, err)
 		require.NotNil(t, gotCached)
 		assert.Equal(t, "cached-topo", runtimepods.Topology(gotCached))
 		assert.False(t, runtimepods.IsOwnedBy(gotCached, ws))
 
-		gotLive, err := runtimepods.FindOneLiveOf(session, ws)
+		gotLive, err := runtimepods.FindOneLiveOf(t.Context(), liveClient, ws)
 		require.NoError(t, err)
 		require.NotNil(t, gotLive)
 		assert.Equal(t, "live-topo", runtimepods.Topology(gotLive))
 		assert.True(t, runtimepods.IsOwnedBy(gotLive, ws))
 
 		missingWS := &workspacesv1alpha1.Workspace{Name: "missing", Namespace: testNamespace}
-		missingCached, err := runtimepods.FindOneOf(session, missingWS)
+		missingCached, err := runtimepods.FindOneOf(t.Context(), cachedClient, missingWS)
 		require.NoError(t, err)
 		assert.Nil(t, missingCached)
 
-		missingLive, err := runtimepods.FindOneLiveOf(session, missingWS)
+		missingLive, err := runtimepods.FindOneLiveOf(t.Context(), liveClient, missingWS)
 		require.NoError(t, err)
 		assert.Nil(t, missingLive)
 	})
@@ -120,14 +118,13 @@ func TestRuntimePods(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 		ws := &workspacesv1alpha1.Workspace{Name: createWSName, Namespace: testNamespace, UID: "ws-create-uid"}
 		pod := &corev1.Pod{Name: createWSName, Namespace: testNamespace}
 
-		require.NoError(t, runtimepods.Create(session, ws, pod))
+		require.NoError(t, runtimepods.Create(t.Context(), kubeClient, ws, pod))
 		assert.True(t, runtimepods.IsOwnedBy(pod, ws))
 
-		err := runtimepods.Create(session, ws, &corev1.Pod{Name: createWSName, Namespace: testNamespace})
+		err := runtimepods.Create(t.Context(), kubeClient, ws, &corev1.Pod{Name: createWSName, Namespace: testNamespace})
 		require.Error(t, err)
 		assert.True(t, apierrors.IsAlreadyExists(err))
 	})
@@ -158,12 +155,11 @@ func TestRuntimePods(t *testing.T) {
 				},
 			}).
 			Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
 
-		require.NoError(t, runtimepods.Delete(session, nil))
-		require.NoError(t, runtimepods.Delete(session, pod))
+		require.NoError(t, runtimepods.Delete(t.Context(), kubeClient, nil))
+		require.NoError(t, runtimepods.Delete(t.Context(), kubeClient, pod))
 		assert.Equal(t, pod.UID, seenUID)
-		require.NoError(t, runtimepods.Delete(session, pod))
+		require.NoError(t, runtimepods.Delete(t.Context(), kubeClient, pod))
 	})
 
 	t.Run("Patch and PatchWithOptimisticLock persist Pod mutations", func(t *testing.T) {
@@ -175,18 +171,17 @@ func TestRuntimePods(t *testing.T) {
 			Namespace: testNamespace,
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
-		session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
 
 		stored := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), stored))
 
 		before := stored.DeepCopy()
 		stored.Annotations = map[string]string{workspacesv1alpha1.WorkspaceTopologyAnnotation: "topo-1"}
-		require.NoError(t, runtimepods.Patch(session, before, stored))
+		require.NoError(t, runtimepods.Patch(t.Context(), kubeClient, before, stored))
 
 		beforeMeta := stored.DeepCopy()
 		stored.Labels = map[string]string{"app": "workspace"}
-		require.NoError(t, runtimepods.PatchWithOptimisticLock(session, beforeMeta, stored))
+		require.NoError(t, runtimepods.PatchWithOptimisticLock(t.Context(), kubeClient, beforeMeta, stored))
 
 		reloaded := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), reloaded))

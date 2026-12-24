@@ -33,7 +33,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/archiveartifacts"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -94,28 +93,27 @@ func TestArchiveArtifacts(t *testing.T) {
 				},
 			}).
 			Build()
-		session := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl), reconcilex.WithScheme(scheme)))
 
 		job := &batchv1.Job{
 			Name:      testPushJobName,
 			Namespace: testNamespace,
 			UID:       "job-uid-1",
 		}
-		require.NoError(t, archiveartifacts.CreateOwned(session, ws, job, "archive push Job"))
+		require.NoError(t, archiveartifacts.CreateOwned(context.Background(), cl, ws, job, "archive push Job"))
 		assert.True(t, metav1.IsControlledBy(job, ws))
 
 		// Idempotent re-create ignores AlreadyExists.
-		require.NoError(t, archiveartifacts.CreateOwned(session, ws, &batchv1.Job{Name: testPushJobName, Namespace: testNamespace}, "archive push Job"))
+		require.NoError(t, archiveartifacts.CreateOwned(context.Background(), cl, ws, &batchv1.Job{Name: testPushJobName, Namespace: testNamespace}, "archive push Job"))
 
 		key := client.ObjectKey{Namespace: testNamespace, Name: testPushJobName}
 
-		removed, err := archiveartifacts.DeleteOwnedLive[*batchv1.Job](session, ws, key, "archive push Job")
+		removed, err := archiveartifacts.DeleteOwnedLive[batchv1.Job](context.Background(), cl, cl, ws, key, "archive push Job")
 		require.NoError(t, err)
 		assert.False(t, removed)
 		assert.Equal(t, types.UID("job-uid-1"), gotUID)
 		assert.Equal(t, metav1.DeletePropagationBackground, gotPropagation)
 
-		removed, err = archiveartifacts.DeleteOwnedLive[*batchv1.Job](session, ws, key, "archive push Job")
+		removed, err = archiveartifacts.DeleteOwnedLive[batchv1.Job](context.Background(), cl, cl, ws, key, "archive push Job")
 		require.NoError(t, err)
 		assert.True(t, removed)
 	})
@@ -127,15 +125,14 @@ func TestArchiveArtifacts(t *testing.T) {
 		scheme := newTestScheme(t)
 		foreign := &corev1.Pod{Name: "ws-arch-hold", Namespace: testNamespace}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign).Build()
-		session := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl), reconcilex.WithScheme(scheme)))
 
 		key := client.ObjectKeyFromObject(foreign)
-		_, err := archiveartifacts.DeleteOwnedLive[*corev1.Pod](session, ws, key, "archive hold Pod")
+		_, err := archiveartifacts.DeleteOwnedLive[corev1.Pod](context.Background(), cl, cl, ws, key, "archive hold Pod")
 		require.Error(t, err)
 
 		now := metav1.Now()
 		ws.DeletionTimestamp = &now
-		removed, err := archiveartifacts.DeleteOwnedLive[*corev1.Pod](session, ws, key, "archive hold Pod")
+		removed, err := archiveartifacts.DeleteOwnedLive[corev1.Pod](context.Background(), cl, cl, ws, key, "archive hold Pod")
 		require.NoError(t, err)
 		assert.True(t, removed)
 	})
@@ -164,15 +161,14 @@ func TestArchiveArtifacts(t *testing.T) {
 			},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, job, pod).Build()
-		session := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl), reconcilex.WithScheme(scheme)))
 
-		term := archiveartifacts.FindJobTerminatedStatusLive(session, job, func(s *corev1.ContainerStateTerminated) bool {
+		term := archiveartifacts.FindJobTerminatedStatusLive(context.Background(), cl, job, func(s *corev1.ContainerStateTerminated) bool {
 			return s.ExitCode == 0
 		})
 		require.NotNil(t, term)
 		assert.Equal(t, "snap-abc", term.Message)
 
-		require.NoError(t, archiveartifacts.DeleteSecret(session, testNamespace, secret.Name))
-		require.NoError(t, archiveartifacts.DeleteSecret(session, testNamespace, secret.Name))
+		require.NoError(t, archiveartifacts.DeleteSecret(context.Background(), cl, testNamespace, secret.Name))
+		require.NoError(t, archiveartifacts.DeleteSecret(context.Background(), cl, testNamespace, secret.Name))
 	})
 }

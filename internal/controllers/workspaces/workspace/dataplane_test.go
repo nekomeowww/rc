@@ -80,7 +80,7 @@ func TestReconcileDataPlane(t *testing.T) {
 			Raw:  ws,
 			Plan: resolved,
 		}
-		err := domainWS.SyncDataPlane(newTestSession(ctx, reconciler))
+		err := domainWS.SyncDataPlane(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader())
 		require.NoError(t, err)
 		require.NotNil(t, resolved.DataPlane)
 		require.NotNil(t, resolved.DataPlaneStatus)
@@ -97,7 +97,7 @@ func TestReconcileDataPlane(t *testing.T) {
 		require.GreaterOrEqual(t, len(firstToken), dataplanesecrets.MinTokenSize)
 
 		// Re-running SyncDataPlane must be idempotent and keep the same token.
-		err = domainWS.SyncDataPlane(newTestSession(ctx, reconciler))
+		err = domainWS.SyncDataPlane(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader())
 		require.NoError(t, err)
 
 		tokenSecret2 := &corev1.Secret{}
@@ -145,7 +145,7 @@ func TestReconcileDataPlane(t *testing.T) {
 		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
-		}).SyncDataPlane(newTestSession(context.Background(), reconciler))
+		}).SyncDataPlane(context.Background(), reconciler.kube().Client(), reconciler.kube().LiveReader())
 		require.ErrorContains(t, err, "data plane gateway SPIFFE ID is not configured")
 	})
 
@@ -185,7 +185,7 @@ func TestReconcileDataPlane(t *testing.T) {
 		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
-		}).SyncDataPlane(newTestSession(t.Context(), reconciler))
+		}).SyncDataPlane(t.Context(), reconciler.kube().Client(), reconciler.kube().LiveReader())
 		require.NoError(t, err)
 		require.NotNil(t, resolved.DataPlane)
 		require.Equal(t, "spiffe.io/spire", resolved.DataPlane.PodCertificateSigner)
@@ -219,14 +219,14 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 		Plan: resolved,
 	}
 
-	err := domainWS.SyncDataPlane(newTestSession(ctx, r))
+	err := domainWS.SyncDataPlane(ctx, r.kube().Client(), r.kube().LiveReader())
 
 	require.Nil(t, resolved.DataPlane)
 	require.Nil(t, resolved.DataPlaneStatus)
 
 	rej, ok := asRejection(err)
 	require.True(t, ok)
-	require.Positive(t, rej.RequeueAfter)
+	require.Zero(t, rej.RetryAfter, "the Secret watch wakes the Workspace")
 	require.Equal(t, workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound, rej.Reason)
 
 	secret := &corev1.Secret{
@@ -235,7 +235,7 @@ func TestDataPlaneAccessTokenReference(t *testing.T) {
 		Data:      map[string][]byte{ref.Key: make([]byte, dataplanesecrets.MinTokenSize)},
 	}
 	require.NoError(t, r.Create(ctx, secret))
-	err = domainWS.SyncDataPlane(newTestSession(ctx, r))
+	err = domainWS.SyncDataPlane(ctx, r.kube().Client(), r.kube().LiveReader())
 	require.NoError(t, err)
 	require.NotNil(t, resolved.DataPlaneStatus)
 	require.Equal(t, ref.Name, resolved.DataPlaneStatus.AccessTokenSecretName)

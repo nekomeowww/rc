@@ -949,6 +949,10 @@ func (in *WorkspaceEnvironmentStatus) DeepCopyInto(out *WorkspaceEnvironmentStat
 		in, out := &in.LastExecutionCompletedAt, &out.LastExecutionCompletedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.LastHistoryPruneTime != nil {
+		in, out := &in.LastHistoryPruneTime, &out.LastHistoryPruneTime
+		*out = (*in).DeepCopy()
+	}
 	if in.StorageCapacity != nil {
 		in, out := &in.StorageCapacity, &out.StorageCapacity
 		x := (*in).DeepCopy()

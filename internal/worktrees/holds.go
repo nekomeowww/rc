@@ -40,17 +40,8 @@ func Holds(worktree *repositoriesv1alpha1.Worktree, holder holdset.Holder) bool 
 	return found && existing.Mode == holder.Mode
 }
 
-// EncodeHolds stores state in worktree's hold set annotation and removes the
-// annotations written before the hold set. It changes only the object passed
-// in; the caller writes it with an optimistic lock.
+// EncodeHolds stores state in worktree's hold set annotation. It changes only
+// the object passed in; the caller writes it with an optimistic lock.
 func EncodeHolds(worktree *repositoriesv1alpha1.Worktree, state holdset.State) error {
-	err := holdset.Encode(worktree, HoldersAnnotation, state)
-	if err != nil {
-		return err
-	}
-
-	delete(worktree.Annotations, legacyMountHoldersAnnotation)
-	delete(worktree.Annotations, legacyMountsClosedAnnotation)
-
-	return nil
+	return holdset.Encode(worktree, HoldersAnnotation, state)
 }

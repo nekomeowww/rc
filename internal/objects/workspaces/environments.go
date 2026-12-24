@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,7 +35,6 @@ import (
 	"github.com/nekomeowww/rc/internal/lifecycle"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -297,7 +298,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 
 		if isBlock {
 			if runtime.OS() != corev1.Linux {
-				return reconcilex.PermanentRejection(
+				return conditions.Block(
 					ReasonIncompatibleRuntimeCapabilities,
 					fmt.Sprintf("WorkspaceEnvironment %s uses Block volumeMode, which requires a Linux runtime", name),
 				)
@@ -321,7 +322,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			parentDir := blockMount.ParentDir()
 			previous, exists := blockParentDirs[parentDir]
 			if exists {
-				return reconcilex.PermanentRejection(
+				return conditions.Block(
 					ReasonEnvironmentMountPathConflict,
 					fmt.Sprintf(
 						"WorkspaceEnvironments %s and %s both use Block volumeMode under %s; a Workspace supports at most one Block-mode Prefix environment",

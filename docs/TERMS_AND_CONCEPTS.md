@@ -59,6 +59,26 @@ See [ADR 0002: initialize Worktrees in cloned Repository roots](adr/0002-initial
 A user-requested execution of an arbitrary command against a Worktree child
 PVC.
 
+### Hold Set
+
+The record of who may use a Repository or Worktree volume now: one holder per
+consumer incarnation (a Workspace, a WorktreeExec, a clone, a sync) with its
+mode, and an irreversible Closed fence that deletion sets. A Worktree keeps
+its hold set in the `repositories.rc.ayaka.io/holders` annotation; a
+Repository keeps it on its labeled access Lease. Consumers are admitted before
+they start and release only after they stop. `status.usedBy` and
+`status.access` mirror the hold set; they are never locks. See
+[ADR 0006](adr/0006-workspace-worktree-ownership.md).
+
+*Avoid*: mount holders, mount lease, write lease.
+
+### Checkout Record
+
+The Worktree UID that the bootstrap Job writes into the Git directory of a
+Worktree volume after a successful checkout. A bootstrap Job that finds its own
+Worktree's record does nothing, so running it again on a populated volume is
+safe. `CheckoutReady` on the Worktree reports the same fact in status.
+
 ## Remote Credentials
 
 See [Using rcctl](guides/connect/rcctl.md) for creating and attaching credentials.
@@ -361,6 +381,37 @@ specification that an Environment Spec can reference. Always use the full
 name.
 
 *Avoid*: Feature.
+
+## Reconciliation
+
+See [ADR 0017](adr/0017-reconcile-with-watches-cache-and-one-status-write.md)
+and the [reconcilex README](../pkg/k8s/reconcilex/README.md).
+
+### Phase
+
+One row of a controller's phase table: an `Observe` step that reports one
+owned condition from cached reads, and an `Act` step that makes writes when
+the conditions it needs are healthy. A phase that owns no condition does
+housekeeping.
+
+*Avoid*: step, runner, scope.
+
+### Pass
+
+One reconcile of one object. A Pass reads through the cache with the
+controller's own recent writes overlaid, collects every status change, and
+writes status once at its end.
+
+*Avoid*: session.
+
+### Blocked
+
+A condition a phase cannot make healthy until something outside the
+controller changes, such as a missing Secret or a conflicting
+RuntimeDefinition. Domain helpers report it with `conditions.BlockedError`;
+the watch on the missing input wakes the controller, not a timer.
+
+*Avoid*: permanent rejection, retryable rejection.
 
 ## needy Actors
 

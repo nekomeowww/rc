@@ -34,7 +34,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -54,17 +53,6 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func newSession(scheme *runtime.Scheme, cl client.Client, live client.Reader) reconcilex.Session {
-	return reconcilex.NewSession(
-		context.Background(),
-		reconcilex.NewKube(
-			cl,
-			reconcilex.WithLiveReader(live),
-			reconcilex.WithScheme(scheme),
-		),
-	)
-}
-
 func TestFindOneLiveOf(t *testing.T) {
 	t.Parallel()
 
@@ -79,9 +67,8 @@ func TestFindOneLiveOf(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := newSession(scheme, cl, cl)
 
-		name, claim, err := homeclaims.FindOneLiveOf(s, ws)
+		name, claim, err := homeclaims.FindOneLiveOf(context.Background(), cl, ws)
 		require.NoError(t, err)
 		assert.Equal(t, volumeclaim.Name(volumeclaim.WorkspaceHome, ws.Name, 0), name)
 		assert.Nil(t, claim)
@@ -104,23 +91,21 @@ func TestFindOneLiveOf(t *testing.T) {
 
 		cached := fake.NewClientBuilder().WithScheme(scheme).Build()
 		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
-		s := newSession(scheme, cached, live)
 
-		name, claim, err := homeclaims.FindOneLiveOf(s, recorded)
+		name, claim, err := homeclaims.FindOneLiveOf(context.Background(), live, recorded)
 		require.NoError(t, err)
 		assert.Equal(t, testHomeClaim1, name)
 		require.NotNil(t, claim)
 		assert.Equal(t, types.UID("pvc-uid-1"), claim.UID)
 
 		// Cached reader still sees nil until cache catches up.
-		cachedName, cachedClaim, err := homeclaims.FindOneOf(s, recorded)
+		cachedName, cachedClaim, err := homeclaims.FindOneOf(context.Background(), cached, recorded)
 		require.NoError(t, err)
 		assert.Equal(t, testHomeClaim1, cachedName)
 		assert.Nil(t, cachedClaim)
 
 		// When present in cache, FindOneOf returns it without hitting live reader.
-		sCached := newSession(scheme, live, cached)
-		cachedName, cachedClaim, err = homeclaims.FindOneOf(sCached, recorded)
+		cachedName, cachedClaim, err = homeclaims.FindOneOf(context.Background(), live, recorded)
 		require.NoError(t, err)
 		assert.Equal(t, testHomeClaim1, cachedName)
 		require.NotNil(t, cachedClaim)
@@ -136,9 +121,8 @@ func TestFindOneLiveOf(t *testing.T) {
 			Namespace: testNamespace,
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
-		s := newSession(scheme, cl, cl)
 
-		_, _, err := homeclaims.FindOneLiveOf(s, ws)
+		_, _, err := homeclaims.FindOneLiveOf(context.Background(), cl, ws)
 		require.Error(t, err)
 		assert.True(t, volumeclaim.IsConflict(err))
 	})
@@ -218,7 +202,6 @@ func TestNewAndCreate(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := newSession(scheme, cl, cl)
 
 		claim := homeclaims.New(ws, homeclaims.Inputs{
 			Name: testHomeClaim1,
@@ -228,7 +211,7 @@ func TestNewAndCreate(t *testing.T) {
 			Image: "runner:v1",
 		})
 
-		require.NoError(t, homeclaims.Create(s, ws, claim))
+		require.NoError(t, homeclaims.Create(context.Background(), cl, ws, claim))
 
 		stored := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(claim), stored))
@@ -272,9 +255,8 @@ func TestDeleteWithUID(t *testing.T) {
 				},
 			}).
 			Build()
-		s := newSession(scheme, cl, cl)
 
-		deleted, err := homeclaims.DeleteWithUID(s, testNamespace, testHomeClaim1, "pvc-uid-1")
+		deleted, err := homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, testHomeClaim1, "pvc-uid-1")
 		require.NoError(t, err)
 		assert.True(t, deleted)
 		assert.Equal(t, types.UID("pvc-uid-1"), gotUID)
@@ -285,9 +267,8 @@ func TestDeleteWithUID(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := newSession(scheme, cl, cl)
 
-		_, err := homeclaims.DeleteWithUID(s, testNamespace, testHomeClaim1, "")
+		_, err := homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, testHomeClaim1, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "missing observed UID")
 	})
@@ -297,13 +278,12 @@ func TestDeleteWithUID(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := newSession(scheme, cl, cl)
 
-		deleted, err := homeclaims.DeleteWithUID(s, testNamespace, "", "")
+		deleted, err := homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, "", "")
 		require.NoError(t, err)
 		assert.False(t, deleted)
 
-		deleted, err = homeclaims.DeleteWithUID(s, testNamespace, "missing", "pvc-uid-1")
+		deleted, err = homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, "missing", "pvc-uid-1")
 		require.NoError(t, err)
 		assert.False(t, deleted)
 	})

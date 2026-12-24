@@ -19,8 +19,10 @@ limitations under the License.
 package gpuclaimtemplates
 
 import (
+	"context"
 	"fmt"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // ReasonConflict is reported when a ResourceClaimTemplate with the desired
@@ -39,41 +40,40 @@ const ReasonConflict = "DRATemplateConflict"
 
 // FindOne reads a ResourceClaimTemplate from the informer cache. It returns
 // (nil, nil) when the template does not exist.
-func FindOne(s reconcilex.Session, namespace, name string) (*resourcev1.ResourceClaimTemplate, error) {
-	tmpl, err := s.Kube().GetCachedOne[*resourcev1.ResourceClaimTemplate](s, client.ObjectKey{
+func FindOne(ctx context.Context, kube client.Client, namespace, name string) (*resourcev1.ResourceClaimTemplate, error) {
+	tmpl := new(resourcev1.ResourceClaimTemplate)
+	err := kube.Get(ctx, client.ObjectKey{
 		Namespace: namespace,
 		Name:      name,
-	})
+	}, tmpl)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, fmt.Errorf("get ResourceClaimTemplate %s: %w", name, err)
 	}
 
 	return tmpl, nil
 }
 
 // CheckOwnership verifies that existing is controlled by ws and is not
-// terminating. It returns a *reconcilex.ConditionError when either check fails.
+// terminating. It returns a *conditions.BlockedError when either check fails.
 func CheckOwnership(
 	existing *resourcev1.ResourceClaimTemplate,
 	ws *workspacesv1alpha1.Workspace,
-	retryAfter time.Duration,
 ) error {
 	if !metav1.IsControlledBy(existing, ws) {
-		return reconcilex.PermanentRejection(
+		return conditions.Block(
 			ReasonConflict,
 			fmt.Sprintf("ResourceClaimTemplate %s exists but is not owned by Workspace %s", existing.Name, ws.Name),
 		)
 	}
 
 	if !existing.DeletionTimestamp.IsZero() {
-		return reconcilex.RetryableRejection(
+		return conditions.Block(
 			ReasonConflict,
 			fmt.Sprintf("ResourceClaimTemplate %s is terminating", existing.Name),
-			retryAfter,
 		)
 	}
 
@@ -84,21 +84,20 @@ func CheckOwnership(
 // owned by ws. On a converged steady-state pass it performs a single cached GET
 // and zero writes.
 func Upsert(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	desired *resourcev1.ResourceClaimTemplate,
-	retryAfter time.Duration,
 ) error {
-	existing, err := FindOne(session, desired.Namespace, desired.Name)
+	existing, err := FindOne(ctx, kube, desired.Namespace, desired.Name)
 	if err != nil {
 		return fmt.Errorf("get ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
 	if existing != nil {
-		return CheckOwnership(existing, ws, retryAfter)
+		return CheckOwnership(existing, ws)
 	}
 
-	err = session.Kube().Client().Create(session, desired)
+	err = kube.Create(ctx, desired)
 	if err == nil {
 		return nil
 	}
@@ -107,7 +106,7 @@ func Upsert(
 		return fmt.Errorf("create ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
 
-	existing, err = FindOne(session, desired.Namespace, desired.Name)
+	existing, err = FindOne(ctx, kube, desired.Namespace, desired.Name)
 	if err != nil {
 		return fmt.Errorf("re-fetch ResourceClaimTemplate %s: %w", desired.Name, err)
 	}
@@ -116,16 +115,16 @@ func Upsert(
 		return nil
 	}
 
-	return CheckOwnership(existing, ws, retryAfter)
+	return CheckOwnership(existing, ws)
 }
 
 // DeleteSupersededOf deletes Workspace-owned ResourceClaimTemplates whose name
 // does not match activeName. Clusters without DRA support (unregistered or
 // NoMatch) are treated as a no-op.
-func DeleteSupersededOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, activeName string) error {
+func DeleteSupersededOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, activeName string) error {
 	var list resourcev1.ResourceClaimTemplateList
 
-	err := s.Kube().Client().List(s, &list, client.InNamespace(ws.Namespace), client.MatchingLabels{
+	err := kube.List(ctx, &list, client.InNamespace(ws.Namespace), client.MatchingLabels{
 		workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 	})
 	if err != nil {
@@ -142,7 +141,7 @@ func DeleteSupersededOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, 
 			continue
 		}
 
-		err = s.Kube().Client().Delete(s, item)
+		err = kube.Delete(ctx, item)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale ResourceClaimTemplate %s: %w", item.Name, err)
 		}

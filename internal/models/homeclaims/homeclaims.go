@@ -19,18 +19,19 @@ limitations under the License.
 package homeclaims
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -57,10 +58,10 @@ type Inputs struct {
 // FindOneOf resolves ws's home PVC name and reads the claim from the informer
 // cache. Callers must verify a nil result with FindOneLiveOf before creating a
 // new home PVC or reporting VolumeClaimLost.
-func FindOneOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
+func FindOneOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
 	return volumeclaim.Resolve(
-		s,
-		s.Kube().Client(),
+		ctx,
+		kube,
 		ws,
 		volumeclaim.WorkspaceHome,
 		0,
@@ -71,10 +72,10 @@ func FindOneOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (string, 
 // FindOneLiveOf resolves ws's home PVC name and reads the claim directly from
 // the live APIReader so creation-evidence and lost-PVC checks never act on
 // stale cache entries. A missing claim returns (resolvedName, nil, nil).
-func FindOneLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
+func FindOneLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
 	return volumeclaim.Resolve(
-		s,
-		s.Kube().LiveReader(),
+		ctx,
+		live,
 		ws,
 		volumeclaim.WorkspaceHome,
 		0,
@@ -85,13 +86,13 @@ func FindOneLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (stri
 // Create sets ws as the controller owner of claim and creates it. The raw
 // Create error is returned verbatim so callers can classify API admission
 // rejections without wrapping noise.
-func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, claim *corev1.PersistentVolumeClaim) error {
-	err := controllerutil.SetControllerReference(ws, claim, s.Kube().Scheme())
+func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, claim *corev1.PersistentVolumeClaim) error {
+	err := controllerutil.SetControllerReference(ws, claim, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set Workspace owner on home PersistentVolumeClaim: %w", err)
 	}
 
-	err = s.Kube().Client().Create(s, claim)
+	err = kube.Create(ctx, claim)
 	if err != nil {
 		return err //nolint:wrapcheck // Callers classify and report API admission rejections verbatim.
 	}
@@ -102,7 +103,7 @@ func Create(s reconcilex.Session, ws *workspacesv1alpha1.Workspace, claim *corev
 // DeleteWithUID deletes the home PVC matching namespace, name, and uid so a
 // newly created claim occupying the same name is never deleted by mistake.
 // NotFound errors are ignored and return (false, nil).
-func DeleteWithUID(s reconcilex.Session, namespace, name string, uid types.UID) (bool, error) {
+func DeleteWithUID(ctx context.Context, kube client.Client, namespace, name string, uid types.UID) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
@@ -116,12 +117,16 @@ func DeleteWithUID(s reconcilex.Session, namespace, name string, uid types.UID) 
 		Name:      name,
 	}
 
-	deleted, err := s.Kube().DeleteOne(s, claim, client.Preconditions{UID: &uid})
+	err := kube.Delete(ctx, claim, client.Preconditions{UID: &uid})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+
 	if err != nil {
 		return false, fmt.Errorf("delete Workspace home PersistentVolumeClaim %s: %w", name, err)
 	}
 
-	return deleted, nil
+	return true, nil
 }
 
 // New constructs a Workspace home PersistentVolumeClaim from explicit inputs.

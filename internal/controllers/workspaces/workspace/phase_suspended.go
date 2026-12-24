@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -76,13 +78,13 @@ func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
 		return state.releaseTerminatingHome()
 	}
 
-	hasHotMounts, err := workspace.HasHotMountPods(state.session, ws.Raw)
+	hasHotMounts, err := workspace.HasHotMountPods(state, state.Kube().Client(), ws.Raw)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
 	if hasHotMounts {
-		removed, err := state.r.hotMounter.RemoveAll(state.session, ws.Raw, ws.RunnerImage())
+		removed, err := state.r.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -101,14 +103,14 @@ func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Unknown(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping"), err
 	}
 
-	err = state.r.archiver().SyncSuspended(state.session, ws)
+	err = state.r.archiver().SyncSuspended(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 	state.publishArchive()
 
 	if err == nil {
 		return reconcilex.Unhealthy(workspaceobj.ReasonSuspended, suspendedMessage), nil
 	}
 
-	blocker, ok := workspaceobj.AsBlockedError(err)
+	blocker, ok := conditions.AsBlockedError(err)
 	if !ok {
 		return state.blocked(err)
 	}
@@ -138,7 +140,7 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 		return reconcilex.Unknown(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping"), nil
 	}
 
-	holdReady, err := s.r.archiver().EnsureHoldPodForSuspend(s.session, ws)
+	holdReady, err := s.r.archiver().EnsureHoldPodForSuspend(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("ensure warm-suspend hold Pod before stopping runtime: %w", err)
 	}
@@ -169,7 +171,7 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 func (s *workspaceState) releaseClaims() (bool, error) {
 	raw := s.raw()
 
-	held, err := workspace.FindHeldWorktrees(s.session, raw)
+	held, err := workspace.FindHeldWorktrees(s, s.Kube().Client(), raw)
 	if err != nil {
 		return false, err
 	}
@@ -178,7 +180,7 @@ func (s *workspaceState) releaseClaims() (bool, error) {
 		return true, nil
 	}
 
-	released, err := workspace.ReleaseAllClaims(s.session, raw, s.r.hotMounter, s.cfg.HotMountImage)
+	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, s.r.hotMounter, s.cfg.HotMountImage)
 	if err != nil || !released {
 		return false, err
 	}
@@ -204,7 +206,7 @@ func (s *workspaceState) releaseTerminatingHome() (reconcilex.Observation, error
 		logf.FromContext(s).Info("Deleted Workspace runtime Pod holding terminating home PVC", "name", ws.Pod.Name)
 	}
 
-	archived, err := s.r.archiver().CleanupForTerminatingHome(s.session, ws)
+	archived, err := s.r.archiver().CleanupForTerminatingHome(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
 	s.publishArchive()
 
 	if err != nil {

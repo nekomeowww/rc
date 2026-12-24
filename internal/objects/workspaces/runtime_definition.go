@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -33,7 +35,6 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -109,7 +110,7 @@ func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDe
 // the workload (ADR 0016), decides the requested Features (Docker, GPU, Data
 // Plane identity) against its Capabilities and Feature Gates, merges its Pod
 // requirements with the workload's, and plans the home volume in one pure
-// pass. A rejection is a reconcilex.PermanentRejection; controllers that act
+// pass. A rejection is a *conditions.BlockedError; controllers that act
 // on a rejection use ResolveRuntimePlan.
 func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, error) {
 	plan, err := ResolveRuntimePlan(in)
@@ -118,7 +119,7 @@ func PlanRuntimeDefinition(in runtimeDefinitionInput) (*PlannedRuntimeDefinition
 	}
 
 	if rejection := plan.Resolution.Rejection; rejection != nil {
-		return nil, reconcilex.PermanentRejection(rejection.Reason, rejection.String())
+		return nil, conditions.Block(rejection.Reason, rejection.String())
 	}
 
 	return plan, nil
@@ -219,7 +220,7 @@ func (in runtimeDefinitionInput) workload() runtimedefinition.Workload {
 	if in.EvalContext.HasGPU {
 		workload.Features = append(workload.Features, runtimedefinition.FeatureRequest{
 			Feature: runtimedef.FeatureGPU,
-			Modes:   gpuModes(in.GPU),
+			Modes:   runtimedefinition.GPUModes(&in.GPU),
 			Path:    spec.Child("gpu"),
 		})
 	}
@@ -240,21 +241,6 @@ func (in runtimeDefinitionInput) workload() runtimedefinition.Workload {
 	}
 
 	return workload
-}
-
-// gpuModes lists the GPU capability modes the configured DRA driver can serve:
-// a VFIO driver needs VFIO passthrough, any other driver needs host-device
-// access. Device-plugin GPUs accept any mode.
-func gpuModes(cfg managerconfig.GPUConfig) []string {
-	if cfg.Mode != managerconfig.GPUModeDRA {
-		return nil
-	}
-
-	if cfg.ResolveDRA("").DriverType == managerconfig.DRADriverTypeVFIO {
-		return []string{string(runtimedef.GPUModeVFIO)}
-	}
-
-	return []string{string(runtimedef.GPUModeHostDevice), string(runtimedef.GPUModeNVProxy)}
 }
 
 // gates returns the Feature Gate decisions for the workload.
@@ -334,7 +320,7 @@ func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDe
 //
 // When the resolver rejects the Workspace, ResolveRuntime still sets
 // resolved.RuntimeDef so the caller can read the Decision, and returns a
-// *BlockedError naming the rejection.
+// *conditions.BlockedError naming the rejection.
 func (resolved *ResolvedWorkspace) ResolveRuntime(
 	workspace *workspacesv1alpha1.Workspace,
 	home *corev1.PersistentVolumeClaim,
@@ -359,7 +345,7 @@ func (resolved *ResolvedWorkspace) ResolveRuntime(
 	if rejection := rtPlan.Resolution.Rejection; rejection != nil {
 		resolved.RuntimeDef = rtPlan
 
-		return Block(rejection.Reason, rejection.String())
+		return conditions.Block(rejection.Reason, rejection.String())
 	}
 
 	resolved.Storage.VolumeMode = new(rtPlan.HomeVolume.Effective)
@@ -479,17 +465,17 @@ func planHomeVolume(in homeVolumeInput, class string, def *runtimedef.Definition
 	requested := in.Requested.Or(cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceBuiltin))
 	constraint := in.Existing.Or(in.RestoreFrom).Or(in.CloneFrom)
 	if constraint.IsSet() && requested.IsExplicit() && constraint.ToValue() != requested.ToValue() {
-		return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
+		return homeVolumePlan{}, conditions.Block(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("Requested volumeMode=%s conflicts with home PVC volumeMode=%s", requested.ToValue(), constraint.ToValue()))
 	}
 
 	mode := constraint.Or(requested).ToValue()
 	if def != nil && !def.SupportsVolumeMode(mode) {
 		fallback, ok := def.SelectFallbackVolumeMode()
 		if !ok {
-			return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", class, mode))
+			return homeVolumePlan{}, conditions.Block(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs", class, mode))
 		}
 		if constraint.IsSet() || !requested.IsDefault() {
-			return homeVolumePlan{}, reconcilex.PermanentRejection(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", class, mode, fallback))
+			return homeVolumePlan{}, conditions.Block(ReasonIncompatibleRuntimeCapabilities, fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s home PVCs; use %s", class, mode, fallback))
 		}
 
 		mode = fallback

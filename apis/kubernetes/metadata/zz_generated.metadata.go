@@ -131,14 +131,6 @@ const (
 	// Workspace and WorktreeExec holders and the irreversible deletion fence on a
 	// Worktree.
 	AnnotationWorktreeHolders = "repositories.rc.ayaka.io/holders"
-	// AnnotationWorktreeLegacyMountHolders: Deprecated pre-holdset annotation
-	// tracking Worktree mount holders; migrated into
-	// repositories.rc.ayaka.io/holders on write.
-	AnnotationWorktreeLegacyMountHolders = "repositories.rc.ayaka.io/mount-holders"
-	// AnnotationWorktreeLegacyMountsClosed: Deprecated pre-holdset deletion fence
-	// annotation on a Worktree; migrated into repositories.rc.ayaka.io/holders on
-	// write.
-	AnnotationWorktreeLegacyMountsClosed = "repositories.rc.ayaka.io/mounts-closed"
 	// AnnotationWorktreePath: Records the initialized repository mount path on a
 	// Worktree bootstrap Job.
 	AnnotationWorktreePath = "repositories.rc.ayaka.io/worktree-path"
@@ -543,26 +535,6 @@ var allAnnotations = []Instance{
 		InternalOnly: true,
 		Kind:         KindAnnotation,
 		Name:         AnnotationWorktreeHolders,
-		Resources:    []string{"Worktree"},
-		Stage:        StageAlpha,
-	},
-	{
-		Deprecated:   true,
-		Description:  "Deprecated pre-holdset annotation tracking Worktree mount holders; migrated into repositories.rc.ayaka.io/holders on write.",
-		Group:        "repositories",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorktreeLegacyMountHolders,
-		Resources:    []string{"Worktree"},
-		Stage:        StageAlpha,
-	},
-	{
-		Deprecated:   true,
-		Description:  "Deprecated pre-holdset deletion fence annotation on a Worktree; migrated into repositories.rc.ayaka.io/holders on write.",
-		Group:        "repositories",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorktreeLegacyMountsClosed,
 		Resources:    []string{"Worktree"},
 		Stage:        StageAlpha,
 	},

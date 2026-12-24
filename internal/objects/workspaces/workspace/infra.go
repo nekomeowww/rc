@@ -17,12 +17,16 @@ limitations under the License.
 package workspace
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"strings"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -33,7 +37,6 @@ import (
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -45,21 +48,29 @@ const (
 
 // SyncInfra performs same-pass idempotent infrastructure alignment (ServiceAccount
 // RBAC, DataPlane Secret/SPIFFE config, Docker PVC, and GPU ResourceClaimTemplates).
-func (ws *Workspace) SyncInfra(session reconcilex.Session) error {
-	for _, fn := range []func(reconcilex.Session) error{ws.SyncAccess, ws.SyncDataPlane, ws.SyncDocker, ws.SyncGPUClaims} {
-		err := fn(session)
-		if err != nil {
-			return err
-		}
+func (ws *Workspace) SyncInfra(ctx context.Context, kube client.Client, live client.Reader) error {
+	err := ws.SyncAccess(ctx, kube)
+	if err != nil {
+		return err
 	}
 
-	return nil
+	err = ws.SyncDataPlane(ctx, kube, live)
+	if err != nil {
+		return err
+	}
+
+	err = ws.SyncDocker(ctx, kube)
+	if err != nil {
+		return err
+	}
+
+	return ws.SyncGPUClaims(ctx, kube, live)
 }
 
 // SyncDataPlane prepares the access token Secret and SPIFFE/SPIRE Pod wiring
 // for a Workspace with spec.dataPlane.enabled == true, attaching the resolved
 // Pod config and status onto ws.Plan.
-func (ws *Workspace) SyncDataPlane(session reconcilex.Session) error {
+func (ws *Workspace) SyncDataPlane(ctx context.Context, kube client.Client, live client.Reader) error {
 	raw, resolved := ws.Raw, ws.Plan
 	if raw.Spec.DataPlane == nil || !raw.Spec.DataPlane.Enabled {
 		resolved.DataPlane = nil
@@ -78,12 +89,12 @@ func (ws *Workspace) SyncDataPlane(session reconcilex.Session) error {
 	var tokenSecretName string
 
 	if ref := raw.Spec.DataPlane.AccessTokenSecretRef; ref != nil {
-		secret, err := dataplanesecrets.FindOne(session, raw.Namespace, ref.Name)
+		secret, err := dataplanesecrets.FindOne(ctx, kube, raw.Namespace, ref.Name)
 		if err != nil {
 			return fmt.Errorf("get Data Plane token Secret %s: %w", ref.Name, err)
 		}
 
-		err = dataplanesecrets.ValidateExternal(secret, ref.Name, ref.Key, 0)
+		err = dataplanesecrets.ValidateExternal(secret, ref.Name, ref.Key)
 		if err != nil {
 			return err
 		}
@@ -92,7 +103,7 @@ func (ws *Workspace) SyncDataPlane(session reconcilex.Session) error {
 	} else {
 		var err error
 
-		tokenSecretName, err = dataplanesecrets.UpsertGenerated(session, raw, configobj.SecretConsumerWorkspaces)
+		tokenSecretName, err = dataplanesecrets.UpsertGenerated(ctx, kube, live, raw, configobj.SecretConsumerWorkspaces)
 		if err != nil {
 			return err
 		}
@@ -120,7 +131,7 @@ func (ws *Workspace) SyncDataPlane(session reconcilex.Session) error {
 // SyncDocker validates spec.docker against the resolved RuntimeDefinition and
 // provisions an optional persistent or ephemeral /var/lib/docker PVC, storing
 // the resulting Pod config onto ws.Plan.
-func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
+func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 	raw, resolved := ws.Raw, ws.Plan
 	mgrCfg := resolved.ManagerConfig
 	dockerCfg := mgrCfg.Docker
@@ -139,7 +150,7 @@ func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
 		return stderrors.New("workspace runtime definition is not resolved")
 	}
 	if resolved.Runtime.OS() != corev1.Linux {
-		return workspaceobj.Block(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
+		return conditions.Block(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}
 
 	podCfg := &rcplatform.WorkspaceDockerPodConfig{
@@ -151,7 +162,7 @@ func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
 
 	switch {
 	case raw.Spec.Docker != nil && raw.Spec.Docker.Volume != nil:
-		claimName, err := syncPersistentDockerPVC(session, raw, *raw.Spec.Docker.Volume, dockerCfg)
+		claimName, err := syncPersistentDockerPVC(ctx, kube, raw, *raw.Spec.Docker.Volume, dockerCfg)
 		if err != nil {
 			return err
 		}
@@ -160,7 +171,7 @@ func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
 		resolved.DockerClaimName = claimName
 
 	case dockerCfg.StorageClass != "":
-		adopted, err := dockerclaims.FindAdoptedWarmOf(session, raw)
+		adopted, err := dockerclaims.FindAdoptedWarmOf(ctx, kube, raw)
 		if err != nil {
 			return err
 		}
@@ -181,7 +192,7 @@ func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
 		// WarmSuspended so warm wakes reuse it without reprovisioning, and is
 		// deleted once archiving completes (or immediately on suspend when
 		// archiving is disabled).
-		err = syncEphemeralDockerPVC(session, raw, rtPlan.UseBlockDocker, dockerCfg, podCfg)
+		err = syncEphemeralDockerPVC(ctx, kube, raw, rtPlan.UseBlockDocker, dockerCfg, podCfg)
 		if err != nil {
 			return err
 		}
@@ -198,12 +209,12 @@ func (ws *Workspace) SyncDocker(session reconcilex.Session) error {
 
 // SyncGPUClaims ensures the immutable ResourceClaimTemplate for ws.Plan.GPUPlan
 // and garbage-collects superseded templates once no runtime Pod exists.
-func (ws *Workspace) SyncGPUClaims(session reconcilex.Session) error {
+func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live client.Reader) error {
 	raw := ws.Raw
 	activeTemplateName := ""
 
 	if tmpl := ws.Plan.GPUPlan.DesiredTemplate; tmpl != nil {
-		err := gpuclaimtemplates.Upsert(session, raw, tmpl, 0)
+		err := gpuclaimtemplates.Upsert(ctx, kube, raw, tmpl)
 		if err != nil {
 			return err
 		}
@@ -213,7 +224,7 @@ func (ws *Workspace) SyncGPUClaims(session reconcilex.Session) error {
 
 	// Skip live Pod check while the runtime Pod is present in the informer
 	// cache; superseded templates are only GC'd once no Pod references them.
-	cachedPod, err := runtimepods.FindOneOf(session, raw)
+	cachedPod, err := runtimepods.FindOneOf(ctx, kube, raw)
 	if err != nil {
 		return fmt.Errorf("check cached runtime Pod before ResourceClaimTemplate GC: %w", err)
 	}
@@ -221,19 +232,19 @@ func (ws *Workspace) SyncGPUClaims(session reconcilex.Session) error {
 		return nil
 	}
 
-	pod, err := runtimepods.FindOneLiveOf(session, raw)
+	pod, err := runtimepods.FindOneLiveOf(ctx, live, raw)
 	if err != nil {
 		return fmt.Errorf("check runtime Pod absence before ResourceClaimTemplate GC: %w", err)
 	}
 	if pod == nil {
-		return gpuclaimtemplates.DeleteSupersededOf(session, raw, activeTemplateName)
+		return gpuclaimtemplates.DeleteSupersededOf(ctx, kube, raw, activeTemplateName)
 	}
 
 	return nil
 }
 
 func syncPersistentDockerPVC(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	spec workspacesv1alpha1.PersistentStorageSpec,
 	dockerCfg workspaceobj.DockerConfig,
@@ -246,29 +257,29 @@ func syncPersistentDockerPVC(
 		spec.Size = dockerCfg.DefaultStorage.DeepCopy()
 	}
 
-	claim, err := getCachedClaim(session, ws.Namespace, claimName)
+	claim, err := getCachedClaim(ctx, kube, ws.Namespace, claimName)
 	if err != nil {
 		return "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
 	}
 
 	if claim == nil {
-		err = dockerclaims.Create(session, ws, dockerclaims.NewPersistent(ws, claimName, spec))
+		err = dockerclaims.Create(ctx, kube, ws, dockerclaims.NewPersistent(ws, claimName, spec))
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return "", err
 		}
 
-		logf.FromContext(session).Info("Created Workspace Docker PVC", "name", claimName)
+		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
 
 		// Owns(&corev1.PersistentVolumeClaim{}) wakes the Workspace when the PVC binds.
-		return "", workspaceobj.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName))
+		return "", conditions.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName))
 	}
 
-	err = ensureDockerPVCReady(session, ws, claim, false, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName))
+	err = ensureDockerPVCReady(ctx, kube, ws, claim, false, fmt.Sprintf("Workspace Docker PVC %s is provisioning", claimName))
 	if err != nil {
 		return "", err
 	}
 	if dockerclaims.IsBound(claim) {
-		_, _, err = workspaceobj.SyncPVCSize(session, claim, spec.Size)
+		_, _, err = workspaceobj.SyncPVCSize(ctx, kube, claim, spec.Size)
 		if err != nil {
 			return "", err
 		}
@@ -278,7 +289,7 @@ func syncPersistentDockerPVC(
 }
 
 func syncEphemeralDockerPVC(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	useBlockVolume bool,
 	dockerCfg workspaceobj.DockerConfig,
@@ -286,7 +297,7 @@ func syncEphemeralDockerPVC(
 ) error {
 	claimName := dockerclaims.EphemeralName(ws.Name)
 
-	claim, err := getCachedClaim(session, ws.Namespace, claimName)
+	claim, err := getCachedClaim(ctx, kube, ws.Namespace, claimName)
 	if err != nil {
 		return fmt.Errorf("get ephemeral Docker PVC %s: %w", claimName, err)
 	}
@@ -295,22 +306,22 @@ func syncEphemeralDockerPVC(
 		claim = dockerclaims.NewEphemeral(ws, dockerCfg.StorageClass, dockerCfg.DefaultStorage, useBlockVolume)
 
 		// A claim created by the last pass may not be in the cache yet.
-		err = dockerclaims.Create(session, ws, claim)
+		err = dockerclaims.Create(ctx, kube, ws, claim)
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 
-		logf.FromContext(session).Info("Created ephemeral Workspace Docker PVC", "name", claimName)
+		logf.FromContext(ctx).Info("Created ephemeral Workspace Docker PVC", "name", claimName)
 
-		waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(session, session.Kube().Client(), claim)
+		waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(ctx, kube, claim)
 		if err != nil {
 			return err
 		}
 		if !waitForConsumer {
-			return workspaceobj.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName))
+			return conditions.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Ephemeral Docker PVC %s is provisioning", claimName))
 		}
 	} else {
-		err = ensureDockerPVCReady(session, ws, claim, true, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName))
+		err = ensureDockerPVCReady(ctx, kube, ws, claim, true, fmt.Sprintf("Ephemeral Docker PVC %s is waiting to bind", claimName))
 		if err != nil {
 			return err
 		}
@@ -323,31 +334,31 @@ func syncEphemeralDockerPVC(
 }
 
 func ensureDockerPVCReady(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	claim *corev1.PersistentVolumeClaim,
 	rejectTerminating bool,
 	waitMsg string,
 ) error {
 	if !dockerclaims.IsOwnedBy(claim, ws) {
-		return workspaceobj.Block(reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name))
+		return conditions.Block(reasonDockerVolumeConflict, fmt.Sprintf("PersistentVolumeClaim %s exists but is not owned by this Workspace", claim.Name))
 	}
 	if rejectTerminating && dockerclaims.IsTerminating(claim) {
-		return workspaceobj.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claim.Name))
+		return conditions.Block(reasonDockerVolumeProvisioning, fmt.Sprintf("Previous ephemeral Docker PVC %s is terminating", claim.Name))
 	}
 	if dockerclaims.IsBound(claim) {
 		return nil
 	}
 
-	failureReason, failureMessage, err := volumeclaim.FailureReason(session, session.Kube().Client(), claim)
+	failureReason, failureMessage, err := volumeclaim.FailureReason(ctx, kube, claim)
 	if err != nil {
 		return err
 	}
 	if failureReason != "" {
-		return workspaceobj.Block(failureReason, failureMessage)
+		return conditions.Block(failureReason, failureMessage)
 	}
 
-	waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(session, session.Kube().Client(), claim)
+	waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(ctx, kube, claim)
 	if err != nil {
 		return err
 	}
@@ -356,5 +367,5 @@ func ensureDockerPVCReady(
 		return nil
 	}
 
-	return workspaceobj.Block(reasonDockerVolumeProvisioning, waitMsg)
+	return conditions.Block(reasonDockerVolumeProvisioning, waitMsg)
 }

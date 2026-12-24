@@ -167,13 +167,13 @@ func TestLXCFS(t *testing.T) {
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws),
 		}
 
-		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err := (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.NotEqual(t, "ReservedMountName", rej.Reason, "allow the name while LXCFS is disabled")
 
 		resolved.LXCFSDir = testLXCFSDir
-		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 		rej, ok = asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "ReservedMountName", rej.Reason, "reject a mount name that collides with an LXCFS volume")
@@ -243,7 +243,7 @@ func TestWindowsRuntime(t *testing.T) {
 		ws := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
 		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws)
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}
-		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 		require.NoError(t, err)
 		// Git for Windows resolves the existing /mnt/... gitdir on drive C.
 		// Preserve that hidden volume root instead of rewriting shared Git metadata.
@@ -255,7 +255,7 @@ func TestWindowsRuntime(t *testing.T) {
 
 		ws.Spec.Mounts[0].ReadOnly = true
 		resolved = &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}
-		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 		require.NoError(t, err)
 		assert.Empty(t, resolved.WriteClaims)
 
@@ -265,7 +265,7 @@ func TestWindowsRuntime(t *testing.T) {
 
 		for _, invalidPath := range []string{`..\escape`, `C:\escape`, "../escape"} {
 			ws.Spec.Mounts[0].Path = invalidPath
-			err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+			err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 			rej, ok := asRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
@@ -296,7 +296,7 @@ func TestWindowsRuntime(t *testing.T) {
 		ws := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
 		winCfg := resolveTestWorkspaceConfig(t, reconciler, context.Background(), ws)
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: "custom/windows", ManagerConfig: winCfg}
-		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 		require.NoError(t, err)
 		require.Len(t, resolved.Initializers, 1)
 		assert.Equal(t, "custom/windows", resolved.Initializers[0].Image)
@@ -307,11 +307,11 @@ func TestWindowsRuntime(t *testing.T) {
 		require.NoError(t, err, "a custom Windows image must not require a Linux initializer image")
 
 		ws.Spec.Mounts[0].ReadOnly = true
-		err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(newTestSession(context.Background(), reconciler))
+		err = (&workspace.Workspace{Raw: ws, Plan: &workspaceobj.ResolvedWorkspace{Runtime: platform, ManagerConfig: winCfg}}).ResolveDependencies(context.Background(), reconciler.kube().Client())
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "WorktreeNotReady", rej.Reason)
-		assert.Zero(t, rej.RequeueAfter, "the Worktree watch starts the next pass")
+		assert.Zero(t, rej.RetryAfter, "the Worktree watch starts the next pass")
 	})
 
 	t.Run("builds the environment editor", func(t *testing.T) {

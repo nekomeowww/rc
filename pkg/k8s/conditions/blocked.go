@@ -14,17 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces
+package conditions
 
 import (
 	"errors"
 	"time"
 )
 
-// BlockedError is why a Workspace cannot reach one step of its desired state yet,
-// for example a Worktree that is not ready. Domain steps return it as an
-// error so they can stop early; the controller phase that called them
-// reports Reason and Message on its condition instead of failing the pass.
+// BlockedError is why an object cannot reach one step of its desired state
+// yet, for example a Workspace whose Worktree is not ready. Domain steps
+// return it as an error so they can stop early; the controller phase that
+// called them reports Reason and Message on its condition instead of failing
+// the pass.
 //
 // A watch on the blocking object starts the next pass. RetryAfter is set only
 // for a real deadline, such as a backoff after an admission rejection.

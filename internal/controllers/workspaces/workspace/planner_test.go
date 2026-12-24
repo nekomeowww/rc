@@ -79,7 +79,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "UnsupportedOS", rej.Reason)
-		assert.Zero(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RetryAfter)
 	})
 
 	t.Run("rejects OS placement conflict", func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "OSPlacementConflict", rej.Reason)
-		assert.Zero(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RetryAfter)
 	})
 
 	darwinCases := []struct {
@@ -194,7 +194,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			rej, ok := asRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
-			assert.Zero(t, rej.RequeueAfter)
+			assert.Zero(t, rej.RetryAfter)
 		})
 	}
 
@@ -303,7 +303,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			rej, ok := asRejection(err)
 			require.True(t, ok)
 			assert.Equal(t, tc.wantReason, rej.Reason)
-			assert.Zero(t, rej.RequeueAfter)
+			assert.Zero(t, rej.RetryAfter)
 		})
 	}
 
@@ -349,7 +349,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "StorageRequired", rej.Reason)
-		assert.Zero(t, rej.RequeueAfter)
+		assert.Zero(t, rej.RetryAfter)
 	})
 
 	t.Run("preserves existing runtime image alongside the desired image", func(t *testing.T) {

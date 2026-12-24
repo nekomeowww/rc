@@ -39,7 +39,6 @@ import (
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
@@ -257,7 +256,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 			}
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build()
 
-			capacity, cond, err := workspaceobj.SyncPVCSize(reconcilex.NewSession(ctx, reconcilex.NewKube(kubeClient)), claim, resource.MustParse("20Gi"))
+			capacity, cond, err := workspaceobj.SyncPVCSize(ctx, kubeClient, claim, resource.MustParse("20Gi"))
 			require.NoError(t, err)
 			require.NotNil(t, capacity)
 			assert.Equal(t, resource.MustParse("50Gi"), *capacity)

@@ -134,7 +134,7 @@ func syncRuntime(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	err := ws.SyncInfra(state.session)
+	err := ws.SyncInfra(state, state.Kube().Client(), state.Kube().LiveReader())
 	state.publishInfra()
 	if err != nil {
 		return state.blocked(err)
@@ -200,13 +200,14 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 		return s.recordedRuntimeObservation(), nil
 	}
 
-	for _, step := range []func(reconcilex.Session) error{
-		ws.CreateEnvironmentClaims,
-		ws.SyncEnvironmentConfigMap,
-		func(session reconcilex.Session) error { return s.r.archiver().PrepareWake(session, ws) },
-		ws.AdmitAllMountClaims,
+	for _, step := range []func() error{
+		func() error { return ws.CreateEnvironmentClaims(s, s.Kube().Client()) },
+		func() error { return ws.SyncEnvironmentConfigMap(s, s.Kube().Client()) },
+		func() error { return s.r.archiver().PrepareWake(s, s.Kube().Client(), s.Kube().LiveReader(), ws) },
+		func() error { return ws.AdmitAllMountClaims(s, s.Kube().Client(), s.Kube().LiveReader()) },
 	} {
-		err = step(s.session)
+		err = step()
+
 		s.publishArchive()
 
 		if err != nil {
@@ -232,7 +233,7 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 		message := reconcilex.FormatAdmissionRejection("Workspace runtime Pod", apiStatusError(err))
 
 		// Release admitted holders so a rejected Workspace does not block others.
-		_, err = workspace.ReleaseAllClaims(s.session, raw, s.r.hotMounter, ws.RunnerImage())
+		_, err = workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, s.r.hotMounter, ws.RunnerImage())
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -280,14 +281,14 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	for _, step := range []func(reconcilex.Session) error{
-		func(session reconcilex.Session) error { return ws.StampAdoptedTopology(session, expectedTopology) },
-		func(session reconcilex.Session) error {
-			return ws.EnforceRunningWriteClaims(session, expectedTopology, s.r.hotMounter)
+	for _, step := range []func() error{
+		func() error { return ws.StampAdoptedTopology(s, s.Kube().Client(), expectedTopology) },
+		func() error {
+			return ws.EnforceRunningWriteClaims(s, s.Kube().Client(), s.Kube().LiveReader(), expectedTopology, s.r.hotMounter)
 		},
-		ws.SyncPodMetadata,
+		func() error { return ws.SyncPodMetadata(s, s.Kube().Client()) },
 	} {
-		err = step(s.session)
+		err = step()
 		if err != nil {
 			return s.blocked(err)
 		}
@@ -298,8 +299,11 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 		return obs, err
 	}
 
-	for _, step := range []func(reconcilex.Session) error{ws.SyncEnvironmentConfigMap, ws.SyncPodResources} {
-		err = step(s.session)
+	for _, step := range []func() error{
+		func() error { return ws.SyncEnvironmentConfigMap(s, s.Kube().Client()) },
+		func() error { return ws.SyncPodResources(s, s.Kube().Client()) },
+	} {
+		err = step()
 		if err != nil {
 			return s.blocked(err)
 		}
@@ -308,13 +312,13 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 	archiver := s.r.archiver()
 
 	if ws.Pod.Spec.NodeName != "" || k8sconditions.IsPodReady(ws.Pod) {
-		err = archiver.ReleaseHoldOnScheduledPod(s.session, ws)
+		err = archiver.ReleaseHoldOnScheduledPod(s, s.Kube().Client(), ws)
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
 	}
 
-	refreshAfter, err := archiver.EnsureRestoreCredsFresh(s.session, ws)
+	refreshAfter, err := archiver.EnsureRestoreCredsFresh(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -326,7 +330,7 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 	}
 
 	if !k8sconditions.IsPodReady(ws.Pod) {
-		stuckAt, err := ws.CheckEnvironmentClaims(s.session, s.Now())
+		stuckAt, err := ws.CheckEnvironmentClaims(s, s.Kube().Client(), s.Now())
 		if err != nil {
 			return s.blocked(err)
 		}
@@ -338,7 +342,7 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	err = archiver.MarkActive(s.session, ws)
+	err = archiver.MarkActive(s, s.Kube().Client(), ws)
 	s.publishArchive()
 
 	return reconcilex.Observation{}, err
@@ -376,7 +380,7 @@ func (s *workspaceState) replaceOutdatedPod(expectedTopology string) (bool, reco
 		return s.replaceRunningPod("topology")
 	}
 
-	devicesMountNeeded, err := ws.PodNeedsDevicesMount(s.session)
+	devicesMountNeeded, err := ws.PodNeedsDevicesMount(s, s.Kube().Client())
 	if err != nil || !devicesMountNeeded {
 		return false, reconcilex.Observation{}, err
 	}
@@ -397,7 +401,7 @@ func (s *workspaceState) replaceRunningPod(subject string) (bool, reconcilex.Obs
 		return true, reconcilex.Unhealthy(workspaceobj.ReasonTopologyChangeBlocked, "Workspace %s changed while processes are active", subject), nil
 	}
 
-	removed, err := s.r.hotMounter.RemoveAll(s.session, ws.Raw, ws.RunnerImage())
+	removed, err := s.r.hotMounter.RemoveAll(s, s.Kube().Client(), s.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
 	if err != nil {
 		return true, reconcilex.Observation{}, err
 	}

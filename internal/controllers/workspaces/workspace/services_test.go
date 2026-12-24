@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -147,8 +149,8 @@ func TestResolveWorkspaceServices(t *testing.T) {
 
 		domainWS := &workspace.Workspace{Raw: ws, Plan: resolved}
 
-		err := domainWS.ResolveServices(newTestSession(ctx, reconciler))
-		rej, ok := workspaceobj.AsBlockedError(err)
+		err := domainWS.ResolveServices(ctx, reconciler.kube().Client())
+		rej, ok := conditions.AsBlockedError(err)
 		require.True(t, ok, "got %v", err)
 		assert.Equal(t, "SecretNotFound", rej.Reason, "report a missing Secret on the Workspace instead of a stuck container")
 		assert.Zero(t, rej.RetryAfter, "the Secret watch wakes the Workspace instead of a poll")
@@ -156,7 +158,7 @@ func TestResolveWorkspaceServices(t *testing.T) {
 
 		secret := &corev1.Secret{Name: testServiceSecret, Namespace: testNamespace}
 		require.NoError(t, kubeClient.Create(ctx, secret))
-		require.NoError(t, domainWS.ResolveServices(newTestSession(ctx, reconciler)))
+		require.NoError(t, domainWS.ResolveServices(ctx, reconciler.kube().Client()))
 		assert.Len(t, resolved.Services, 1)
 		assert.Len(t, resolved.ServiceEnvironment, 2)
 	})

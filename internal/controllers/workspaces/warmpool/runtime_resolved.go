@@ -17,8 +17,9 @@ limitations under the License.
 package warmpoolctrl
 
 import (
-	"errors"
 	"fmt"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -47,11 +48,11 @@ func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
 	}
 
 	plan, err := workspaceobj.ResolveRuntimePlan(run.cfg.RuntimeInput(defs.Items))
-	if condErr, ok := errors.AsType[*reconcilex.ConditionError](err); ok {
-		// NOTICE: the shared home volume planner still reports an
-		// unsupported volume mode as a ConditionError. It is a spec the
-		// runtime cannot serve, so it is reported, not retried.
-		return reconcilex.Unhealthy(condErr.Reason, "%s", condErr.Message), nil
+	if blocked, ok := conditions.AsBlockedError(err); ok {
+		// The shared home volume planner reports an unsupported volume mode
+		// as blocked. It is a spec the runtime cannot serve, so it is
+		// reported, not retried.
+		return reconcilex.Unhealthy(blocked.Reason, "%s", blocked.Message), nil
 	}
 
 	if err != nil {

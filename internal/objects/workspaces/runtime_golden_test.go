@@ -27,6 +27,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -41,7 +43,6 @@ import (
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -283,7 +284,7 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 func runtimeGoldenRejection(t *testing.T, err error) *runtimeGoldenPlan {
 	t.Helper()
 
-	if blocker, ok := AsBlockedError(err); ok {
+	if blocker, ok := conditions.AsBlockedError(err); ok {
 		return &runtimeGoldenPlan{
 			Error: &runtimeGoldenError{
 				Reason:  blocker.Reason,
@@ -292,7 +293,7 @@ func runtimeGoldenRejection(t *testing.T, err error) *runtimeGoldenPlan {
 		}
 	}
 
-	condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+	condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 	require.True(t, ok, "planning failed with a non-condition error: %v", err)
 
 	return &runtimeGoldenPlan{

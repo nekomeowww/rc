@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -60,7 +62,7 @@ func observeRuntimeResolved(state *workspaceState) (reconcilex.Observation, erro
 	}
 
 	if reason, message := workspaceobj.ValidateWorkspacePodMetadata(raw.Spec.PodMetadata); reason != "" {
-		return state.planFailed(workspaceobj.Block(reason, message))
+		return state.planFailed(conditions.Block(reason, message))
 	}
 
 	err = state.loadHome()
@@ -68,20 +70,20 @@ func observeRuntimeResolved(state *workspaceState) (reconcilex.Observation, erro
 		return reconcilex.Observation{}, err
 	}
 	if state.homeErr != nil {
-		return state.planFailed(workspaceobj.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, state.homeErr.Error()))
+		return state.planFailed(conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, state.homeErr.Error()))
 	}
 
-	err = state.ws.ResolveEnvironments(state.session)
+	err = state.ws.ResolveEnvironments(state, state.Kube().Client())
 	if err != nil {
 		return state.planFailed(err)
 	}
 
-	defs, err := runtimedefinitions.FindAll(state.session)
+	defs, err := runtimedefinitions.FindAll(state, state.Kube().Client())
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	err = state.ws.ResolveRuntime(state.session)
+	err = state.ws.ResolveRuntime(state, state.Kube().Client(), state.Kube().LiveReader())
 	state.recordSkippedDefinitions(defs)
 	if err != nil {
 		return state.planFailed(err)
@@ -126,7 +128,7 @@ func (s *workspaceState) loadHome() error {
 		return nil
 	}
 
-	name, _, err := homeclaims.FindOneOf(s.session, ws.Raw)
+	name, _, err := homeclaims.FindOneOf(s, s.Kube().Client(), ws.Raw)
 	if err != nil {
 		if volumeclaim.IsConflict(err) {
 			s.homeErr = err

@@ -484,7 +484,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		assert.Zero(t, snap.StatusWrites(), "steady-state suspended pass must skip no-op status writes")
 	})
 
-	t.Run("domain rejection via ConditionError flushes status once via Patch without Status Update", func(t *testing.T) {
+	t.Run("domain rejection via BlockedError flushes status once via Patch without Status Update", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
@@ -604,17 +604,16 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 		}
 		domain = newTestDomainWorkspace(ws, resolved)
-		session := newTestSession(ctx, reconciler)
 
-		err := reconciler.archiver().SyncSuspended(session, domain)
-		blocker, ok := workspaceobj.AsBlockedError(err)
+		err := reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+		blocker, ok := conditions.AsBlockedError(err)
 		require.True(t, ok, "got %v", err)
 		assert.Equal(t, "ArchiveFailed", blocker.Reason)
 		require.NoError(t, base.Get(ctx, client.ObjectKeyFromObject(job), new(batchv1.Job)), "the failed Job must stay until LastError is recorded")
 
 		recordTestArchiveStatus(domain)
-		err = reconciler.archiver().SyncSuspended(session, domain)
-		blocker, ok = workspaceobj.AsBlockedError(err)
+		err = reconciler.archiver().SyncSuspended(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), domain)
+		blocker, ok = conditions.AsBlockedError(err)
 		require.True(t, ok, "got %v", err)
 		assert.Equal(t, 30*time.Second, blocker.RetryAfter)
 		assert.True(t, sawRecordedFailureBeforeDelete, "ArchiveFailed status must be recorded before Delete(Job)")

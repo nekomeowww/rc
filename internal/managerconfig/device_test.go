@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package devices
+package managerconfig_test
 
 import (
 	"testing"
@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 )
 
 func TestResolvedDevice(t *testing.T) {
@@ -84,4 +85,16 @@ func TestDeviceInput(t *testing.T) {
 	in.WarmPool = new(devicesv1alpha1.DeviceWarmPool)
 	_, err = cfg.ForDevice(in)
 	require.ErrorContains(t, err, "exactly one")
+}
+
+// sampleDeviceDefinition returns a DeviceDefinition without defaults, so each
+// test sets only the layer it resolves.
+func sampleDeviceDefinition() *devicesv1alpha1.DeviceDefinition {
+	return &devicesv1alpha1.DeviceDefinition{
+		Name:       "phone-definition",
+		Generation: 1,
+		Spec: devicesv1alpha1.DeviceDefinitionSpec{
+			Driver: devicedef.DriverConfig{X86Sim: new(devicedef.X86SimDriverConfig)},
+		},
+	}
 }

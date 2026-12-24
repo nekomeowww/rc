@@ -44,7 +44,6 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestReconcileWorkspaceDocker(t *testing.T) {
@@ -149,7 +148,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
-		}).SyncDocker(newTestSession(context.Background(), r))
+		}).SyncDocker(context.Background(), r.kube().Client())
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
@@ -167,7 +166,7 @@ func TestReconcileWorkspaceDocker(t *testing.T) {
 		require.NoError(t, (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
-		}).SyncDocker(newTestSession(context.Background(), r)))
+		}).SyncDocker(context.Background(), r.kube().Client()))
 		require.NotNil(t, resolved.Docker)
 		assert.Equal(t, "ws-3-docker", resolved.Docker.DataClaimName)
 		assert.Equal(t, "ws-3-docker", resolved.DockerClaimName)
@@ -270,7 +269,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Scheme:    scheme,
 			}
 
-			require.NoError(t, dockerclaims.DeleteEphemeralOf(reconcilex.NewSession(ctx, reconciler.kube()), ws))
+			require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws))
 
 			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
 			assert.True(t, apierrors.IsNotFound(err), "adopted warm docker PVC must be deleted even after RuntimePodName is cleared")
@@ -343,7 +342,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
-			}).SyncDocker(newTestSession(ctx, reconciler)))
+			}).SyncDocker(ctx, reconciler.kube().Client()))
 			require.NotNil(t, resolved.Docker)
 			assert.Equal(t, warmDockerPVC.Name, resolved.Docker.DataClaimName, "warm wake must reuse adopted warm docker PVC by label")
 		})
@@ -454,7 +453,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
-			}).SyncDocker(newTestSession(ctx, reconciler)))
+			}).SyncDocker(ctx, reconciler.kube().Client()))
 			require.NotNil(t, resolved.Docker)
 			assert.False(t, resolved.Docker.BlockVolume, "must match existing Filesystem PVC instead of desired Block mode")
 		})
@@ -530,7 +529,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			require.NoError(t, (&workspace.Workspace{
 				Raw:  ws,
 				Plan: resolved,
-			}).SyncDocker(newTestSession(ctx, reconciler)))
+			}).SyncDocker(ctx, reconciler.kube().Client()))
 			require.NotNil(t, resolved.Docker)
 			assert.True(t, resolved.Docker.BlockVolume, "must match existing Block PVC instead of desired Filesystem mode")
 		})
@@ -579,8 +578,6 @@ func TestDockerVolumeClaim(t *testing.T) {
 			}),
 		}
 
-		session := reconcilex.NewSession(ctx, reconciler.kube())
-
 		resolved := &workspaceobj.ResolvedWorkspace{
 			Runtime:       testRCPlatform(t),
 			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
@@ -590,16 +587,16 @@ func TestDockerVolumeClaim(t *testing.T) {
 		err := (&workspace.Workspace{
 			Raw:  ws,
 			Plan: resolved,
-		}).SyncDocker(session)
+		}).SyncDocker(ctx, reconciler.kube().Client())
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, reasonDockerVolumeProvisioning, rej.Reason)
-		assert.Zero(t, rej.RequeueAfter, "provisioning Docker PVC waits on Owned PVC watch without polling")
+		assert.Zero(t, rej.RetryAfter, "provisioning Docker PVC waits on Owned PVC watch without polling")
 		assert.NotEmpty(t, rej.Message)
 
 		claimName := workspaceobj.WorkspaceDockerClaimName(ws.Name)
 
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(session, ws))
+		require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws))
 
 		claim := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{

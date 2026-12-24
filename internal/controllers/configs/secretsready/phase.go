@@ -21,7 +21,6 @@ limitations under the License.
 package secretsready
 
 import (
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -169,10 +168,14 @@ func labelSecrets[T client.Object](state *State[T]) (reconcilex.Observation, err
 
 // patchCacheLabel adds the cache label to a Secret this controller does not
 // own. It changes only the label, with an optimistic lock.
+//
+// TODO: the label stays when the last Credential stops referencing the Secret.
+// Removing it needs a reference count across Credentials, AgentCredentials,
+// and other rc consumers; add it when cache size makes stale labels matter.
 func patchCacheLabel[T client.Object](p *reconcilex.Pass[T], secret *corev1.Secret) error {
-	err := p.Kube().Client().Patch(p, configobj.LabelForCache(secret), client.MergeFromWithOptions(secret, client.MergeFromWithOptimisticLock{}))
+	err := configobj.LabelSecretForCache(p, p.Kube().Client(), secret, configobj.SecretConsumerCredentials)
 	if err != nil {
-		return fmt.Errorf("label Secret %s for the rc cache: %w", secret.Name, err)
+		return err
 	}
 
 	logf.FromContext(p).Info("Labeled Secret for the rc cache", "secret", secret.Name, "label", metadata.LabelSecretConsumer)

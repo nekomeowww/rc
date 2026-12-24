@@ -25,7 +25,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const messageExecutorRefused = "Executor use refused by owner suspension, deletion, temporary retention, or maximum duration"
@@ -106,12 +105,7 @@ func (s *pass) acquireLease(name string, opts ...workspacesmodel.LeaseOption) (s
 
 	now := s.Now()
 
-	// TODO: workspacesmodel still takes the deprecated reconcilex.Session.
-	// Pass the reader and client directly once that package moves off it
-	// (T10 of the reconcile redesign).
-	session := reconcilex.NewSession(s, s.Kube())
-
-	admitted, err := workspacesmodel.AcquireExecutorLease(session, live, actor, now, needypod.ActorLeaseUntil(actor, now), opts...)
+	admitted, err := workspacesmodel.AcquireExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), live, actor, now, needypod.ActorLeaseUntil(actor, now), opts...)
 	if err != nil {
 		return "", err
 	}
@@ -137,7 +131,7 @@ func (s *pass) releaseExecutorLeases() error {
 			continue
 		}
 
-		err := workspacesmodel.ReleaseExecutorLease(reconcilex.NewSession(s, s.Kube()), s.key(name), actor.UID)
+		err := workspacesmodel.ReleaseExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), s.key(name), actor.UID)
 		if err != nil {
 			return fmt.Errorf("release executor lease on Workspace %s: %w", name, err)
 		}

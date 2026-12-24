@@ -42,7 +42,6 @@ import (
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -80,10 +79,8 @@ func TestExecutorLeases(t *testing.T) {
 				require.NoError(t, kube.Get(ctx, key, workspace))
 			}
 
-			session := reconcilex.NewSession(ctx, reconcilex.NewKube(kube, reconcilex.WithLiveReader(kube)))
-
 			for _, actor := range actors {
-				admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
+				admitted, err := workspacesmodel.AcquireExecutorLease(ctx, kube, kube, workspace, actor, now, now.Add(time.Hour))
 				require.NoError(t, err)
 				require.True(t, admitted)
 			}
@@ -92,13 +89,13 @@ func TestExecutorLeases(t *testing.T) {
 			assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, workspace.Spec.DesiredState)
 			assert.Nil(t, workspace.Status.Lifecycle.IdleSuspendAt)
 			assert.Zero(t, workspace.Status.Lifecycle.ActiveExecutions, "leases do not invent WorkspaceExecs")
-			require.NoError(t, workspacesmodel.ReleaseExecutorLease(session, key, actors[0].UID))
+			require.NoError(t, workspacesmodel.ReleaseExecutorLease(ctx, kube, kube, key, actors[0].UID))
 			reconcileWorkspace()
 			assert.Equal(t, workspacesv1alpha1.WorkspaceDesiredStateRunning, workspace.Spec.DesiredState, "one Actor cannot release another Actor's use")
 
 			switch scenario {
 			case "release":
-				require.NoError(t, workspacesmodel.ReleaseExecutorLease(session, key, actors[1].UID))
+				require.NoError(t, workspacesmodel.ReleaseExecutorLease(ctx, kube, kube, key, actors[1].UID))
 			case "expiry":
 				rec.Clock = clocktesting.NewFakeClock(now.Add(workspacesmodel.LeaseDuration + time.Second))
 			case "owner disappears":
@@ -168,8 +165,7 @@ func TestExecutorWake(t *testing.T) {
 				require.NoError(t, kube.Update(ctx, workspace))
 			}
 
-			session := reconcilex.NewSession(ctx, reconcilex.NewKube(kube, reconcilex.WithLiveReader(kube)))
-			admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
+			admitted, err := workspacesmodel.AcquireExecutorLease(ctx, kube, kube, workspace, actor, now, now.Add(time.Hour))
 			require.NoError(t, err)
 			assert.Equal(t, !ownerEdited, admitted)
 

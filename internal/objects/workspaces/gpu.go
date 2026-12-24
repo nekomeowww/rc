@@ -19,6 +19,8 @@ package workspaces
 import (
 	"fmt"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -28,7 +30,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
@@ -125,7 +126,7 @@ func PlanGPU(
 		UserClaims:        workspace.Spec.ResourceClaims,
 	})
 	if err != nil {
-		return PlannedWorkspaceGPU{}, reconcilex.PermanentRejection(ReasonDRAPlanInvalid, err.Error())
+		return PlannedWorkspaceGPU{}, conditions.Block(ReasonDRAPlanInvalid, err.Error())
 	}
 
 	return PlannedWorkspaceGPU{
@@ -139,7 +140,7 @@ func buildWorkspaceGPUTemplate(
 	draCfg managerconfig.GPUDRAConfig,
 ) (*resourcev1.ResourceClaimTemplate, error) {
 	if draCfg.DeviceClassName == "" {
-		return nil, reconcilex.PermanentRejection(
+		return nil, conditions.Block(
 			ReasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
 		)
@@ -169,7 +170,7 @@ func buildWorkspaceGPUTemplate(
 		},
 	})
 	if err != nil {
-		return nil, reconcilex.PermanentRejection(ReasonDRAPlanInvalid, err.Error())
+		return nil, conditions.Block(ReasonDRAPlanInvalid, err.Error())
 	}
 
 	return tmpl, nil

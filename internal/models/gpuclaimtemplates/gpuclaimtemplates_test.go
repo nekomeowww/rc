@@ -20,7 +20,8 @@ import (
 	"context"
 	stderrors "errors"
 	"testing"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +34,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/gpuclaimtemplates"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const testNamespace = "default"
@@ -73,7 +73,6 @@ func TestUpsert(t *testing.T) {
 				return c.Create(ctx, obj, opts...)
 			},
 		})
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
 		desired := &resourcev1.ResourceClaimTemplate{
 			Name:            "ws-gpu-abc123",
@@ -82,12 +81,12 @@ func TestUpsert(t *testing.T) {
 			Labels:          map[string]string{workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name},
 		}
 
-		require.NoError(t, gpuclaimtemplates.Upsert(s, ws, desired, 2*time.Second))
+		require.NoError(t, gpuclaimtemplates.Upsert(context.Background(), cl, ws, desired))
 		assert.Equal(t, 1, writes)
 
 		writes = 0
 
-		require.NoError(t, gpuclaimtemplates.Upsert(s, ws, desired.DeepCopy(), 2*time.Second))
+		require.NoError(t, gpuclaimtemplates.Upsert(context.Background(), cl, ws, desired.DeepCopy()))
 		assert.Zero(t, writes, "steady-state Upsert must emit zero writes")
 	})
 
@@ -109,25 +108,22 @@ func TestUpsert(t *testing.T) {
 			OwnerReferences:   []metav1.OwnerReference{ownerRef},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign, terminating).Build()
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		err := gpuclaimtemplates.Upsert(s, ws, &resourcev1.ResourceClaimTemplate{
+		err := gpuclaimtemplates.Upsert(context.Background(), cl, ws, &resourcev1.ResourceClaimTemplate{
 			Name:      foreign.Name,
 			Namespace: testNamespace,
-		}, 2*time.Second)
-		ce, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		})
+		ce, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
-		assert.Zero(t, ce.RequeueAfter)
 
-		err = gpuclaimtemplates.Upsert(s, ws, &resourcev1.ResourceClaimTemplate{
+		err = gpuclaimtemplates.Upsert(context.Background(), cl, ws, &resourcev1.ResourceClaimTemplate{
 			Name:      terminating.Name,
 			Namespace: testNamespace,
-		}, 2*time.Second)
-		ce, ok = stderrors.AsType[*reconcilex.ConditionError](err)
+		})
+		ce, ok = stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
-		assert.Equal(t, 2*time.Second, ce.RequeueAfter)
 	})
 }
 
@@ -164,19 +160,18 @@ func TestDeleteSupersededOf(t *testing.T) {
 			Labels:    map[string]string{workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, active, stale, foreign).Build()
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		require.NoError(t, gpuclaimtemplates.DeleteSupersededOf(s, ws, active.Name))
+		require.NoError(t, gpuclaimtemplates.DeleteSupersededOf(context.Background(), cl, ws, active.Name))
 
-		gotActive, err := gpuclaimtemplates.FindOne(s, testNamespace, active.Name)
+		gotActive, err := gpuclaimtemplates.FindOne(context.Background(), cl, testNamespace, active.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotActive)
 
-		gotStale, err := gpuclaimtemplates.FindOne(s, testNamespace, stale.Name)
+		gotStale, err := gpuclaimtemplates.FindOne(context.Background(), cl, testNamespace, stale.Name)
 		require.NoError(t, err)
 		assert.Nil(t, gotStale)
 
-		gotForeign, err := gpuclaimtemplates.FindOne(s, testNamespace, foreign.Name)
+		gotForeign, err := gpuclaimtemplates.FindOne(context.Background(), cl, testNamespace, foreign.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotForeign)
 	})
@@ -188,8 +183,7 @@ func TestDeleteSupersededOf(t *testing.T) {
 		scheme := runtime.NewScheme()
 		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		require.NoError(t, gpuclaimtemplates.DeleteSupersededOf(s, ws, ""))
+		require.NoError(t, gpuclaimtemplates.DeleteSupersededOf(context.Background(), cl, ws, ""))
 	})
 }

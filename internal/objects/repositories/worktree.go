@@ -238,7 +238,7 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 						Name:       "bootstrap",
 						Image:      runnerImage,
 						Command:    []string{"sh"},
-						Args:       append([]string{"-ceu", WorktreeBootstrapScript, "worktree-bootstrap", noCheckout}, gitArgs...),
+						Args:       append([]string{"-ceu", WorktreeBootstrapScript, "worktree-bootstrap", string(worktree.UID), noCheckout}, gitArgs...),
 						WorkingDir: volumeRootMountPath,
 						Env:        []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
 						SecurityContext: &corev1.SecurityContext{
@@ -288,16 +288,34 @@ func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
 	return gitArgs
 }
 
+// WorktreeBootstrapScript checks out a Worktree in the clone of its
+// Repository volume. Its arguments are the Worktree UID, the no-checkout flag,
+// and the git checkout arguments.
+//
+// NOTICE: the script records the checkout in the Git directory of the
+// volume, as the Worktree UID in rc-worktree-checkout, and does nothing when
+// the record names this Worktree. A Job recreated for a volume it already
+// checked out must not run the checkout again: it would fail on an existing
+// branch, move HEAD, or, with no-checkout, clean the user's files. A volume
+// cloned from another Worktree carries that Worktree's UID and is checked
+// out normally.
 const WorktreeBootstrapScript = `
 git config --global --add safe.directory "$PWD"
-no_checkout="$1"
-shift
+worktree_uid="$1"
+no_checkout="$2"
+shift 2
+record="$(git -C "$PWD" rev-parse --absolute-git-dir)/rc-worktree-checkout"
+if [ -f "$record" ] && [ "$(cat "$record")" = "$worktree_uid" ]; then
+  echo "Worktree $worktree_uid is already checked out in this volume"
+  exit 0
+fi
 git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
 if [ "$no_checkout" = "true" ]; then
   git -C "$PWD" read-tree --empty
   git -C "$PWD" clean -ffdx
 fi
 git -C "$PWD" rev-parse --verify HEAD || git -C "$PWD" symbolic-ref --quiet HEAD
+printf '%s' "$worktree_uid" > "$record"
 `
 
 // CloneHolder identifies a Worktree's clone reservation on its Repository.

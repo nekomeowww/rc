@@ -19,9 +19,11 @@ limitations under the License.
 package dataplanesecrets
 
 import (
+	"context"
 	"fmt"
 	"maps"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/nekomeowww/xo"
 	corev1 "k8s.io/api/core/v1"
@@ -31,7 +33,6 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -51,31 +52,31 @@ func Name(workspaceName string) string {
 
 // FindOne reads a Secret from the informer cache. It returns (nil, nil) when
 // the Secret does not exist.
-func FindOne(s reconcilex.Session, namespace, name string) (*corev1.Secret, error) {
-	secret, err := s.Kube().GetCachedOne[*corev1.Secret](s, client.ObjectKey{
+func FindOne(ctx context.Context, kube client.Client, namespace, name string) (*corev1.Secret, error) {
+	secret := new(corev1.Secret)
+	err := kube.Get(ctx, client.ObjectKey{
 		Namespace: namespace,
 		Name:      name,
-	})
+	}, secret)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, fmt.Errorf("get Secret %s/%s: %w", namespace, name, err)
 	}
 
 	return secret, nil
 }
 
 // ValidateExternal checks an already-fetched user-supplied access token Secret
-// and returns a retryable *reconcilex.ConditionError when the Secret, key, or
+// and returns a *conditions.BlockedError when the Secret, key, or
 // minimum token length requirement is not satisfied.
-func ValidateExternal(secret *corev1.Secret, name, key string, retryAfter time.Duration) error {
+func ValidateExternal(secret *corev1.Secret, name, key string) error {
 	if secret == nil {
-		return reconcilex.RetryableRejection(
+		return conditions.Block(
 			workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
 			fmt.Sprintf("Data Plane access token Secret %s not found", name),
-			retryAfter,
 		)
 	}
 
@@ -85,18 +86,16 @@ func ValidateExternal(secret *corev1.Secret, name, key string, retryAfter time.D
 
 	token, exists := secret.Data[key]
 	if !exists {
-		return reconcilex.RetryableRejection(
+		return conditions.Block(
 			workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
 			fmt.Sprintf("Data Plane access token Secret %s is missing key %q", name, key),
-			retryAfter,
 		)
 	}
 
 	if len(token) < MinTokenSize {
-		return reconcilex.RetryableRejection(
+		return conditions.Block(
 			workspacesv1alpha1.WorkspaceReasonInvalidAccessToken,
 			fmt.Sprintf("Data Plane access token in Secret %s/%s must be at least %d bytes", name, key, MinTokenSize),
-			retryAfter,
 		)
 	}
 
@@ -112,10 +111,10 @@ func ValidateExternal(secret *corev1.Secret, name, key string, retryAfter time.D
 // A generated Secret that exists without the cache label is invisible to
 // the label-filtered cache, so its create fails with AlreadyExists; it is
 // then read once from the API server and labeled.
-func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, consumer string) (string, error) {
+func UpsertGenerated(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, consumer string) (string, error) {
 	secretName := Name(ws.Name)
 
-	existing, err := FindOne(session, ws.Namespace, secretName)
+	existing, err := FindOne(ctx, kube, ws.Namespace, secretName)
 	if err != nil {
 		return "", fmt.Errorf("get Data Plane token Secret %s: %w", secretName, err)
 	}
@@ -133,12 +132,12 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 			Data:      newTokenData(),
 		}
 
-		err = controllerutil.SetControllerReference(ws, secret, session.Kube().Scheme())
+		err = controllerutil.SetControllerReference(ws, secret, kube.Scheme())
 		if err != nil {
 			return "", fmt.Errorf("set controller reference on Data Plane token Secret: %w", err)
 		}
 
-		err = session.Kube().Client().Create(session, secret)
+		err = kube.Create(ctx, secret)
 		if err == nil {
 			return secretName, nil
 		}
@@ -152,7 +151,7 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 		// happens once, before the Secret is labeled.
 		existing = new(corev1.Secret)
 
-		err = session.Kube().LiveReader().Get(session, client.ObjectKeyFromObject(secret), existing)
+		err = live.Get(ctx, client.ObjectKeyFromObject(secret), existing)
 		if err != nil {
 			return "", fmt.Errorf("get live Data Plane token Secret %s: %w", secretName, err)
 		}
@@ -165,12 +164,12 @@ func UpsertGenerated(session reconcilex.Session, ws *workspacesv1alpha1.Workspac
 		next.Data = newTokenData()
 	}
 
-	err = controllerutil.SetControllerReference(ws, next, session.Kube().Scheme())
+	err = controllerutil.SetControllerReference(ws, next, kube.Scheme())
 	if err != nil {
 		return "", fmt.Errorf("set controller reference on Data Plane token Secret: %w", err)
 	}
 
-	err = session.Kube().Client().Update(session, next)
+	err = kube.Update(ctx, next)
 	if err != nil {
 		return "", fmt.Errorf("update Data Plane token Secret %s: %w", secretName, err)
 	}

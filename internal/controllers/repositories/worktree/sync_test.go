@@ -74,9 +74,10 @@ func TestExistingWorktreeRemainsReadyDuringSync(t *testing.T) {
 			ObservedGeneration: 1,
 			VolumeClaimName:    "existing",
 			WorktreePath:       "/repository",
-			Conditions: []metav1.Condition{{
-				Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1,
-			}},
+			Conditions: []metav1.Condition{
+				{Type: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Status: metav1.ConditionTrue, ObservedGeneration: 1},
+				{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1},
+			},
 		},
 	}
 	require.NoError(t, c.Create(t.Context(), worktree))

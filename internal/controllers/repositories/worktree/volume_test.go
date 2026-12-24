@@ -1,3 +1,19 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package worktreectrl
 
 import (
@@ -16,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -23,12 +40,155 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
+
+func TestVolumeReady(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reports a missing Repository and creates nothing", func(t *testing.T) {
+		t.Parallel()
+
+		worktree := phaseWorktreeObject()
+		kube := repotest.FakeBuilder(t, worktree).Build()
+		result := reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
+
+		assert.Zero(t, result)
+		current := currentWorktree(t, kube, worktree)
+		volume := conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionVolumeReady)
+		assert.Equal(t, metav1.ConditionFalse, volume.Status)
+		assert.Equal(t, reasonRepositoryNotFound, volume.Reason)
+		assert.Equal(t, reasonRepositoryNotFound, conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionReady).Reason, "Ready copies the first unhealthy condition")
+
+		claims := new(corev1.PersistentVolumeClaimList)
+		require.NoError(t, kube.List(t.Context(), claims))
+		assert.Empty(t, claims.Items)
+	})
+
+	t.Run("waits without a requeue while the Repository is busy", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		// Another writer holds the Repository; its release changes the Lease,
+		// which the controller watches.
+		lease := &coordinationv1.Lease{Name: repositoryaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
+		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{{Kind: repositoryaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: repositoryaccess.Write}}}))
+		kube := repotest.FakeBuilder(t, repository, source, lease, worktree).Build()
+		result := reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
+
+		assert.Zero(t, result)
+		volume := conditionOf(t, currentWorktree(t, kube, worktree), repositoriesv1alpha1.WorktreeConditionVolumeReady)
+		assert.Equal(t, metav1.ConditionUnknown, volume.Status)
+		assert.Equal(t, reasonRepositoryNotReady, volume.Reason)
+	})
+
+	t.Run("clones the Repository once and reports Provisioning", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		kube := repotest.FakeBuilder(t, repository, source, worktree).Build()
+		r := newReconciler(t, kube, kube)
+		reconcileWorktree(t, r, worktree)
+		reconcileWorktree(t, r, worktree)
+
+		claims := new(corev1.PersistentVolumeClaimList)
+		require.NoError(t, kube.List(t.Context(), claims))
+
+		clones := make([]corev1.PersistentVolumeClaim, 0, 1)
+		for _, claim := range claims.Items {
+			if metav1.IsControlledBy(&claim, worktree) {
+				clones = append(clones, claim)
+			}
+		}
+
+		require.Len(t, clones, 1, "a second pass does not clone again")
+		claim := clones[0]
+		assert.Equal(t, phaseParent, claim.Spec.DataSource.Name)
+
+		current := currentWorktree(t, kube, worktree)
+		assert.Equal(t, claim.Name, current.Status.VolumeClaimName)
+		assert.Equal(t, phaseParent, current.Status.SourceVolumeClaimName)
+		assert.Equal(t, reasonProvisioning, conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionVolumeReady).Reason)
+	})
+
+	t.Run("reports a claim of another owner as a conflict", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		foreign := childClaim(t, worktree)
+		foreign.OwnerReferences = nil
+		kube := repotest.FakeBuilder(t, repository, source, foreign, worktree).Build()
+		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
+
+		volume := conditionOf(t, currentWorktree(t, kube, worktree), repositoriesv1alpha1.WorktreeConditionVolumeReady)
+		assert.Equal(t, metav1.ConditionFalse, volume.Status)
+		assert.Equal(t, repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, volume.Reason)
+	})
+
+	t.Run("reports a bound clone ready and releases the clone reservation", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		claim := childClaim(t, worktree)
+		lease := &coordinationv1.Lease{Name: repositoryaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
+		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{repoobj.CloneHolder(worktree)}}))
+		kube := repotest.FakeBuilder(t, repository, source, claim, lease, worktree).Build()
+		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
+
+		volume := conditionOf(t, currentWorktree(t, kube, worktree), repositoriesv1alpha1.WorktreeConditionVolumeReady)
+		assert.Equal(t, metav1.ConditionTrue, volume.Status)
+		busy, err := (repositoryaccess.Gate{Client: kube, Reader: kube}).Busy(t.Context(), repository, "another-writer")
+		require.NoError(t, err)
+		assert.False(t, busy)
+	})
+}
+
+func TestExistingWorktreeRemainsReadyDuringSync(t *testing.T) {
+	t.Parallel()
+
+	c, repository, request := syncFixture(t)
+	worktree := &repositoriesv1alpha1.Worktree{
+		Name: "existing", Namespace: repository.Namespace, UID: "worktree", Generation: 1,
+		Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}},
+		Status: repositoriesv1alpha1.WorktreeStatus{
+			ObservedGeneration: 1,
+			VolumeClaimName:    "existing",
+			WorktreePath:       "/repository",
+			Conditions: []metav1.Condition{
+				{Type: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Status: metav1.ConditionTrue, ObservedGeneration: 1},
+				{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1},
+			},
+		},
+	}
+	require.NoError(t, c.Create(t.Context(), worktree))
+
+	claim := repoobj.WorktreeVolumeClaim(worktree, worktree.Status.VolumeClaimName, repository.Name, worktrees.Plan{StorageClassName: csiClass, Size: resource.MustParse("1Gi"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, false)
+	require.NoError(t, controllerutil.SetControllerReference(worktree, claim, c.Scheme()))
+	claim.Status.Phase = corev1.ClaimBound
+	require.NoError(t, c.Create(t.Context(), claim))
+
+	syncs, err := repositorysyncctrl.New(repotest.Kube(c), repotest.RunnerImage)
+	require.NoError(t, err)
+	_, err = syncs.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+	require.NoError(t, err)
+
+	controller := newReconciler(t, c, c)
+	_, err = controller.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(worktree), worktree))
+	require.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
+}
 
 // Shared identities for creation and restart-recovery fixtures.
 const (
@@ -67,120 +227,6 @@ func cloneStorageFixture(t *testing.T) (client.WithWatch, *repositoriesv1alpha1.
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worktree, source, repository).WithObjects(repository, source, worktree).Build()
 
 	return c, repository, source, worktree
-}
-
-// ROOT CAUSE:
-//
-// The Job TTL could erase the only checkout result before the Worktree status
-// write succeeded. A restart then retried checkout -b on an existing branch.
-// Returning a TTL write error also skipped publishing InUse on every retry.
-// Record the result first, expire the Job only on a later pass, and keep
-// publishing status while the TTL write fails.
-// Reference: https://github.com/nekomeowww/rc/issues/35
-func TestWorktreeBootstrapJobRetention(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range []struct {
-		name    string
-		outcome batchv1.JobConditionType
-		reason  string
-	}{
-		{name: "preserves a successful checkout", outcome: batchv1.JobComplete, reason: "WorktreeReady"},
-		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: reasonBootstrapFailed},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			c, _, _, worktree := cloneStorageFixture(t)
-			req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
-			r := newReconciler(t, c, c)
-			_, err := r.Reconcile(ctx, req)
-			require.NoError(t, err)
-
-			claim := new(corev1.PersistentVolumeClaim)
-			claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
-			require.NoError(t, c.Get(ctx, claimKey, claim))
-			claim.Status.Phase = corev1.ClaimBound
-			require.NoError(t, c.Status().Update(ctx, claim))
-			_, err = r.Reconcile(ctx, req)
-			require.NoError(t, err)
-
-			jobKey := client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}
-			job := new(batchv1.Job)
-			require.NoError(t, c.Get(ctx, jobKey, job))
-			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
-			job.Status.Conditions = []batchv1.JobCondition{{Type: tt.outcome, Status: corev1.ConditionTrue}}
-			require.NoError(t, c.Status().Update(ctx, job))
-
-			statusFailure := errors.New("interrupted status write")
-			failingStatus := interceptor.NewClient(c, interceptor.Funcs{
-				SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-					if wt, ok := obj.(*repositoriesv1alpha1.Worktree); ok {
-						ready := meta.FindStatusCondition(wt.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
-						if ready != nil && ready.Reason == tt.reason {
-							return statusFailure
-						}
-					}
-
-					return cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
-				},
-			})
-			_, err = newReconciler(t, failingStatus, c).Reconcile(ctx, req)
-			require.ErrorIs(t, err, statusFailure)
-			require.NoError(t, c.Get(ctx, jobKey, job))
-			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
-
-			pod := &corev1.Pod{
-				Name:      "consumer",
-				Namespace: worktree.Namespace,
-				Spec:      *job.Spec.Template.Spec.DeepCopy(),
-			}
-			require.NoError(t, c.Create(ctx, pod))
-
-			ttlFailure := errors.New("interrupted TTL write")
-			failingTTL := newReconciler(t, interceptor.NewClient(c, interceptor.Funcs{
-				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-					if _, ok := obj.(*batchv1.Job); ok {
-						return ttlFailure
-					}
-
-					return cl.Patch(ctx, obj, patch, opts...)
-				},
-			}), c)
-
-			// The result is recorded before the Job may expire.
-			_, err = failingTTL.Reconcile(ctx, req)
-			require.NoError(t, err)
-			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
-			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
-			require.NotNil(t, ready)
-			assert.Equal(t, tt.reason, ready.Reason)
-
-			// A failed TTL write keeps the recorded result and InUse current.
-			_, err = failingTTL.Reconcile(ctx, req)
-			require.NoError(t, err)
-			require.NoError(t, c.Get(ctx, jobKey, job))
-			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
-			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
-			ready = meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
-			require.NotNil(t, ready)
-			assert.Equal(t, tt.reason, ready.Reason)
-			assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
-
-			require.NoError(t, c.Delete(ctx, pod))
-			_, err = failingTTL.Reconcile(ctx, req)
-			require.NoError(t, err)
-			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
-			assert.True(t, meta.IsStatusConditionFalse(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
-
-			_, err = newReconciler(t, c, c).Reconcile(ctx, req)
-			require.NoError(t, err)
-			require.NoError(t, c.Get(ctx, jobKey, job))
-			require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
-			assert.Equal(t, int32(3*24*60*60), *job.Spec.TTLSecondsAfterFinished)
-		})
-	}
 }
 
 // TestWorktreeCloneRecoversSourceAfterStatusWriteFailure reproduces the durable

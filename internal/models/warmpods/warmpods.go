@@ -29,7 +29,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -84,13 +84,13 @@ func FindManyClaimedLiveOf(ctx context.Context, live client.Reader, ws *workspac
 // HomeClaimName returns the name of the home PersistentVolumeClaim mounted by
 // pod, or "" if absent.
 func HomeClaimName(pod *corev1.Pod) string {
-	return volumeClaimName(pod, rcplatform.HomeVolumeName)
+	return volumeClaimName(pod, podspec.HomeVolumeName)
 }
 
 // DockerClaimName returns the name of the Docker data PersistentVolumeClaim
 // mounted by pod, or "" if absent.
 func DockerClaimName(pod *corev1.Pod) string {
-	return volumeClaimName(pod, rcplatform.DockerDataVolumeName)
+	return volumeClaimName(pod, podspec.DockerDataVolumeName)
 }
 
 func volumeClaimName(pod *corev1.Pod, volumeName string) string {

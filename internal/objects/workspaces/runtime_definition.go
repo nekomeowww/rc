@@ -31,7 +31,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/pkg/cfval"
@@ -76,7 +76,7 @@ type PlannedRuntimeDefinition struct {
 	// and acts on Resolution.Action. When resolution fails, Resolution is the
 	// only field set.
 	Resolution         runtimedefinition.Decision
-	Placement          rcplatform.Placement
+	Placement          podspec.Placement
 	HostUsers          *bool
 	UseLXCFS           bool
 	HomeVolume         homeVolumePlan
@@ -86,7 +86,7 @@ type PlannedRuntimeDefinition struct {
 
 func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDefinition) error {
 	if resolved.Runtime.OS() == corev1.Linux {
-		merged, err := rcplatform.Resolve(rcplatform.Target{
+		merged, err := podspec.Resolve(podspec.Target{
 			OS:        corev1.Linux,
 			Placement: plan.Placement,
 		})
@@ -157,7 +157,7 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 	}
 
 	pod := lo.FromPtr(def.Pod)
-	placement := rcplatform.Placement{
+	placement := podspec.Placement{
 		RuntimeClassName: cfval.Explicit(rcName).When(rcName != "").ToPtr(),
 		NodeSelector:     pod.NodeSelector,
 		Tolerations:      pod.Tolerations,
@@ -257,9 +257,9 @@ func (in runtimeDefinitionInput) gates() []runtimedefinition.Gate {
 	}}
 }
 
-func (in runtimeDefinitionInput) requestedPlacement() rcplatform.Placement {
+func (in runtimeDefinitionInput) requestedPlacement() podspec.Placement {
 	rcName := in.EvalContext.RuntimeClass
-	placement := rcplatform.Placement{
+	placement := podspec.Placement{
 		RuntimeClassName: cfval.Explicit(rcName).When(rcName != "").ToPtr(),
 		Affinity:         in.Affinity,
 	}

@@ -44,7 +44,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
@@ -145,7 +145,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			isHyperVVM := rcplatform.IsHyperVVMPlacement(osName, options.placement.NodeSelector, tolerations)
+			isHyperVVM := podspec.IsHyperVVMPlacement(osName, options.placement.NodeSelector, tolerations)
 
 			if osName == darwinOSName && len(options.environments) > 0 {
 				return errors.New("darwin Workspaces do not support --env")

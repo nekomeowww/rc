@@ -30,7 +30,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -234,7 +234,7 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{WorktreeUIDLabel: string(worktree.UID)}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: rcplatform.AgentPodSecurityContext(),
+					SecurityContext: podspec.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
 						Name:       "bootstrap",
 						Image:      runnerImage,

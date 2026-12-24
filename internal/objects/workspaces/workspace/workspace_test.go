@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -48,7 +48,7 @@ func TestWorkspaceDomainWrappers(t *testing.T) {
 	t.Run("pure predicates inspect wrapped objects without I/O", func(t *testing.T) {
 		t.Parallel()
 
-		linuxRT, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		linuxRT, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		raw := &workspacesv1alpha1.Workspace{
@@ -269,10 +269,10 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 	t.Parallel()
 
 	scheme := workspacetest.NewScheme(t)
-	linuxRT, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	linuxRT, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
-	darwinRT, err := rcplatform.Resolve(rcplatform.Target{OS: rcplatform.Darwin})
+	darwinRT, err := podspec.Resolve(podspec.Target{OS: podspec.Darwin})
 	require.NoError(t, err)
 
 	const wsName = "ws-dev"
@@ -304,7 +304,7 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 		ws.Plan = &workspaceobj.ResolvedWorkspace{Runtime: linuxRT}
 		ws.Pod = &corev1.Pod{
 			Spec: corev1.PodSpec{
-				Volumes: []corev1.Volume{{Name: rcplatform.DevicesVolumeName}},
+				Volumes: []corev1.Volume{{Name: podspec.DevicesVolumeName}},
 			},
 		}
 

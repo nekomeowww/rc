@@ -24,7 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func ObservedPVCResizeCondition(
@@ -79,7 +79,7 @@ func ObservedPVCResizeCondition(
 	return nil
 }
 
-func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) rcplatform.Placement {
+func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) podspec.Placement {
 	if resolved != nil && resolved.RuntimeDef != nil {
 		placement := resolved.RuntimeDef.Placement
 		// Archive hold Pods and push/restore Jobs always run on native runc.

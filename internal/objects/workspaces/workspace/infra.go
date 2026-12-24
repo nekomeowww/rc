@@ -30,7 +30,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	"github.com/nekomeowww/rc/internal/models/gpuclaimtemplates"
@@ -114,7 +114,7 @@ func (ws *Workspace) SyncDataPlane(ctx context.Context, kube client.Client, live
 		socketDir = providerspiffe.DefaultSocketDir
 	}
 
-	resolved.DataPlane = &rcplatform.WorkspaceDataPlanePodConfig{
+	resolved.DataPlane = &podspec.WorkspaceDataPlanePodConfig{
 		SPIFFESocketDir:      socketDir,
 		SPIFFESocketFile:     providerspiffe.DefaultSocketFile,
 		GatewaySPIFFEID:      gatewayID,
@@ -153,7 +153,7 @@ func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 		return conditions.Block(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}
 
-	podCfg := &rcplatform.WorkspaceDockerPodConfig{
+	podCfg := &podspec.WorkspaceDockerPodConfig{
 		Image:          dockerCfg.DinDImage,
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
@@ -300,7 +300,7 @@ func syncEphemeralDockerPVC(
 	ws *workspacesv1alpha1.Workspace,
 	useBlockVolume bool,
 	dockerCfg workspaceobj.DockerConfig,
-	podCfg *rcplatform.WorkspaceDockerPodConfig,
+	podCfg *podspec.WorkspaceDockerPodConfig,
 ) error {
 	claimName := dockerclaims.EphemeralName(ws.Name)
 

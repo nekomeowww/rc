@@ -18,7 +18,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -178,7 +178,7 @@ func projectRC(res *Resource, object client.Object) {
 		res.Conditions, res.ObservedGeneration, res.Phase = opts.Status.Conditions, opts.Status.ObservedGeneration, string(opts.Spec.DesiredState)
 		res.Lifecycle = opts.Status.Lifecycle
 		// Darwin and Hyper-V VM Workspaces use node-local VM storage and publish no PVC.
-		if opts.Spec.OS != rcplatform.Darwin && !rcplatform.IsHyperVVMPlacement(opts.Spec.OS, opts.Spec.NodeSelector, opts.Spec.Tolerations) {
+		if opts.Spec.OS != podspec.Darwin && !podspec.IsHyperVVMPlacement(opts.Spec.OS, opts.Spec.NodeSelector, opts.Spec.Tolerations) {
 			res.storage(opts.Status.HomeVolumeClaimName)
 		}
 

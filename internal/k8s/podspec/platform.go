@@ -1,6 +1,6 @@
-// Package rcplatform compiles logical rc runtime intents into target-platform
+// Package podspec compiles logical rc runtime intents into target-platform
 // Kubernetes objects and Pod-exec requests. It never inspects the manager's OS.
-package rcplatform
+package podspec
 
 import (
 	"errors"
@@ -98,7 +98,7 @@ type Placement struct {
 	RuntimeClassName *string
 }
 
-// Target is the complete target-platform input understood by rcplatform.
+// Target is the complete target-platform input understood by podspec.
 type Target struct {
 	OS        corev1.OSName
 	Placement Placement

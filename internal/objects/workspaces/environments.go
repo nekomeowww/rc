@@ -33,7 +33,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 )
 
@@ -89,7 +89,7 @@ func ValidateEnvironments(workspace *workspacesv1alpha1.Workspace, os corev1.OSN
 	var homes []string
 
 	for index, environment := range environments {
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS})
+		platform, err := podspec.Resolve(podspec.Target{OS: environment.Spec.OS})
 		if err != nil {
 			return "UnsupportedOS", err.Error()
 		}
@@ -266,7 +266,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 				PullPolicy: corev1.PullIfNotPresent,
 			}
 			// The captured image holds the environment at its own path.
-			mount.SubPath = strings.TrimPrefix(path.Join(rcplatform.EnvironmentRoot, name), "/")
+			mount.SubPath = strings.TrimPrefix(path.Join(podspec.EnvironmentRoot, name), "/")
 		case workspacesv1alpha1.EnvironmentMaterializationReplay:
 			// The replay initializer shares the runtime's mounts and writes
 			// the volume.
@@ -283,9 +283,9 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 					"--" + processwire.EnvConfigFlag,
 					runtime.EnvironmentConfigFile(EnvironmentReplayConfigKey(name)),
 					"--" + processwire.EnvResultFlag,
-					runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, name, environmentReplayResult)),
+					runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayResult)),
 					"--" + processwire.EnvMarkerFlag,
-					runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, name, environmentReplayMarker)),
+					runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayMarker)),
 					"--" + processwire.EnvPrefixFlag,
 					runtime.EnvironmentMountPath(name),
 				}},
@@ -309,8 +309,8 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 				PVCVolumeName: volume.Name,
 				MountPath:     runtime.EnvironmentMountPath(name),
 				RCKubeImage:   resolved.RCKubeImage,
-				UID:           rcplatform.AgentUserID,
-				GID:           rcplatform.AgentUserID,
+				UID:           podspec.AgentUserID,
+				GID:           podspec.AgentUserID,
 				ReadOnly:      prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone,
 			}
 
@@ -358,8 +358,8 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 		// EnvToolsDirectory, and an image volume mounts the image's root.
 		resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{
 			Name:      EnvironmentToolsVolumeName,
-			MountPath: rcplatform.EnvToolsDirectory,
-			SubPath:   strings.TrimPrefix(rcplatform.EnvToolsDirectory, "/"),
+			MountPath: podspec.EnvToolsDirectory,
+			SubPath:   strings.TrimPrefix(podspec.EnvToolsDirectory, "/"),
 			ReadOnly:  true,
 		})
 	}

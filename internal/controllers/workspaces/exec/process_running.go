@@ -26,7 +26,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -132,7 +132,7 @@ func (r *WorkspaceExecReconciler) followProcess(
 ) (reconcilex.Observation, error) {
 	process := pass.Object()
 
-	platform, err := rcplatform.FromPod(pass.originalPod)
+	platform, err := podspec.FromPod(pass.originalPod)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("resolve original process runtime platform: %w", err)
 	}

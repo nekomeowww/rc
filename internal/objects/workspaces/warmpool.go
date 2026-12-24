@@ -26,7 +26,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
 )
@@ -71,12 +71,12 @@ func BuildWarmPoolDockerResources(
 	dockerCfg DockerConfig,
 	dockerEnabled bool,
 	rtPlan *PlannedRuntimeDefinition,
-) (*rcplatform.WorkspaceDockerPodConfig, *corev1.PersistentVolumeClaim) {
+) (*podspec.WorkspaceDockerPodConfig, *corev1.PersistentVolumeClaim) {
 	if !dockerEnabled {
 		return nil, nil
 	}
 
-	dockerPodCfg := &rcplatform.WorkspaceDockerPodConfig{
+	dockerPodCfg := &podspec.WorkspaceDockerPodConfig{
 		Image:          dockerCfg.DinDImage,
 		RegistryMirror: dockerCfg.RegistryMirror,
 		Lazy:           dockerCfg.Lazy,
@@ -178,7 +178,7 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 
 	payload := struct {
 		RCKubeImage       string
-		Placement         rcplatform.Placement
+		Placement         podspec.Placement
 		HomeVolumeMode    corev1.PersistentVolumeMode
 		PodLevelResources bool
 		LXCFSDir          string
@@ -232,11 +232,11 @@ func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {
 }
 
 func PodHomeClaimName(pod *corev1.Pod) string {
-	return podVolumeClaimName(pod, rcplatform.HomeVolumeName)
+	return podVolumeClaimName(pod, podspec.HomeVolumeName)
 }
 
 func PodDockerClaimName(pod *corev1.Pod) string {
-	return podVolumeClaimName(pod, rcplatform.DockerDataVolumeName)
+	return podVolumeClaimName(pod, podspec.DockerDataVolumeName)
 }
 
 func WorkspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmPool string) string {
@@ -308,7 +308,7 @@ func WarmPodMatchesWorkspace(
 
 	wantDocker := resolved.ManagerConfig.DockerEnabled().ToValue()
 	dockerIdx := slices.IndexFunc(candidate.Spec.InitContainers, func(c corev1.Container) bool {
-		return c.Name == rcplatform.DockerContainerName
+		return c.Name == podspec.DockerContainerName
 	})
 	hasDocker := dockerIdx >= 0
 
@@ -336,7 +336,7 @@ func WarmPodMatchesWorkspace(
 	}
 
 	wantVolumeMode := resolved.RuntimeDef.HomeVolume.Effective
-	if (wantVolumeMode == corev1.PersistentVolumeBlock) != rcplatform.PodUsesBlockHomeVolume(candidate) {
+	if (wantVolumeMode == corev1.PersistentVolumeBlock) != podspec.PodUsesBlockHomeVolume(candidate) {
 		return false
 	}
 

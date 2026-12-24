@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -43,7 +43,7 @@ type TargetReadiness struct {
 
 	workspace *workspacesv1alpha1.Workspace
 	pod       *corev1.Pod
-	platform  rcplatform.Runtime
+	platform  podspec.Runtime
 }
 
 func notReady(reason, format string, args ...any) TargetReadiness {
@@ -206,7 +206,7 @@ func observeWorkspaceTarget(ctx context.Context, reader client.Reader, process *
 		return notReady(ReasonTargetNotReady, "Target Workspace runtime Pod has stopped"), nil
 	}
 
-	platform, err := rcplatform.FromPod(pod)
+	platform, err := podspec.FromPod(pod)
 	if err != nil {
 		return TargetReadiness{}, fmt.Errorf("resolve Workspace runtime platform: %w", err)
 	}
@@ -262,7 +262,7 @@ func observeEnvironmentTarget(ctx context.Context, reader client.Reader, process
 
 	// An editor Pod created before rc-kube was injected runs the rc-kube of
 	// its image, so the process target comes from the Pod itself.
-	platform, platformErr := rcplatform.FromPod(editor)
+	platform, platformErr := podspec.FromPod(editor)
 	if platformErr != nil {
 		reason, message := workspaceobj.RuntimePlatformCondition(platformErr)
 		return notReady(reason, "%s", message), nil

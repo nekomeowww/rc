@@ -41,7 +41,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 )
 
@@ -115,7 +115,7 @@ func (processes *ProcessClient) RuntimeResult(ctx context.Context, process *work
 		return false, nil //nolint:nilerr // unreachable Pod means runtime result is not yet known
 	}
 
-	platform, err := rcplatform.FromPod(pod)
+	platform, err := podspec.FromPod(pod)
 	if err != nil {
 		return false, nil //nolint:nilerr // unreadable Pod platform falls back to controller record
 	}
@@ -272,7 +272,7 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 
 		err := processes.Kube.Get(ctx, key, pod)
 		if err == nil && string(pod.UID) == process.Status.RuntimePodUID {
-			platform, platformErr := rcplatform.FromPod(pod)
+			platform, platformErr := podspec.FromPod(pod)
 			if platformErr != nil {
 				return fmt.Errorf("resolve log runtime platform: %w", platformErr)
 			}
@@ -288,7 +288,7 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 		return err
 	}
 
-	if volume.Runtime.OS() == rcplatform.Darwin {
+	if volume.Runtime.OS() == podspec.Darwin {
 		return errors.New("darwin process logs require the Workspace runtime Pod to be running")
 	}
 
@@ -302,7 +302,7 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 
 	helperName := boundedDNSName(process.Name + "-logs")
 
-	helper, err := volume.Runtime.TranscriptReaderPod(rcplatform.TranscriptPodIntent{
+	helper, err := volume.Runtime.TranscriptReaderPod(podspec.TranscriptPodIntent{
 		Metadata: metav1.ObjectMeta{Name: helperName, Namespace: process.Namespace},
 		Image:    volume.Image, HomeClaim: volume.Claim, ProcessID: process.Name,
 	})
@@ -429,7 +429,7 @@ func (processes *ProcessClient) Attach(ctx context.Context, process *workspacesv
 		return errors.New("original runtime Pod was replaced")
 	}
 
-	platform, err := rcplatform.FromPod(pod)
+	platform, err := podspec.FromPod(pod)
 	if err != nil {
 		return fmt.Errorf("resolve attach runtime platform: %w", err)
 	}

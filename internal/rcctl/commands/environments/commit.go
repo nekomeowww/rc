@@ -42,7 +42,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -322,7 +322,7 @@ func (p podDraftProposer) Propose(
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	current []byte,
 ) (*processwire.EnvironmentProposal, error) {
-	platform, err := rcplatform.Resolve(rcplatform.Target{
+	platform, err := podspec.Resolve(podspec.Target{
 		OS: environment.Spec.OS,
 	})
 	if err != nil {

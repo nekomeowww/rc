@@ -35,7 +35,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -168,7 +168,7 @@ func PlacePrefixEnvSpec(name string, spec *envspec.EnvSpec) (*envspec.EnvSpec, e
 // root filesystem, which the revision's volume does not keep, and a build Pod
 // does not run as root. A capture keeps it in the image; without one,
 // Workspaces refuse the revision (the SystemChangesNeedImage condition).
-func NewEnvironmentBuildConfigs(environment *workspacesv1alpha1.WorkspaceEnvironment, spec *envspec.EnvSpec, runtime rcplatform.Runtime) (builder.Config, *builder.Config) {
+func NewEnvironmentBuildConfigs(environment *workspacesv1alpha1.WorkspaceEnvironment, spec *envspec.EnvSpec, runtime podspec.Runtime) (builder.Config, *builder.Config) {
 	paths := runtime.BuildPaths()
 	platform := spec.Platform
 	platform.OS = envspec.OS(lo.CoalesceOrEmpty(environment.Spec.OS, corev1.Linux))
@@ -228,7 +228,7 @@ func NewEnvironmentBuildConfigs(environment *workspacesv1alpha1.WorkspaceEnviron
 
 // NewEnvironmentReplayConfig renders the builder.Config used to replay a
 // Prefix environment inside a Workspace runtime Pod.
-func NewEnvironmentReplayConfig(prefix PrefixEnvironment, runtime rcplatform.Runtime) builder.Config {
+func NewEnvironmentReplayConfig(prefix PrefixEnvironment, runtime podspec.Runtime) builder.Config {
 	// TODO: replayed steps cannot read spec.buildSecretRefs, which would
 	// have to be mounted into the replay initializer only, not into the
 	// runtime it shares mounts with. Mount them once an initializer
@@ -248,7 +248,7 @@ func NewEnvironmentReplayConfig(prefix PrefixEnvironment, runtime rcplatform.Run
 		},
 		Only:        builder.ApplyPartUser,
 		HomeDir:     runtime.MountPath(path.Join(environmentReplayHome, prefix.Pinned.Name)),
-		ToolDataDir: runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, prefix.Pinned.Name, builder.ToolDataDirName)),
+		ToolDataDir: runtime.MountPath(path.Join(podspec.EnvironmentRoot, prefix.Pinned.Name, builder.ToolDataDirName)),
 	}
 }
 
@@ -331,8 +331,8 @@ func DecodeEnvironmentBuildResult(pod *corev1.Pod) (EnvironmentBuildResult, erro
 			}
 
 			if json.Unmarshal(data, &header) == nil {
-				publish := name == rcplatform.BuildPublishContainerName && (header.Phase == report.OutcomeSucceeded || header.Phase == report.OutcomeFailed || header.Phase == report.OutcomeCancelled)
-				apply := name == rcplatform.BuildApplyContainerName && header.Activation != nil
+				publish := name == podspec.BuildPublishContainerName && (header.Phase == report.OutcomeSucceeded || header.Phase == report.OutcomeFailed || header.Phase == report.OutcomeCancelled)
+				apply := name == podspec.BuildApplyContainerName && header.Activation != nil
 				if (publish || apply) && json.Unmarshal(data, into) == nil {
 					return true
 				}
@@ -354,12 +354,12 @@ func DecodeEnvironmentBuildResult(pod *corev1.Pod) (EnvironmentBuildResult, erro
 	}
 
 	capture := new(report.BuildResult)
-	if decode(terminated(pod.Status.InitContainerStatuses, rcplatform.BuildPublishContainerName), rcplatform.BuildPublishContainerName, capture) {
+	if decode(terminated(pod.Status.InitContainerStatuses, podspec.BuildPublishContainerName), podspec.BuildPublishContainerName, capture) {
 		result.Capture = capture
 	}
 
 	apply := new(report.ApplyTerminationLog)
-	if decode(terminated(pod.Status.ContainerStatuses, rcplatform.BuildApplyContainerName), rcplatform.BuildApplyContainerName, apply) {
+	if decode(terminated(pod.Status.ContainerStatuses, podspec.BuildApplyContainerName), podspec.BuildApplyContainerName, apply) {
 		result.Apply = &apply.ApplyResult
 		result.ActivationInLog = apply.ActivationInLog
 	}
@@ -543,7 +543,7 @@ func EnvironmentBuildPodCaptures(pod *corev1.Pod) bool {
 	}
 
 	return lo.ContainsBy(pod.Spec.InitContainers, func(container corev1.Container) bool {
-		return container.Name == rcplatform.BuildPublishContainerName
+		return container.Name == podspec.BuildPublishContainerName
 	})
 }
 

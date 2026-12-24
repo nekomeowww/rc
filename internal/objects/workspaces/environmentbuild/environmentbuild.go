@@ -39,7 +39,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
 
@@ -143,7 +143,7 @@ type Pod struct {
 // annotations are added to the Pod's own.
 func RenderPod(
 	env *workspacesv1alpha1.WorkspaceEnvironment,
-	platform rcplatform.Runtime,
+	platform podspec.Runtime,
 	images Images,
 	applyCfg builder.Config,
 	buildCfg *builder.Config,
@@ -155,24 +155,24 @@ func RenderPod(
 
 	applyData, err := json.Marshal(applyCfg)
 	if err != nil {
-		return Pod{}, fmt.Errorf("encode %s: %w", rcplatform.BuildApplyConfigKey, err)
+		return Pod{}, fmt.Errorf("encode %s: %w", podspec.BuildApplyConfigKey, err)
 	}
 
-	configData := map[string]string{rcplatform.BuildApplyConfigKey: string(applyData)}
+	configData := map[string]string{podspec.BuildApplyConfigKey: string(applyData)}
 	if buildCfg != nil {
 		captureData, marshalErr := json.Marshal(buildCfg)
 		if marshalErr != nil {
-			return Pod{}, fmt.Errorf("encode %s: %w", rcplatform.BuildCaptureConfigKey, marshalErr)
+			return Pod{}, fmt.Errorf("encode %s: %w", podspec.BuildCaptureConfigKey, marshalErr)
 		}
 
-		configData[rcplatform.BuildCaptureConfigKey] = string(captureData)
+		configData[podspec.BuildCaptureConfigKey] = string(captureData)
 	}
 
 	podAnnotations := lo.Assign(annotations, map[string]string{
 		workspaceobj.EnvironmentBuildCaptureAnnotation: strconv.FormatBool(buildCfg != nil),
 	})
 
-	intent := rcplatform.BuildPodIntent{
+	intent := podspec.BuildPodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        name,
 			Namespace:   env.Namespace,
@@ -186,8 +186,8 @@ func RenderPod(
 		BlockVolume:   ptrVolumeMode(claim) == corev1.PersistentVolumeBlock,
 		ConfigMap:     name,
 		Resources:     env.Spec.Resources,
-		Secrets: lo.Map(env.Spec.BuildSecretRefs, func(secret workspacesv1alpha1.EnvironmentBuildSecretReference, _ int) rcplatform.BuildSecret {
-			return rcplatform.BuildSecret{
+		Secrets: lo.Map(env.Spec.BuildSecretRefs, func(secret workspacesv1alpha1.EnvironmentBuildSecretReference, _ int) podspec.BuildSecret {
+			return podspec.BuildSecret{
 				ID:         secret.ID,
 				SecretName: secret.SecretName,
 				Key:        secret.Key,
@@ -199,7 +199,7 @@ func RenderPod(
 	}
 
 	if buildCfg != nil {
-		intent.Capture = &rcplatform.BuildCapture{}
+		intent.Capture = &podspec.BuildCapture{}
 		if reference := env.Spec.Distribution.Image.PushSecretRef; reference != nil {
 			intent.Capture.PushSecret = reference.Name
 		}
@@ -250,11 +250,11 @@ func DecodeResult(pod *corev1.Pod, mode Mode) (workspaceobj.EnvironmentBuildResu
 	}
 
 	if mode == ModeBuild && result.Apply == nil {
-		return workspaceobj.EnvironmentBuildResult{}, fmt.Sprintf("the %s container wrote no result", rcplatform.BuildApplyContainerName)
+		return workspaceobj.EnvironmentBuildResult{}, fmt.Sprintf("the %s container wrote no result", podspec.BuildApplyContainerName)
 	}
 
 	if (mode == ModeCapture || workspaceobj.EnvironmentBuildPodCaptures(pod)) && CapturedImage(result) == "" {
-		return workspaceobj.EnvironmentBuildResult{}, fmt.Sprintf("the %s container reported no image", rcplatform.BuildPublishContainerName)
+		return workspaceobj.EnvironmentBuildResult{}, fmt.Sprintf("the %s container reported no image", podspec.BuildPublishContainerName)
 	}
 
 	return result, ""

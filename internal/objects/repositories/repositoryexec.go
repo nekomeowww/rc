@@ -23,7 +23,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -59,7 +59,7 @@ func BuildRepositoryExecJob(
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{repositoryUIDLabel: string(repository.UID)}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: rcplatform.AgentPodSecurityContext(),
+					SecurityContext: podspec.AgentPodSecurityContext(),
 					Containers: []corev1.Container{
 						{
 							// TODO(repository-exec-credentials): Repository credentials are

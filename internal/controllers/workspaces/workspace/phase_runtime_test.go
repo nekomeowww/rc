@@ -36,7 +36,7 @@ import (
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
@@ -253,7 +253,7 @@ func TestWindowsRuntime(t *testing.T) {
 		}
 		kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()
 		reconciler := &WorkspaceReconciler{Client: kube, APIReader: kube, Config: newTestManagerConfigStore(t)}
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+		platform, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
 		ws := &workspacesv1alpha1.Workspace{Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: "feature"}}}}}
@@ -306,7 +306,7 @@ func TestWindowsRuntime(t *testing.T) {
 				cfg.Runtime.RunnerImage = testLinuxImage
 			}),
 		}
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+		platform, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
 		ws := &workspacesv1alpha1.Workspace{Name: string(corev1.Windows), Namespace: testNamespace, Spec: workspacesv1alpha1.WorkspaceSpec{OS: corev1.Windows, Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: testWindowsMount, Path: testWindowsMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name}}}}}
@@ -347,10 +347,10 @@ func TestWindowsRuntime(t *testing.T) {
 		t.Parallel()
 
 		process := &workspacesv1alpha1.WorkspaceExec{Name: "electron", Spec: workspacesv1alpha1.WorkspaceExecSpec{Command: []string{"electron.exe", "main.cjs"}}}
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+		platform, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
-		target := &execctrl.Target{Platform: platform, Runtime: processwire.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, DefaultDirectory: rcplatform.WorkspaceDirectory}
+		target := &execctrl.Target{Platform: platform, Runtime: processwire.Target{Executable: testWindowsExecutable, Endpoint: testWindowsEndpoint}, DefaultDirectory: podspec.WorkspaceDirectory}
 		request, err := execctrl.BuildStartRequest(context.Background(), process, target)
 		require.NoError(t, err)
 		assert.Empty(t, request.WorkingDirectory)
@@ -373,7 +373,7 @@ func TestDarwinRuntimeUsesConfiguredHostStorage(t *testing.T) {
 	}
 	ws := &workspacesv1alpha1.Workspace{
 		Name: "xcode", Namespace: "development",
-		Spec: workspacesv1alpha1.WorkspaceSpec{OS: rcplatform.Darwin},
+		Spec: workspacesv1alpha1.WorkspaceSpec{OS: podspec.Darwin},
 	}
 	resolved, err := resolveWorkspaceBase(context.Background(), reconciler, ws)
 	require.NoError(t, err)
@@ -404,12 +404,12 @@ func TestHyperVVMRuntimeSkipsHomePVC(t *testing.T) {
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			OS: corev1.Windows,
 			NodeSelector: map[string]string{
-				rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+				podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
 			},
 			Tolerations: []corev1.Toleration{
 				{
-					Key:      rcplatform.VirtualKubeletProviderKey,
-					Value:    rcplatform.HyperVVirtualKubeletProvider,
+					Key:      podspec.VirtualKubeletProviderKey,
+					Value:    podspec.HyperVVirtualKubeletProvider,
 					Operator: corev1.TolerationOpEqual,
 					Effect:   corev1.TaintEffectNoSchedule,
 				},
@@ -487,14 +487,14 @@ func TestRCKubeInjection(t *testing.T) {
 			},
 			{
 				name: "Darwin",
-				os:   rcplatform.Darwin,
+				os:   podspec.Darwin,
 				hash: "f37a6fe88e1cc34c772e2c7472c7fcb040e057b2c2be69d9febf49ad600eee66",
 			},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				t.Parallel()
 
-				platform, err := rcplatform.Resolve(rcplatform.Target{OS: test.os})
+				platform, err := podspec.Resolve(podspec.Target{OS: test.os})
 				require.NoError(t, err)
 
 				ws := &workspacesv1alpha1.Workspace{}
@@ -524,7 +524,7 @@ func TestRCKubeInjection(t *testing.T) {
 		require.NoError(t, fixture.client.Get(ctx, fixture.key, pod))
 		assert.Equal(t, version.DefaultRCKubeImage(), installImage(t, pod), "without a configured image, use the image of the controller version")
 		assert.Equal(t, testRunnerImage, pod.Spec.Containers[0].Image, "the Workspace image still provides the userland")
-		assert.Equal(t, rcplatform.RCKubeExecutable, pod.Spec.Containers[0].Command[0])
+		assert.Equal(t, podspec.RCKubeExecutable, pod.Spec.Containers[0].Command[0])
 	})
 
 	t.Run("keeps a running runtime on an image change", func(t *testing.T) {
@@ -581,7 +581,7 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 
 		filtered := make([]corev1.Volume, 0, len(pod.Spec.Volumes))
 		for _, volume := range pod.Spec.Volumes {
-			if volume.Name != rcplatform.DevicesVolumeName {
+			if volume.Name != podspec.DevicesVolumeName {
 				filtered = append(filtered, volume)
 			}
 		}
@@ -625,7 +625,7 @@ func TestWorkspaceDevicesMountRebuildAndWatch(t *testing.T) {
 		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
 			OS: corev1.Windows,
 			NodeSelector: map[string]string{
-				rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+				podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
 			},
 		})
 		prepareLegacyPod(t, fixture)
@@ -1403,7 +1403,7 @@ rollouts:
 			assert.Equal(t, "workload", job.Spec.Template.Spec.Tolerations[0].Key)
 			require.NotNil(t, job.Spec.Template.Spec.SecurityContext)
 			require.NotNil(t, job.Spec.Template.Spec.SecurityContext.RunAsUser)
-			assert.Equal(t, rcplatform.AgentUserID, *job.Spec.Template.Spec.SecurityContext.RunAsUser)
+			assert.Equal(t, podspec.AgentUserID, *job.Spec.Template.Spec.SecurityContext.RunAsUser)
 			assert.Empty(t, job.Spec.Template.Spec.InitContainers)
 			require.Len(t, job.Spec.Template.Spec.Containers, 1)
 			assert.Equal(t, storagearchive.RestoreInitName, job.Spec.Template.Spec.Containers[0].Name)
@@ -2590,7 +2590,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				}),
 			}
 
-			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			resolved := &workspaceobj.ResolvedWorkspace{
@@ -2698,7 +2698,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				}),
 			}
 
-			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			resolved := &workspaceobj.ResolvedWorkspace{
@@ -2774,7 +2774,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				}),
 			}
 
-			linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			resolved := &workspaceobj.ResolvedWorkspace{
@@ -3259,13 +3259,13 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		assert.Contains(t, names, foreignLabeled.Name, "foreign template with matching label must never be deleted")
 
 		// Verify single-pass Pod rendering attaches claims to both runtime and docker containers.
-		platform, err := rcplatform.Resolve(rcplatform.Target{
+		platform, err := podspec.Resolve(podspec.Target{
 			OS:        corev1.Linux,
-			Placement: rcplatform.Placement{RuntimeClassName: ptr.To("sysbox-runc")},
+			Placement: podspec.Placement{RuntimeClassName: ptr.To("sysbox-runc")},
 		})
 		require.NoError(t, err)
 
-		pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
+		pod, err := platform.WorkspacePod(podspec.WorkspacePodIntent{
 			Metadata:                metav1.ObjectMeta{Name: ws.Name, Namespace: ws.Namespace},
 			Image:                   "registry.example.com/runner:v1",
 			HomeClaim:               "ws-home",
@@ -3273,7 +3273,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			HostUsers:               ptr.To(false),
 			PodResourceClaims:       gpuPlan.PodClaims,
 			ContainerResourceClaims: gpuPlan.ContainerClaims,
-			Docker: &rcplatform.WorkspaceDockerPodConfig{
+			Docker: &podspec.WorkspaceDockerPodConfig{
 				Image:        "docker:29-dind",
 				Unprivileged: true,
 			},
@@ -3287,7 +3287,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		var dockerSidecar *corev1.Container
 
 		for i := range pod.Spec.InitContainers {
-			if pod.Spec.InitContainers[i].Name == rcplatform.DockerContainerName {
+			if pod.Spec.InitContainers[i].Name == podspec.DockerContainerName {
 				dockerSidecar = &pod.Spec.InitContainers[i]
 				break
 			}
@@ -4028,7 +4028,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 	newResolved := func(t *testing.T) *workspaceobj.ResolvedWorkspace {
 		t.Helper()
 
-		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		rt, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		return &workspaceobj.ResolvedWorkspace{
@@ -4198,7 +4198,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		assert.Len(t, resolved.CredentialMounts, 4)
 
 		// prepare-home-mounts creates nested parent directories as UID 1000 before SubPath mounts.
-		prepare := findInitContainer(pod, rcplatform.PrepareHomeMountsContainerName)
+		prepare := findInitContainer(pod, podspec.PrepareHomeMountsContainerName)
 		require.NotNil(t, prepare, "prepare-home-mounts init container must exist for nested home credentials")
 		assert.Equal(t, []string{
 			"mkdir",
@@ -4622,7 +4622,7 @@ func TestResolveWorkspaceServices(t *testing.T) {
 func TestWorkspaceTopologyTracksServices(t *testing.T) {
 	t.Parallel()
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	platform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
 	ws := serviceWorkspace()
@@ -4669,7 +4669,7 @@ func TestWorkspacePodResize(t *testing.T) {
 	t.Run("keeps in-place resources out of the plan fingerprint", func(t *testing.T) {
 		t.Parallel()
 
-		runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		runtimePlatform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		resolved := &workspaceobj.ResolvedWorkspace{
@@ -4799,7 +4799,7 @@ func TestWorkspacePodResize(t *testing.T) {
 		}
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 
-		runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		runtimePlatform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		resolved := &workspaceobj.ResolvedWorkspace{
@@ -5080,7 +5080,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			}
 			require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 
-			runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			runtimePlatform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			resolved := &workspaceobj.ResolvedWorkspace{
@@ -5094,7 +5094,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			topology, err := workspaceobj.ComputePlanFingerprint(workspace, resolved)
 			require.NoError(t, err)
 
-			podRuntime, podDocker := rcplatform.SplitDockerResources(podResources)
+			podRuntime, podDocker := podspec.SplitDockerResources(podResources)
 			restartAlways := corev1.ContainerRestartPolicyAlways
 
 			pod := &corev1.Pod{
@@ -5108,7 +5108,7 @@ func TestWorkspacePodResize(t *testing.T) {
 					RuntimeClassName: &kataClass,
 					InitContainers: []corev1.Container{
 						{
-							Name:          rcplatform.DockerContainerName,
+							Name:          podspec.DockerContainerName,
 							Image:         testResizeDockerImageRef,
 							RestartPolicy: &restartAlways,
 							Resources:     podDocker,
@@ -5132,7 +5132,7 @@ func TestWorkspacePodResize(t *testing.T) {
 					},
 					InitContainerStatuses: []corev1.ContainerStatus{
 						{
-							Name:      rcplatform.DockerContainerName,
+							Name:      podspec.DockerContainerName,
 							Ready:     true,
 							Resources: podDocker.DeepCopy(),
 						},

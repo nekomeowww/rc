@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 )
 
@@ -53,11 +53,11 @@ func TestWarmPods(t *testing.T) {
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{
 				{
-					Name:                  rcplatform.HomeVolumeName,
+					Name:                  podspec.HomeVolumeName,
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "pool-a-1-home"},
 				},
 				{
-					Name:                  rcplatform.DockerDataVolumeName,
+					Name:                  podspec.DockerDataVolumeName,
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "pool-a-1-docker"},
 				},
 			},

@@ -27,7 +27,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 // osCapabilities describes the Workspace features supported by a target OS.
@@ -44,7 +44,7 @@ type osCapabilities struct {
 
 func platformCapabilities(os corev1.OSName) osCapabilities {
 	switch os {
-	case rcplatform.Darwin:
+	case podspec.Darwin:
 		return osCapabilities{
 			SupportsEnvironments:    false,
 			SupportsMounts:          false,
@@ -80,7 +80,7 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 	}
 }
 
-func runtimeCapabilities(runtime rcplatform.Runtime) osCapabilities {
+func runtimeCapabilities(runtime podspec.Runtime) osCapabilities {
 	if runtime.IsHyperVVM() {
 		return osCapabilities{
 			SupportsEnvironments:    false,
@@ -99,12 +99,12 @@ func runtimeCapabilities(runtime rcplatform.Runtime) osCapabilities {
 
 // resolveWorkspacePlatform resolves the platform the Workspace runs on from
 // its OS, its own placement, and the configured RuntimeClass. The error is
-// returned as rcplatform reports it: RuntimePlatformCondition uses it as the
+// returned as podspec reports it: RuntimePlatformCondition uses it as the
 // condition message.
-func resolveWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManagerConfig) (rcplatform.Runtime, error) {
-	return rcplatform.Resolve(rcplatform.Target{
+func resolveWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManagerConfig) (podspec.Runtime, error) {
+	return podspec.Resolve(podspec.Target{
 		OS: workspace.Spec.OS,
-		Placement: rcplatform.Placement{
+		Placement: podspec.Placement{
 			NodeSelector:     workspace.Spec.NodeSelector,
 			Tolerations:      workspace.Spec.Tolerations,
 			Affinity:         workspace.Spec.Affinity,
@@ -163,7 +163,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 		return resolved, conditions.Block("UnsupportedDarwinServices", "Darwin Workspaces do not support services")
 	}
 
-	if platform.OS() == rcplatform.Darwin {
+	if platform.OS() == podspec.Darwin {
 		if cfg.Effective.Runtime.DarwinWorkspaceRoot == "" {
 			return resolved, conditions.Block("DarwinWorkspaceRootRequired", "The controller must configure --darwin-workspace-root")
 		}
@@ -253,7 +253,7 @@ func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.
 
 	if lxcfsDir != "" {
 		for _, mount := range mounts {
-			if strings.HasPrefix(mount.Name, rcplatform.LXCFSVolumePrefix) {
+			if strings.HasPrefix(mount.Name, podspec.LXCFSVolumePrefix) {
 				return conditions.Block("ReservedMountName", fmt.Sprintf("Mount name %s is reserved for LXCFS mounts", mount.Name))
 			}
 		}
@@ -274,7 +274,7 @@ func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 
 // PlanServiceAccount resolves the runtime ServiceAccount and token
 // automount flag from the Workspace spec and target runtime capabilities.
-func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, runtime rcplatform.Runtime) (string, bool) {
+func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, runtime podspec.Runtime) (string, bool) {
 	automount := runtimeCapabilities(runtime).DefaultAutomountSAToken
 	if workspace.Spec.AutomountServiceAccountToken != nil {
 		automount = *workspace.Spec.AutomountServiceAccountToken

@@ -29,7 +29,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
 
@@ -104,10 +104,10 @@ func (readers startReaders) configMapValue(ctx context.Context, namespace string
 // credentials of process to its ready target.
 func resolveStartTarget(ctx context.Context, readers startReaders, process *workspacesv1alpha1.WorkspaceExec, ready *TargetReadiness) (*Target, error) {
 	workingDir := process.Spec.WorkingDirectory
-	defaultDir := rcplatform.HomeDirectory
+	defaultDir := podspec.HomeDirectory
 
 	if ready.workspace != nil {
-		defaultDir = rcplatform.WorkspaceDirectory
+		defaultDir = podspec.WorkspaceDirectory
 		if workingDir == "" {
 			workingDir = ready.workspace.Spec.DefaultWorkingDirectory
 		}

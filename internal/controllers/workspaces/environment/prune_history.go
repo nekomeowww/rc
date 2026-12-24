@@ -24,7 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -58,7 +58,7 @@ func pruneHistory(pass *environmentPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	platform, err := rcplatform.FromPod(editor)
+	platform, err := podspec.FromPod(editor)
 	if err != nil {
 		logf.FromContext(pass).Error(err, "Could not resolve runtime platform for history retention", "pod", editor.Name)
 		return reconcilex.Observation{}, nil

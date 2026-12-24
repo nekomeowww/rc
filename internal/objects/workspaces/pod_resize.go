@@ -25,7 +25,7 @@ import (
 	k8sresource "k8s.io/component-helpers/resource"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -103,14 +103,14 @@ func PlanPodResourceResize(pod *corev1.Pod, desired corev1.ResourceRequirements)
 	}
 
 	dockerIndex := slices.IndexFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
-		return container.Name == rcplatform.DockerContainerName
+		return container.Name == podspec.DockerContainerName
 	})
 	desiredRuntime := desired
 
 	var desiredDocker corev1.ResourceRequirements
 
 	if dockerIndex >= 0 {
-		desiredRuntime, desiredDocker = rcplatform.SplitDockerResources(desired)
+		desiredRuntime, desiredDocker = podspec.SplitDockerResources(desired)
 	}
 
 	needsResize := !podresize.InPlaceResourcesEqual(pod.Spec.Containers[runtimeIndex].Resources, desiredRuntime)
@@ -155,7 +155,7 @@ func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
 
 	total := status.Resources.DeepCopy()
 	if dockerStatus, hasDocker := lo.Find(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
-		return status.Name == rcplatform.DockerContainerName
+		return status.Name == podspec.DockerContainerName
 	}); hasDocker && dockerStatus.Resources != nil {
 		podresize.AddResizableResources(total.Requests, dockerStatus.Resources.Requests)
 		podresize.AddResizableResources(total.Limits, dockerStatus.Resources.Limits)

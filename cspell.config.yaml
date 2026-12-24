@@ -31,6 +31,7 @@ words:
   - gvisor
   - importcredential
   - k8sconditions
+  - k8spodspec
   - Karpenter
   - kata
   - kopia

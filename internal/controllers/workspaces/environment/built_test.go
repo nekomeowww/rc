@@ -37,7 +37,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
@@ -167,7 +167,7 @@ func TestEnvironmentBuildRetry(t *testing.T) {
 				Phase: corev1.PodFailed,
 				ContainerStatuses: []corev1.ContainerStatus{
 					{
-						Name: rcplatform.BuildApplyContainerName,
+						Name: podspec.BuildApplyContainerName,
 						State: corev1.ContainerState{
 							Terminated: &corev1.ContainerStateTerminated{
 								ExitCode:   1,
@@ -234,7 +234,7 @@ func TestEnvironmentBuildRetry(t *testing.T) {
 // mounted via a filesystem VolumeMount.
 //
 // The controller must pass BlockVolume=true whenever the build PVC or draft PVC
-// uses PersistentVolumeBlock so rcplatform wires the mount-home Native Sidecar
+// uses PersistentVolumeBlock so podspec wires the mount-home Native Sidecar
 // and VolumeDevice instead of a direct PVC VolumeMount.
 func TestEnvironmentBlockVolumePods(t *testing.T) {
 	t.Parallel()
@@ -300,12 +300,12 @@ func TestEnvironmentBlockVolumePods(t *testing.T) {
 			Name:      workspaceobj.EnvironmentBuildName(env.Name),
 		}, pod))
 
-		assert.True(t, rcplatform.PodUsesBlockHomeVolume(pod), "Block build Pod must wire the mount-home Native Sidecar")
+		assert.True(t, podspec.PodUsesBlockHomeVolume(pod), "Block build Pod must wire the mount-home Native Sidecar")
 		require.NotEmpty(t, pod.Spec.InitContainers)
 		assert.Equal(t, "mount-home", pod.Spec.InitContainers[0].Name)
 		assert.Contains(t, pod.Spec.InitContainers[0].Args, "--mount-path=/opt/rc/envs/block-build")
 		require.Len(t, pod.Spec.InitContainers[0].VolumeDevices, 1)
-		assert.Equal(t, rcplatform.HomeVolumeName, pod.Spec.InitContainers[0].VolumeDevices[0].Name)
+		assert.Equal(t, podspec.HomeVolumeName, pod.Spec.InitContainers[0].VolumeDevices[0].Name)
 
 		apply := pod.Spec.Containers[0]
 		assert.Equal(t, "rc-mount-home", apply.VolumeMounts[0].Name)
@@ -385,7 +385,7 @@ func TestEnvironmentBlockVolumePods(t *testing.T) {
 			Name:      workspaceobj.EnvironmentBuildName(env.Name),
 		}, pod))
 
-		assert.True(t, rcplatform.PodUsesBlockHomeVolume(pod), "commit capture Pod for Block draft PVC must wire the mount-home Native Sidecar")
+		assert.True(t, podspec.PodUsesBlockHomeVolume(pod), "commit capture Pod for Block draft PVC must wire the mount-home Native Sidecar")
 		require.NotEmpty(t, pod.Spec.InitContainers)
 		assert.Equal(t, "mount-home", pod.Spec.InitContainers[0].Name)
 		assert.Equal(t, "rc-mount-home", pod.Spec.Containers[0].VolumeMounts[0].Name)
@@ -463,7 +463,7 @@ func TestEnvironmentBlockVolumePods(t *testing.T) {
 			Name:      env.Name + "-editor",
 		}, editor))
 
-		assert.True(t, rcplatform.PodUsesBlockHomeVolume(editor), "Block editor Pod must wire the mount-home Native Sidecar")
+		assert.True(t, podspec.PodUsesBlockHomeVolume(editor), "Block editor Pod must wire the mount-home Native Sidecar")
 		require.Len(t, editor.Spec.InitContainers, 2)
 		assert.Equal(t, "mount-home", editor.Spec.InitContainers[0].Name)
 		assert.Contains(t, editor.Spec.InitContainers[0].Args, "--mount-path=/opt/rc/envs/block-editor")

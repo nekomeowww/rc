@@ -42,7 +42,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
@@ -96,10 +96,10 @@ func executionTargetNames(object client.Object) []string {
 	return workspaceexecs.ExtractTargetNames(object)
 }
 
-func testRCPlatform(t *testing.T) rcplatform.Runtime {
+func testRCPlatform(t *testing.T) podspec.Runtime {
 	t.Helper()
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{})
+	platform, err := podspec.Resolve(podspec.Target{})
 	require.NoError(t, err)
 
 	return platform
@@ -961,7 +961,7 @@ func newWarmWakeTestScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform rcplatform.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.ResolvedWorkspace {
+func plannedWarmWorkspace(t *testing.T, ws *workspacesv1alpha1.Workspace, platform podspec.Runtime, image string, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.ResolvedWorkspace {
 	t.Helper()
 
 	res := &workspaceobj.ResolvedWorkspace{

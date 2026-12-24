@@ -31,7 +31,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -213,9 +213,9 @@ var _ = Describe("Injected rc-kube", func() {
 
 		Expect(rcKubeImageRef).To(Equal(testRCKubeImage))
 
-		platform, err := rcplatform.FromPod(stored)
+		platform, err := podspec.FromPod(stored)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(platform.ProcessTarget(namespace.Name, stored.Name, workspaceobj.RuntimeContainerName).Executable).To(Equal(rcplatform.RCKubeExecutable))
+		Expect(platform.ProcessTarget(namespace.Name, stored.Name, workspaceobj.RuntimeContainerName).Executable).To(Equal(podspec.RCKubeExecutable))
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
 			Name: "injected", Namespace: namespace.Name, UID: "environment-uid",

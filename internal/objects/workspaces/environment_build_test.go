@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func TestPlacePrefixEnvSpec(t *testing.T) {
@@ -202,14 +202,14 @@ func TestDecodeEnvironmentBuildResult(t *testing.T) {
 
 		pod := new(corev1.Pod)
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
-			Name: rcplatform.BuildPublishContainerName,
+			Name: podspec.BuildPublishContainerName,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 				ExitCode: 1,
 				Message:  "connection reset by peer: private-marker",
 			}},
 		}}
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-			Name: rcplatform.BuildApplyContainerName,
+			Name: podspec.BuildApplyContainerName,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 				ExitCode: 2,
 				Message:  `{"error":"private-marker"}`,
@@ -230,7 +230,7 @@ func TestDecodeEnvironmentBuildResult(t *testing.T) {
 
 		pod := new(corev1.Pod)
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-			Name: rcplatform.BuildApplyContainerName,
+			Name: podspec.BuildApplyContainerName,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 				ExitCode: 1,
 				Message:  `{"activation":{},"error":"download denied for [REDACTED]"}`,
@@ -482,7 +482,7 @@ func TestNewEnvironmentReplayConfig(t *testing.T) {
 	t.Run("renders Linux replay builder config", func(t *testing.T) {
 		t.Parallel()
 
-		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		rt, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		cfg := NewEnvironmentReplayConfig(prefix, rt)
@@ -499,7 +499,7 @@ func TestNewEnvironmentReplayConfig(t *testing.T) {
 	t.Run("renders Windows replay builder config with platform mount paths", func(t *testing.T) {
 		t.Parallel()
 
-		rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+		rt, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
 		cfg := NewEnvironmentReplayConfig(prefix, rt)

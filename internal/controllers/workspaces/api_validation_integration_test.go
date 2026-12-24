@@ -37,7 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	"github.com/nekomeowww/rc/internal/needypod"
@@ -143,7 +143,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		darwin := &workspacesv1alpha1.Workspace{
 			Name: "darwin", Namespace: namespace.Name,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
-				OS:       rcplatform.Darwin,
+				OS:       podspec.Darwin,
 				Services: workspace.Spec.Services,
 			},
 		}

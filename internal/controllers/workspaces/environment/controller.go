@@ -46,7 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -292,7 +292,7 @@ type environmentPass struct {
 	cfg managerconfig.ResolvedEnvironmentConfig
 	// platform is the resolved runtime platform; it is the zero value when
 	// platformErr says why the OS and placement do not resolve.
-	platform    rcplatform.Runtime
+	platform    podspec.Runtime
 	platformErr error
 	// execs are the WorkspaceExecs that target this Environment.
 	execs []workspacesv1alpha1.WorkspaceExec
@@ -318,9 +318,9 @@ func (r *WorkspaceEnvironmentReconciler) newPass(base *reconcilex.Pass[*workspac
 		cfg:               snap.Resolved().ForEnvironment(env),
 		persistedRevision: env.Status.CurrentRevision,
 	}
-	pass.platform, pass.platformErr = rcplatform.Resolve(rcplatform.Target{
+	pass.platform, pass.platformErr = podspec.Resolve(podspec.Target{
 		OS: env.Spec.OS,
-		Placement: rcplatform.Placement{
+		Placement: podspec.Placement{
 			NodeSelector: env.Spec.NodeSelector,
 			Tolerations:  env.Spec.Tolerations,
 		},

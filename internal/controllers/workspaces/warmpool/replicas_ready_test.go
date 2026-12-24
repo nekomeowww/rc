@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
 
@@ -35,10 +35,10 @@ func TestPodLevelResourcesPlanAndSpec(t *testing.T) {
 	t.Run("places CPU and memory on pod.Spec.Resources and leaves docker sidecar uncapped", func(t *testing.T) {
 		t.Parallel()
 
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		platform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
-		pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
+		pod, err := platform.WorkspacePod(podspec.WorkspacePodIntent{
 			Metadata: metav1.ObjectMeta{
 				Name:      "ws-plr",
 				Namespace: testNamespace,
@@ -59,7 +59,7 @@ func TestPodLevelResourcesPlanAndSpec(t *testing.T) {
 					"nvidia.com/gpu":      resource.MustParse("1"),
 				},
 			},
-			Docker: &rcplatform.WorkspaceDockerPodConfig{
+			Docker: &podspec.WorkspaceDockerPodConfig{
 				Image: testWarmPoolDinDImage,
 				Lazy:  true,
 			},
@@ -79,7 +79,7 @@ func TestPodLevelResourcesPlanAndSpec(t *testing.T) {
 		var dockerSidecar *corev1.Container
 
 		for i := range pod.Spec.InitContainers {
-			if pod.Spec.InitContainers[i].Name == rcplatform.DockerContainerName {
+			if pod.Spec.InitContainers[i].Name == podspec.DockerContainerName {
 				dockerSidecar = &pod.Spec.InitContainers[i]
 			}
 		}

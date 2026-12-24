@@ -29,7 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
@@ -399,7 +399,7 @@ func TestArchiveHelperPods(t *testing.T) {
 			Endpoint: "http://s3.example.com:9000/",
 		}
 
-		job := storagearchive.BuildPushJob(ws, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, rcplatform.Placement{})
+		job := storagearchive.BuildPushJob(ws, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, podspec.Placement{})
 		require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 		assert.Equal(t, storagearchive.JobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
@@ -445,7 +445,7 @@ func TestArchiveHelperPods(t *testing.T) {
 		}
 		homeClaim := "workspace-ro-test-ws-home"
 		cfg := storagearchive.Config{}
-		placement := rcplatform.Placement{}
+		placement := podspec.Placement{}
 
 		t.Run("ArchiveHoldPod", func(t *testing.T) {
 			t.Parallel()
@@ -495,7 +495,7 @@ func TestArchiveHelperPods(t *testing.T) {
 		}
 		homeClaim := "workspace-block-ws-home"
 		cfg := storagearchive.Config{}
-		placement := rcplatform.Placement{}
+		placement := podspec.Placement{}
 		target := storagearchive.Target{
 			Bucket:     "block-bucket",
 			Region:     testArchiveRegion,
@@ -538,7 +538,7 @@ func TestArchiveHelperPods(t *testing.T) {
 				Spec: corev1.PodSpec{
 					InitContainers: []corev1.Container{
 						{Name: expectedBlock.ContainerName()},
-						{Name: rcplatform.SeedHomeContainerName},
+						{Name: podspec.SeedHomeContainerName},
 					},
 				},
 			}
@@ -553,7 +553,7 @@ func TestArchiveHelperPods(t *testing.T) {
 			require.Len(t, pod.Spec.InitContainers, 3)
 			assert.Equal(t, expectedBlock.ContainerName(), pod.Spec.InitContainers[0].Name)
 			assert.Equal(t, storagearchive.RestoreInitName, pod.Spec.InitContainers[1].Name)
-			assert.Equal(t, rcplatform.SeedHomeContainerName, pod.Spec.InitContainers[2].Name)
+			assert.Equal(t, podspec.SeedHomeContainerName, pod.Spec.InitContainers[2].Name)
 
 			restore := pod.Spec.InitContainers[1]
 			require.Len(t, restore.VolumeMounts, 2)
@@ -594,7 +594,7 @@ func TestArchiveHelperPods(t *testing.T) {
 				Prefix:     "example-cluster/default/ws-custom-cache",
 				SnapshotID: "snap-456",
 			}
-			placement := rcplatform.Placement{
+			placement := podspec.Placement{
 				NodeSelector: map[string]string{"archive-pool": "workers"},
 			}
 
@@ -649,7 +649,7 @@ func TestArchiveHelperPods(t *testing.T) {
 				SnapshotID: "snap-123",
 			}
 			cfg := storagearchive.Config{DefaultBucket: "example-bucket", DefaultRegion: testArchiveRegion}
-			placement := rcplatform.Placement{
+			placement := podspec.Placement{
 				NodeSelector: map[string]string{"pool": "devices"},
 			}
 			expectedLimit := resource.MustParse(storagearchive.DefaultKopiaTmpfsSize)
@@ -727,7 +727,7 @@ func TestArchiveHelperPods(t *testing.T) {
 			Prefix:     "cluster/ns/ws",
 			SnapshotID: "ext4-block:20261214T120000Z",
 		}
-		placement := rcplatform.Placement{}
+		placement := podspec.Placement{}
 
 		holdPod := storagearchive.BuildHoldPod(ws, "ws-home", false, cfg, placement)
 		require.NotNil(t, holdPod.Spec.EnableServiceLinks)
@@ -804,7 +804,7 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 		assert.Equal(t, "3276MiB", initEnv["GOMEMLIMIT"])
 		assert.Equal(t, "12", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-		job := storagearchive.BuildPushJob(ws, "workspace-res-test-ws-home", false, "", cfg, target, rcplatform.Placement{})
+		job := storagearchive.BuildPushJob(ws, "workspace-res-test-ws-home", false, "", cfg, target, podspec.Placement{})
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		pushRes := job.Spec.Template.Spec.Containers[0].Resources
 		assert.Equal(t, "4Gi", pushRes.Limits.Memory().String())
@@ -932,7 +932,7 @@ func TestStorageArchiveConfig(t *testing.T) {
 		assert.Equal(t, "50", initEnv["GOGC"])
 		assert.Equal(t, "24", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-		job := storagearchive.BuildPushJob(wsObj, "workspace-crd-override-ws-home", false, "", cfg, target, rcplatform.Placement{})
+		job := storagearchive.BuildPushJob(wsObj, "workspace-crd-override-ws-home", false, "", cfg, target, podspec.Placement{})
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		pushC := job.Spec.Template.Spec.Containers[0]
 		assert.Equal(t, "registry.example.com/custom-kopia:0.23.0", pushC.Image)
@@ -948,7 +948,7 @@ func TestStorageArchiveConfig(t *testing.T) {
 		assert.Equal(t, "6000MiB", pushEnv["GOMEMLIMIT"])
 		assert.Equal(t, "50", pushEnv["GOGC"])
 
-		holdPod := storagearchive.BuildHoldPod(wsObj, "workspace-crd-override-ws-home", false, cfg, rcplatform.Placement{})
+		holdPod := storagearchive.BuildHoldPod(wsObj, "workspace-crd-override-ws-home", false, cfg, podspec.Placement{})
 		assert.Equal(t, expectedPullSecrets, holdPod.Spec.ImagePullSecrets)
 	})
 
@@ -1036,7 +1036,7 @@ func TestStorageArchiveConfig(t *testing.T) {
 				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, ctx, ws),
 				RuntimeDef: &workspaceobj.PlannedRuntimeDefinition{
 					RuntimeClassName: kataRC,
-					Placement: rcplatform.Placement{
+					Placement: podspec.Placement{
 						RuntimeClassName: &kataRC,
 						NodeSelector: map[string]string{
 							"runtime-pool": "kata",
@@ -1455,7 +1455,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 			homePVC.Name,
 			false,
 			storagearchive.Config{},
-			rcplatform.Placement{},
+			podspec.Placement{},
 			storagearchive.WithHoldNodeName(auditTestNodeName),
 		)
 		holdPod.UID = types.UID("uid-overlap-wake-hold")
@@ -2413,7 +2413,7 @@ func TestStorageArchive(t *testing.T) {
 				DefaultRegion: testArchiveRegion,
 			}
 			target := cfg.ResolveTarget(wsObj)
-			job := storagearchive.BuildPushJob(wsObj, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, rcplatform.Placement{})
+			job := storagearchive.BuildPushJob(wsObj, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, podspec.Placement{})
 
 			assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
 				Key:      corev1.TaintNodeUnschedulable,

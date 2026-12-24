@@ -24,7 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func TestObservedAllocatedResourcesWithDocker(t *testing.T) {
@@ -49,7 +49,7 @@ func TestObservedAllocatedResourcesWithDocker(t *testing.T) {
 			},
 			InitContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name: rcplatform.DockerContainerName,
+					Name: podspec.DockerContainerName,
 					Resources: &corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
 							corev1.ResourceCPU:    resource.MustParse("1"),

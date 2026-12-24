@@ -5,14 +5,14 @@ import (
 	"fmt"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // TranscriptVolume identifies the original home and the platform that can read it.
 type TranscriptVolume struct {
 	Claim, Image string
-	Runtime      rcplatform.Runtime
+	Runtime      podspec.Runtime
 }
 
 // ResolveTranscriptVolume finds the volume holding a process transcript when
@@ -21,7 +21,7 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 	key := client.ObjectKey{Namespace: process.Namespace, Name: process.Spec.TargetRef.Name}
 	volume := TranscriptVolume{}
 
-	var target rcplatform.Target
+	var target podspec.Target
 
 	switch process.Spec.TargetRef.Kind {
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspace:
@@ -33,7 +33,7 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 		}
 
 		volume.Claim, volume.Image = workspace.Status.HomeVolumeClaimName, workspace.Status.RuntimeImage
-		target = rcplatform.Target{OS: workspace.Spec.OS, Placement: rcplatform.Placement{NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations, Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName}}
+		target = podspec.Target{OS: workspace.Spec.OS, Placement: podspec.Placement{NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations, Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName}}
 	case workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment:
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 
@@ -47,12 +47,12 @@ func ResolveTranscriptVolume(ctx context.Context, reader client.Reader, process 
 			volume.Claim = environment.Status.CurrentVolumeClaimName
 		}
 
-		target = rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations}}
+		target = podspec.Target{OS: environment.Spec.OS, Placement: podspec.Placement{NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations}}
 	default:
 		return volume, fmt.Errorf("unsupported transcript target kind %s", process.Spec.TargetRef.Kind)
 	}
 
-	platform, err := rcplatform.Resolve(target)
+	platform, err := podspec.Resolve(target)
 	volume.Runtime = platform
 
 	return volume, err

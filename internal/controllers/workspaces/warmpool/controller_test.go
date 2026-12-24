@@ -44,7 +44,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
@@ -416,7 +416,7 @@ func resolveWorkspaceConfigFromStore(
 func plannedWarmWorkspace(
 	tb testing.TB,
 	ws *workspacesv1alpha1.Workspace,
-	platform rcplatform.Runtime,
+	platform podspec.Runtime,
 	image string,
 	cfg workspaceobj.ReconciledManagerConfig,
 ) *workspaceobj.ResolvedWorkspace {
@@ -660,7 +660,7 @@ rollouts:
 			rolloutTestRunner = "example.com/rc-runner:v1"
 		)
 
-		bridgeVolName := blockmount.BlockMount{Name: rcplatform.HomeVolumeName}.BridgeVolumeName()
+		bridgeVolName := blockmount.BlockMount{Name: podspec.HomeVolumeName}.BridgeVolumeName()
 
 		rawCfg := []byte(`
 apiVersion: config.rc.ayaka.io/v1alpha1
@@ -698,9 +698,9 @@ rollouts:
 			},
 		}
 
-		platform, err := rcplatform.Resolve(rcplatform.Target{
+		platform, err := podspec.Resolve(podspec.Target{
 			OS:        corev1.Linux,
-			Placement: rcplatform.Placement{RuntimeClassName: ptr.To(kataRC)},
+			Placement: podspec.Placement{RuntimeClassName: ptr.To(kataRC)},
 		})
 		require.NoError(t, err)
 
@@ -757,7 +757,7 @@ rollouts:
 			require.NotNil(t, warmPod.Spec.RuntimeClassName)
 			assert.Equal(t, kataRC, *warmPod.Spec.RuntimeClassName)
 			assert.False(t, podHasLXCFSMounts(warmPod), "kata warm Pod must skip lxcfs mounts")
-			assert.True(t, rcplatform.PodUsesBlockHomeVolume(warmPod), "kata warm Pod must include mount-home initContainer for Block home PVC")
+			assert.True(t, podspec.PodUsesBlockHomeVolume(warmPod), "kata warm Pod must include mount-home initContainer for Block home PVC")
 
 			hasBridgeVol := false
 
@@ -959,7 +959,7 @@ rollouts:
 				warmpods.StateLabel:    warmpods.StateAvailable,
 			}))
 			require.Len(t, pods.Items, 1)
-			assert.True(t, rcplatform.PodUsesBlockHomeVolume(&pods.Items[0]))
+			assert.True(t, podspec.PodUsesBlockHomeVolume(&pods.Items[0]))
 
 			homePVC := new(corev1.PersistentVolumeClaim)
 			require.NoError(t, cli.Get(ctx, types.NamespacedName{
@@ -1036,7 +1036,7 @@ rollouts:
 			}))
 			require.Len(t, pods.Items, 1)
 			oldPodName := pods.Items[0].Name
-			assert.False(t, rcplatform.PodUsesBlockHomeVolume(&pods.Items[0]))
+			assert.False(t, podspec.PodUsesBlockHomeVolume(&pods.Items[0]))
 
 			// Flip rollouts.homeVolumeMode from Filesystem to Block and reconcile.
 			_, err = store.ReloadFromYAML(blockCfg, "rv-2")
@@ -1055,7 +1055,7 @@ rollouts:
 			}))
 			require.Len(t, podsAfter.Items, 1)
 			assert.NotEqual(t, oldPodName, podsAfter.Items[0].Name, "stale Filesystem warm Pod must be recycled")
-			assert.True(t, rcplatform.PodUsesBlockHomeVolume(&podsAfter.Items[0]), "replacement warm Pod must use Block home volume")
+			assert.True(t, podspec.PodUsesBlockHomeVolume(&podsAfter.Items[0]), "replacement warm Pod must use Block home volume")
 		})
 	})
 
@@ -1159,7 +1159,7 @@ rollouts:
 		}
 		require.NoError(t, cli.Status().Update(ctx, readyPod))
 
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		platform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		wsResolved := plannedWarmWorkspace(t, ws, platform, testRunnerImage, resolveWorkspaceConfigFromStore(store, ws))
@@ -1316,7 +1316,7 @@ rollouts:
 		require.NotNil(t, dockerPVC.Spec.VolumeMode)
 		assert.Equal(t, corev1.PersistentVolumeBlock, *dockerPVC.Spec.VolumeMode)
 
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+		platform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 		require.NoError(t, err)
 
 		// Mismatched 4C Workspace must NOT match the 2C Kata warm Pod.
@@ -1568,7 +1568,7 @@ rollouts:
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{
 						{
-							Name: rcplatform.HomeVolumeName,
+							Name: podspec.HomeVolumeName,
 							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 								ClaimName: idlePVC.Name,
 							},
@@ -1702,7 +1702,7 @@ rollouts:
 		newResolved := func(t *testing.T, ws *workspacesv1alpha1.Workspace, cfg workspaceobj.ReconciledManagerConfig) *workspaceobj.ResolvedWorkspace {
 			t.Helper()
 
-			rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			rt, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			res := &workspaceobj.ResolvedWorkspace{
@@ -1751,11 +1751,11 @@ rollouts:
 					sc.Privileged = ptr.To(true)
 				}
 
-				runtimeRes, dockerRes := rcplatform.SplitDockerResources(res)
+				runtimeRes, dockerRes := podspec.SplitDockerResources(res)
 				pod.Spec.Containers[0].Resources = runtimeRes
 				pod.Spec.InitContainers = []corev1.Container{
 					{
-						Name:            rcplatform.DockerContainerName,
+						Name:            podspec.DockerContainerName,
 						SecurityContext: sc,
 						Resources:       dockerRes,
 					},
@@ -2049,7 +2049,7 @@ rollouts:
 			Spec: corev1.PodSpec{
 				Volumes: []corev1.Volume{
 					{
-						Name: rcplatform.HomeVolumeName,
+						Name: podspec.HomeVolumeName,
 						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 							ClaimName: foreignPVC.Name,
 						},

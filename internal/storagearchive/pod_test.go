@@ -29,7 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func TestKopiaPushScript(t *testing.T) {
@@ -579,7 +579,7 @@ func TestBuildersAndInjection(t *testing.T) {
 		Prefix:     "cluster/default/ws-1",
 		SnapshotID: Ext4BlockSnapshotPrefix + "abc123",
 	}
-	placement := rcplatform.Placement{
+	placement := podspec.Placement{
 		NodeSelector: map[string]string{
 			"pool": "workers",
 		},
@@ -643,7 +643,7 @@ func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 		Name:      "ws-node-pin",
 		Namespace: "default",
 	}
-	placement := rcplatform.Placement{
+	placement := podspec.Placement{
 		NodeSelector: map[string]string{
 			"pool": "workers",
 		},

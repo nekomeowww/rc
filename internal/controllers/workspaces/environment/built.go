@@ -31,7 +31,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
@@ -266,7 +266,7 @@ func promoteBuild(pass *environmentPass, pod *corev1.Pod, prepared environmentbu
 
 			return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonBuildFailed,
 					"Pod %s built the EnvSpec, but its activation, too large for a termination log, could not be read from the end of the %s container's log: %v",
-					pod.Name, rcplatform.BuildApplyContainerName, err),
+					pod.Name, podspec.BuildApplyContainerName, err),
 				fmt.Errorf("read the activation of build Pod %s: %w", pod.Name, err)
 		}
 
@@ -381,7 +381,7 @@ func (r *WorkspaceEnvironmentReconciler) readApplyActivation(pass *environmentPa
 		return builder.Activation{}, errors.New("the controller reads no Pod logs")
 	}
 
-	logStream, err := r.PodLogs.OpenContainerLog(pass, pod.Namespace, pod.Name, rcplatform.BuildApplyContainerName)
+	logStream, err := r.PodLogs.OpenContainerLog(pass, pod.Namespace, pod.Name, podspec.BuildApplyContainerName)
 	if err != nil {
 		return builder.Activation{}, err
 	}

@@ -34,7 +34,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
@@ -78,7 +78,7 @@ func (ws *Workspace) IsLinux() bool {
 }
 
 func (ws *Workspace) IsDarwin() bool {
-	return ws.Plan != nil && ws.Plan.Runtime.OS() == rcplatform.Darwin
+	return ws.Plan != nil && ws.Plan.Runtime.OS() == podspec.Darwin
 }
 
 func (ws *Workspace) IsHyperVVM() bool {
@@ -259,7 +259,7 @@ func (ws *Workspace) PodNeedsDevicesMount(ctx context.Context, kube client.Clien
 	}
 
 	if slices.ContainsFunc(ws.Pod.Spec.Volumes, func(vol corev1.Volume) bool {
-		return vol.Name == rcplatform.DevicesVolumeName
+		return vol.Name == podspec.DevicesVolumeName
 	}) {
 		return false, nil
 	}

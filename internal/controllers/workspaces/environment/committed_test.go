@@ -39,7 +39,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
@@ -208,14 +208,14 @@ func succeededCapturePod(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironm
 		},
 		Spec: corev1.PodSpec{
 			InitContainers: []corev1.Container{
-				{Name: rcplatform.BuildPublishContainerName},
+				{Name: podspec.BuildPublishContainerName},
 			},
 		},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodSucceeded,
 			InitContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name: rcplatform.BuildPublishContainerName,
+					Name: podspec.BuildPublishContainerName,
 					State: corev1.ContainerState{
 						Terminated: &corev1.ContainerStateTerminated{Message: string(published)},
 					},
@@ -223,7 +223,7 @@ func succeededCapturePod(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironm
 			},
 			ContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name: rcplatform.BuildApplyContainerName,
+					Name: podspec.BuildApplyContainerName,
 					State: corev1.ContainerState{
 						Terminated: &corev1.ContainerStateTerminated{Message: string(applied)},
 					},
@@ -497,14 +497,14 @@ func TestCommitRecoveryAndBuildPromotion(t *testing.T) {
 			},
 			Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{
-					{Name: rcplatform.BuildPublishContainerName},
+					{Name: podspec.BuildPublishContainerName},
 				},
 			},
 			Status: corev1.PodStatus{
 				Phase: corev1.PodSucceeded,
 				InitContainerStatuses: []corev1.ContainerStatus{
 					{
-						Name: rcplatform.BuildPublishContainerName,
+						Name: podspec.BuildPublishContainerName,
 						State: corev1.ContainerState{
 							Terminated: &corev1.ContainerStateTerminated{Message: string(published)},
 						},
@@ -512,7 +512,7 @@ func TestCommitRecoveryAndBuildPromotion(t *testing.T) {
 				},
 				ContainerStatuses: []corev1.ContainerStatus{
 					{
-						Name: rcplatform.BuildApplyContainerName,
+						Name: podspec.BuildApplyContainerName,
 						State: corev1.ContainerState{
 							Terminated: &corev1.ContainerStateTerminated{Message: string(applied)},
 						},

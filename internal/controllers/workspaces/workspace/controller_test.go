@@ -51,7 +51,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -464,7 +464,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.NotNil(pod.Spec.Containers[0].SecurityContext, "runtime container has a SecurityContext")
 		requirements.NotNil(pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation, "runtime container declares privilege escalation policy")
 		assertions.Equal(environment.Status.CurrentImage, pod.Spec.Containers[0].Image, "use captured Environment image")
-		assertions.Equal([]string{rcplatform.RCKubeExecutable, "serve"}, pod.Spec.Containers[0].Command, "run the injected supervisor")
+		assertions.Equal([]string{podspec.RCKubeExecutable, "serve"}, pod.Spec.Containers[0].Command, "run the injected supervisor")
 		assertions.Equal("rc-workspace", pod.Spec.ServiceAccountName, "inject default namespaced ServiceAccount")
 		assertions.NotEmpty(pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "record the plan fingerprint")
 		assertions.False(*pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation, "prevent processes from gaining root")
@@ -2583,7 +2583,7 @@ rollouts:
 		resolvedLazyOff := &workspaceobj.ResolvedWorkspace{
 			Runtime: testRCPlatform(t),
 			Image:   testRunnerImage,
-			Docker: &rcplatform.WorkspaceDockerPodConfig{
+			Docker: &podspec.WorkspaceDockerPodConfig{
 				Image: "docker:28-dind",
 				Lazy:  false,
 			},
@@ -2592,7 +2592,7 @@ rollouts:
 		resolvedLazyOn := &workspaceobj.ResolvedWorkspace{
 			Runtime: testRCPlatform(t),
 			Image:   testRunnerImage,
-			Docker: &rcplatform.WorkspaceDockerPodConfig{
+			Docker: &podspec.WorkspaceDockerPodConfig{
 				Image: "docker:28-dind",
 				Lazy:  true,
 			},
@@ -2704,7 +2704,7 @@ func TestDockerDefaults(t *testing.T) {
 			r := &WorkspaceReconciler{
 				Config: newTestManagerConfigStore(t, withDockerDefaultOn),
 			}
-			rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+			rt, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
 			require.NoError(t, err)
 
 			ws := &workspacesv1alpha1.Workspace{
@@ -2730,7 +2730,7 @@ func TestDockerDefaults(t *testing.T) {
 		t.Run("resolves defaultWarmPool when spec.warmPoolRef is omitted", func(t *testing.T) {
 			t.Parallel()
 
-			rt, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+			rt, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 			require.NoError(t, err)
 
 			ws := &workspacesv1alpha1.Workspace{
@@ -2770,13 +2770,13 @@ func TestDockerDefaults(t *testing.T) {
 					corev1.ResourceMemory: resource.MustParse("1Gi"),
 				},
 			}
-			runtimeRes, dockerRes := rcplatform.SplitDockerResources(res)
+			runtimeRes, dockerRes := podspec.SplitDockerResources(res)
 			candidate := &corev1.Pod{
 				Spec: corev1.PodSpec{
 					RuntimeClassName: new(testDefaultsRuntimeClass),
 					InitContainers: []corev1.Container{
 						{
-							Name: rcplatform.DockerContainerName,
+							Name: podspec.DockerContainerName,
 							SecurityContext: &corev1.SecurityContext{
 								Privileged: new(true),
 							},

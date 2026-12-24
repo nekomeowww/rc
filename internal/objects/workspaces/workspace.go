@@ -37,7 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
@@ -71,7 +71,7 @@ const (
 )
 
 type ResolvedWorkspace struct {
-	Runtime rcplatform.Runtime
+	Runtime podspec.Runtime
 	// Image is the image of the current or next runtime Pod. It is
 	// status.runtimeImage once that is recorded, so an image change does not
 	// change the plan fingerprint of a running Pod.
@@ -150,10 +150,10 @@ type ResolvedWorkspace struct {
 	// NeedyImage is set when the runtime runs a needy executor.
 	NeedyImage string
 	// DataPlane configures the E2B envd Data Plane on the runtime Pod.
-	DataPlane       *rcplatform.WorkspaceDataPlanePodConfig
+	DataPlane       *podspec.WorkspaceDataPlanePodConfig
 	DataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
 	// Docker configures the DinD Native Sidecar when spec.docker.enabled is true.
-	Docker          *rcplatform.WorkspaceDockerPodConfig
+	Docker          *podspec.WorkspaceDockerPodConfig
 	DockerClaimName string
 	// StorageReady is published as StorageReady once home storage has been
 	// evaluated in this pass; nil leaves the previous condition unchanged.
@@ -287,7 +287,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	if platform.OS() == "" {
 		var err error
 
-		platform, err = rcplatform.Resolve(rcplatform.Target{OS: workspace.Spec.OS, Placement: rcplatform.Placement{
+		platform, err = podspec.Resolve(podspec.Target{OS: workspace.Spec.OS, Placement: podspec.Placement{
 			NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 			Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName,
 		}})
@@ -310,8 +310,8 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		return nil, fmt.Errorf("marshal Workspace write Worktrees: %w", err)
 	}
 
-	initializers := lo.Map(resolved.Initializers, func(initializer WorkspaceInitializer, _ int) rcplatform.Initializer {
-		return rcplatform.Initializer{
+	initializers := lo.Map(resolved.Initializers, func(initializer WorkspaceInitializer, _ int) podspec.Initializer {
+		return podspec.Initializer{
 			Name:   initializer.Name,
 			Image:  initializer.Image,
 			Action: initializer.Action,
@@ -340,7 +340,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		devicesSecretName = deviceobj.WorkspaceDevicesSecretName(workspace.Name)
 	}
 
-	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
+	pod, err := platform.WorkspacePod(podspec.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        workspace.Name,
 			Namespace:   workspace.Namespace,
@@ -434,7 +434,7 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 
 	// Lazy is excluded: toggling docker.lazy (including through progressive
 	// rollouts) applies at the next start without replacing running Pods.
-	var dockerTopology *rcplatform.WorkspaceDockerPodConfig
+	var dockerTopology *podspec.WorkspaceDockerPodConfig
 
 	if resolved.Docker != nil {
 		cp := *resolved.Docker
@@ -491,9 +491,9 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		HostUsers     *bool  `json:",omitempty"`
 		PodClaimsHash string `json:",omitempty"`
 		// DataPlane is omitted when disabled, keeping existing Pod fingerprints unchanged.
-		DataPlane *rcplatform.WorkspaceDataPlanePodConfig `json:",omitempty"`
+		DataPlane *podspec.WorkspaceDataPlanePodConfig `json:",omitempty"`
 		// Docker is omitted when disabled, keeping existing Pod fingerprints unchanged.
-		Docker *rcplatform.WorkspaceDockerPodConfig `json:",omitempty"`
+		Docker *podspec.WorkspaceDockerPodConfig `json:",omitempty"`
 		// Environments and PrefixEnvironments are omitted when empty, so
 		// Workspaces without environments keep their fingerprint.
 		Environments       []workspacesv1alpha1.WorkspaceEnvironmentReference `json:",omitempty"`
@@ -544,9 +544,9 @@ func RuntimePlatformCondition(err error) (string, string) {
 	}
 
 	switch {
-	case stderrors.Is(err, rcplatform.ErrUnsupportedOS):
+	case stderrors.Is(err, podspec.ErrUnsupportedOS):
 		return "UnsupportedOS", "Workspace OS must be linux, windows, or darwin"
-	case stderrors.Is(err, rcplatform.ErrPlacementConflict):
+	case stderrors.Is(err, podspec.ErrPlacementConflict):
 		return "OSPlacementConflict", "Node selector operating system conflicts with the runtime OS"
 	default:
 		return "InvalidRuntimePlatform", err.Error()

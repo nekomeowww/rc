@@ -25,7 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 )
 
@@ -55,7 +55,7 @@ func TestBuildRuntimePodDevicesSecret(t *testing.T) {
 		},
 		{
 			name:         "omits devices Secret on Darwin Workspace Pod",
-			osName:       rcplatform.Darwin,
+			osName:       podspec.Darwin,
 			homeHostPath: "/Users/agent/home",
 		},
 	}
@@ -64,7 +64,7 @@ func TestBuildRuntimePodDevicesSecret(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			runtime, err := rcplatform.Resolve(rcplatform.Target{OS: testCase.osName})
+			runtime, err := podspec.Resolve(podspec.Target{OS: testCase.osName})
 			require.NoError(t, err)
 
 			ws := &workspacesv1alpha1.Workspace{
@@ -90,7 +90,7 @@ func TestBuildRuntimePodDevicesSecret(t *testing.T) {
 			var devVol *corev1.Volume
 
 			for i := range pod.Spec.Volumes {
-				if pod.Spec.Volumes[i].Name == rcplatform.DevicesVolumeName {
+				if pod.Spec.Volumes[i].Name == podspec.DevicesVolumeName {
 					devVol = &pod.Spec.Volumes[i]
 					break
 				}
@@ -113,7 +113,7 @@ func TestBuildRuntimePodDevicesSecret(t *testing.T) {
 			var devMount *corev1.VolumeMount
 
 			for i := range pod.Spec.Containers[0].VolumeMounts {
-				if pod.Spec.Containers[0].VolumeMounts[i].Name == rcplatform.DevicesVolumeName {
+				if pod.Spec.Containers[0].VolumeMounts[i].Name == podspec.DevicesVolumeName {
 					devMount = &pod.Spec.Containers[0].VolumeMounts[i]
 					break
 				}

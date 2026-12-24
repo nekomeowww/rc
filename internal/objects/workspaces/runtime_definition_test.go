@@ -36,7 +36,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/storagearchive"
@@ -418,18 +418,18 @@ type runtimeGoldenResolution struct {
 // runtimeGoldenResolved is the stable projection of PlannedRuntimeDefinition
 // and the ResolvedWorkspace fields that runtime resolution decides.
 type runtimeGoldenResolved struct {
-	Resolution         runtimeGoldenResolution              `json:"resolution"`
-	RuntimeClassName   string                               `json:"runtimeClassName,omitempty"`
-	Definition         runtimedef.Definition                `json:"definition"`
-	Placement          runtimeGoldenPlacement               `json:"placement"`
-	HostUsers          *bool                                `json:"hostUsers,omitempty"`
-	UseLXCFS           bool                                 `json:"useLxcfs"`
-	LXCFSDir           string                               `json:"lxcfsDir,omitempty"`
-	HomeVolume         runtimeGoldenHomeVolume              `json:"homeVolume"`
-	UseBlockDocker     bool                                 `json:"useBlockDocker"`
-	DockerUnprivileged bool                                 `json:"dockerUnprivileged"`
-	Docker             *rcplatform.WorkspaceDockerPodConfig `json:"docker,omitempty"`
-	ResourcePlan       runtimeGoldenResourcePlan            `json:"resourcePlan"`
+	Resolution         runtimeGoldenResolution           `json:"resolution"`
+	RuntimeClassName   string                            `json:"runtimeClassName,omitempty"`
+	Definition         runtimedef.Definition             `json:"definition"`
+	Placement          runtimeGoldenPlacement            `json:"placement"`
+	HostUsers          *bool                             `json:"hostUsers,omitempty"`
+	UseLXCFS           bool                              `json:"useLxcfs"`
+	LXCFSDir           string                            `json:"lxcfsDir,omitempty"`
+	HomeVolume         runtimeGoldenHomeVolume           `json:"homeVolume"`
+	UseBlockDocker     bool                              `json:"useBlockDocker"`
+	DockerUnprivileged bool                              `json:"dockerUnprivileged"`
+	Docker             *podspec.WorkspaceDockerPodConfig `json:"docker,omitempty"`
+	ResourcePlan       runtimeGoldenResourcePlan         `json:"resourcePlan"`
 }
 
 var runtimeGoldenSources = map[cfval.Source]string{
@@ -546,7 +546,7 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 
 	if cfg.DockerEnabled().ToValue() {
 		defaultSize := cfg.Docker.DefaultStorage.DeepCopy()
-		resolved.Docker = &rcplatform.WorkspaceDockerPodConfig{
+		resolved.Docker = &podspec.WorkspaceDockerPodConfig{
 			Image:            cfg.Docker.DinDImage,
 			RegistryMirror:   cfg.Docker.RegistryMirror,
 			Lazy:             cfg.Docker.Lazy,

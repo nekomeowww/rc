@@ -35,7 +35,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
 
@@ -535,7 +535,7 @@ func TestRunnerDarwinSkipsHomePVCPreflight(t *testing.T) {
 	runner := &Runner{Client: kube}
 	// Darwin uses a host path, so creation must not depend on PVC read access.
 	target, err := runner.Prepare(t.Context(), RunRequest{
-		Namespace: runnerTestNamespace, Create: true, Name: "darwin", Image: runnerTestImage, OS: rcplatform.Darwin,
+		Namespace: runnerTestNamespace, Create: true, Name: "darwin", Image: runnerTestImage, OS: podspec.Darwin,
 	})
 	require.NoError(t, err)
 	assert.True(t, target.Created)
@@ -570,7 +570,7 @@ func TestRunnerHyperVVMSkipsHomePVCPreflight(t *testing.T) {
 		Image:     runnerTestImage,
 		OS:        corev1.Windows,
 		NodeSelector: map[string]string{
-			rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+			podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
 		},
 	})
 	require.NoError(t, err)

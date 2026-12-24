@@ -47,7 +47,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -804,7 +804,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin environments",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 				Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
 					{Name: "py"},
 				},
@@ -814,7 +814,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin mounts",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 				Mounts: []workspacesv1alpha1.WorkspaceMount{
 					{Name: testPlannerMountName, Path: testPlannerMountName},
 				},
@@ -824,7 +824,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin configmap projection",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 				ConfigMapRefs: []workspacesv1alpha1.LocalReference{
 					{Name: "cfg"},
 				},
@@ -834,7 +834,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin secret projection",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 				SecretRefs: []workspacesv1alpha1.LocalReference{
 					{Name: "sec"},
 				},
@@ -844,7 +844,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin services",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 				Services: []workspacesv1alpha1.WorkspaceService{
 					{Name: "web"},
 				},
@@ -854,7 +854,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin without workspace root",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 			},
 			policyOverride: func(cfg *managerconfig.ManagerConfig) {
 				cfg.Runtime.DarwinWorkspaceRoot = ""
@@ -864,7 +864,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 		{
 			name: "rejects darwin without image",
 			spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 			},
 			policyOverride: func(cfg *managerconfig.ManagerConfig) {
 				cfg.Runtime.DarwinRunnerImage = ""
@@ -899,7 +899,7 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 			Name:      "mac",
 			Namespace: testPlannerNamespace,
 			Spec: workspacesv1alpha1.WorkspaceSpec{
-				OS: rcplatform.Darwin,
+				OS: podspec.Darwin,
 			},
 		}
 
@@ -912,8 +912,8 @@ func TestPlanWorkspacePlatform(t *testing.T) {
 
 	hypervTolerations := []corev1.Toleration{
 		{
-			Key:      rcplatform.VirtualKubeletProviderKey,
-			Value:    rcplatform.HyperVVirtualKubeletProvider,
+			Key:      podspec.VirtualKubeletProviderKey,
+			Value:    podspec.HyperVVirtualKubeletProvider,
 			Operator: corev1.TolerationOpEqual,
 			Effect:   corev1.TaintEffectNoSchedule,
 		},
@@ -1049,7 +1049,7 @@ func TestPlanBlankWorkspace(t *testing.T) {
 	t.Run("preserves existing runtime image alongside the desired image", func(t *testing.T) {
 		t.Parallel()
 
-		winPlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Windows})
+		winPlatform, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
 		require.NoError(t, err)
 
 		ws := &workspacesv1alpha1.Workspace{
@@ -1785,7 +1785,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 		actions, err := lifecycle.Decode(initializer.Command[3])
 		require.NoError(t, err)
 		assert.Equal(t, []lifecycle.Action{{Command: []string{
-			rcplatform.RCKubeExecutable,
+			podspec.RCKubeExecutable,
 			"env",
 			"apply",
 			"--config",
@@ -1797,11 +1797,11 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			"--prefix",
 			"/opt/rc/envs/tools",
 		}}}, actions, "the replay's steps find the prefix in RC_ENV_PREFIX")
-		assert.Nil(t, findInitContainer(pod, rcplatform.SeedHomeContainerName), "a blank home needs no seed")
+		assert.Nil(t, findInitContainer(pod, podspec.SeedHomeContainerName), "a blank home needs no seed")
 		assert.Equal(t, &corev1.ImageVolumeSource{Reference: testEnvToolsImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, workspaceobj.EnvironmentToolsVolumeName).Image)
 		assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 			Name:      workspaceobj.EnvironmentToolsVolumeName,
-			MountPath: rcplatform.EnvToolsDirectory,
+			MountPath: podspec.EnvToolsDirectory,
 			SubPath:   "opt/rc/env-tools",
 			ReadOnly:  true,
 		}, "replay with the overlay tools of the env-tools image")
@@ -1974,7 +1974,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 		workspace := fixture.workspace()
 		assert.Nil(t, fixture.claim(workspace.Status.HomeVolumeClaimName).Spec.DataSource, "the home is seeded, not cloned")
 		assert.Equal(t, testCapturedImage, pod.Spec.Containers[0].Image, "run the captured image, which carries the system changes")
-		seed := findInitContainer(pod, rcplatform.SeedHomeContainerName)
+		seed := findInitContainer(pod, podspec.SeedHomeContainerName)
 		require.NotNil(t, seed)
 		assert.Equal(t, testCapturedImage, seed.Image)
 		assert.Equal(t, []workspacesv1alpha1.PinnedEnvironment{{
@@ -2001,7 +2001,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 		workspace := fixture.workspace()
 		assert.Equal(t, "ubuntu-dev-rev-5", fixture.claim(workspace.Status.HomeVolumeClaimName).Spec.DataSource.Name)
 		assert.Equal(t, testCapturedImage, pod.Spec.Containers[0].Image)
-		assert.Nil(t, findInitContainer(pod, rcplatform.SeedHomeContainerName), "a cloned home is not seeded")
+		assert.Nil(t, findInitContainer(pod, podspec.SeedHomeContainerName), "a cloned home is not seeded")
 		require.Len(t, workspace.Status.Environments, 1)
 		assert.Equal(t, workspacesv1alpha1.EnvironmentMaterializationClone, workspace.Status.Environments[0].Materialization)
 		outdated := meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
@@ -2583,7 +2583,7 @@ func TestPrefixEnvironmentBlockMount(t *testing.T) {
 		propagation := corev1.MountPropagationHostToContainer
 		assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 			Name:             testBlockEnvBridge,
-			MountPath:        rcplatform.EnvironmentRoot,
+			MountPath:        podspec.EnvironmentRoot,
 			ReadOnly:         true,
 			MountPropagation: &propagation,
 		})
@@ -2616,7 +2616,7 @@ func TestPrefixEnvironmentBlockMount(t *testing.T) {
 		propagation := corev1.MountPropagationHostToContainer
 		assert.Contains(t, pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
 			Name:             testBlockEnvBridge,
-			MountPath:        rcplatform.EnvironmentRoot,
+			MountPath:        podspec.EnvironmentRoot,
 			ReadOnly:         false,
 			MountPropagation: &propagation,
 		})
@@ -2625,7 +2625,7 @@ func TestPrefixEnvironmentBlockMount(t *testing.T) {
 		require.NotNil(t, initializer)
 		assert.Contains(t, initializer.VolumeMounts, corev1.VolumeMount{
 			Name:             testBlockEnvBridge,
-			MountPath:        rcplatform.EnvironmentRoot,
+			MountPath:        podspec.EnvironmentRoot,
 			ReadOnly:         false,
 			MountPropagation: &propagation,
 		})

@@ -29,7 +29,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 )
 
@@ -121,7 +121,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		envCredPrimary   = "cred-env-primary"
 	)
 
-	linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 	require.NoError(t, err)
 
 	t.Run("projects ordered AgentCredential, Process, and SSHPrivateKey credentials and skips HTTP credentials", func(t *testing.T) {

@@ -28,7 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -57,7 +57,7 @@ func TestPlatformCapabilities(t *testing.T) {
 	assert.False(t, windows.SupportsLXCFS)
 	assert.True(t, windows.DefaultAutomountSAToken)
 
-	darwin := platformCapabilities(rcplatform.Darwin)
+	darwin := platformCapabilities(podspec.Darwin)
 	assert.False(t, darwin.SupportsEnvironments)
 	assert.False(t, darwin.SupportsMounts)
 	assert.False(t, darwin.SupportsProjections)
@@ -115,7 +115,7 @@ func TestPlanMountConstraints(t *testing.T) {
 
 		mounts := []workspacesv1alpha1.WorkspaceMount{
 			{
-				Name: rcplatform.LXCFSVolumePrefix + "proc",
+				Name: podspec.LXCFSVolumePrefix + "proc",
 				Path: testPlannerMountName,
 			},
 		}
@@ -177,15 +177,15 @@ func TestPlanWorkspaceMountPath(t *testing.T) {
 func TestPlanWorkspaceServiceAccount(t *testing.T) {
 	t.Parallel()
 
-	linuxRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 	require.NoError(t, err)
-	darwinRuntime, err := rcplatform.Resolve(rcplatform.Target{OS: rcplatform.Darwin})
+	darwinRuntime, err := podspec.Resolve(podspec.Target{OS: podspec.Darwin})
 	require.NoError(t, err)
-	hypervRuntime, err := rcplatform.Resolve(rcplatform.Target{
+	hypervRuntime, err := podspec.Resolve(podspec.Target{
 		OS: corev1.Windows,
-		Placement: rcplatform.Placement{
+		Placement: podspec.Placement{
 			NodeSelector: map[string]string{
-				rcplatform.VirtualKubeletProviderKey: rcplatform.HyperVVirtualKubeletProvider,
+				podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
 			},
 		},
 	})

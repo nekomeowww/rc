@@ -40,7 +40,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
@@ -583,7 +583,7 @@ func newWarmClaimFixture(t *testing.T, replicas int32) warmClaimFixture {
 		check.NoError(kube.Status().Update(t.Context(), pod))
 	}
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
+	platform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 	check.NoError(err)
 
 	f := warmClaimFixture{

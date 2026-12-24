@@ -30,7 +30,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/worktrees"
 )
@@ -277,7 +277,7 @@ func captureWorktreeMount(ctx context.Context, kube client.Client, namespace str
 	return true, nil
 }
 
-func resolveMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, platform rcplatform.Runtime, runnerImage string) (resolvedMount, error) {
+func resolveMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
 	cleanPath, err := workspaceobj.PlanMountPath(mount)
 	if err != nil {
 		return resolvedMount{}, err
@@ -313,7 +313,7 @@ func resolveMount(ctx context.Context, kube client.Client, namespace string, mou
 	return entry, conditions.Block(workspaceobj.ReasonInvalidMount, fmt.Sprintf("Mount %s has no source", mount.Name))
 }
 
-func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, platform rcplatform.Runtime, runnerImage string) (resolvedMount, error) {
+func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
 	key := client.ObjectKey{Namespace: namespace, Name: mount.WorktreeRef.Name}
 
 	worktree, err := requireCached[repositoriesv1alpha1.Worktree](ctx, kube, key, workspaceobj.ReasonWorktreeNotFound, fmt.Sprintf("Mounted Worktree %s does not exist", mount.WorktreeRef.Name))

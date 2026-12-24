@@ -37,7 +37,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -495,7 +495,7 @@ func (runner *Runner) createTarget(ctx context.Context, request RunRequest) (tar
 // preflightTarget checks all intended volumes before creating any part of a
 // runtime, so an occupied generated Worktree claim cannot leave a Workspace.
 func (runner *Runner) preflightTarget(ctx context.Context, workspace *workspacesv1alpha1.Workspace, targets []*repositoriesv1alpha1.Worktree) error {
-	if workspace.Spec.OS != rcplatform.Darwin && !rcplatform.IsHyperVVMPlacement(workspace.Spec.OS, workspace.Spec.NodeSelector, workspace.Spec.Tolerations) {
+	if workspace.Spec.OS != podspec.Darwin && !podspec.IsHyperVVMPlacement(workspace.Spec.OS, workspace.Spec.NodeSelector, workspace.Spec.Tolerations) {
 		err := volumeclaim.Preflight(ctx, runner.Client, workspace, volumeclaim.WorkspaceHome, 0)
 		if err != nil {
 			return err

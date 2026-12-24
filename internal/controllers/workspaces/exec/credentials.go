@@ -29,11 +29,11 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 type resolvedCredentials struct {
-	agentProfile       *rcplatform.AgentProfile
+	agentProfile       *podspec.AgentProfile
 	files              map[string][]byte
 	mounts             []processwire.CredentialMount
 	environment        map[string]string
@@ -105,7 +105,7 @@ func resolveAgentCredential(ctx context.Context, readers startReaders, namespace
 			credName = agentRef.Name
 		}
 
-		creds.agentProfile = &rcplatform.AgentProfile{Type: process.Spec.AgentType, Credential: credName}
+		creds.agentProfile = &podspec.AgentProfile{Type: process.Spec.AgentType, Credential: credName}
 	}
 
 	if agentRef == nil {

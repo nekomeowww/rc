@@ -28,18 +28,18 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 type ResolvedProcessTarget struct {
 	Workspace             *workspacesv1alpha1.Workspace
-	Platform              rcplatform.Runtime
+	Platform              podspec.Runtime
 	Runtime               processwire.Target
 	PodUID                string
 	WorkingDir            string
-	DefaultDirectory      rcplatform.DefaultDirectory
+	DefaultDirectory      podspec.DefaultDirectory
 	Environment           map[string]string
-	AgentProfile          *rcplatform.AgentProfile
+	AgentProfile          *podspec.AgentProfile
 	Credentials           map[string][]byte
 	Mounts                []processwire.CredentialMount
 	CredentialEnvironment map[string]string
@@ -59,7 +59,7 @@ func RuntimeProcessTarget(process *workspacesv1alpha1.WorkspaceExec, pod *corev1
 		return nil, true, nil
 	}
 
-	platform, err := rcplatform.FromPod(pod)
+	platform, err := podspec.FromPod(pod)
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve original process runtime platform: %w", err)
 	}
@@ -80,12 +80,12 @@ func ContainsReference(references []workspacesv1alpha1.LocalReference, name stri
 }
 
 // NewProcessIntent combines projected credentials with explicit environment overrides.
-func NewProcessIntent(process *workspacesv1alpha1.WorkspaceExec, target *ResolvedProcessTarget) rcplatform.ProcessIntent {
+func NewProcessIntent(process *workspacesv1alpha1.WorkspaceExec, target *ResolvedProcessTarget) podspec.ProcessIntent {
 	environment := make(map[string]string, len(target.Environment)+3)
 	maps.Copy(environment, target.CredentialEnvironment)
 	maps.Copy(environment, target.Environment)
 
-	return rcplatform.ProcessIntent{
+	return podspec.ProcessIntent{
 		ID:                 process.Name,
 		UID:                string(process.UID),
 		Command:            process.Spec.Command,

@@ -25,7 +25,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -45,11 +45,11 @@ const (
 func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1alpha1.WorkspaceService {
 	return workspacesv1alpha1.WorkspaceService{
 		Name: NeedyExecutorServiceName,
-		Command: needy.NewCLI(needy.WithExecutable(rcplatform.NeedyDirectory+"/needy")).ExecutorRunner(
+		Command: needy.NewCLI(needy.WithExecutable(podspec.NeedyDirectory+"/needy")).ExecutorRunner(
 			needy.WithExecutorName(needypod.WorkspaceRunnerName(workspace.Name)),
 			needy.WithExecutorAddress("tcp://"+needypod.DaemonAddress(workspace.Namespace)),
 			needy.WithExecutorCredentialEnv(NeedyCredentialVariable),
-			needy.WithExecutorActivityHook(rcplatform.RCKubeDirectory+"/rc-kube process touch"),
+			needy.WithExecutorActivityHook(podspec.RCKubeDirectory+"/rc-kube process touch"),
 		).Args(),
 		Env: []corev1.EnvVar{
 			{

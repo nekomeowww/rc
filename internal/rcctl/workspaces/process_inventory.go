@@ -32,7 +32,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/syncx"
 )
 
@@ -287,7 +287,7 @@ func (inventory *ProcessInventory) targets(ctx context.Context, request Inventor
 			continue
 		}
 
-		platform, err := rcplatform.FromPod(pod)
+		platform, err := podspec.FromPod(pod)
 		if err != nil {
 			return nil, fmt.Errorf("resolve runtime platform of Pod %s/%s: %w", machine.Namespace, pod.Name, err)
 		}

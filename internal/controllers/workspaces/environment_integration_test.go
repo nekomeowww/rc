@@ -36,7 +36,7 @@ import (
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -397,7 +397,7 @@ func (fixture *environmentFixture) endBuild(env *workspacesv1alpha1.WorkspaceEnv
 
 	pod.Status.Phase = phase
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:  rcplatform.BuildApplyContainerName,
+		Name:  podspec.BuildApplyContainerName,
 		Image: pod.Spec.Containers[0].Image,
 		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode, Message: message}},
 	}}
@@ -585,7 +585,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		var apply builder.Config
-		Expect(json.Unmarshal([]byte(config.Data[rcplatform.BuildApplyConfigKey]), &apply)).To(Succeed())
+		Expect(json.Unmarshal([]byte(config.Data[podspec.BuildApplyConfigKey]), &apply)).To(Succeed())
 		Expect(apply.Validate()).To(Succeed(), "rc-kube env apply accepts the rendered config")
 		Expect(apply.BuildSecretFiles).To(Equal(map[string]string{"pip-token": "/run/rc/build/secrets/pip-token"}))
 		Expect(apply.HomeDir).To(Equal("/home/agent"))
@@ -661,7 +661,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		var apply builder.Config
-		Expect(json.Unmarshal([]byte(config.Data[rcplatform.BuildApplyConfigKey]), &apply)).To(Succeed())
+		Expect(json.Unmarshal([]byte(config.Data[podspec.BuildApplyConfigKey]), &apply)).To(Succeed())
 		Expect(apply.Validate()).To(Succeed(), "rc-kube env apply accepts the rendered config")
 		Expect(apply.EnvSpec.Overlays).To(HaveLen(2))
 		Expect(apply.EnvSpec.Overlays[0].MountPath).To(Equal("/opt/rc/envs/tools/py"), "an overlay without mountPath goes into the directory where the build Pod mounts the volume")
@@ -1335,7 +1335,7 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		pod := new(corev1.Pod)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "captured-build", Namespace: fixture.namespace}, pod)).To(Succeed())
-		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", rcplatform.BuildPublishContainerName)), "the system part is captured")
+		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", podspec.BuildPublishContainerName)), "the system part is captured")
 		Expect(pod.Spec.Volumes).To(ContainElement(HaveField("PersistentVolumeClaim.ClaimName", draft)), "the draft keeps the home")
 		Expect(capturing.Status.Build.PodName).To(Equal("captured-build"), "rcctl env logs follows the capture")
 
@@ -1348,11 +1348,11 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 
 		pod.Status.Phase = corev1.PodSucceeded
 		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
-			Name:  rcplatform.BuildPublishContainerName,
+			Name:  podspec.BuildPublishContainerName,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(published)}},
 		}}
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-			Name:  rcplatform.BuildApplyContainerName,
+			Name:  podspec.BuildApplyContainerName,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(applied)}},
 		}}
 		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())

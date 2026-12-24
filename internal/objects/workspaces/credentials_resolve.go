@@ -29,7 +29,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 // ValidateSecretKey verifies that the referenced Secret exists in namespace and
@@ -72,7 +72,7 @@ func ResolveWorkspaceCredentials(
 	namespace string,
 	agentRefs []workspacesv1alpha1.LocalReference,
 	genericRefs []workspacesv1alpha1.LocalReference,
-	platform rcplatform.Runtime,
+	platform podspec.Runtime,
 ) (PodCredentials, error) {
 	projection := credentialProjection{
 		runtime: platform,
@@ -96,7 +96,7 @@ func ResolveWorkspaceCredentials(
 type credentialProjection struct {
 	PodCredentials
 
-	runtime rcplatform.Runtime
+	runtime podspec.Runtime
 	paths   map[string]string
 	envs    map[string]string
 }

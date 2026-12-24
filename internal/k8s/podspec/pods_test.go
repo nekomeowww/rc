@@ -1,4 +1,4 @@
-package rcplatform
+package podspec
 
 import (
 	"slices"

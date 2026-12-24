@@ -22,7 +22,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -331,7 +331,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		}))
 		Expect(claim(workspace.Status.HomeVolumeClaimName).Spec.DataSource).To(BeNil())
 		Expect(pod.Spec.Containers[0].Image).To(Equal(testCapturedImage))
-		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", rcplatform.SeedHomeContainerName)))
+		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", podspec.SeedHomeContainerName)))
 	})
 
 	DescribeTable("reports environments that cannot run together without starting the runtime",

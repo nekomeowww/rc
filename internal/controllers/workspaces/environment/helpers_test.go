@@ -35,7 +35,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -166,7 +166,7 @@ func succeededBuildPod(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironmen
 			Phase: corev1.PodSucceeded,
 			ContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name: rcplatform.BuildApplyContainerName,
+					Name: podspec.BuildApplyContainerName,
 					State: corev1.ContainerState{
 						Terminated: &corev1.ContainerStateTerminated{Message: string(applied)},
 					},

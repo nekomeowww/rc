@@ -31,7 +31,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
 )
 
@@ -136,7 +136,7 @@ func (retention *HistoryRetention) prune(ctx context.Context, target client.Obje
 		return
 	}
 
-	platform, err := rcplatform.FromPod(pod)
+	platform, err := podspec.FromPod(pod)
 	if err != nil {
 		log.Info("Skipped process history pruning: runtime platform could not be resolved", "error", err.Error())
 		return

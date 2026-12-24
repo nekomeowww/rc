@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -94,7 +94,7 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 	homeClaimName := podName + "-home"
 	dockerPodCfg, dockerPVC := workspaceobj.BuildWarmPoolDockerResources(pool, podName, cfg.Docker, cfg.DockerEnabled().ToValue(), plan)
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux, Placement: plan.Placement})
+	platform, err := podspec.Resolve(podspec.Target{OS: corev1.Linux, Placement: plan.Placement})
 	if err != nil {
 		return nil, fmt.Errorf("resolve warm pool platform: %w", err)
 	}
@@ -108,7 +108,7 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 	// until dynamic identity binding is implemented.
 	// NOTICE: Warm Pods also omit DevicesSecretName; WorkspaceReconciler
 	// replaces an adopted warm Pod once idle when a Device attaches to it.
-	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
+	pod, err := platform.WorkspacePod(podspec.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: pool.Namespace,

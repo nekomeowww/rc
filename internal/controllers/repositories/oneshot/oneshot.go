@@ -52,10 +52,10 @@ const (
 
 // Conditions is the condition set of a one-shot request. Ready mirrors
 // Succeeded.
-var Conditions = reconcilex.ConditionSet{
+var Conditions = &reconcilex.ConditionSet{
 	Ready:       "Ready",
 	ReadyReason: "Succeeded",
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: ConditionSucceeded, CountsTowardReady: true},
 	},
 }

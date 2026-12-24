@@ -63,7 +63,7 @@ type Phase[S any] struct {
 	Blocked func(s S, need metav1.Condition) Observation
 }
 
-func (p Phase[S]) name() string {
+func (p *Phase[S]) name() string {
 	if p.Name != "" {
 		return p.Name
 	}
@@ -75,10 +75,10 @@ func (p Phase[S]) name() string {
 // phase table, and the hooks the runner calls around them. Build one with
 // NewController; New checks it with Validate.
 type Controller[T client.Object, S any] struct {
-	conditions           ConditionSet
+	conditions           *ConditionSet
 	conditionsOf         func(T) *[]metav1.Condition
 	newState             func(*Pass[T]) (S, error)
-	phases               []Phase[S]
+	phases               []*Phase[S]
 	observedGenerationOf func(T) *int64
 	finalizer            string
 	finalize             func(*Pass[T]) (done bool, err error)
@@ -108,13 +108,11 @@ type controllerHooks[T client.Object] struct {
 //   - newState builds the state the phases of one pass share, usually a
 //     struct that embeds the *Pass and holds cached observations.
 //   - phases run in order, top to bottom.
-func NewController[T client.Object, S any](
-	conditions ConditionSet,
-	conditionsOf func(T) *[]metav1.Condition,
-	newState func(*Pass[T]) (S, error),
-	phases []Phase[S],
-	opts ...ControllerOption[T],
-) Controller[T, S] {
+//
+// The Controller keeps the pointers it is given and never changes what they
+// point to. The caller must not change them either once the Controller is
+// built: New validates the table once, and every pass reads the same one.
+func NewController[T client.Object, S any](conditions *ConditionSet, conditionsOf func(T) *[]metav1.Condition, newState func(*Pass[T]) (S, error), phases []*Phase[S], opts ...ControllerOption[T]) *Controller[T, S] {
 	var hooks controllerHooks[T]
 	for _, opt := range opts {
 		if opt != nil {
@@ -122,7 +120,7 @@ func NewController[T client.Object, S any](
 		}
 	}
 
-	return Controller[T, S]{
+	return &Controller[T, S]{
 		conditions:           conditions,
 		conditionsOf:         conditionsOf,
 		newState:             newState,
@@ -170,7 +168,11 @@ func WithObserveDeletion[T client.Object](observe func(*Pass[T]) error) Controll
 // condition, a need is owned by an earlier phase (which also rules out
 // cycles), and phase names are unique. New calls it, so a bad table fails
 // when the controller starts.
-func (c Controller[T, S]) Validate() error {
+func (c *Controller[T, S]) Validate() error {
+	if c == nil {
+		return errors.New("controller is nil; build it with NewController")
+	}
+
 	errs := []error{c.conditions.validate()}
 
 	// NewController takes these as parameters, so only a nil argument or a
@@ -190,8 +192,13 @@ func (c Controller[T, S]) Validate() error {
 	owners := map[string]string{}
 	names := map[string]bool{}
 
-	for i, p := range c.phases {
-		name := p.name()
+	for i, phase := range c.phases {
+		if phase == nil {
+			errs = append(errs, fmt.Errorf("phase %d is nil", i))
+			continue
+		}
+
+		name := phase.name()
 		if name == "" {
 			errs = append(errs, fmt.Errorf("phase %d: set Owns or Name", i))
 			name = fmt.Sprintf("#%d", i)
@@ -203,18 +210,28 @@ func (c Controller[T, S]) Validate() error {
 
 		names[name] = true
 
-		errs = append(errs, c.validatePhase(name, p, owners)...)
+		errs = append(errs, c.validatePhase(name, phase, owners)...)
 
-		if p.Owns != "" {
-			if prev, dup := owners[p.Owns]; dup {
-				errs = append(errs, fmt.Errorf("phase %s: condition %s is already owned by phase %s", name, p.Owns, prev))
+		if phase.Owns != "" {
+			if prev, dup := owners[phase.Owns]; dup {
+				errs = append(errs, fmt.Errorf("phase %s: condition %s is already owned by phase %s", name, phase.Owns, prev))
 			} else {
-				owners[p.Owns] = name
+				owners[phase.Owns] = name
 			}
 		}
 	}
 
-	for _, t := range c.conditions.Types {
+	// conditions.validate already reported a nil set or a nil entry.
+	var declared []*ConditionType
+	if c.conditions != nil {
+		declared = c.conditions.Types
+	}
+
+	for _, t := range declared {
+		if t == nil {
+			continue
+		}
+
 		if _, owned := owners[t.Name]; !owned {
 			errs = append(errs, fmt.Errorf("condition %s has no owning phase", t.Name))
 		}
@@ -225,7 +242,7 @@ func (c Controller[T, S]) Validate() error {
 
 // validatePhase checks one phase. owners holds the conditions owned by the
 // phases above it.
-func (c Controller[T, S]) validatePhase(name string, phase Phase[S], owners map[string]string) []error {
+func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners map[string]string) []error {
 	var errs []error
 
 	if phase.Owns != "" {

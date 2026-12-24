@@ -38,10 +38,10 @@ const Name = "configs-runtimedefinition"
 
 // conditions is the condition vocabulary of a RuntimeDefinition. Ready
 // mirrors Accepted.
-var conditions = reconcilex.ConditionSet{
+var conditions = &reconcilex.ConditionSet{
 	Ready:       configsv1alpha1.RuntimeDefinitionConditionReady,
 	ReadyReason: configsv1alpha1.RuntimeDefinitionReasonAccepted,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: configsv1alpha1.RuntimeDefinitionConditionAccepted, CountsTowardReady: true},
 	},
 }
@@ -57,7 +57,7 @@ func New(kube *reconcilex.Kube) (*reconcilex.Reconciler[*configsv1alpha1.Runtime
 			return &def.Status.Conditions
 		},
 		func(p *pass) (*pass, error) { return p, nil },
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// accepted.go: validates the definition. Owns Accepted.
 			{Owns: configsv1alpha1.RuntimeDefinitionConditionAccepted, Observe: observeAccepted},
 		},

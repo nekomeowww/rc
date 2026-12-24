@@ -45,10 +45,10 @@ type pass struct {
 
 // controller is the DeviceDefinition condition set and phase table.
 var controller = reconcilex.NewController[*devicesv1alpha1.DeviceDefinition, *pass](
-	reconcilex.ConditionSet{
+	&reconcilex.ConditionSet{
 		Ready:       devicesv1alpha1.DeviceConditionReady,
 		ReadyReason: reasonValid,
-		Types: []reconcilex.ConditionType{
+		Types: []*reconcilex.ConditionType{
 			{Name: devicesv1alpha1.DeviceDefinitionConditionAccepted, CountsTowardReady: true},
 		},
 	},
@@ -58,7 +58,7 @@ var controller = reconcilex.NewController[*devicesv1alpha1.DeviceDefinition, *pa
 	func(p *reconcilex.Pass[*devicesv1alpha1.DeviceDefinition]) (*pass, error) {
 		return &pass{Pass: p}, nil
 	},
-	[]reconcilex.Phase[*pass]{
+	[]*reconcilex.Phase[*pass]{
 		// accepted.go: validates the spec. Owns no status field besides the
 		// condition.
 		{Owns: devicesv1alpha1.DeviceDefinitionConditionAccepted, Observe: observeAccepted},

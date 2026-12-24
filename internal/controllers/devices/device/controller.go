@@ -96,10 +96,10 @@ type LifecycleClient interface {
 
 // conditionSet is the Device condition vocabulary. Ready copies the first
 // counted condition that is not healthy, in this order.
-var conditionSet = reconcilex.ConditionSet{
+var conditionSet = &reconcilex.ConditionSet{
 	Ready:       devicesv1alpha1.DeviceConditionReady,
 	ReadyReason: reasonReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: devicesv1alpha1.DeviceConditionDefinitionResolved, CountsTowardReady: true},
 		{Name: devicesv1alpha1.DeviceConditionRuntimeResolved, CountsTowardReady: true},
 		{Name: devicesv1alpha1.DeviceConditionStorageReady, CountsTowardReady: true},
@@ -115,14 +115,14 @@ var conditionSet = reconcilex.ConditionSet{
 
 // newController returns the Device phase table. Each row names the file of
 // the phase and the status fields it owns.
-func newController(r *DeviceReconciler) reconcilex.Controller[*devicesv1alpha1.Device, *pass] {
+func newController(r *DeviceReconciler) *reconcilex.Controller[*devicesv1alpha1.Device, *pass] {
 	return reconcilex.NewController[*devicesv1alpha1.Device, *pass](
 		conditionSet,
 		func(dev *devicesv1alpha1.Device) *[]metav1.Condition {
 			return &dev.Status.Conditions
 		},
 		r.newPass,
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionDefinitionResolved,

@@ -78,7 +78,7 @@ type ConditionSet struct {
 	// Types lists the owned conditions. Their order is the order in which
 	// Ready looks for the first condition that is not healthy, so list a
 	// condition before the conditions that need it.
-	Types []ConditionType
+	Types []*ConditionType
 	// Retained lists conditions that no phase owns but that must stay in
 	// status: one that the WithFinalizer hook sets, or one another controller writes on
 	// this object. When the runner writes status, it removes every condition
@@ -89,7 +89,7 @@ type ConditionSet struct {
 
 // IsHealthy reports whether c is healthy for its declared polarity. An
 // undeclared or Unknown condition is not healthy.
-func (s ConditionSet) IsHealthy(c metav1.Condition) bool {
+func (s *ConditionSet) IsHealthy(c metav1.Condition) bool {
 	t, ok := s.find(c.Type)
 	if !ok {
 		return false
@@ -113,7 +113,7 @@ func (s ConditionSet) IsHealthy(c metav1.Condition) bool {
 // When every counted condition is healthy, Ready is True only if complete is
 // true, meaning every phase of the pass ran; otherwise it is Unknown with
 // ReasonReconcileError and passErr's message.
-func (s ConditionSet) DeriveReady(conds []metav1.Condition, generation int64, complete bool, passErr error) metav1.Condition {
+func (s *ConditionSet) DeriveReady(conds []metav1.Condition, generation int64, complete bool, passErr error) metav1.Condition {
 	ready := metav1.Condition{
 		Type:               s.Ready,
 		Status:             metav1.ConditionTrue,
@@ -167,16 +167,26 @@ func (s ConditionSet) DeriveReady(conds []metav1.Condition, generation int64, co
 	return ready
 }
 
-func (s ConditionSet) find(name string) (ConditionType, bool) {
-	i := slices.IndexFunc(s.Types, func(t ConditionType) bool { return t.Name == name })
+// find returns the declared type named name. A nil set declares nothing, so
+// Validate can report a nil set without panicking.
+func (s *ConditionSet) find(name string) (*ConditionType, bool) {
+	if s == nil {
+		return nil, false
+	}
+
+	i := slices.IndexFunc(s.Types, func(t *ConditionType) bool { return t != nil && t.Name == name })
 	if i < 0 {
-		return ConditionType{}, false
+		return nil, false
 	}
 
 	return s.Types[i], true
 }
 
-func (s ConditionSet) validate() error {
+func (s *ConditionSet) validate() error {
+	if s == nil {
+		return errors.New("condition set is nil")
+	}
+
 	var errs []error
 
 	if s.Ready == "" {
@@ -188,7 +198,12 @@ func (s ConditionSet) validate() error {
 	}
 
 	seen := map[string]bool{}
-	for _, t := range s.Types {
+	for i, t := range s.Types {
+		if t == nil {
+			errs = append(errs, fmt.Errorf("condition set: condition type %d is nil", i))
+			continue
+		}
+
 		switch {
 		case t.Name == "":
 			errs = append(errs, errors.New("condition set: a condition type has an empty name"))
@@ -226,7 +241,7 @@ func (s ConditionSet) validate() error {
 
 // removeUndeclared deletes from conds every condition that is neither Ready,
 // declared, nor retained.
-func (s ConditionSet) removeUndeclared(conds *[]metav1.Condition) {
+func (s *ConditionSet) removeUndeclared(conds *[]metav1.Condition) {
 	*conds = slices.DeleteFunc(*conds, func(c metav1.Condition) bool {
 		if c.Type == s.Ready || slices.Contains(s.Retained, c.Type) {
 			return false
@@ -240,20 +255,23 @@ func (s ConditionSet) removeUndeclared(conds *[]metav1.Condition) {
 
 // build turns an observation of condType into a condition with the status
 // that the declared polarity implies.
-func (s ConditionSet) build(condType string, obs Observation, generation int64) metav1.Condition {
-	t, _ := s.find(condType)
+func (s *ConditionSet) build(condType string, obs Observation, generation int64) metav1.Condition {
+	polarity := TrueIsHealthy
+	if t, ok := s.find(condType); ok {
+		polarity = t.Polarity
+	}
 
 	var status metav1.ConditionStatus
 
 	switch obs.health {
 	case healthHealthy:
 		status = metav1.ConditionTrue
-		if t.Polarity == FalseIsHealthy {
+		if polarity == FalseIsHealthy {
 			status = metav1.ConditionFalse
 		}
 	case healthUnhealthy:
 		status = metav1.ConditionFalse
-		if t.Polarity == FalseIsHealthy {
+		if polarity == FalseIsHealthy {
 			status = metav1.ConditionTrue
 		}
 	case healthUnknown, healthUnset:

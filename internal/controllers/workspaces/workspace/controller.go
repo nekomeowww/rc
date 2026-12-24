@@ -103,10 +103,10 @@ type WorkspaceReconciler struct {
 
 // Conditions a Workspace publishes. Ready copies the first counted condition
 // that is not healthy, in this order.
-var workspaceConditions = reconcilex.ConditionSet{
+var workspaceConditions = &reconcilex.ConditionSet{
 	Ready:       workspacesv1alpha1.WorkspaceConditionReady,
 	ReadyReason: workspaceobj.ReasonWorkspaceReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: workspacesv1alpha1.WorkspaceConditionSuspended, Polarity: reconcilex.FalseIsHealthy, CountsTowardReady: true},
 		{Name: workspacesv1alpha1.WorkspaceConditionStorageReady, CountsTowardReady: true},
 		{Name: workspacesv1alpha1.WorkspaceConditionRuntimeReady, CountsTowardReady: true},
@@ -159,7 +159,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // workspaceController is the phase table. Each phase lives in its own file.
-func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*workspacesv1alpha1.Workspace, *workspaceState] {
+func (r *WorkspaceReconciler) workspaceController() *reconcilex.Controller[*workspacesv1alpha1.Workspace, *workspaceState] {
 	const (
 		suspended         = workspacesv1alpha1.WorkspaceConditionSuspended
 		storageReady      = workspacesv1alpha1.WorkspaceConditionStorageReady
@@ -173,7 +173,7 @@ func (r *WorkspaceReconciler) workspaceController() reconcilex.Controller[*works
 		workspaceConditions,
 		func(ws *workspacesv1alpha1.Workspace) *[]metav1.Condition { return &ws.Status.Conditions },
 		r.newState,
-		[]reconcilex.Phase[*workspaceState]{
+		[]*reconcilex.Phase[*workspaceState]{
 			// The idle clock: status.lastExecutionCompletedAt belongs here.
 			// It runs first so a pass that fails later still records it.
 			{Name: "ExecutionClock", Act: recordExecutionClock},

@@ -67,7 +67,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]) (*pass, error) {
 			return newPass(p, runnerImage)
 		},
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the Job once, and stops
 			// it when the writer is lost. Owns status.jobName and
 			// status.completedAt.

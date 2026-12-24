@@ -78,7 +78,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (*pass, error) {
 			return newPass(p, runnerImage)
 		},
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the checkout Job once, and
 			// records its result on the sync. The Repository controller
 			// derives the Repository status from it. Owns status.jobName,

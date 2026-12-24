@@ -64,8 +64,8 @@ func NewState[T client.Object](refsOf func(T) []configsv1alpha1.SecretKeyReferen
 
 // Phase returns the SecretsReady phase. Observe reads the referenced Secrets
 // from the cache; Act labels the ones the cache label is missing from.
-func Phase[T client.Object]() reconcilex.Phase[*State[T]] {
-	return reconcilex.Phase[*State[T]]{
+func Phase[T client.Object]() *reconcilex.Phase[*State[T]] {
+	return &reconcilex.Phase[*State[T]]{
 		Owns:    configsv1alpha1.CredentialConditionSecretsReady,
 		Observe: observeSecrets[T],
 		Act:     labelSecrets[T],

@@ -59,10 +59,10 @@ import (
 // DeletionBlocked are retained results that no phase owns: the storage phase
 // sets SubmodulesReady from the bootstrap or the RepositorySync that holds
 // the Repository, and only a deleting Repository reports DeletionBlocked.
-var Conditions = reconcilex.ConditionSet{
+var Conditions = &reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.RepositoryConditionReady,
 	ReadyReason: reasonRepositoryReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: repositoriesv1alpha1.RepositoryConditionStorageReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
 	},
 	Retained: []string{
@@ -92,7 +92,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.Repository]) (*pass, error) {
 			return newPass(p, runnerImage)
 		},
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// sweep.go: removes reservations whose owner was force-deleted.
 			{Name: "SweepHolders", Act: sweepHolders},
 			// storage.go: the parent volume, its bootstrap checkout, and the

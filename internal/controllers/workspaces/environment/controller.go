@@ -81,10 +81,10 @@ const (
 // refused, so neither status is healthy, and they are present only during a
 // resize. The housekeeping phases ResizeStorage and ResizeEditor report them
 // as status fields.
-var environmentConditions = reconcilex.ConditionSet{
+var environmentConditions = &reconcilex.ConditionSet{
 	Ready:       condReady,
 	ReadyReason: reasonEnvironmentReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: condRuntimeResolved, CountsTowardReady: true},
 		{Name: condRevisionReady, CountsTowardReady: true},
 		{Name: condStorageReady, CountsTowardReady: true},
@@ -101,7 +101,7 @@ var environmentConditions = reconcilex.ConditionSet{
 }
 
 // phases is the pass of a WorkspaceEnvironment, top to bottom.
-var phases = []reconcilex.Phase[*environmentPass]{
+var phases = []*reconcilex.Phase[*environmentPass]{
 	// execution_clock.go: the idle clock, status.lastExecutionCompletedAt.
 	// It runs first so a pass that fails later still records it.
 	{Name: "ExecutionClock", Act: recordExecutionClock},

@@ -74,10 +74,10 @@ const (
 // Ready, so Ready is True while the run is live and otherwise copies the
 // reason of Running. Running is listed first for that reason; the phases
 // before it propagate their reason to it through Blocked.
-var conditions = reconcilex.ConditionSet{
+var conditions = &reconcilex.ConditionSet{
 	Ready:       workspacesv1alpha1.ActorConditionReady,
 	ReadyReason: workspacesv1alpha1.ActorReasonRunning,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{
 			Name:              workspacesv1alpha1.ActorConditionRunning,
 			CountsTowardReady: true,
@@ -90,7 +90,7 @@ var conditions = reconcilex.ConditionSet{
 }
 
 // phases is the Actor's phase table.
-var phases = []reconcilex.Phase[*pass]{
+var phases = []*reconcilex.Phase[*pass]{
 	// daemon_ready.go: the namespace's daemon Deployment and client token.
 	{
 		Owns:    workspacesv1alpha1.ActorConditionDaemonReady,

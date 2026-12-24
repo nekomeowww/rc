@@ -41,10 +41,10 @@ import (
 
 const condReachable = "Reachable"
 
-var reachableConditions = reconcilex.ConditionSet{
+var reachableConditions = &reconcilex.ConditionSet{
 	Ready:       condReady,
 	ReadyReason: condReady,
-	Types:       []reconcilex.ConditionType{{Name: condReachable, CountsTowardReady: true}},
+	Types:       []*reconcilex.ConditionType{{Name: condReachable, CountsTowardReady: true}},
 }
 
 type widgetState = *reconcilex.Pass[*Widget]
@@ -54,8 +54,8 @@ func widgetConditionsOf(w *Widget) *[]metav1.Condition { return &w.Status.Condit
 func passAsState(p *reconcilex.Pass[*Widget]) (widgetState, error) { return p, nil }
 
 // reachablePhases reports Reachable=True and counts how often it ran.
-func reachablePhases(runs *int) []reconcilex.Phase[widgetState] {
-	return []reconcilex.Phase[widgetState]{
+func reachablePhases(runs *int) []*reconcilex.Phase[widgetState] {
+	return []*reconcilex.Phase[widgetState]{
 		{
 			Owns: condReachable,
 			Observe: func(widgetState) (reconcilex.Observation, error) {
@@ -68,7 +68,7 @@ func reachablePhases(runs *int) []reconcilex.Phase[widgetState] {
 
 // cluster is a fake API server holding objs, and a Reconcile for the Widget
 // "w" through the Reconciler New builds from ctl.
-func cluster(t *testing.T, ctl reconcilex.Controller[*Widget, widgetState], objs ...client.Object) (client.Client, func()) {
+func cluster(t *testing.T, ctl *reconcilex.Controller[*Widget, widgetState], objs ...client.Object) (client.Client, func()) {
 	t.Helper()
 
 	scheme := widgetScheme(t)
@@ -119,7 +119,7 @@ func TestNewController(t *testing.T) {
 	t.Run("New rejects a phase table it cannot run", func(t *testing.T) {
 		t.Parallel()
 
-		phases := []reconcilex.Phase[widgetState]{
+		phases := []*reconcilex.Phase[widgetState]{
 			{Owns: condReachable, Needs: []string{"Unknown"}, Observe: reachablePhases(new(int))[0].Observe},
 		}
 		ctl := reconcilex.NewController(reachableConditions, widgetConditionsOf, passAsState, phases)
@@ -210,7 +210,7 @@ func TestWithObserveDeletion(t *testing.T) {
 
 	// deletedWidget is a Widget that is being deleted but that another
 	// controller still holds with its own finalizer.
-	deletedWidget := func(t *testing.T, ctl reconcilex.Controller[*Widget, widgetState]) (client.Client, func()) {
+	deletedWidget := func(t *testing.T, ctl *reconcilex.Controller[*Widget, widgetState]) (client.Client, func()) {
 		t.Helper()
 
 		w := newWidget("w", "busybox")

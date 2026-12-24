@@ -107,7 +107,7 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 	cl := startAPIServer(t)
 	ctx := context.Background()
 
-	newReconciler := func(t *testing.T, c reconcilex.Controller[*Widget, *widgetPass]) *reconcilex.Reconciler[*Widget] {
+	newReconciler := func(t *testing.T, c *reconcilex.Controller[*Widget, *widgetPass]) *reconcilex.Reconciler[*Widget] {
 		t.Helper()
 
 		kube := reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl), reconcilex.WithScheme(cl.Scheme()))
@@ -146,7 +146,7 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 		createWidget(t, "noop", "busybox")
 
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "NoopLabel",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				// The label is already there, so the API server changes nothing.
@@ -190,14 +190,14 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 		createWidget(t, "moved", "old")
 
 		c := reconcilex.NewController[*Widget, *widgetPass](
-			reconcilex.ConditionSet{
+			&reconcilex.ConditionSet{
 				Ready:       condReady,
 				ReadyReason: condReady,
-				Types:       []reconcilex.ConditionType{{Name: condImageResolved, CountsTowardReady: true}},
+				Types:       []*reconcilex.ConditionType{{Name: condImageResolved, CountsTowardReady: true}},
 			},
 			func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 			func(p *reconcilex.Pass[*Widget]) (*widgetPass, error) { return &widgetPass{Pass: p}, nil },
-			[]reconcilex.Phase[*widgetPass]{
+			[]*reconcilex.Phase[*widgetPass]{
 				{
 					Owns:    condImageResolved,
 					Observe: observeImage,

@@ -46,7 +46,7 @@ func TestControllerValidate(t *testing.T) {
 		{
 			name: "rejects a condition with two owners",
 			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condOutdated, Observe: observeOutdated})
+				c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condOutdated, Observe: observeOutdated})
 			},
 			want: "phase Again: condition Outdated is already owned by phase Outdated",
 		},
@@ -67,7 +67,7 @@ func TestControllerValidate(t *testing.T) {
 		{
 			name: "rejects a phase that owns an undeclared condition",
 			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Owns: condReady, Observe: observeOutdated})
+				c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Owns: condReady, Observe: observeOutdated})
 			},
 			want: "phase Ready: owns undeclared condition Ready",
 		},
@@ -81,7 +81,7 @@ func TestControllerValidate(t *testing.T) {
 		{
 			name: "rejects a housekeeping phase without a name",
 			mutate: func(c *widgetSpec) {
-				c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Act: noop})
+				c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Act: noop})
 			},
 			want: "phase 3: set Owns or Name",
 		},
@@ -116,9 +116,30 @@ func TestControllerValidate(t *testing.T) {
 		{
 			name: "rejects declaring the derived Ready condition",
 			mutate: func(c *widgetSpec) {
-				c.Conditions.Types = append(c.Conditions.Types, reconcilex.ConditionType{Name: condReady})
+				c.Conditions.Types = append(c.Conditions.Types, &reconcilex.ConditionType{Name: condReady})
 			},
 			want: "condition set: Ready is derived and must not be declared",
+		},
+		{
+			name: "rejects a nil condition set",
+			mutate: func(c *widgetSpec) {
+				c.Conditions = nil
+			},
+			want: "condition set is nil",
+		},
+		{
+			name: "rejects a nil phase entry",
+			mutate: func(c *widgetSpec) {
+				c.Phases = append(c.Phases, nil)
+			},
+			want: "phase 3 is nil",
+		},
+		{
+			name: "rejects a nil condition type entry",
+			mutate: func(c *widgetSpec) {
+				c.Conditions.Types = append(c.Conditions.Types, nil)
+			},
+			want: "condition set: condition type 3 is nil",
 		},
 	}
 
@@ -131,16 +152,27 @@ func TestControllerValidate(t *testing.T) {
 	t.Run("rejects a zero Controller that NewController did not build", func(t *testing.T) {
 		t.Parallel()
 
-		var zero reconcilex.Controller[*Widget, *widgetPass]
+		zero := &reconcilex.Controller[*Widget, *widgetPass]{}
 		require.ErrorContains(t, zero.Validate(), "build the Controller with NewController")
+	})
+
+	t.Run("rejects a nil Controller", func(t *testing.T) {
+		t.Parallel()
+
+		var ctl *reconcilex.Controller[*Widget, *widgetPass]
+		require.ErrorContains(t, ctl.Validate(), "controller is nil; build it with NewController")
+
+		_, err := reconcilex.New("widget", reconcilex.NewKube(nil), ctl)
+		require.ErrorContains(t, err, "controller is nil")
 	})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			// widgetController builds a new table on every call, so each case
+			// owns the phases and the condition set it mutates.
 			c := widgetController()
-			c.Phases = append([]reconcilex.Phase[*widgetPass](nil), c.Phases...)
 			tc.mutate(&c)
 
 			err := c.build().Validate()
@@ -169,7 +201,7 @@ func TestConditionSetDeriveReady(t *testing.T) {
 	t.Run("is True when every counted condition is healthy and the pass completed", func(t *testing.T) {
 		t.Parallel()
 
-		ready := widgetConditions.DeriveReady([]metav1.Condition{
+		ready := widgetConditions().DeriveReady([]metav1.Condition{
 			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 2),
 			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 2),
 		}, 2, true, nil)
@@ -181,7 +213,7 @@ func TestConditionSetDeriveReady(t *testing.T) {
 	t.Run("copies the first counted condition that is not healthy", func(t *testing.T) {
 		t.Parallel()
 
-		ready := widgetConditions.DeriveReady([]metav1.Condition{
+		ready := widgetConditions().DeriveReady([]metav1.Condition{
 			cond(condPodReady, metav1.ConditionFalse, reasonPodPending, 1),
 			cond(condImageResolved, metav1.ConditionFalse, reasonNoImage, 1),
 		}, 1, true, nil)
@@ -193,7 +225,7 @@ func TestConditionSetDeriveReady(t *testing.T) {
 	t.Run("ignores an unhealthy condition that does not count toward Ready", func(t *testing.T) {
 		t.Parallel()
 
-		ready := widgetConditions.DeriveReady([]metav1.Condition{
+		ready := widgetConditions().DeriveReady([]metav1.Condition{
 			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
 			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
 			cond(condOutdated, metav1.ConditionTrue, reasonImageMoved, 1),
@@ -204,10 +236,10 @@ func TestConditionSetDeriveReady(t *testing.T) {
 	t.Run("counts a negative condition by its polarity", func(t *testing.T) {
 		t.Parallel()
 
-		set := reconcilex.ConditionSet{
+		set := &reconcilex.ConditionSet{
 			Ready:       condReady,
 			ReadyReason: condReady,
-			Types: []reconcilex.ConditionType{
+			Types: []*reconcilex.ConditionType{
 				{Name: "Degraded", Polarity: reconcilex.FalseIsHealthy, CountsTowardReady: true},
 			},
 		}
@@ -223,7 +255,7 @@ func TestConditionSetDeriveReady(t *testing.T) {
 	t.Run("is Unknown while a counted condition describes an older generation", func(t *testing.T) {
 		t.Parallel()
 
-		ready := widgetConditions.DeriveReady([]metav1.Condition{
+		ready := widgetConditions().DeriveReady([]metav1.Condition{
 			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 2),
 			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
 		}, 2, true, nil)
@@ -234,7 +266,7 @@ func TestConditionSetDeriveReady(t *testing.T) {
 	t.Run("is never True after a pass that did not finish", func(t *testing.T) {
 		t.Parallel()
 
-		ready := widgetConditions.DeriveReady([]metav1.Condition{
+		ready := widgetConditions().DeriveReady([]metav1.Condition{
 			cond(condImageResolved, metav1.ConditionTrue, reasonResolved, 1),
 			cond(condPodReady, metav1.ConditionTrue, reasonPodRunning, 1),
 		}, 1, false, assert.AnError)

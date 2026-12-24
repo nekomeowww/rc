@@ -45,10 +45,10 @@ var SecretNameIndex = reconcilex.FieldIndex[*configsv1alpha1.Credential]{
 	Extract: secretNames,
 }
 
-var conditions = reconcilex.ConditionSet{
+var conditions = &reconcilex.ConditionSet{
 	Ready:       configsv1alpha1.CredentialConditionReady,
 	ReadyReason: configsv1alpha1.CredentialReasonReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{
 			Name:              configsv1alpha1.CredentialConditionSecretsReady,
 			CountsTowardReady: true,
@@ -57,12 +57,12 @@ var conditions = reconcilex.ConditionSet{
 }
 
 // Table returns the Credential condition set and phase table.
-func Table() reconcilex.Controller[*configsv1alpha1.Credential, *secretsready.State[*configsv1alpha1.Credential]] {
+func Table() *reconcilex.Controller[*configsv1alpha1.Credential, *secretsready.State[*configsv1alpha1.Credential]] {
 	return reconcilex.NewController[*configsv1alpha1.Credential, *secretsready.State[*configsv1alpha1.Credential]](
 		conditions,
 		func(c *configsv1alpha1.Credential) *[]metav1.Condition { return &c.Status.Conditions },
 		secretsready.NewState(secretRefs),
-		[]reconcilex.Phase[*secretsready.State[*configsv1alpha1.Credential]]{
+		[]*reconcilex.Phase[*secretsready.State[*configsv1alpha1.Credential]]{
 			// secrets_ready.go: SecretsReady; labels referenced Secrets for the cache.
 			secretsReadyPhase,
 		},

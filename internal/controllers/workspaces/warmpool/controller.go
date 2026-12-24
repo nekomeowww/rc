@@ -53,10 +53,10 @@ const (
 
 // conditionSet is the WorkspaceWarmPool condition vocabulary. Ready copies
 // the first counted condition that is not healthy, in this order.
-var conditionSet = reconcilex.ConditionSet{
+var conditionSet = &reconcilex.ConditionSet{
 	Ready:       workspacesv1alpha1.WorkspaceConditionReady,
 	ReadyReason: reasonReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: workspacesv1alpha1.WorkspaceWarmPoolConditionRuntimeResolved, CountsTowardReady: true},
 		{Name: workspacesv1alpha1.WorkspaceWarmPoolConditionReplicasReady, CountsTowardReady: true},
 	},
@@ -64,14 +64,14 @@ var conditionSet = reconcilex.ConditionSet{
 
 // newController returns the WorkspaceWarmPool phase table. Each row names
 // the file of the phase and the status fields it owns.
-func newController(r *WorkspaceWarmPoolReconciler) reconcilex.Controller[*workspacesv1alpha1.WorkspaceWarmPool, *pass] {
+func newController(r *WorkspaceWarmPoolReconciler) *reconcilex.Controller[*workspacesv1alpha1.WorkspaceWarmPool, *pass] {
 	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceWarmPool, *pass](
 		conditionSet,
 		func(pool *workspacesv1alpha1.WorkspaceWarmPool) *[]metav1.Condition {
 			return &pool.Status.Conditions
 		},
 		r.newPass,
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// runtime_resolved.go: resolves the manager config and the
 			// Workspace Plan the pool's Pods share with the Workspaces that
 			// claim them.

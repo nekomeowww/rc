@@ -139,8 +139,8 @@ func reconcileRequest(name string) ctrl.Request {
 
 // replicaPhase keeps want idle replica Pods of the Widget, counted from a
 // cached List.
-func replicaPhase(want int, created *int) reconcilex.Phase[*widgetPass] {
-	return reconcilex.Phase[*widgetPass]{
+func replicaPhase(want int, created *int) *reconcilex.Phase[*widgetPass] {
+	return &reconcilex.Phase[*widgetPass]{
 		Name: "Replicas",
 		Act: func(s *widgetPass) (reconcilex.Observation, error) {
 			w := s.Object()
@@ -345,7 +345,7 @@ func TestPassList(t *testing.T) {
 		var terminating []bool
 
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "ScaleDown",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				pods, err := s.List[corev1.PodList](client.MatchingLabels{labelReplicaOf: "w"})
@@ -401,8 +401,8 @@ func TestPassAdopt(t *testing.T) {
 
 	// claimPhase claims one idle Pod unless the Widget already controls one,
 	// found by label from the cache.
-	claimPhase := func(claims *int) reconcilex.Phase[*widgetPass] {
-		return reconcilex.Phase[*widgetPass]{
+	claimPhase := func(claims *int) *reconcilex.Phase[*widgetPass] {
+		return &reconcilex.Phase[*widgetPass]{
 			Name: "Claim",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				w := s.Object()
@@ -487,7 +487,7 @@ func TestPassAdopt(t *testing.T) {
 		var controlled []bool
 
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "ClaimByName",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: spareName})
@@ -536,7 +536,7 @@ func TestPassAdopt(t *testing.T) {
 		// A claim from the copy read before the rival's write conflicts.
 		rejected := &adoptOnce{pod: stale.DeepCopy()}
 		c2 := widgetController()
-		c2.Phases = append(c2.Phases, reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Act: rejected.act})
+		c2.Phases = append(c2.Phases, &reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Act: rejected.act})
 		_, err = h.reconciler(c2).Reconcile(context.Background(), reconcileRequest("w"))
 		require.NoError(t, err)
 		assert.True(t, apierrors.IsConflict(rejected.err), "got %v", rejected.err)
@@ -552,7 +552,7 @@ func TestPassAdopt(t *testing.T) {
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
 		attempt := &adoptOnce{pod: spare()}
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Name: "Claim", Act: attempt.act})
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Name: "Claim", Act: attempt.act})
 
 		_, err := reconcileWidget(t, h.reconciler(c))
 		require.ErrorContains(t, err, "no resourceVersion")
@@ -594,8 +594,8 @@ func TestPassDeleteUnchanged(t *testing.T) {
 		}
 	}
 
-	deletePhase := func(results *[]bool) reconcilex.Phase[*widgetPass] {
-		return reconcilex.Phase[*widgetPass]{
+	deletePhase := func(results *[]bool) *reconcilex.Phase[*widgetPass] {
+		return &reconcilex.Phase[*widgetPass]{
 			Name: "Recycle",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: replicaName})
@@ -716,7 +716,7 @@ func TestPassExpectationRaces(t *testing.T) {
 
 		created := false
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Child",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				if s.Object().Name == "b" {

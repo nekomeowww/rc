@@ -149,7 +149,7 @@ func TestReconcilerPass(t *testing.T) {
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", ""))
 		ran := 0
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name:  "PruneHistory",
 			Needs: []string{condImageResolved},
 			Act: func(*widgetPass) (reconcilex.Observation, error) {
@@ -169,7 +169,7 @@ func TestReconcilerPass(t *testing.T) {
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Idle",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(time.Hour))
@@ -199,7 +199,7 @@ func TestReconcilerPass(t *testing.T) {
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Slow",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(30 * time.Second))
@@ -220,7 +220,7 @@ func TestReconcilerPass(t *testing.T) {
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), runningPod("busybox"))
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Slower",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(time.Second))
@@ -242,7 +242,7 @@ func TestReconcilerPass(t *testing.T) {
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Label",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Object().Labels = map[string]string{"a": "b"}
@@ -261,7 +261,7 @@ func TestReconcilerPass(t *testing.T) {
 
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Label",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
@@ -287,7 +287,7 @@ func TestReconcilerPass(t *testing.T) {
 		var seen string
 
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Record",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Object().Status.PodName = "adopted"
@@ -391,7 +391,7 @@ func TestReconcilerErrors(t *testing.T) {
 		c.Phases[2].Observe = func(*widgetPass) (reconcilex.Observation, error) {
 			return reconcilex.Observation{}, errors.New("supervisor did not answer")
 		}
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Later",
 			Act: func(*widgetPass) (reconcilex.Observation, error) {
 				laterRan = true
@@ -480,7 +480,7 @@ func TestReconcilerErrors(t *testing.T) {
 		}, newWidget("w", "busybox"))
 		recorder := events.NewFakeRecorder(4)
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Announce",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Eventf(nil, corev1.EventTypeNormal, "Started", "Start", "Started Pod")
@@ -515,7 +515,7 @@ func TestReconcilerErrors(t *testing.T) {
 		}, newWidget("w", "busybox"))
 		failure := errors.New("delete Service: connection refused")
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "JoinedLabel",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				err := s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
@@ -541,7 +541,7 @@ func TestReconcilerErrors(t *testing.T) {
 		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
 		recorder := &statusAtEvent{h: h}
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Announce",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Eventf(nil, corev1.EventTypeNormal, "Started", "Start", "Started Pod %s", "w")
@@ -677,7 +677,7 @@ func TestReconcilerStaleReads(t *testing.T) {
 			},
 		}, newWidget("w", "busybox"))
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name: "Confirm",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				_, err := s.GetLive[corev1.Pod](s.Key())
@@ -766,7 +766,7 @@ func TestReconcilerStaleReads(t *testing.T) {
 		var terminating []bool
 
 		c := widgetController()
-		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
 			Name:  "Replace",
 			Needs: []string{condImageResolved},
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {

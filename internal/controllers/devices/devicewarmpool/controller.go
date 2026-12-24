@@ -57,10 +57,10 @@ const (
 
 // conditionSet is the DeviceWarmPool condition vocabulary. Ready copies the
 // first counted condition that is not healthy, in this order.
-var conditionSet = reconcilex.ConditionSet{
+var conditionSet = &reconcilex.ConditionSet{
 	Ready:       devicesv1alpha1.DeviceConditionReady,
 	ReadyReason: reasonReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved, CountsTowardReady: true},
 		{Name: devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved, CountsTowardReady: true},
 		{Name: devicesv1alpha1.DeviceWarmPoolConditionReplicasReady, CountsTowardReady: true},
@@ -82,14 +82,14 @@ var definitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWarmPool]{
 
 // newController returns the DeviceWarmPool phase table. Each row names the
 // file of the phase and the status fields it owns.
-func newController(r *DeviceWarmPoolReconciler) reconcilex.Controller[*devicesv1alpha1.DeviceWarmPool, *pass] {
+func newController(r *DeviceWarmPoolReconciler) *reconcilex.Controller[*devicesv1alpha1.DeviceWarmPool, *pass] {
 	return reconcilex.NewController[*devicesv1alpha1.DeviceWarmPool, *pass](
 		conditionSet,
 		func(pool *devicesv1alpha1.DeviceWarmPool) *[]metav1.Condition {
 			return &pool.Status.Conditions
 		},
 		r.newPass,
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved,

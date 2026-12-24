@@ -90,10 +90,10 @@ const (
 
 // execConditions is the WorkspaceExec condition vocabulary. Ready copies
 // ProcessRunning, which mirrors TargetReady while the command waits to start.
-var execConditions = reconcilex.ConditionSet{
+var execConditions = &reconcilex.ConditionSet{
 	Ready:       workspacesv1alpha1.WorkspaceExecConditionReady,
 	ReadyReason: reasonProcessRunning,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{
 			Name: ConditionTargetReady,
 		},
@@ -197,12 +197,12 @@ func (r *WorkspaceExecReconciler) build() (*reconcilex.Reconciler[*workspacesv1a
 }
 
 // controller is the WorkspaceExec phase table.
-func (r *WorkspaceExecReconciler) controller() reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass] {
+func (r *WorkspaceExecReconciler) controller() *reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass] {
 	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceExec, *execPass](
 		execConditions,
 		func(e *workspacesv1alpha1.WorkspaceExec) *[]metav1.Condition { return &e.Status.Conditions },
 		r.newPass,
-		[]reconcilex.Phase[*execPass]{
+		[]*reconcilex.Phase[*execPass]{
 			// target_ready.go: the target before the claim, the claimed Pod
 			// after it. Owns no status field.
 			{

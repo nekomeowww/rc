@@ -14,10 +14,10 @@ set and its phase table. Then they read one function per phase to know how.
    that is not healthy.
 
    ```go
-   var conditions = reconcilex.ConditionSet{
+   var conditions = &reconcilex.ConditionSet{
        Ready:       "Ready",
        ReadyReason: "Ready",
-       Types: []reconcilex.ConditionType{
+       Types: []*reconcilex.ConditionType{
            {Name: "ImageResolved", CountsTowardReady: true},
            {Name: "PodReady", CountsTowardReady: true},
            // Outdated=True is unhealthy. It does not hold Ready back.
@@ -37,12 +37,12 @@ set and its phase table. Then they read one function per phase to know how.
 2. Write the phase table. A phase has an `Observe` step and an `Act` step.
 
    ```go
-   Phases: []reconcilex.Phase[*pass]{
+   phases := []*reconcilex.Phase[*pass]{
        {Owns: "ImageResolved", Observe: observeImage},
        {Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observePod, Act: startPod},
        {Owns: "Outdated", Observe: observeOutdated},
        {Name: "PruneHistory", Act: pruneHistory}, // housekeeping: owns nothing
-   },
+   }
    ```
 
    - `Observe` always runs. It reads only from the cache and returns

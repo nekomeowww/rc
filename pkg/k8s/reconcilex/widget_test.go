@@ -111,16 +111,19 @@ const (
 	reasonImageMoved = "ImageChanged"
 )
 
-// widgetConditions has two conditions that count toward Ready and one
-// negative condition that does not.
-var widgetConditions = reconcilex.ConditionSet{
-	Ready:       condReady,
-	ReadyReason: condReady,
-	Types: []reconcilex.ConditionType{
-		{Name: condImageResolved, CountsTowardReady: true},
-		{Name: condPodReady, CountsTowardReady: true},
-		{Name: condOutdated, Polarity: reconcilex.FalseIsHealthy},
-	},
+// widgetConditions returns the widget condition set: two conditions that
+// count toward Ready and one negative condition that does not. Each call
+// returns a new set, so a test that changes its set owns it.
+func widgetConditions() *reconcilex.ConditionSet {
+	return &reconcilex.ConditionSet{
+		Ready:       condReady,
+		ReadyReason: condReady,
+		Types: []*reconcilex.ConditionType{
+			{Name: condImageResolved, CountsTowardReady: true},
+			{Name: condPodReady, CountsTowardReady: true},
+			{Name: condOutdated, Polarity: reconcilex.FalseIsHealthy},
+		},
+	}
 }
 
 type widgetPass struct {
@@ -191,17 +194,17 @@ func observeOutdated(s *widgetPass) (reconcilex.Observation, error) {
 // widgetSpec holds the parts of the widget Controller as fields, so a test
 // can change one of them before it builds the Controller.
 type widgetSpec struct {
-	Conditions           reconcilex.ConditionSet
+	Conditions           *reconcilex.ConditionSet
 	ConditionsOf         func(*Widget) *[]metav1.Condition
 	NewState             func(*reconcilex.Pass[*Widget]) (*widgetPass, error)
-	Phases               []reconcilex.Phase[*widgetPass]
+	Phases               []*reconcilex.Phase[*widgetPass]
 	ObservedGenerationOf func(*Widget) *int64
 	Finalizer            string
 	Finalize             func(*reconcilex.Pass[*Widget]) (bool, error)
 	ObserveDeletion      func(*reconcilex.Pass[*Widget]) error
 }
 
-func (w widgetSpec) build() reconcilex.Controller[*Widget, *widgetPass] {
+func (w widgetSpec) build() *reconcilex.Controller[*Widget, *widgetPass] {
 	var opts []reconcilex.ControllerOption[*Widget]
 	if w.Finalizer != "" || w.Finalize != nil {
 		opts = append(opts, reconcilex.WithFinalizer(w.Finalizer, w.Finalize))
@@ -222,10 +225,10 @@ func (w widgetSpec) build() reconcilex.Controller[*Widget, *widgetPass] {
 // field at a time.
 func widgetController() widgetSpec {
 	return widgetSpec{
-		Conditions:   widgetConditions,
+		Conditions:   widgetConditions(),
 		ConditionsOf: func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 		NewState:     newWidgetPass,
-		Phases: []reconcilex.Phase[*widgetPass]{
+		Phases: []*reconcilex.Phase[*widgetPass]{
 			{Owns: condImageResolved, Observe: observeImage},
 			{Owns: condPodReady, Needs: []string{condImageResolved}, Observe: observePod, Act: startPod},
 			{Owns: condOutdated, Observe: observeOutdated},

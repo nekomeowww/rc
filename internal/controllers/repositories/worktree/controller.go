@@ -61,10 +61,10 @@ import (
 
 // Conditions is the condition set of a Worktree. DeletionBlocked is retained
 // and no phase owns it: only a deleting Worktree reports it.
-var Conditions = reconcilex.ConditionSet{
+var Conditions = &reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.WorktreeConditionReady,
 	ReadyReason: reasonWorktreeReady,
-	Types: []reconcilex.ConditionType{
+	Types: []*reconcilex.ConditionType{
 		{Name: repositoriesv1alpha1.WorktreeConditionVolumeReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
 		{Name: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
 		{Name: repositoriesv1alpha1.WorktreeConditionInUse, Polarity: reconcilex.FalseIsHealthy},
@@ -95,7 +95,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) (*pass, error) {
 			return newPass(p, runnerImage), nil
 		},
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// sweep.go: removes holders whose owner was force-deleted.
 			{Name: "SweepHolders", Act: func(req *pass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, sweepHolders(req.Pass)

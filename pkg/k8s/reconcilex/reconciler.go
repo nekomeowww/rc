@@ -82,7 +82,7 @@ type Reconciler[T client.Object] struct {
 	clock clock.PassiveClock
 	rec   events.EventRecorder
 
-	conditions           ConditionSet
+	conditions           *ConditionSet
 	conditionsOf         func(T) *[]metav1.Condition
 	observedGenerationOf func(T) *int64
 	finalizer            string
@@ -98,7 +98,7 @@ type Reconciler[T client.Object] struct {
 // New checks c and returns its Reconciler. name identifies the controller in
 // errors. A table that fails Controller.Validate is an error, so call New
 // when the controller starts.
-func New[T client.Object, S any](name string, kube *Kube, ctl Controller[T, S], opts ...Option) (*Reconciler[T], error) {
+func New[T client.Object, S any](name string, kube *Kube, ctl *Controller[T, S], opts ...Option) (*Reconciler[T], error) {
 	err := ctl.Validate()
 	if err != nil {
 		return nil, fmt.Errorf("controller %s: %w", name, err)
@@ -304,7 +304,7 @@ func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error
 }
 
 // runTable builds the pass state and runs the phases in order.
-func runTable[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]metav1.Condition, c Controller[T, S]) error {
+func runTable[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[]metav1.Condition, c *Controller[T, S]) error {
 	state, err := c.newState(pass)
 	if err != nil {
 		return fmt.Errorf("build pass state: %w", err)
@@ -320,7 +320,7 @@ func runTable[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 	return nil
 }
 
-func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]metav1.Condition, state S, phase Phase[S]) error {
+func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[]metav1.Condition, state S, phase *Phase[S]) error {
 	report := func(o Observation) {
 		if phase.Owns != "" && !o.IsZero() {
 			setCondition(conds, set.build(phase.Owns, o, pass.generation), pass.now)
@@ -407,7 +407,7 @@ func ownedCondition(conds []metav1.Condition, owns string) *metav1.Condition {
 	return nil
 }
 
-func blockedObservation[S any](ph Phase[S], state S, need metav1.Condition) Observation {
+func blockedObservation[S any](ph *Phase[S], state S, need metav1.Condition) Observation {
 	if ph.Blocked != nil {
 		if o := ph.Blocked(state, need); !o.IsZero() {
 			return o
@@ -423,7 +423,7 @@ func blockedObservation[S any](ph Phase[S], state S, need metav1.Condition) Obse
 
 // firstUnhealthyNeed returns the first need that is not healthy in this pass.
 // A need its phase has not set for generation counts as not healthy.
-func firstUnhealthyNeed(set ConditionSet, conds []metav1.Condition, needs []string, generation int64) (metav1.Condition, bool) {
+func firstUnhealthyNeed(set *ConditionSet, conds []metav1.Condition, needs []string, generation int64) (metav1.Condition, bool) {
 	for _, need := range needs {
 		c := meta.FindStatusCondition(conds, need)
 		if c == nil {

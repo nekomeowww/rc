@@ -39,10 +39,10 @@ func Example() {
 	// The condition vocabulary. Ready is derived; list a condition before
 	// the conditions that need it, because Ready copies the first one that
 	// is not healthy.
-	conditions := reconcilex.ConditionSet{
+	conditions := &reconcilex.ConditionSet{
 		Ready:       condReady,
 		ReadyReason: condReady,
-		Types: []reconcilex.ConditionType{
+		Types: []*reconcilex.ConditionType{
 			{Name: condImageResolved, CountsTowardReady: true},
 			{Name: condPodReady, CountsTowardReady: true},
 			// Outdated=True is unhealthy, and it does not hold Ready back.
@@ -54,7 +54,7 @@ func Example() {
 		conditions,
 		func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 		newWidgetPass,
-		[]reconcilex.Phase[*widgetPass]{
+		[]*reconcilex.Phase[*widgetPass]{
 			// Reports spec.image. Nothing to act on.
 			{Owns: condImageResolved, Observe: observeImage},
 			// Creates the Pod, but only once ImageResolved is healthy.

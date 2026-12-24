@@ -70,7 +70,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) (*pass, error) {
 			return newPass(p, runnerImage), nil
 		},
-		[]reconcilex.Phase[*pass]{
+		[]*reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer and runs the Job once.
 			// Owns status.jobName and status.completedAt.
 			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},

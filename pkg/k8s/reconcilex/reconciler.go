@@ -198,11 +198,17 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 		return ctrl.Result{}, err
 	}
 
-	// Ready describes the object's generation now, not the one the pass
-	// started at: a phase that changed spec through PatchObject moved it,
-	// and conditions observed for the older one leave Ready NotObserved.
 	conds := r.conditionsOf(pass.obj)
-	ready := r.conditions.DeriveReady(*conds, pass.obj.GetGeneration(), passErr == nil, passErr)
+	ready := r.conditions.DeriveReady(*conds, pass.generation, passErr == nil, passErr)
+
+	// A phase that changed spec through PatchObject moved the object past
+	// the generation the pass observed. Ready keeps describing the observed
+	// generation, and is not True for it on an object that is already newer.
+	if current := pass.obj.GetGeneration(); current != pass.generation && ready.Status == metav1.ConditionTrue {
+		ready.Status = metav1.ConditionUnknown
+		ready.Reason = ReasonNotObserved
+		ready.Message = fmt.Sprintf("Generation %d has not been observed", current)
+	}
 	setCondition(conds, ready, pass.now)
 
 	if passErr == nil && r.observedGenerationOf != nil {

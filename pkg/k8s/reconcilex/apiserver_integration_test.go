@@ -183,8 +183,9 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 	// generation, and the runner still published Ready=True for the older
 	// one on it.
 	//
-	// Ready is now derived for the object's generation after the phases, so
-	// conditions observed for the older generation make it NotObserved.
+	// Ready still describes the generation the pass observed, but is not
+	// True for it once the object is newer; it is NotObserved until the
+	// next pass observes the new generation.
 	t.Run("does not publish Ready for a generation the pass moved past", func(t *testing.T) { //nolint:paralleltest // shares the API server
 		createWidget(t, "moved", "old")
 

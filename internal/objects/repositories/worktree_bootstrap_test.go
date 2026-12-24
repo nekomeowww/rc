@@ -17,6 +17,7 @@ limitations under the License.
 package repositories
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +110,78 @@ func TestWorktreeBootstrapJobWithoutRecord(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "uid-review", string(record))
 	})
+
+	t.Run("adopts a no-checkout volume checked out from a ref", func(t *testing.T) {
+		t.Parallel()
+
+		worktree := newBootstrapWorktree("review", "uid-review", true)
+		worktree.Spec.Branch = "review"
+		worktree.Spec.Ref = "v1"
+		root := newBootstrapRepository(t)
+		runGit(t, root, "checkout", "-b", "review", "v1")
+		runGit(t, root, "read-tree", "--empty")
+		runGit(t, root, "clean", "-ffdx")
+
+		userFile := filepath.Join(root, "notes.txt")
+		require.NoError(t, os.WriteFile(userFile, []byte("work in progress\n"), 0o600))
+
+		runBootstrapJob(t, worktree, root)
+
+		content, err := os.ReadFile(userFile)
+		require.NoError(t, err, "adopting the checkout must keep the user's files")
+		require.Equal(t, "work in progress\n", string(content))
+	})
+
+	t.Run("adopts a volume on the orphan branch it would create", func(t *testing.T) {
+		t.Parallel()
+
+		worktree := newBootstrapWorktree("scratch", "uid-scratch", false)
+		worktree.Spec.Orphan = true
+		root := newBootstrapRepository(t)
+		runGit(t, root, "checkout", "--orphan", "scratch")
+
+		runBootstrapJob(t, worktree, root)
+
+		gitDir := runGit(t, root, "rev-parse", "--absolute-git-dir")
+		record, err := os.ReadFile(filepath.Join(gitDir, "rc-worktree-checkout"))
+		require.NoError(t, err)
+		require.Equal(t, "uid-scratch", string(record))
+	})
+}
+
+// ROOT CAUSE:
+//
+// The adoption of a volume without a checkout record matched only the branch
+// name: a fresh clone of a Repository on main, for a Worktree that asks for
+// `branch: main` with an older `ref` and `noCheckout`, was recorded as checked
+// out. The Job exited successfully without checking out the ref or cleaning the
+// files, and its record kept any later Job from correcting it.
+//
+// The Job now adopts only a branch that was born in this volume (created by
+// `checkout -b`, or the orphan branch the checkout made), which a branch the
+// Repository checkout created never is. A fresh clone runs the checkout, which
+// fails on the existing branch as the request deserves.
+func TestWorktreeBootstrapJobFreshClone(t *testing.T) {
+	t.Parallel()
+
+	for _, noCheckout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("does not adopt the Repository branch with noCheckout %t", noCheckout), func(t *testing.T) {
+			t.Parallel()
+
+			worktree := newBootstrapWorktree("review", "uid-review", noCheckout)
+			worktree.Spec.Branch = "main"
+			worktree.Spec.Ref = "v1"
+			root := newBootstrapRepository(t)
+
+			output, err := runBootstrapJobCommand(t, worktree, root)
+			require.Error(t, err, "a fresh clone must run the requested checkout, not adopt the Repository branch: %s", output)
+			require.Contains(t, output, "already exists")
+
+			gitDir := runGit(t, root, "rev-parse", "--absolute-git-dir")
+			require.NoFileExists(t, filepath.Join(gitDir, "rc-worktree-checkout"))
+			require.FileExists(t, filepath.Join(root, "README.md"))
+		})
+	}
 }
 
 func newBootstrapWorktree(name string, uid types.UID, noCheckout bool) *repositoriesv1alpha1.Worktree {
@@ -123,18 +196,33 @@ func newBootstrapWorktree(name string, uid types.UID, noCheckout bool) *reposito
 	}
 }
 
-// newBootstrapRepository returns the root of a Git repository with one
-// commit, as the clone of a Repository volume looks to the bootstrap Job.
+// newBootstrapRepository returns the root of a Git repository, as the clone
+// of a Repository volume looks to the bootstrap Job: the Repository checkout
+// initializes the volume, fetches the remote, and resets the default branch
+// to it (see RepositoryCheckoutScript). The remote has the tag v1 and one
+// commit after it.
 func newBootstrapRepository(t *testing.T) string {
 	t.Helper()
+
+	remote := filepath.Join(t.TempDir(), "remote")
+	runGit(t, filepath.Dir(remote), "init", "--initial-branch", "main", remote)
+	runGit(t, remote, "config", "user.name", "RC Test")
+	runGit(t, remote, "config", "user.email", "rc@example.invalid")
+	require.NoError(t, os.WriteFile(filepath.Join(remote, "README.md"), []byte("repository\n"), 0o600))
+	runGit(t, remote, "add", "README.md")
+	runGit(t, remote, "-c", "commit.gpgsign=false", "commit", "-m", "initial")
+	runGit(t, remote, "tag", "v1")
+	require.NoError(t, os.WriteFile(filepath.Join(remote, "CHANGELOG.md"), []byte("changes\n"), 0o600))
+	runGit(t, remote, "add", "CHANGELOG.md")
+	runGit(t, remote, "-c", "commit.gpgsign=false", "commit", "-m", "second")
 
 	root := filepath.Join(t.TempDir(), "repository")
 	runGit(t, filepath.Dir(root), "init", "--initial-branch", "main", root)
 	runGit(t, root, "config", "user.name", "RC Test")
 	runGit(t, root, "config", "user.email", "rc@example.invalid")
-	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("repository\n"), 0o600))
-	runGit(t, root, "add", "README.md")
-	runGit(t, root, "-c", "commit.gpgsign=false", "commit", "-m", "initial")
+	runGit(t, root, "remote", "add", "origin", remote)
+	runGit(t, root, "fetch", "--tags", "origin")
+	runGit(t, root, "reset", "--hard", "origin/main")
 
 	return root
 }
@@ -144,6 +232,13 @@ func newBootstrapRepository(t *testing.T) string {
 func runBootstrapJob(t *testing.T, worktree *repositoriesv1alpha1.Worktree, root string) {
 	t.Helper()
 
+	output, err := runBootstrapJobCommand(t, worktree, root)
+	require.NoError(t, err, output)
+}
+
+func runBootstrapJobCommand(t *testing.T, worktree *repositoriesv1alpha1.Worktree, root string) (string, error) {
+	t.Helper()
+
 	container := BuildWorktreeBootstrapJob(worktree, "claim", "runner:test").Spec.Template.Spec.Containers[0]
 	command := exec.Command(container.Command[0], container.Args...) //nolint:gosec // The test runs the Job's own command.
 
@@ -151,7 +246,8 @@ func runBootstrapJob(t *testing.T, worktree *repositoriesv1alpha1.Worktree, root
 	command.Dir = root
 
 	output, err := command.CombinedOutput()
-	require.NoError(t, err, string(output))
+
+	return string(output), err
 }
 
 func runGit(t *testing.T, directory string, arguments ...string) string {

@@ -299,9 +299,19 @@ func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
 // branch, move HEAD, or, with no-checkout, clean the user's files. A volume
 // cloned from another Worktree carries that Worktree's UID and is checked
 // out normally. A volume without a record whose HEAD is already the branch
-// that `checkout -b` or `--orphan` would create is a finished checkout from
-// before the record existed: the script records it instead of failing on the
-// existing branch.
+// that `checkout -b` or `--orphan` would create, and whose branch was born in
+// this volume, is a finished checkout from before the record existed: the
+// script records it instead of failing on the existing branch. The branch was
+// born here when it is still unborn (an orphan without commits) or when its
+// oldest reflog entry is the one `checkout -b` ("branch: Created from") or
+// the first orphan commit ("commit (initial)") writes. A fresh clone is never
+// adopted: the Repository checkout makes its branch with `reset --hard`
+// ("reset: moving to"), so the requested ref and the no-checkout clean still
+// run, and `checkout -b` on that existing branch fails.
+//
+// NOTICE: the adoption reads the branch reflog. A volume whose reflog entry
+// expired (gc.reflogExpire, 90 days by default) is not adopted and its
+// checkout fails on the existing branch, as it did before the adoption.
 const WorktreeBootstrapScript = `
 git config --global --add safe.directory "$PWD"
 worktree_uid="$1"
@@ -320,9 +330,19 @@ for arg in "$@"; do
 done
 if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
   [ "$(git -C "$PWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$create_branch" ]; then
-  echo "Worktree $worktree_uid found branch $create_branch already checked out"
-  printf '%s' "$worktree_uid" > "$record"
-  exit 0
+  born=""
+  if ! git -C "$PWD" rev-parse --verify --quiet "refs/heads/$create_branch" >/dev/null; then
+    born="unborn"
+  else
+    case "$(git -C "$PWD" reflog show --format=%gs "refs/heads/$create_branch" -- 2>/dev/null | tail -n 1)" in
+    "branch: Created from "* | "commit (initial): "*) born="here" ;;
+    esac
+  fi
+  if [ -n "$born" ]; then
+    echo "Worktree $worktree_uid found branch $create_branch already checked out"
+    printf '%s' "$worktree_uid" > "$record"
+    exit 0
+  fi
 fi
 git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
 if [ "$no_checkout" = "true" ]; then

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,9 +32,10 @@ type Predicate func(obj *unstructured.Unstructured) bool
 // each one reaches a waited-for state. A watch avoids the up to one polling
 // interval of error that a kubectl poll adds to each latency.
 type Tracker struct {
-	mu      sync.Mutex
-	objects map[string]*unstructured.Unstructured
-	waiters map[*waiter]struct{}
+	mu         sync.Mutex
+	objects    map[string]*unstructured.Unstructured
+	waiters    map[*waiter]struct{}
+	violations []string
 }
 
 type waiter struct {
@@ -98,6 +100,14 @@ func (t *Tracker) Wait(ctx context.Context, name string, predicate Predicate) (t
 	}
 }
 
+// Violations returns every inconsistent Workspace status the tracker saw.
+func (t *Tracker) Violations() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return slices.Clone(t.violations)
+}
+
 func (t *Tracker) observe(obj any, deleted bool) {
 	now := time.Now()
 
@@ -112,6 +122,10 @@ func (t *Tracker) observe(obj any, deleted bool) {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	if !deleted {
+		t.violations = append(t.violations, checkConditions(workspace)...)
+	}
 
 	var current *unstructured.Unstructured
 	if deleted {
@@ -128,6 +142,99 @@ func (t *Tracker) observe(obj any, deleted bool) {
 			delete(t.waiters, waiting)
 		}
 	}
+}
+
+// countedConditions must be healthy whenever Ready is True. Suspended is
+// healthy when False, the others when True.
+// Source: workspaceConditions in internal/controllers/workspaces/workspace/controller.go.
+var countedConditions = map[string]string{
+	conditionSuspended: statusFalse,
+	"StorageReady":     statusTrue,
+	"RuntimeReady":     statusTrue,
+	"MountsReady":      statusTrue,
+}
+
+const (
+	conditionSuspended = "Suspended"
+	statusTrue         = "True"
+	statusFalse        = "False"
+	// reasonSuspended is the Ready reason of a suspended Workspace.
+	reasonSuspended = "Suspended"
+)
+
+// checkConditions returns how the status of one observed Workspace version
+// contradicts itself:
+//   - Ready=True needs every counted condition healthy and status.podName set.
+//   - Ready=True for the current generation needs desiredState Running.
+//   - Ready with reason Suspended needs Suspended=True.
+//   - No condition may claim a generation newer than metadata.generation.
+func checkConditions(obj *unstructured.Unstructured) []string {
+	conditions, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	byType := map[string]map[string]any{}
+
+	var violations []string
+
+	for _, item := range conditions {
+		condition, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		name, _ := condition["type"].(string)
+		byType[name] = condition
+
+		if observed := conditionGeneration(condition); observed > obj.GetGeneration() {
+			violations = append(violations, fmt.Sprintf("%s rv=%s: condition %s observedGeneration %d > generation %d",
+				obj.GetName(), obj.GetResourceVersion(), name, observed, obj.GetGeneration()))
+		}
+	}
+
+	ready, found := byType["Ready"]
+	if !found {
+		return violations
+	}
+
+	describe := func(format string, args ...any) string {
+		return fmt.Sprintf("%s rv=%s: ", obj.GetName(), obj.GetResourceVersion()) + fmt.Sprintf(format, args...)
+	}
+
+	if ready["status"] == statusTrue {
+		for name, healthy := range countedConditions {
+			condition, ok := byType[name]
+			if ok && condition["status"] != healthy {
+				violations = append(violations, describe("Ready=True but %s=%v (%v)", name, condition["status"], condition["reason"]))
+			}
+		}
+
+		podName, _, _ := unstructured.NestedString(obj.Object, "status", "podName")
+		if podName == "" {
+			violations = append(violations, describe("Ready=True without status.podName"))
+		}
+
+		desired, _, _ := unstructured.NestedString(obj.Object, "spec", "desiredState")
+		if desired == desiredSuspended && conditionGeneration(ready) == obj.GetGeneration() {
+			violations = append(violations, describe("Ready=True at generation %d with desiredState Suspended", obj.GetGeneration()))
+		}
+	}
+
+	if ready["reason"] == reasonSuspended {
+		if suspended, ok := byType[conditionSuspended]; !ok || suspended["status"] != statusTrue {
+			violations = append(violations, describe("Ready reason Suspended without Suspended=True"))
+		}
+	}
+
+	return violations
+}
+
+func conditionGeneration(condition map[string]any) int64 {
+	switch generation := condition["observedGeneration"].(type) {
+	case int64:
+		return generation
+	case float64:
+		return int64(generation)
+	}
+
+	return 0
 }
 
 // readyState is the part of a Workspace Ready condition the predicates read.
@@ -154,13 +261,7 @@ func readyCondition(obj *unstructured.Unstructured) (readyState, bool) {
 
 		state.status, _ = condition["status"].(string)
 		state.reason, _ = condition["reason"].(string)
-
-		switch generation := condition["observedGeneration"].(type) {
-		case int64:
-			state.observedGeneration = generation
-		case float64:
-			state.observedGeneration = int64(generation)
-		}
+		state.observedGeneration = conditionGeneration(condition)
 
 		return state, true
 	}
@@ -185,7 +286,7 @@ func describeReady(obj *unstructured.Unstructured) string {
 func ReadyAt(generation int64) Predicate {
 	return func(obj *unstructured.Unstructured) bool {
 		state, found := readyCondition(obj)
-		return found && state.status == "True" && state.observedGeneration >= generation
+		return found && state.status == statusTrue && state.observedGeneration >= generation
 	}
 }
 
@@ -194,7 +295,7 @@ func ReadyAt(generation int64) Predicate {
 func SuspendedAt(generation int64) Predicate {
 	return func(obj *unstructured.Unstructured) bool {
 		state, found := readyCondition(obj)
-		return found && state.reason == "Suspended" && state.observedGeneration >= generation
+		return found && state.reason == reasonSuspended && state.observedGeneration >= generation
 	}
 }
 

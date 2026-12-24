@@ -29,25 +29,31 @@ type VariantResult struct {
 	Cycles     int            `json:"cycles"`
 	Phases     []PhaseResult  `json:"phases"`
 	Summary    []PhaseSummary `json:"summary"`
+	// Violations lists every invariant the variant broke; see finishChecks.
+	Violations []string `json:"violations"`
 }
 
 // PhaseResult is one measured window in which every Workspace of a variant
 // went through the same phase.
 type PhaseResult struct {
-	Phase       string        `json:"phase"`
-	Cycle       int           `json:"cycle"`
-	Ops         int           `json:"ops"`
-	WallSeconds float64       `json:"wallSeconds"`
-	Latencies   []float64     `json:"latenciesSeconds,omitempty"`
-	Metrics     WindowMetrics `json:"metrics"`
+	Phase       string    `json:"phase"`
+	Cycle       int       `json:"cycle"`
+	Ops         int       `json:"ops"`
+	WallSeconds float64   `json:"wallSeconds"`
+	Latencies   []float64 `json:"latenciesSeconds,omitempty"`
+	// Segments holds named parts of the latencies, in seconds.
+	Segments map[string][]float64 `json:"segmentsSeconds,omitempty"`
+	Metrics  WindowMetrics        `json:"metrics"`
 }
 
 // PhaseSummary sums the windows of one phase across cycles.
 type PhaseSummary struct {
-	Phase   string        `json:"phase"`
-	Ops     int           `json:"ops"`
-	Latency Stats         `json:"latencySeconds"`
-	Metrics WindowMetrics `json:"metrics"`
+	Phase   string `json:"phase"`
+	Ops     int    `json:"ops"`
+	Latency Stats  `json:"latencySeconds"`
+	// Segments summarizes PhaseResult.Segments by segment name.
+	Segments map[string]Stats `json:"segmentsSeconds,omitempty"`
+	Metrics  WindowMetrics    `json:"metrics"`
 }
 
 // Stats summarizes latencies in seconds.
@@ -99,6 +105,7 @@ func (v *VariantResult) Summarize() {
 
 	byPhase := map[string]*PhaseSummary{}
 	latencies := map[string][]float64{}
+	segments := map[string]map[string][]float64{}
 	total := PhaseSummary{Phase: "total"}
 
 	for _, phase := range v.Phases {
@@ -112,6 +119,15 @@ func (v *VariantResult) Summarize() {
 		summary.Ops += phase.Ops
 		summary.Metrics = summary.Metrics.Add(phase.Metrics)
 		latencies[phase.Phase] = append(latencies[phase.Phase], phase.Latencies...)
+
+		if segments[phase.Phase] == nil {
+			segments[phase.Phase] = map[string][]float64{}
+		}
+
+		for name, values := range phase.Segments {
+			segments[phase.Phase][name] = append(segments[phase.Phase][name], values...)
+		}
+
 		total.Ops += phase.Ops
 		total.Metrics = total.Metrics.Add(phase.Metrics)
 	}
@@ -120,6 +136,15 @@ func (v *VariantResult) Summarize() {
 	for _, name := range order {
 		summary := byPhase[name]
 		summary.Latency = ComputeStats(latencies[name])
+
+		for segment, values := range segments[name] {
+			if summary.Segments == nil {
+				summary.Segments = map[string]Stats{}
+			}
+
+			summary.Segments[segment] = ComputeStats(values)
+		}
+
 		v.Summary = append(v.Summary, *summary)
 	}
 
@@ -200,11 +225,61 @@ func (r Report) Markdown() string {
 		}
 
 		out.WriteString("\n")
+		writeSegmentTable(&out, variant)
 		writeControllerTable(&out, variant)
 		writeRequestTable(&out, variant)
+		writeViolations(&out, variant)
 	}
 
 	return out.String()
+}
+
+// writeSegmentTable lists the latency segments of each phase.
+func writeSegmentTable(out *strings.Builder, variant VariantResult) {
+	var rows []string
+
+	for _, summary := range variant.Summary {
+		names := make([]string, 0, len(summary.Segments))
+		for name := range summary.Segments {
+			names = append(names, name)
+		}
+
+		slices.Sort(names)
+
+		for _, name := range names {
+			stats := summary.Segments[name]
+			rows = append(rows, fmt.Sprintf("| %s | %s | %d | %.3f | %.3f | %.3f |\n",
+				summary.Phase, name, stats.Count, stats.P50, stats.P95, stats.Max))
+		}
+	}
+
+	if len(rows) == 0 {
+		return
+	}
+
+	out.WriteString("| phase | segment | count | p50 s | p95 s | max s |\n")
+	out.WriteString("|---|---|---|---|---|---|\n")
+
+	for _, row := range rows {
+		out.WriteString(row)
+	}
+
+	out.WriteString("\n")
+}
+
+func writeViolations(out *strings.Builder, variant VariantResult) {
+	if len(variant.Violations) == 0 {
+		out.WriteString("Invariants: all held.\n\n")
+		return
+	}
+
+	fmt.Fprintf(out, "Invariants: %d violations.\n\n", len(variant.Violations))
+
+	for _, violation := range variant.Violations {
+		fmt.Fprintf(out, "- %s\n", violation)
+	}
+
+	out.WriteString("\n")
 }
 
 func latencyCell(value float64, count int) string {

@@ -167,14 +167,9 @@ func (s *ConditionSet) DeriveReady(conds []metav1.Condition, generation int64, c
 	return ready
 }
 
-// find returns the declared type named name. A nil set declares nothing, so
-// Validate can report a nil set without panicking.
+// find returns the declared type named name.
 func (s *ConditionSet) find(name string) (*ConditionType, bool) {
-	if s == nil {
-		return nil, false
-	}
-
-	i := slices.IndexFunc(s.Types, func(t *ConditionType) bool { return t != nil && t.Name == name })
+	i := slices.IndexFunc(s.Types, func(t *ConditionType) bool { return t.Name == name })
 	if i < 0 {
 		return nil, false
 	}
@@ -183,10 +178,6 @@ func (s *ConditionSet) find(name string) (*ConditionType, bool) {
 }
 
 func (s *ConditionSet) validate() error {
-	if s == nil {
-		return errors.New("condition set is nil")
-	}
-
 	var errs []error
 
 	if s.Ready == "" {
@@ -198,12 +189,7 @@ func (s *ConditionSet) validate() error {
 	}
 
 	seen := map[string]bool{}
-	for i, t := range s.Types {
-		if t == nil {
-			errs = append(errs, fmt.Errorf("condition set: condition type %d is nil", i))
-			continue
-		}
-
+	for _, t := range s.Types {
 		switch {
 		case t.Name == "":
 			errs = append(errs, errors.New("condition set: a condition type has an empty name"))

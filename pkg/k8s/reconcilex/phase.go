@@ -18,9 +18,11 @@ package reconcilex
 
 import (
 	"errors"
-	"fmt"
 	"slices"
+	"strconv"
 
+	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -201,14 +203,12 @@ func WithStatusWritten[T client.Object](written func(p *Pass[T], before, after T
 // cycles), and phase names are unique. New calls it, so a bad table fails
 // when the controller starts.
 func (c *Controller[T, S]) Validate() error {
-	if c == nil {
-		return errors.New("controller is nil; build it with NewController")
-	}
-
 	errs := []error{c.conditions.validate()}
 
-	// NewController takes these as parameters, so only a nil argument or a
-	// zero Controller reaches these checks.
+	// Validate reads every other part of the Controller, so a nil Controller,
+	// condition set, condition type, or phase panics here, at startup.
+	// Validate never calls conditionsOf or newState: a nil one would only
+	// panic later, in a live pass, so it is reported here.
 	if c.conditionsOf == nil {
 		errs = append(errs, errors.New("conditionsOf is nil; build the Controller with NewController"))
 	}
@@ -221,53 +221,42 @@ func (c *Controller[T, S]) Validate() error {
 		errs = append(errs, errors.New("WithFinalizer needs both a finalizer name and a finalize function"))
 	}
 
-	owners := map[string]string{}
-	names := map[string]bool{}
+	// owners maps each owned condition to the phase that owns it.
+	owners := make(map[string]string, len(c.phases))
+	names := make(set.Set[string], len(c.phases))
 
 	for i, phase := range c.phases {
-		if phase == nil {
-			errs = append(errs, fmt.Errorf("phase %d is nil", i))
-			continue
-		}
-
 		name := phase.name()
 		if name == "" {
-			errs = append(errs, fmt.Errorf("phase %d: set Owns or Name", i))
-			name = fmt.Sprintf("#%d", i)
+			errs = append(errs, errors.New("phase "+strconv.Itoa(i)+": set Owns or Name"))
+			name = "#" + strconv.Itoa(i)
 		}
 
-		if names[name] {
-			errs = append(errs, fmt.Errorf("phase %s: name is used twice", name))
+		if !names.Insert(name) {
+			errs = append(errs, errors.New("phase "+name+": name is used twice"))
 		}
-
-		names[name] = true
 
 		errs = append(errs, c.validatePhase(name, phase, owners)...)
 
-		if phase.Owns != "" {
-			if prev, dup := owners[phase.Owns]; dup {
-				errs = append(errs, fmt.Errorf("phase %s: condition %s is already owned by phase %s", name, phase.Owns, prev))
-			} else {
-				owners[phase.Owns] = name
-			}
-		}
-	}
-
-	// conditions.validate already reported a nil set or a nil entry.
-	var declared []*ConditionType
-	if c.conditions != nil {
-		declared = c.conditions.Types
-	}
-
-	for _, t := range declared {
-		if t == nil {
+		if phase.Owns == "" {
 			continue
 		}
 
-		if _, owned := owners[t.Name]; !owned {
-			errs = append(errs, fmt.Errorf("condition %s has no owning phase", t.Name))
+		if prev, dup := owners[phase.Owns]; dup {
+			errs = append(errs, errors.New("phase "+name+": condition "+phase.Owns+" is already owned by phase "+prev))
+			continue
 		}
+
+		owners[phase.Owns] = name
 	}
+
+	unowned := lo.Filter(c.conditions.Types, func(t *ConditionType, _ int) bool {
+		_, owned := owners[t.Name]
+		return !owned
+	})
+	errs = append(errs, lo.Map(unowned, func(t *ConditionType, _ int) error {
+		return errors.New("condition " + t.Name + " has no owning phase")
+	})...)
 
 	return errors.Join(errs...)
 }
@@ -275,23 +264,24 @@ func (c *Controller[T, S]) Validate() error {
 // validatePhase checks one phase. owners holds the conditions owned by the
 // phases above it.
 func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners map[string]string) []error {
-	var errs []error
+	prefix := "phase " + name + ": "
+	errs := make([]error, 0)
 
 	if phase.Owns != "" {
 		if _, ok := c.conditions.find(phase.Owns); !ok {
-			errs = append(errs, fmt.Errorf("phase %s: owns undeclared condition %s", name, phase.Owns))
+			errs = append(errs, errors.New(prefix+"owns undeclared condition "+phase.Owns))
 		}
 
 		if phase.Observe == nil {
-			errs = append(errs, fmt.Errorf("phase %s: owns %s but has no Observe step", name, phase.Owns))
+			errs = append(errs, errors.New(prefix+"owns "+phase.Owns+" but has no Observe step"))
 		}
 	} else {
 		if phase.Observe != nil || phase.Blocked != nil {
-			errs = append(errs, fmt.Errorf("phase %s: owns no condition, so it must not set Observe or Blocked", name))
+			errs = append(errs, errors.New(prefix+"owns no condition, so it must not set Observe or Blocked"))
 		}
 
 		if phase.Act == nil {
-			errs = append(errs, fmt.Errorf("phase %s: owns no condition and has no Act step", name))
+			errs = append(errs, errors.New(prefix+"owns no condition and has no Act step"))
 		}
 	}
 
@@ -301,13 +291,13 @@ func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners ma
 
 		switch {
 		case slices.Contains(phase.Needs[:i], need):
-			errs = append(errs, fmt.Errorf("phase %s: needs %s twice", name, need))
+			errs = append(errs, errors.New(prefix+"needs "+need+" twice"))
 		case need == phase.Owns:
-			errs = append(errs, fmt.Errorf("phase %s: needs its own condition %s", name, need))
+			errs = append(errs, errors.New(prefix+"needs its own condition "+need))
 		case !declared:
-			errs = append(errs, fmt.Errorf("phase %s: needs unknown condition %s", name, need))
+			errs = append(errs, errors.New(prefix+"needs unknown condition "+need))
 		case !earlier:
-			errs = append(errs, fmt.Errorf("phase %s: needs %s, which no earlier phase owns (needs must point up the table, so cycles are impossible)", name, need))
+			errs = append(errs, errors.New(prefix+"needs "+need+", which no earlier phase owns (needs must point up the table, so cycles are impossible)"))
 		}
 	}
 

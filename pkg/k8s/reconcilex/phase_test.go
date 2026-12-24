@@ -56,10 +56,10 @@ func TestControllerValidate(t *testing.T) {
 	t.Run("condition set", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("rejects a nil set", func(t *testing.T) {
+		t.Run("panics on a nil set", func(t *testing.T) {
 			t.Parallel()
 
-			require.ErrorContains(t, validate(nil, resolveImage()), "condition set is nil")
+			require.Panics(t, func() { _ = validate(nil, resolveImage()) })
 		})
 
 		t.Run("rejects an empty Ready type and reason", func(t *testing.T) {
@@ -94,13 +94,13 @@ func TestControllerValidate(t *testing.T) {
 			assert.ErrorContains(t, err, "condition set: ImageResolved has an unknown polarity 7")
 		})
 
-		t.Run("rejects a nil type entry", func(t *testing.T) {
+		t.Run("panics on a nil type entry", func(t *testing.T) {
 			t.Parallel()
 
 			set := imageSet()
 			set.Types = append(set.Types, nil)
 
-			require.ErrorContains(t, validate(set, resolveImage()), "condition set: condition type 1 is nil")
+			require.Panics(t, func() { _ = validate(set, resolveImage()) })
 		})
 
 		t.Run("rejects retaining Ready or a declared condition", func(t *testing.T) {
@@ -189,10 +189,10 @@ func TestControllerValidate(t *testing.T) {
 			require.ErrorContains(t, validate(imageSet(), resolveImage(), unnamed), "phase 1: set Owns or Name")
 		})
 
-		t.Run("rejects a nil phase entry", func(t *testing.T) {
+		t.Run("panics on a nil phase entry", func(t *testing.T) {
 			t.Parallel()
 
-			require.ErrorContains(t, validate(imageSet(), resolveImage(), nil), "phase 1 is nil")
+			require.Panics(t, func() { _ = validate(imageSet(), resolveImage(), nil) })
 		})
 	})
 
@@ -217,22 +217,12 @@ func TestControllerValidate(t *testing.T) {
 			require.ErrorContains(t, ctl.Validate(), "newState is nil")
 		})
 
-		t.Run("rejects a zero Controller that NewController did not build", func(t *testing.T) {
-			t.Parallel()
-
-			zero := &reconcilex.Controller[*Widget, *widgetPass]{}
-
-			require.ErrorContains(t, zero.Validate(), "build the Controller with NewController")
-		})
-
-		t.Run("rejects a nil Controller", func(t *testing.T) {
+		t.Run("panics on a nil Controller", func(t *testing.T) {
 			t.Parallel()
 
 			var ctl *reconcilex.Controller[*Widget, *widgetPass]
-			require.ErrorContains(t, ctl.Validate(), "controller is nil; build it with NewController")
-
-			_, err := reconcilex.New("widget", reconcilex.NewKube(nil), ctl)
-			require.ErrorContains(t, err, "controller is nil")
+			require.Panics(t, func() { _ = ctl.Validate() })
+			require.Panics(t, func() { _, _ = reconcilex.New("widget", reconcilex.NewKube(nil), ctl) })
 		})
 	})
 

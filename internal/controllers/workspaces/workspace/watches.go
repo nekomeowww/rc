@@ -161,7 +161,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// delivers after a release pass is released on the next one, and the
 		// Workspaces that mount the Repository when a holder is released.
 		Watches(&coordinationv1.Lease{}, r.repositoryLeaseHandler()).
-		Watches(&corev1.ConfigMap{}, byIndex(workspaceObjectRefIndex, objectRefKey("ConfigMap")),
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForConfigMap),
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		// NOTICE: the manager caches only Secrets labeled
 		// metadata.LabelSecretConsumer, so this watch sees only labeled
@@ -380,6 +380,26 @@ func workspacesForRepositoryLease(_ context.Context, obj client.Object) []reconc
 	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (reconcile.Request, bool) {
 		return reconcile.Request{Namespace: lease.Namespace, Name: holder.Name}, holder.Kind == repositoryaccess.KindWorkspace && holder.Name != ""
 	}))
+}
+
+// workspacesForConfigMap wakes the Workspaces that reference the ConfigMap,
+// and, for an Environment revision ConfigMap, the Workspaces that use its
+// Environment: only the Environment's status names a revision ConfigMap, and
+// that status can reach the cache before the ConfigMap does.
+func (r *WorkspaceReconciler) workspacesForConfigMap(ctx context.Context, obj client.Object) []reconcile.Request {
+	listWorkspaces := func() client.ObjectList { return new(workspacesv1alpha1.WorkspaceList) }
+
+	requests := workspaceObjectRefIndex.EnqueueMapper(r.Client, listWorkspaces, objectRefKey("ConfigMap"))(ctx, obj)
+
+	if environment := obj.GetLabels()[workspaceobj.EnvironmentManagedByLabel]; environment != "" {
+		requests = append(requests, workspaceEnvironmentIndex.EnqueueMapper(
+			r.Client,
+			listWorkspaces,
+			func(client.Object) string { return environment },
+		)(ctx, obj)...)
+	}
+
+	return lo.Uniq(requests)
 }
 
 // workspacesForSecret wakes the Workspaces that reference the Secret and the

@@ -27,11 +27,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -157,5 +159,57 @@ func TestRepositoryLeaseHandler(t *testing.T) {
 		t.Parallel()
 
 		assert.Empty(t, update(newLease(t), newLease(t, sync)))
+	})
+}
+
+func TestWorkspacesForConfigMap(t *testing.T) {
+	t.Parallel()
+
+	consumer := &workspacesv1alpha1.Workspace{
+		Name:      "consumer",
+		Namespace: testNamespace,
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			Environments: []workspacesv1alpha1.WorkspaceEnvironmentReference{
+				{Name: "env"},
+			},
+		},
+	}
+	unrelated := &workspacesv1alpha1.Workspace{Name: "unrelated", Namespace: testNamespace}
+	kube := fake.NewClientBuilder().
+		WithScheme(newTestScheme(t)).
+		WithObjects(consumer, unrelated).
+		WithIndex(&workspacesv1alpha1.Workspace{}, workspaceObjectRefIndex.Field, func(obj client.Object) []string {
+			return referencedObjects(obj.(*workspacesv1alpha1.Workspace))
+		}).
+		WithIndex(&workspacesv1alpha1.Workspace{}, workspaceEnvironmentIndex.Field, func(obj client.Object) []string {
+			return workspaceEnvironmentIndex.Extract(obj.(*workspacesv1alpha1.Workspace))
+		}).
+		Build()
+	r := &WorkspaceReconciler{Client: kube}
+
+	// ROOT CAUSE:
+	//
+	// The ConfigMap watch mapped only ConfigMaps a Workspace spec names.
+	// An Environment revision's EnvSpec ConfigMap is named only by the
+	// Environment's status, so when that status reached the cache before
+	// the ConfigMap, the Workspace blocked on the missing ConfigMap and its
+	// arrival woke nothing.
+	//
+	// The fix also wakes the Workspaces that use the Environment a revision
+	// ConfigMap belongs to.
+	t.Run("wakes the Workspaces that use the Environment of a revision ConfigMap", func(t *testing.T) {
+		t.Parallel()
+
+		revision := &corev1.ConfigMap{
+			Name:      workspaceobj.EnvironmentRevisionConfigMapName("env", 2),
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				workspaceobj.EnvironmentManagedByLabel: "env",
+			},
+		}
+
+		assert.Equal(t, []reconcile.Request{
+			{NamespacedName: client.ObjectKeyFromObject(consumer)},
+		}, r.workspacesForConfigMap(t.Context(), revision))
 	})
 }

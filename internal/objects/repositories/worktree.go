@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -354,5 +354,5 @@ printf '%s' "$worktree_uid" > "$record"
 
 // CloneHolder identifies a Worktree's clone reservation on its Repository.
 func CloneHolder(worktree *repositoriesv1alpha1.Worktree) holdset.Holder {
-	return repositoryaccess.Holder(repositoryaccess.KindWorktree, worktree, repositoryaccess.Clone)
+	return volumeaccess.Holder(volumeaccess.KindWorktree, worktree, volumeaccess.Clone)
 }

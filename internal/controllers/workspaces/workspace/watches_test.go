@@ -37,8 +37,8 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -54,10 +54,10 @@ func TestWorkspacesForRepositoryLease(t *testing.T) {
 		first := &workspacesv1alpha1.Workspace{Name: "first", Namespace: testNamespace, UID: "lease-first-uid"}
 		second := &workspacesv1alpha1.Workspace{Name: "second", Namespace: testNamespace, UID: "lease-second-uid"}
 		lease := &coordinationv1.Lease{Name: "rc-repository-example", Namespace: testNamespace}
-		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{
-			repositoryaccess.Holder(repositoryaccess.KindWorkspace, first, repositoryaccess.Mount),
-			repositoryaccess.Holder(repositoryaccess.KindWorkspace, second, repositoryaccess.Mount),
-			{Kind: repositoryaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: repositoryaccess.Write},
+		require.NoError(t, holdset.Encode(lease, volumeaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{
+			volumeaccess.Holder(volumeaccess.KindWorkspace, first, volumeaccess.Mount),
+			volumeaccess.Holder(volumeaccess.KindWorkspace, second, volumeaccess.Mount),
+			{Kind: volumeaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: volumeaccess.Write},
 		}}))
 
 		assert.ElementsMatch(t, []reconcile.Request{
@@ -72,7 +72,7 @@ func TestWorkspacesForRepositoryLease(t *testing.T) {
 		lease := &coordinationv1.Lease{
 			Name:        "rc-repository-example",
 			Namespace:   testNamespace,
-			Annotations: map[string]string{repositoryaccess.StateAnnotation: "{"},
+			Annotations: map[string]string{volumeaccess.StateAnnotation: "{"},
 		}
 
 		assert.Empty(t, workspacesForRepositoryLease(t.Context(), lease))
@@ -111,7 +111,7 @@ func TestRepositoryLeaseHandler(t *testing.T) {
 		t.Helper()
 
 		lease := &coordinationv1.Lease{
-			Name:      repositoryaccess.LeaseKey(repository).Name,
+			Name:      volumeaccess.LeaseKey(repository).Name,
 			Namespace: testNamespace,
 			OwnerReferences: []metav1.OwnerReference{
 				{
@@ -122,11 +122,11 @@ func TestRepositoryLeaseHandler(t *testing.T) {
 				},
 			},
 		}
-		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: holders}))
+		require.NoError(t, holdset.Encode(lease, volumeaccess.StateAnnotation, holdset.State{Holders: holders}))
 
 		return lease
 	}
-	sync := holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "repo-sync", UID: "repo-sync-uid", Mode: repositoryaccess.Write}
+	sync := holdset.Holder{Kind: volumeaccess.KindRepositorySync, Name: "repo-sync", UID: "repo-sync-uid", Mode: volumeaccess.Write}
 
 	update := func(old, current *coordinationv1.Lease) []reconcile.Request {
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())

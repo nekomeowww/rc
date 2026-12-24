@@ -77,7 +77,7 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/needypod"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/storagearchive/s3archive"
 	"github.com/nekomeowww/rc/internal/version"
@@ -240,7 +240,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
 				&corev1.Secret{}:        {Label: configobj.SecretCacheSelector()},
-				&coordinationv1.Lease{}: {Label: repositoryaccess.LeaseCacheSelector()},
+				&coordinationv1.Lease{}: {Label: volumeaccess.LeaseCacheSelector()},
 			},
 		},
 	})

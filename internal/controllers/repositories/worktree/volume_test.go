@@ -43,7 +43,7 @@ import (
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -79,8 +79,8 @@ func TestVolumeReady(t *testing.T) {
 		worktree := phaseWorktreeObject()
 		// Another writer holds the Repository; its release changes the Lease,
 		// which the controller watches.
-		lease := &coordinationv1.Lease{Name: repositoryaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
-		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{{Kind: repositoryaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: repositoryaccess.Write}}}))
+		lease := &coordinationv1.Lease{Name: volumeaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
+		require.NoError(t, holdset.Encode(lease, volumeaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{{Kind: volumeaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: volumeaccess.Write}}}))
 		kube := repotest.FakeBuilder(t, repository, source, lease, worktree).Build()
 		result := reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
 
@@ -141,14 +141,14 @@ func TestVolumeReady(t *testing.T) {
 		repository, source := phaseRepository(t)
 		worktree := phaseWorktreeObject()
 		claim := childClaim(t, worktree)
-		lease := &coordinationv1.Lease{Name: repositoryaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
-		require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{repoobj.CloneHolder(worktree)}}))
+		lease := &coordinationv1.Lease{Name: volumeaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
+		require.NoError(t, holdset.Encode(lease, volumeaccess.StateAnnotation, holdset.State{Holders: []holdset.Holder{repoobj.CloneHolder(worktree)}}))
 		kube := repotest.FakeBuilder(t, repository, source, claim, lease, worktree).Build()
 		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
 
 		volume := conditionOf(t, currentWorktree(t, kube, worktree), repositoriesv1alpha1.WorktreeConditionVolumeReady)
 		assert.Equal(t, metav1.ConditionTrue, volume.Status)
-		busy, err := (repositoryaccess.Gate{Client: kube, Reader: kube}).Busy(t.Context(), repository, "another-writer")
+		busy, err := (volumeaccess.Gate{Client: kube, Reader: kube}).Busy(t.Context(), repository, "another-writer")
 		require.NoError(t, err)
 		assert.False(t, busy)
 	})
@@ -304,7 +304,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			require.NoError(t, c.Get(ctx, claimKey, persisted))
 			assert.Equal(t, claim.Spec, persisted.Spec, "recovery must not rewrite or replace the independent child")
 
-			busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(ctx, repository, "another-operation")
+			busy, err := (volumeaccess.Gate{Client: c, Reader: c}).Busy(ctx, repository, "another-operation")
 			require.NoError(t, err)
 			assert.Equal(t, phase != corev1.ClaimBound, busy, "retain original admission until Bound, then release it despite the parent change")
 
@@ -353,7 +353,7 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			assert.Equal(t, source.Name, worktree.Status.SourceVolumeClaimName)
 			assert.True(t, meta.IsStatusConditionFalse(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady))
 
-			busy, err = (repositoryaccess.Gate{Client: c, Reader: c}).Busy(ctx, repository, "another-operation")
+			busy, err = (volumeaccess.Gate{Client: c, Reader: c}).Busy(ctx, repository, "another-operation")
 			require.NoError(t, err)
 			assert.False(t, busy, "a deleted child must release its reservation")
 		})

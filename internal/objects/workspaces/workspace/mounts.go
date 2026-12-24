@@ -35,8 +35,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -48,8 +48,8 @@ func worktreeMountAccess(kube client.Client, live client.Reader) worktrees.Mount
 	}
 }
 
-func repositoryGate(kube client.Client, live client.Reader) repositoryaccess.Gate {
-	return repositoryaccess.Gate{
+func repositoryGate(kube client.Client, live client.Reader) volumeaccess.Gate {
+	return volumeaccess.Gate{
 		Client: kube,
 		Reader: live,
 	}
@@ -116,7 +116,7 @@ func (ws *Workspace) AdmitAllMountClaims(ctx context.Context, kube client.Client
 	}
 
 	gate := repositoryGate(kube, live)
-	holder := repositoryaccess.Holder(repositoryaccess.KindWorkspace, raw, repositoryaccess.Mount)
+	holder := volumeaccess.Holder(volumeaccess.KindWorkspace, raw, volumeaccess.Mount)
 
 	for _, mount := range raw.Spec.Mounts {
 		if mount.RepositoryRef == nil {
@@ -136,7 +136,7 @@ func (ws *Workspace) AdmitAllMountClaims(ctx context.Context, kube client.Client
 			return err
 		}
 
-		if admission != repositoryaccess.Admitted {
+		if admission != volumeaccess.Admitted {
 			releaseErr := ReleaseWorktreeMounts(ctx, kube, live, raw, nil)
 			if releaseErr != nil {
 				return releaseErr
@@ -372,13 +372,13 @@ func RepositoryHolderIndexValues(object client.Object) []string {
 		return nil
 	}
 
-	state, err := repositoryaccess.Decode(lease)
+	state, err := volumeaccess.Decode(lease)
 	if err != nil {
 		return nil
 	}
 
 	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (string, bool) {
-		return string(holder.UID), holder.Kind == repositoryaccess.KindWorkspace && holder.UID != ""
+		return string(holder.UID), holder.Kind == volumeaccess.KindWorkspace && holder.UID != ""
 	}))
 }
 
@@ -408,7 +408,7 @@ func ReleaseRepositoryMounts(ctx context.Context, kube client.Client, live clien
 	}
 
 	gate := repositoryGate(kube, live)
-	key := repositoryaccess.Holder(repositoryaccess.KindWorkspace, ws, repositoryaccess.Mount).Key()
+	key := volumeaccess.Holder(volumeaccess.KindWorkspace, ws, volumeaccess.Mount).Key()
 
 	for index := range leases {
 		err = gate.ReleaseLease(ctx, client.ObjectKeyFromObject(&leases[index]), key)

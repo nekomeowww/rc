@@ -31,8 +31,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/internal/worktrees"
@@ -203,14 +203,14 @@ func TestReleaseOldWorktreeMounts(t *testing.T) {
 func heldRepositoryLease(t *testing.T, repository *repositoriesv1alpha1.Repository, holders ...holdset.Holder) *coordinationv1.Lease {
 	t.Helper()
 
-	store := repositoryaccess.Gate{}.Store(repository)
+	store := volumeaccess.Gate{}.Store(repository)
 	lease := &coordinationv1.Lease{
 		Name:            store.Key.Name,
 		Namespace:       store.Key.Namespace,
 		Labels:          store.Labels,
 		OwnerReferences: store.OwnerReferences,
 	}
-	require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: holders}))
+	require.NoError(t, holdset.Encode(lease, volumeaccess.StateAnnotation, holdset.State{Holders: holders}))
 
 	return lease
 }
@@ -226,8 +226,8 @@ func TestReleaseRepositoryMounts(t *testing.T) {
 		mounted := &repositoriesv1alpha1.Repository{Name: "mounted", Namespace: testObjNamespace, UID: "mounted-uid"}
 		unrelated := &repositoriesv1alpha1.Repository{Name: "unrelated", Namespace: testObjNamespace, UID: "unrelated-uid"}
 
-		holder := repositoryaccess.Holder(repositoryaccess.KindWorkspace, ws, repositoryaccess.Mount)
-		otherHolder := repositoryaccess.Holder(repositoryaccess.KindWorkspace, other, repositoryaccess.Mount)
+		holder := volumeaccess.Holder(volumeaccess.KindWorkspace, ws, volumeaccess.Mount)
+		otherHolder := volumeaccess.Holder(volumeaccess.KindWorkspace, other, volumeaccess.Mount)
 		mountedLease := heldRepositoryLease(t, mounted, holder, otherHolder)
 		unrelatedLease := heldRepositoryLease(t, unrelated, otherHolder)
 
@@ -248,7 +248,7 @@ func TestReleaseRepositoryMounts(t *testing.T) {
 
 		current := new(coordinationv1.Lease)
 		require.NoError(t, cache.Get(t.Context(), client.ObjectKeyFromObject(mountedLease), current))
-		assert.False(t, repositoryaccess.Holds(current, holder.Key()), "ws's hold is released")
-		assert.True(t, repositoryaccess.Holds(current, otherHolder.Key()), "another Workspace keeps its hold")
+		assert.False(t, volumeaccess.Holds(current, holder.Key()), "ws's hold is released")
+		assert.True(t, volumeaccess.Holds(current, otherHolder.Key()), "another Workspace keeps its hold")
 	})
 }

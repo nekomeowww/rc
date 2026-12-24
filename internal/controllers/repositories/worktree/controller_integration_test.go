@@ -36,7 +36,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -444,7 +444,7 @@ var _ = Describe("Worktree Controller", func() {
 		ready := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Reason).To(Equal(repositoryaccess.FailedReason))
+		Expect(ready.Reason).To(Equal(volumeaccess.FailedReason))
 		Expect(ready.Message).To(ContainSubstring("not our ref"))
 
 		claimKey := types.NamespacedName{Namespace: testNamespace, Name: "worktree-" + worktreeName}
@@ -729,7 +729,7 @@ var _ = Describe("Worktree Controller", func() {
 		claim.Status.Phase = corev1.ClaimPending
 		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, worktree)).To(Succeed())
-		gate := repositoryaccess.Gate{Client: k8sClient, Reader: k8sClient}
+		gate := volumeaccess.Gate{Client: k8sClient, Reader: k8sClient}
 
 		for range 2 {
 			result, err := reconciler.Reconcile(ctx, request)

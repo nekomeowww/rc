@@ -21,7 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -30,7 +30,7 @@ import (
 // release before the status write would let them read the old one. It
 // costs no API call while the cached Lease does not show the reservation.
 func releaseBootstrap(req *pass) (reconcilex.Observation, error) {
-	if !repositoryaccess.Holds(req.lease, req.holder.Key()) || !recordedResult(req.persisted) {
+	if !volumeaccess.Holds(req.lease, req.holder.Key()) || !recordedResult(req.persisted) {
 		return reconcilex.Observation{}, nil
 	}
 

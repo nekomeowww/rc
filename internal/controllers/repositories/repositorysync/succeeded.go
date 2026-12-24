@@ -27,7 +27,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -126,7 +126,7 @@ func start(req *pass) (reconcilex.Observation, error) {
 
 		req.record.Finish(nil, req.Now())
 
-		return reconcilex.Unhealthy(repositoryaccess.FailedReason, "%s", message), nil
+		return reconcilex.Unhealthy(volumeaccess.FailedReason, "%s", message), nil
 	}
 
 	if repository.Status.ObservedGeneration != repository.Generation || ready == nil || ready.ObservedGeneration != repository.Generation ||
@@ -134,14 +134,14 @@ func start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Unknown(reasonRepositoryNotReady, "Waiting for Repository bootstrap"), nil
 	}
 
-	holder := repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write)
+	holder := volumeaccess.Holder(volumeaccess.KindRepositorySync, request, volumeaccess.Write)
 
 	admission, err := oneshot.Gate(req.Pass).Acquire(req, repository, holder, false)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	if admission != repositoryaccess.Admitted {
+	if admission != volumeaccess.Admitted {
 		return reconcilex.Unknown(reasonWaitingForRepository, "Waiting for parent writers, mounts, or clones"), nil
 	}
 

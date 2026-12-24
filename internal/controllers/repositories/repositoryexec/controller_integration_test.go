@@ -36,7 +36,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 )
 
 var _ = Describe("RepositoryExec Controller", func() {
@@ -145,7 +145,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		succeeded := meta.FindStatusCondition(persisted.Status.Conditions, repositoriesv1alpha1.RepositoryExecConditionSucceeded)
 		Expect(succeeded).NotTo(BeNil())
 		Expect(succeeded.Status).To(Equal(metav1.ConditionFalse))
-		Expect(succeeded.Reason).To(Equal(repositoryaccess.FailedReason))
+		Expect(succeeded.Reason).To(Equal(volumeaccess.FailedReason))
 		Expect(succeeded.Message).To(ContainSubstring("not our ref"))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, execKey, new(batchv1.Job)))).To(BeTrue(), "never run the command")
 	})

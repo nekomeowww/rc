@@ -44,9 +44,9 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -183,7 +183,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&repositoriesv1alpha1.Repository{}, byIndex(workspaceMountIndex, repositoryMountKey)).
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
 		// NOTICE: the manager caches only Repository access Leases
-		// (repositoryaccess.LeaseCacheSelector), so this watch sees no other
+		// (volumeaccess.LeaseCacheSelector), so this watch sees no other
 		// Lease. It wakes the Workspaces a hold set names, so a hold the cache
 		// delivers after a release pass is released on the next one, and the
 		// Workspaces that mount the Repository when a holder is released.
@@ -365,12 +365,12 @@ func (r *WorkspaceReconciler) workspacesForRepositoryLease(ctx context.Context, 
 // releasesHolder reports whether a holder of old is missing from current. An
 // unreadable hold set counts as a release, so waiting Workspaces look again.
 func releasesHolder(old, current *coordinationv1.Lease) bool {
-	before, err := repositoryaccess.Decode(old)
+	before, err := volumeaccess.Decode(old)
 	if err != nil {
 		return false
 	}
 
-	after, err := repositoryaccess.Decode(current)
+	after, err := volumeaccess.Decode(current)
 	if err != nil {
 		return true
 	}
@@ -400,13 +400,13 @@ func workspacesForRepositoryLease(_ context.Context, obj client.Object) []reconc
 		return nil
 	}
 
-	state, err := repositoryaccess.Decode(lease)
+	state, err := volumeaccess.Decode(lease)
 	if err != nil {
 		return nil
 	}
 
 	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (reconcile.Request, bool) {
-		return reconcile.Request{Namespace: lease.Namespace, Name: holder.Name}, holder.Kind == repositoryaccess.KindWorkspace && holder.Name != ""
+		return reconcile.Request{Namespace: lease.Namespace, Name: holder.Name}, holder.Kind == volumeaccess.KindWorkspace && holder.Name != ""
 	}))
 }
 

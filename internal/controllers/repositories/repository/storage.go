@@ -31,7 +31,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -257,7 +257,7 @@ func bootstrap(req *pass) (reconcilex.Observation, error) {
 		// The result changes the volume's readiness, so the bootstrap must
 		// hold the Repository while it records it.
 		admission, err := req.gate().Acquire(req, req.persisted, req.holder, false)
-		if err != nil || admission != repositoryaccess.Admitted {
+		if err != nil || admission != volumeaccess.Admitted {
 			return reconcilex.Observation{}, err
 		}
 	}
@@ -319,7 +319,7 @@ func startBootstrap(req *pass) (reconcilex.Observation, error) {
 	}
 
 	admission, err := req.gate().Acquire(req, req.persisted, req.holder, false)
-	if err != nil || admission != repositoryaccess.Admitted {
+	if err != nil || admission != volumeaccess.Admitted {
 		// A reservation that is not admitted yet changes the Lease when its
 		// consumers stop or the cache catches up, which wakes this pass.
 		return reconcilex.Observation{}, err

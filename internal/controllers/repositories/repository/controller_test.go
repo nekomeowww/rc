@@ -39,7 +39,7 @@ import (
 	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -134,7 +134,7 @@ func condition(t *testing.T, c client.Client, conditionType string) *metav1.Cond
 func reserve(t *testing.T, c client.Client, repository *repositoriesv1alpha1.Repository, holder holdset.Holder) {
 	t.Helper()
 
-	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	gate := volumeaccess.Gate{Client: c, Reader: c}
 	_, err := holdset.Update(t.Context(), gate.Store(repository), func(_ client.Object, state *holdset.State) (bool, error) {
 		state.Put(holder)
 		return true, nil
@@ -182,7 +182,7 @@ func TestStorageReady(t *testing.T) {
 		repository, claim, job := readyRepository(t)
 		repository.Status.Conditions = nil
 		repository.Status.LastUpdatedAt = nil
-		holder := repositoryaccess.Holder(repositoryaccess.KindRepository, repository, repositoryaccess.Write)
+		holder := volumeaccess.Holder(volumeaccess.KindRepository, repository, volumeaccess.Write)
 		c := repotest.FakeBuilder(t, repository, claim, job).Build()
 		reserve(t, c, repository, holder)
 		r := newReconciler(t, c)
@@ -193,12 +193,12 @@ func TestStorageReady(t *testing.T) {
 		assert.Equal(t, metav1.ConditionTrue, condition(t, c, repositoriesv1alpha1.RepositoryConditionReady).Status)
 		assert.NotNil(t, current(t, c).Status.LastUpdatedAt)
 
-		busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		busy, err := (volumeaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
 		require.NoError(t, err)
 		assert.True(t, busy, "the reservation outlives the pass that records the result")
 
 		reconcileOnce(t, r)
-		busy, err = (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		busy, err = (volumeaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
 		require.NoError(t, err)
 		assert.False(t, busy)
 	})
@@ -211,7 +211,7 @@ func TestStorageReady(t *testing.T) {
 		c := repotest.FakeBuilder(t, repository, claim).Build()
 		exec := &repositoriesv1alpha1.RepositoryExec{Name: "writer", Namespace: namespace, UID: "writer-uid"}
 		require.NoError(t, c.Create(t.Context(), exec))
-		reserve(t, c, repository, repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, exec, repositoryaccess.Write))
+		reserve(t, c, repository, volumeaccess.Holder(volumeaccess.KindRepositoryExec, exec, volumeaccess.Write))
 
 		result := reconcileOnce(t, newReconciler(t, c))
 		assert.Zero(t, result, "the access Lease watch wakes the Repository")
@@ -234,7 +234,7 @@ func TestStorageReady(t *testing.T) {
 			},
 		}
 		c := repotest.FakeBuilder(t, repository, claim, job, sync).Build()
-		reserve(t, c, repository, repositoryaccess.Holder(repositoryaccess.KindRepositorySync, sync, repositoryaccess.Write))
+		reserve(t, c, repository, volumeaccess.Holder(volumeaccess.KindRepositorySync, sync, volumeaccess.Write))
 
 		r := newReconciler(t, c)
 		reconcileOnce(t, r)
@@ -245,7 +245,7 @@ func TestStorageReady(t *testing.T) {
 		assert.Equal(t, "SyncRunning", ready.Reason)
 		assert.Equal(t, metav1.ConditionFalse, condition(t, c, repositoriesv1alpha1.RepositoryConditionReady).Status)
 
-		busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		busy, err := (volumeaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
 		require.NoError(t, err)
 		assert.True(t, busy, "a running sync keeps its reservation")
 	})
@@ -275,7 +275,7 @@ func TestStorageReady(t *testing.T) {
 		syncJob := &batchv1.Job{Name: syncName, Namespace: namespace}
 		require.NoError(t, controllerutil.SetControllerReference(sync, syncJob, k8stest.NewScheme(t)))
 		c := repotest.FakeBuilder(t, repository, claim, job, sync, syncJob).Build()
-		reserve(t, c, repository, repositoryaccess.Holder(repositoryaccess.KindRepositorySync, sync, repositoryaccess.Write))
+		reserve(t, c, repository, volumeaccess.Holder(volumeaccess.KindRepositorySync, sync, volumeaccess.Write))
 		require.NoError(t, c.Delete(t.Context(), sync))
 
 		r, err := repositoryctrl.New(repotest.SplitKube(syncJobBlindCache{Client: c}, c), repotest.RunnerImage)
@@ -285,7 +285,7 @@ func TestStorageReady(t *testing.T) {
 
 		assert.Equal(t, "SyncFailed", condition(t, c, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 
-		busy, err := (repositoryaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
+		busy, err := (volumeaccess.Gate{Client: c, Reader: c}).Busy(t.Context(), repository, "next-writer")
 		require.NoError(t, err)
 		assert.True(t, busy, "the reservation outlives a Job that may still start a Pod")
 	})
@@ -329,9 +329,9 @@ func TestSweepHolders(t *testing.T) {
 			Status: corev1.PodStatus{Phase: corev1.PodRunning},
 		}
 		c := repotest.FakeBuilder(t, repository, claim, job, pod).Build()
-		gone := holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "force-deleted-sync", UID: "force-deleted-sync-uid", Mode: repositoryaccess.Write}
+		gone := holdset.Holder{Kind: volumeaccess.KindRepositorySync, Name: "force-deleted-sync", UID: "force-deleted-sync-uid", Mode: volumeaccess.Write}
 		reserve(t, c, repository, gone)
-		gate := repositoryaccess.Gate{Client: c, Reader: c}
+		gate := volumeaccess.Gate{Client: c, Reader: c}
 		r := newReconciler(t, c)
 
 		reconcileOnce(t, r)
@@ -355,29 +355,29 @@ func TestPublishAccess(t *testing.T) {
 
 		repository, claim, job := readyRepository(t)
 		c := repotest.FakeBuilder(t, repository, claim, job).Build()
-		gate := repositoryaccess.Gate{Client: c, Reader: c}
+		gate := volumeaccess.Gate{Client: c, Reader: c}
 		r := newReconciler(t, c)
 		captured := current(t, c)
 
-		first := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "first-clone", UID: "first-clone-uid", Mode: repositoryaccess.Clone}
+		first := holdset.Holder{Kind: volumeaccess.KindWorktree, Name: "first-clone", UID: "first-clone-uid", Mode: volumeaccess.Clone}
 		require.NoError(t, c.Create(t.Context(), &repositoriesv1alpha1.Worktree{Name: first.Name, Namespace: namespace, UID: first.UID}))
 		admission, err := gate.Acquire(t.Context(), captured, first, true)
 		require.NoError(t, err)
-		require.Equal(t, repositoryaccess.Admitted, admission)
+		require.Equal(t, volumeaccess.Admitted, admission)
 
 		reconcileOnce(t, r)
 		access := current(t, c).Status.Access
 		require.NotNil(t, access)
-		assert.Equal(t, string(repositoryaccess.Clone), access.Mode)
+		assert.Equal(t, string(volumeaccess.Clone), access.Mode)
 		require.Len(t, access.Holders, 1)
 		assert.Equal(t, "first-clone", access.Holders[0].Name)
 
 		// A consumer that captured the Repository before the mirror changed
 		// is still admitted: status.access is an output, never an input.
-		second := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "second-clone", UID: "second-clone-uid", Mode: repositoryaccess.Clone}
+		second := holdset.Holder{Kind: volumeaccess.KindWorktree, Name: "second-clone", UID: "second-clone-uid", Mode: volumeaccess.Clone}
 		admission, err = gate.Acquire(t.Context(), captured, second, true)
 		require.NoError(t, err)
-		assert.Equal(t, repositoryaccess.Admitted, admission)
+		assert.Equal(t, volumeaccess.Admitted, admission)
 
 		require.NoError(t, gate.Release(t.Context(), captured, first.Key()))
 		require.NoError(t, gate.Release(t.Context(), captured, second.Key()))
@@ -430,7 +430,7 @@ func TestCallBudget(t *testing.T) {
 		t.Parallel()
 
 		repository, claim, job := readyRepository(t)
-		lease := &coordinationv1.Lease{Name: repositoryaccess.LeaseKey(repository).Name, Namespace: namespace}
+		lease := &coordinationv1.Lease{Name: volumeaccess.LeaseKey(repository).Name, Namespace: namespace}
 		base := repotest.FakeBuilder(t, repository, claim, job, lease).Build()
 
 		cached, live := k8stest.NewCallCounter(), k8stest.NewCallCounter()

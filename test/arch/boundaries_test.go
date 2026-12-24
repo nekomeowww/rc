@@ -96,7 +96,6 @@ var zones = []zone{
 			"internal/managerconfig",
 			"internal/metrics",
 			"internal/worktrees",
-			"internal/repositoryaccess",
 			"internal/storagearchive",
 			"internal/needypod",
 		},

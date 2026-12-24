@@ -45,7 +45,7 @@ import (
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -167,10 +167,10 @@ func TestSyncRetainsResultAndBlocksExecAndClones(t *testing.T) {
 	require.Nil(t, job.Spec.TTLSecondsAfterFinished, "an unrecorded result must survive long controller outages")
 	require.Contains(t, job.Spec.Template.Spec.Containers[0].Args, "refs/heads/main")
 
-	gate := repositoryaccess.Gate{Client: c, Reader: c}
-	admitted, err := gate.Acquire(t.Context(), repository, holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: repositoryaccess.Clone}, true)
+	gate := volumeaccess.Gate{Client: c, Reader: c}
+	admitted, err := gate.Acquire(t.Context(), repository, holdset.Holder{Kind: volumeaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: volumeaccess.Clone}, true)
 	require.NoError(t, err)
-	require.Equal(t, repositoryaccess.NotReserved, admitted)
+	require.Equal(t, volumeaccess.NotReserved, admitted)
 
 	exec := &repositoriesv1alpha1.RepositoryExec{Name: "other-command", Namespace: repository.Namespace, UID: "other-command", Spec: repositoriesv1alpha1.RepositoryExecSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Command: []string{"git", "status"}}}
 	require.NoError(t, c.Create(t.Context(), exec))
@@ -198,9 +198,9 @@ func TestSyncRetainsResultAndBlocksExecAndClones(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
 	require.True(t, meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
 	require.NotNil(t, repository.Status.LastUpdatedAt)
-	admitted, err = gate.Acquire(t.Context(), repository, holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: repositoryaccess.Clone}, true)
+	admitted, err = gate.Acquire(t.Context(), repository, holdset.Holder{Kind: volumeaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: volumeaccess.Clone}, true)
 	require.NoError(t, err)
-	require.Equal(t, repositoryaccess.Admitted, admitted)
+	require.Equal(t, volumeaccess.Admitted, admitted)
 	require.NoError(t, c.Delete(t.Context(), job))
 	reconcileSync(t, c, request)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
@@ -285,11 +285,11 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 func TestSyncWaitsForAdmittedCloneAndRetryUsesNewRequest(t *testing.T) {
 	t.Parallel()
 	c, repository, request := syncFixture(t)
-	gate := repositoryaccess.Gate{Client: c, Reader: c}
-	clone := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "pending-clone", UID: "pending-clone-uid", Mode: repositoryaccess.Clone}
+	gate := volumeaccess.Gate{Client: c, Reader: c}
+	clone := holdset.Holder{Kind: volumeaccess.KindWorktree, Name: "pending-clone", UID: "pending-clone-uid", Mode: volumeaccess.Clone}
 	acquired, err := gate.Acquire(t.Context(), repository, clone, true)
 	require.NoError(t, err)
-	require.Equal(t, repositoryaccess.Admitted, acquired)
+	require.Equal(t, volumeaccess.Admitted, acquired)
 	reconcileSync(t, c, request)
 
 	require.Empty(t, requestJobs(t, c))
@@ -369,7 +369,7 @@ func TestDeletingSyncWaitsForItsPods(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
 	require.Contains(t, request.Finalizers, repositorysyncctrl.Finalizer)
 
-	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	gate := volumeaccess.Gate{Client: c, Reader: c}
 	busy, err := gate.Busy(t.Context(), repository, "another-writer")
 	require.NoError(t, err)
 	require.True(t, busy)
@@ -646,7 +646,7 @@ func TestSyncRetentionWaitsForRunningConsumer(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
 	require.Contains(t, request.Finalizers, repositorysyncctrl.Finalizer)
 
-	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	gate := volumeaccess.Gate{Client: c, Reader: c}
 	busy, err := gate.Busy(t.Context(), repository, "next-writer")
 	require.NoError(t, err)
 	require.True(t, busy)

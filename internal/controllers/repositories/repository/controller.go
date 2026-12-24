@@ -39,7 +39,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/holders"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -180,7 +180,7 @@ type pass struct {
 func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Repository], runnerImage string) (*pass, error) {
 	repository := p.Object()
 
-	lease, err := p.Get[coordinationv1.Lease](repositoryaccess.LeaseKey(repository))
+	lease, err := p.Get[coordinationv1.Lease](volumeaccess.LeaseKey(repository))
 	if err != nil {
 		return nil, err
 	}
@@ -190,12 +190,12 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Repository], runnerImage s
 		runnerImage: runnerImage,
 		persisted:   repository.DeepCopy(),
 		lease:       lease,
-		holder:      repositoryaccess.Holder(repositoryaccess.KindRepository, repository, repositoryaccess.Write),
+		holder:      volumeaccess.Holder(volumeaccess.KindRepository, repository, volumeaccess.Write),
 	}, nil
 }
 
-func (req *pass) gate() repositoryaccess.Gate {
-	return repositoryaccess.Gate{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
+func (req *pass) gate() volumeaccess.Gate {
+	return volumeaccess.Gate{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
 }
 
 // reservations returns the hold set of the cached access Lease. An
@@ -205,7 +205,7 @@ func (req *pass) reservations() holdset.State {
 		return holdset.State{}
 	}
 
-	state, err := repositoryaccess.Decode(req.lease)
+	state, err := volumeaccess.Decode(req.lease)
 	if err != nil {
 		return holdset.State{Holders: []holdset.Holder{{Kind: "Unknown"}}}
 	}

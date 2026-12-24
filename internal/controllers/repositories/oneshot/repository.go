@@ -27,7 +27,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -35,8 +35,8 @@ import (
 // Gate returns the Repository access gate of a pass. Its reads bypass the
 // cache: the gate is a compare-and-swap that runs only before a consumer is
 // created or after it stopped.
-func Gate[T client.Object](pass *reconcilex.Pass[T]) repositoryaccess.Gate {
-	return repositoryaccess.Gate{Client: pass.Kube().Client(), Reader: pass.Kube().LiveReader()}
+func Gate[T client.Object](pass *reconcilex.Pass[T]) volumeaccess.Gate {
+	return volumeaccess.Gate{Client: pass.Kube().Client(), Reader: pass.Kube().LiveReader()}
 }
 
 // StopJob deletes the request's Job with foreground propagation, so its Pods
@@ -193,12 +193,12 @@ func Held[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey s
 		return false, err
 	}
 
-	lease, err := pass.Get[coordinationv1.Lease](repositoryaccess.LeaseKey(repository))
+	lease, err := pass.Get[coordinationv1.Lease](volumeaccess.LeaseKey(repository))
 	if err != nil {
 		return false, err
 	}
 
-	return repositoryaccess.Holds(lease, holderKey), nil
+	return volumeaccess.Holds(lease, holderKey), nil
 }
 
 // ReleaseHolder drops holderKey from the current Repository named
@@ -210,12 +210,12 @@ func ReleaseHolder[T client.Object](pass *reconcilex.Pass[T], repositoryName, ho
 		return err
 	}
 
-	lease, err := pass.Get[coordinationv1.Lease](repositoryaccess.LeaseKey(repository))
+	lease, err := pass.Get[coordinationv1.Lease](volumeaccess.LeaseKey(repository))
 	if err != nil {
 		return err
 	}
 
-	if !repositoryaccess.Holds(lease, holderKey) {
+	if !volumeaccess.Holds(lease, holderKey) {
 		return nil
 	}
 

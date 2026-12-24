@@ -24,7 +24,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -51,7 +51,7 @@ type syncOutcome struct {
 // is left to the holder sweep.
 func heldSync(req *pass) (*repositoriesv1alpha1.RepositorySync, holdset.Holder, error) {
 	for _, holder := range req.reservations().Holders {
-		if holder.Kind != repositoryaccess.KindRepositorySync {
+		if holder.Kind != volumeaccess.KindRepositorySync {
 			continue
 		}
 

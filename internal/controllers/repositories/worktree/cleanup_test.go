@@ -28,8 +28,8 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	workspace "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -339,7 +339,7 @@ func TestDeletedVolumeReleasesLateCloneReservation(t *testing.T) {
 	require.Equal(t, "VolumeDeleted", meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
 
 	// The Lease informer delivers the clone reservation only now.
-	gate := repositoryaccess.Gate{Client: kube, Reader: kube}
+	gate := volumeaccess.Gate{Client: kube, Reader: kube}
 	_, err := holdset.Update(ctx, gate.Store(repository), func(_ client.Object, state *holdset.State) (bool, error) {
 		state.Put(repoobj.CloneHolder(worktree))
 		return true, nil

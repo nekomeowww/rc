@@ -25,12 +25,12 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 )
 
 // cloneGate admits a Worktree clone against its source Repository.
-func cloneGate(req *worktreePass) repositoryaccess.Gate {
-	return repositoryaccess.Gate{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
+func cloneGate(req *worktreePass) volumeaccess.Gate {
+	return volumeaccess.Gate{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
 }
 
 // releaseClone drops the Worktree's clone reservation on its Repository. It
@@ -45,13 +45,13 @@ func releaseClone(req *worktreePass) error {
 		return err
 	}
 
-	lease, err := req.Get[coordinationv1.Lease](repositoryaccess.LeaseKey(repository))
+	lease, err := req.Get[coordinationv1.Lease](volumeaccess.LeaseKey(repository))
 	if err != nil {
 		return err
 	}
 
 	key := repoobj.CloneHolder(worktree).Key()
-	if !repositoryaccess.Holds(lease, key) {
+	if !volumeaccess.Holds(lease, key) {
 		return nil
 	}
 

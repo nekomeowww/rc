@@ -29,8 +29,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -788,10 +788,10 @@ func TestWorktreeAdmission(t *testing.T) {
 				require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 				pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace}
 				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home, pod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
-				gate := repositoryaccess.Gate{Client: c, Reader: c}
-				admission, err := gate.Acquire(ctx, parent, repositoryaccess.Holder(repositoryaccess.KindWorkspace, workspace, repositoryaccess.Mount), true)
+				gate := volumeaccess.Gate{Client: c, Reader: c}
+				admission, err := gate.Acquire(ctx, parent, volumeaccess.Holder(volumeaccess.KindWorkspace, workspace, volumeaccess.Mount), true)
 				require.NoError(t, err)
-				require.Equal(t, repositoryaccess.Admitted, admission)
+				require.Equal(t, volumeaccess.Admitted, admission)
 
 				r := WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 				key := client.ObjectKeyFromObject(workspace)
@@ -817,9 +817,9 @@ func TestWorktreeAdmission(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, busy, "an absent Pod must release its reservation despite unavailable dependencies")
 
-				admission, err = gate.Acquire(ctx, parent, holdset.Holder{Kind: repositoryaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: repositoryaccess.Write}, true)
+				admission, err = gate.Acquire(ctx, parent, holdset.Holder{Kind: volumeaccess.KindRepositorySync, Name: "sync", UID: "sync-uid", Mode: volumeaccess.Write}, true)
 				require.NoError(t, err)
-				require.Equal(t, repositoryaccess.Admitted, admission, "sync can proceed without deleting the Workspace")
+				require.Equal(t, volumeaccess.Admitted, admission, "sync can proceed without deleting the Workspace")
 			})
 		}
 	})
@@ -980,10 +980,10 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(workspace, home, scheme))
 
 		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(parent, workspace, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
-		gate := repositoryaccess.Gate{Client: c, Reader: c}
-		admission, err := gate.Acquire(ctx, parent, repositoryaccess.Holder(repositoryaccess.KindWorkspace, workspace, repositoryaccess.Mount), true)
+		gate := volumeaccess.Gate{Client: c, Reader: c}
+		admission, err := gate.Acquire(ctx, parent, volumeaccess.Holder(volumeaccess.KindWorkspace, workspace, volumeaccess.Mount), true)
 		require.NoError(t, err)
-		require.Equal(t, repositoryaccess.Admitted, admission)
+		require.Equal(t, volumeaccess.Admitted, admission)
 
 		r := WorkspaceReconciler{Client: c, APIReader: c, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})

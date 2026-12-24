@@ -12,9 +12,9 @@ apis/metadata/*.yaml           Label and annotation registry (generates apis/kub
 pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (reconcilex, conditions, holdset, volumeclaim)
 internal/controllers/*         Control plane reconcilers (configs, devices, repositories, workspaces, needy), built on pkg/k8s/reconcilex
 internal/objects/*             Domain object logic & lifecycle helpers scoped by API group and object
+  repositories/volumeaccess    Repository volume access gate (hold set on a labeled Lease)
 internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
 internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
-internal/repositoryaccess/*    Repository volume access gate (hold set on a labeled Lease)
 internal/worktrees/*           Worktree ownership, mount access hold set, bootstrap, and clone storage planning
 internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)

@@ -1,5 +1,5 @@
-// Package repositoryaccess coordinates access to a mutable Repository volume.
-package repositoryaccess
+// Package volumeaccess coordinates access to a mutable Repository volume.
+package volumeaccess
 
 import (
 	"context"

@@ -29,7 +29,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -43,7 +43,7 @@ func TestCallBudget(t *testing.T) {
 
 		repository, source := phaseRepository(t)
 		worktree, claim, job := readyWorktree(t)
-		lease := &coordinationv1.Lease{Name: repositoryaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
+		lease := &coordinationv1.Lease{Name: volumeaccess.LeaseKey(repository).Name, Namespace: phaseNamespace}
 		base := repotest.FakeBuilder(t, repository, source, claim, job, lease, worktree).Build()
 
 		cached, live := k8stest.NewCallCounter(), k8stest.NewCallCounter()

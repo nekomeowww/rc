@@ -90,6 +90,7 @@ words:
   - Tolerations
   - topolvm
   - utilrand
+  - volumeaccess
   - volumeclaim
   - warmpool
   - workspaceadmission

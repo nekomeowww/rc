@@ -32,7 +32,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -45,13 +45,13 @@ func newOwner(kind string) client.Object {
 		return new(workspacesv1alpha1.Workspace)
 	case worktrees.KindWorktreeExec:
 		return new(repositoriesv1alpha1.WorktreeExec)
-	case repositoryaccess.KindWorktree:
+	case volumeaccess.KindWorktree:
 		return new(repositoriesv1alpha1.Worktree)
-	case repositoryaccess.KindRepositorySync:
+	case volumeaccess.KindRepositorySync:
 		return new(repositoriesv1alpha1.RepositorySync)
-	case repositoryaccess.KindRepositoryExec:
+	case volumeaccess.KindRepositoryExec:
 		return new(repositoriesv1alpha1.RepositoryExec)
-	case repositoryaccess.KindRepository:
+	case volumeaccess.KindRepository:
 		return new(repositoriesv1alpha1.Repository)
 	default:
 		return nil

@@ -49,7 +49,7 @@ import (
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -625,8 +625,8 @@ var _ = Describe("Repository PersistentVolumeClaim watch", func() {
 		Expect(k8sClient.Status().Update(ctx, repository)).To(Succeed())
 
 		// A Worktree that was force-deleted while its clone was pending.
-		gone := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "gone", UID: "gone-uid", Mode: repositoryaccess.Clone}
-		gate := repositoryaccess.Gate{Client: k8sClient, Reader: k8sClient}
+		gone := holdset.Holder{Kind: volumeaccess.KindWorktree, Name: "gone", UID: "gone-uid", Mode: volumeaccess.Clone}
+		gate := volumeaccess.Gate{Client: k8sClient, Reader: k8sClient}
 		_, err = holdset.Update(ctx, gate.Store(repository), func(_ client.Object, state *holdset.State) (bool, error) {
 			state.Put(gone)
 			return true, nil

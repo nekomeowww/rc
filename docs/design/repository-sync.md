@@ -86,7 +86,7 @@ cancels an in-flight storage operation.
 
 ## Implementation and checks
 
-- `internal/repositoryaccess`: atomic admission and consumer checks.
+- `internal/objects/repositories/volumeaccess`: atomic admission and consumer checks.
 - `internal/controllers/repositories/repositorysync`: request lifecycle and durable results.
 - `internal/controllers/repositories/repository/sync.go`: Repository status derived from the sync that holds it, and the release of its reservation.
 - `internal/objects/repositories/repository_checkout.go`: shared Git, Credential handling, and commit reporting.

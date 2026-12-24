@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -58,7 +58,7 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 		return nil, err
 	}
 
-	if message, failed := repositoryaccess.Failure(repository); failed {
+	if message, failed := volumeaccess.Failure(repository); failed {
 		return nil, errors.New(message)
 	}
 
@@ -123,7 +123,7 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 			switch condition.Reason {
 			// Planner rejections of immutable Worktree input cannot recover.
 			case worktrees.SizeTooSmall, worktrees.StorageInvalid,
-				"RepositoryNotFound", repositoryaccess.FailedReason, "VolumeClaimConflict", "VolumeClaimSpecChanged", "VolumeClaimLost", bootstrapFailedReason, "BootstrapJobConflict":
+				"RepositoryNotFound", volumeaccess.FailedReason, "VolumeClaimConflict", "VolumeClaimSpecChanged", "VolumeClaimLost", bootstrapFailedReason, "BootstrapJobConflict":
 				result = current
 				return true, nil
 			}

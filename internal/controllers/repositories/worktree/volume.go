@@ -28,7 +28,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -239,13 +239,13 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 	// A failed parent needs a user action. Report it instead of waiting, and
 	// drop any reservation so it cannot block the RepositorySync that fixes
 	// it. The Repository watch resumes creation once the parent recovers.
-	if message, failed := repositoryaccess.Failure(repository); failed {
+	if message, failed := volumeaccess.Failure(repository); failed {
 		err := releaseClone(req.Pass)
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
 
-		return reconcilex.Unhealthy(repositoryaccess.FailedReason, "%s", message), nil
+		return reconcilex.Unhealthy(volumeaccess.FailedReason, "%s", message), nil
 	}
 
 	// A clone the cached source already rejects is reported without the
@@ -275,7 +275,7 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	if admission != repositoryaccess.Admitted {
+	if admission != volumeaccess.Admitted {
 		// The Repository or its access Lease changes when the parent is
 		// ready and free, which wakes this pass.
 		return reconcilex.Unknown(reasonRepositoryNotReady, "Repository is busy or not ready for cloning"), nil

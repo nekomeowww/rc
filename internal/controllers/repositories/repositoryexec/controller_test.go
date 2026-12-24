@@ -37,7 +37,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -266,8 +266,8 @@ func TestFinalize(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(request, job, k8stest.NewScheme(t)))
 
 		c := repotest.FakeBuilder(t, parent, request, job).Build()
-		holder := repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, request, repositoryaccess.Write)
-		gate := repositoryaccess.Gate{Client: c, Reader: c}
+		holder := volumeaccess.Holder(volumeaccess.KindRepositoryExec, request, volumeaccess.Write)
+		gate := volumeaccess.Gate{Client: c, Reader: c}
 		_, err := holdset.Update(t.Context(), gate.Store(parent), func(_ client.Object, state *holdset.State) (bool, error) {
 			state.Put(holder)
 			return true, nil

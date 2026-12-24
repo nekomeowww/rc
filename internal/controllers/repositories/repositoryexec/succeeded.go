@@ -26,7 +26,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -102,9 +102,9 @@ func start(req *pass) (reconcilex.Observation, error) {
 
 	// A command must not run later against a parent that recovers after the
 	// caller gave up, so a failed parent ends this one-shot execution.
-	if message, failed := repositoryaccess.Failure(repository); failed {
+	if message, failed := volumeaccess.Failure(repository); failed {
 		req.record.Finish(nil, req.Now())
-		return reconcilex.Unhealthy(repositoryaccess.FailedReason, "%s", message), nil
+		return reconcilex.Unhealthy(volumeaccess.FailedReason, "%s", message), nil
 	}
 
 	if !conditions.ReadyAtGeneration(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady, repository.Generation, repository.Status.ObservedGeneration) || repository.Status.VolumeClaimName == "" {
@@ -119,14 +119,14 @@ func start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	holder := repositoryaccess.Holder(repositoryaccess.KindRepositoryExec, exec, repositoryaccess.Write)
+	holder := volumeaccess.Holder(volumeaccess.KindRepositoryExec, exec, volumeaccess.Write)
 
 	admission, err := oneshot.Gate(req.Pass).Acquire(req, repository, holder, true)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	if admission != repositoryaccess.Admitted {
+	if admission != volumeaccess.Admitted {
 		return reconcilex.Unknown(reasonWaitingForRepository, "Repository is in use"), nil
 	}
 

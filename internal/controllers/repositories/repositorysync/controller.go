@@ -39,7 +39,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
-	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -163,7 +163,7 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerIma
 		Pass:              p,
 		runnerImage:       runnerImage,
 		record:            record,
-		holder:            repositoryaccess.Holder(repositoryaccess.KindRepositorySync, request, repositoryaccess.Write).Key(),
+		holder:            volumeaccess.Holder(volumeaccess.KindRepositorySync, request, volumeaccess.Write).Key(),
 		repository:        repository,
 		terminalPersisted: record.Terminal() != nil,
 	}, nil

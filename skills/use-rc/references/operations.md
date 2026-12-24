@@ -10,6 +10,15 @@ rcctl -n <namespace> workspace list
 rcctl -n <namespace> ps -a --workspace <workspace>
 ```
 
+## Runtime and diagnosis
+
+```sh
+rcctl -n <namespace> workspace get <workspace>
+rcctl -n <namespace> doctor
+```
+
+`workspace get` (and `device get`) shows the Resolved Runtime from `status.runtime`: the applied RuntimeDefinition and generation (or the built-in preset), a short plan fingerprint, enabled Features with modes, consulted Feature Gates, and skipped definitions with reasons. It also shows `RuntimeResolved` and `Outdated`. `RuntimeResolved=False` (for example `RuntimeDefinitionTie` or `RuntimeSchedulingConflict`) stops a Workspace without a Pod from starting and makes `--wait` fail; a running Pod keeps running. `Outdated=True` with `RuntimeDefinitionAdvanced` means a newer plan applies when the Pod is replaced. Runtime failures are on `RuntimeReady`; `Ready` copies the first unhealthy condition. Fixing RuntimeDefinitions is an operator task: report the condition message instead of editing cluster-scoped definitions.
+
 ## Credentials
 
 ```sh

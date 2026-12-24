@@ -52,7 +52,6 @@ const (
 	// WorkspacePlanFingerprintAnnotation records the plan fingerprint of a
 	// runtime Pod; see ComputePlanFingerprint.
 	WorkspacePlanFingerprintAnnotation = workspacesv1alpha1.WorkspacePlanFingerprintAnnotation
-	WorkspaceManagedByLabel            = workspacesv1alpha1.WorkspaceManagedByLabel
 	WorkspaceImageAnnotation           = workspacesv1alpha1.WorkspaceImageAnnotation
 	WorkspaceRevisionAnnotation        = workspacesv1alpha1.WorkspaceRevisionAnnotation
 	// workspaceEnvironmentAnnotation records, on a home, the Home
@@ -323,7 +322,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		hotMountRoot = hotMountHostRoot(workspace)
 	}
 
-	podLabels := map[string]string{WorkspaceManagedByLabel: workspace.Name}
+	podLabels := map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name}
 	if resolved.DataPlane != nil {
 		podLabels[metadata.LabelWorkspaceDataPlane] = "true"
 	}

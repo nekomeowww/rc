@@ -35,6 +35,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -134,8 +135,8 @@ func TestHotMounterReadConsistencySeparation(t *testing.T) {
 		UID:        types.UID("helper-uid"),
 		Finalizers: []string{"example.com/hold"},
 		Labels: map[string]string{
-			workspaceobj.WorkspaceManagedByLabel: ws.Name,
-			hotmountpods.HelperLabel:             hotmountpods.LabelValue,
+			archiveobj.WorkspaceManagedByLabel: ws.Name,
+			hotmountpods.HelperLabel:           hotmountpods.LabelValue,
 		},
 		OwnerReferences: []metav1.OwnerReference{
 			{

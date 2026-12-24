@@ -475,7 +475,7 @@ func simulateWarmPodClaim(
 		adopted.Labels = map[string]string{}
 	}
 
-	adopted.Labels[workspaceobj.WorkspaceManagedByLabel] = ws.Name
+	adopted.Labels[archiveobj.WorkspaceManagedByLabel] = ws.Name
 	adopted.Labels[warmpods.StateLabel] = warmpods.StateClaimed
 	require.NoError(t, cli.Update(ctx, adopted))
 
@@ -500,7 +500,7 @@ func simulateWarmPodClaim(
 			pvc.Labels = map[string]string{}
 		}
 
-		pvc.Labels[workspaceobj.WorkspaceManagedByLabel] = ws.Name
+		pvc.Labels[archiveobj.WorkspaceManagedByLabel] = ws.Name
 		pvc.Labels[warmpods.StateLabel] = warmpods.StateClaimed
 		require.NoError(t, cli.Update(ctx, pvc))
 	}

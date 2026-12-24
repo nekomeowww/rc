@@ -30,6 +30,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 )
 
@@ -166,7 +167,7 @@ func buildWorkspaceGPUTemplate(
 			CoresCapacityKey:  draCfg.CoresCapacityKey,
 		},
 		Labels: map[string]string{
-			WorkspaceManagedByLabel: workspace.Name,
+			archiveobj.WorkspaceManagedByLabel: workspace.Name,
 		},
 	})
 	if err != nil {

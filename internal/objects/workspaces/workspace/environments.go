@@ -43,6 +43,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -312,7 +313,7 @@ func (ws *Workspace) SyncEnvironmentConfigMap(ctx context.Context, kube client.C
 	}
 
 	_, err = controllerutil.CreateOrPatch(ctx, kube, configMap, func() error {
-		configMap.Labels = map[string]string{workspaceobj.WorkspaceManagedByLabel: raw.Name}
+		configMap.Labels = map[string]string{archiveobj.WorkspaceManagedByLabel: raw.Name}
 		configMap.Data = data
 
 		return controllerutil.SetControllerReference(raw, configMap, kube.Scheme())

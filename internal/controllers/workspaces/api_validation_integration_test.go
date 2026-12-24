@@ -41,6 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
@@ -352,7 +353,7 @@ var _ = Describe("Workspace runtime Pod metadata API", func() {
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 
 		for _, key := range []string{
-			workspaceobj.WorkspaceManagedByLabel,
+			archiveobj.WorkspaceManagedByLabel,
 			"rc.ayaka.io/repository",
 		} {
 			workspace.Spec.PodMetadata.Labels = map[string]string{key: testForgedValue}

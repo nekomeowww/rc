@@ -51,6 +51,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -1475,7 +1476,7 @@ func TestValidateWorkspacePodMetadata(t *testing.T) {
 		{
 			name: "label managed by rc",
 			metadata: &workspacesv1alpha1.WorkspacePodMetadata{
-				Labels: map[string]string{workspaceobj.WorkspaceManagedByLabel: testForgedValue},
+				Labels: map[string]string{archiveobj.WorkspaceManagedByLabel: testForgedValue},
 			},
 			reason: workspaceobj.ReasonReservedPodMetadataKey,
 		},

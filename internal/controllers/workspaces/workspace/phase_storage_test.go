@@ -173,7 +173,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 			home := &corev1.PersistentVolumeClaim{
 				Name:      testResizeHomeClaimName,
 				Namespace: testNamespace,
-				Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name},
+				Labels:    map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name},
 				Spec: corev1.PersistentVolumeClaimSpec{
 					Resources: corev1.VolumeResourceRequirements{
 						Requests: corev1.ResourceList{
@@ -302,7 +302,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 			// The first cached read still shows the Workspace's own Home.
 			owned := foreign.DeepCopy()
 			owned.OwnerReferences = nil
-			owned.Labels = map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name}
+			owned.Labels = map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name}
 			require.NoError(t, controllerutil.SetControllerReference(workspace, owned, scheme))
 
 			kubeClient := fake.NewClientBuilder().

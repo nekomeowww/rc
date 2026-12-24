@@ -14,6 +14,7 @@ import (
 	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -154,7 +155,7 @@ func HotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.
 
 	return &corev1.Pod{
 		Name: name, Namespace: workspace.Namespace,
-		Labels: map[string]string{WorkspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: HotMountLabelValue},
+		Labels: map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: HotMountLabelValue},
 		Spec: corev1.PodSpec{
 			NodeName: helper.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
 			AutomountServiceAccountToken: &automountToken,
@@ -209,7 +210,7 @@ func HotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 
 	return &corev1.Pod{
 		Name: HotMountHelperName(workspace, mount), Namespace: workspace.Namespace,
-		Labels:      map[string]string{WorkspaceManagedByLabel: workspace.Name, HotMountHelperLabel: HotMountLabelValue},
+		Labels:      map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name, HotMountHelperLabel: HotMountLabelValue},
 		Annotations: map[string]string{HotMountSignatureAnnotation: signature, HotMountRuntimeUIDAnnotation: string(runtime.UID)},
 		Spec: corev1.PodSpec{
 			NodeName: runtime.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,

@@ -221,8 +221,8 @@ func TestHotMount(t *testing.T) {
 			Name: workspaceobj.HotMountHelperName(ws, mount), Namespace: testNamespace,
 			UID: types.UID("helper-uid"),
 			Labels: map[string]string{
-				workspaceobj.WorkspaceManagedByLabel: ws.Name,
-				hotmountpods.HelperLabel:             hotmountpods.LabelValue,
+				archiveobj.WorkspaceManagedByLabel: ws.Name,
+				hotmountpods.HelperLabel:           hotmountpods.LabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{
@@ -551,8 +551,8 @@ func TestHotMount(t *testing.T) {
 			UID:        "orphan-cleanup-uid",
 			Finalizers: []string{"example.com/keep-cleanup"},
 			Labels: map[string]string{
-				workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name,
-				hotmountpods.CleanupLabel:            hotmountpods.LabelValue,
+				archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name,
+				hotmountpods.CleanupLabel:          hotmountpods.LabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{
@@ -669,8 +669,8 @@ func TestHotMount(t *testing.T) {
 			UID:        types.UID("late-cleanup-uid"),
 			Finalizers: []string{"example.com/keep-cleanup"},
 			Labels: map[string]string{
-				workspaceobj.WorkspaceManagedByLabel: wsObj.Name,
-				hotmountpods.CleanupLabel:            hotmountpods.LabelValue,
+				archiveobj.WorkspaceManagedByLabel: wsObj.Name,
+				hotmountpods.CleanupLabel:          hotmountpods.LabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{

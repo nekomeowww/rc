@@ -44,6 +44,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -202,7 +203,7 @@ func TestRuntimeRecovery(t *testing.T) {
 		worktree := fixture.admitWriter(t, "orphan-worktree")
 		helper := &corev1.Pod{
 			Name: "orphan-helper", Namespace: fixture.workspace.Namespace,
-			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
 			OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 			Finalizers:      []string{"test/hold-mount"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 		require.NoError(t, fixture.client.Create(fixture.ctx, helper))
@@ -242,7 +243,7 @@ func TestRuntimeRecovery(t *testing.T) {
 		fixture := newRuntimeRecoveryFixture(t)
 		helper := &corev1.Pod{
 			Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
-			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
 			OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 			Finalizers:      []string{"test/mounted"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 		require.NoError(t, fixture.client.Create(fixture.ctx, helper))

@@ -33,6 +33,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
@@ -144,7 +145,7 @@ func (ws *Workspace) TryClaimWarmPoolPod(ctx context.Context, access WarmPoolAcc
 				pod.Annotations = map[string]string{}
 			}
 
-			pod.Labels[workspaceobj.WorkspaceManagedByLabel] = raw.Name
+			pod.Labels[archiveobj.WorkspaceManagedByLabel] = raw.Name
 			pod.Labels[workspaceobj.WarmPoolStateLabel] = warmpods.StateClaimed
 			// The claimed Pod adopts this Workspace's plan fingerprint on
 			// its first pass (AdoptPlanFingerprint).
@@ -242,7 +243,7 @@ func (ws *Workspace) finalizeWarmPodClaim(
 					claim.Labels = map[string]string{}
 				}
 
-				claim.Labels[workspaceobj.WorkspaceManagedByLabel] = raw.Name
+				claim.Labels[archiveobj.WorkspaceManagedByLabel] = raw.Name
 				claim.Labels[workspaceobj.WarmPoolStateLabel] = warmpods.StateClaimed
 				if pvcName == dockerPVCName {
 					claim.Labels[workspaceobj.WorkspaceVolumeRoleLabel] = workspaceobj.WorkspaceVolumeRoleEphemeralDocker

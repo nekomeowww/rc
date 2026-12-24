@@ -2503,8 +2503,8 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Name:      "warmpool-xyz-docker",
 				Namespace: testNamespace,
 				Labels: map[string]string{
-					workspaceobj.WorkspaceManagedByLabel: ws.Name,
-					roleLabel:                            roleValue,
+					archiveobj.WorkspaceManagedByLabel: ws.Name,
+					roleLabel:                          roleValue,
 				},
 				OwnerReferences: []metav1.OwnerReference{
 					{
@@ -2558,8 +2558,8 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Name:      "warmpool-abc-docker",
 				Namespace: testNamespace,
 				Labels: map[string]string{
-					workspaceobj.WorkspaceManagedByLabel: ws.Name,
-					roleLabel:                            roleValue,
+					archiveobj.WorkspaceManagedByLabel: ws.Name,
+					roleLabel:                          roleValue,
 				},
 				OwnerReferences: []metav1.OwnerReference{
 					{
@@ -2663,7 +2663,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Name:      workspaceobj.WorkspaceDockerEphemeralClaimName(ws.Name),
 				Namespace: testNamespace,
 				Labels: map[string]string{
-					workspaceobj.WorkspaceManagedByLabel:  ws.Name,
+					archiveobj.WorkspaceManagedByLabel:    ws.Name,
 					workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
 				},
 				OwnerReferences: []metav1.OwnerReference{
@@ -2739,7 +2739,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Name:      "warmpool-block-docker",
 				Namespace: testNamespace,
 				Labels: map[string]string{
-					workspaceobj.WorkspaceManagedByLabel:  ws.Name,
+					archiveobj.WorkspaceManagedByLabel:    ws.Name,
 					workspaceobj.WorkspaceVolumeRoleLabel: workspaceobj.WorkspaceVolumeRoleEphemeralDocker,
 				},
 				OwnerReferences: []metav1.OwnerReference{
@@ -3217,13 +3217,13 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		ownedStale := &resourcev1.ResourceClaimTemplate{
 			Namespace:       testDRANamespace,
 			Name:            "ws-sysbox-gpu-00000000",
-			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
 		}
 		foreignLabeled := &resourcev1.ResourceClaimTemplate{
 			Namespace: testDRANamespace,
 			Name:      "foreign-template",
-			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
+			Labels:    map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name},
 		}
 
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, ownedStale, foreignLabeled).Build()
@@ -3313,7 +3313,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		ownedStale := &resourcev1.ResourceClaimTemplate{
 			Namespace:       testDRANamespace,
 			Name:            "ws-mode-flip-gpu-12345678",
-			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
 		}
 
@@ -3395,7 +3395,7 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 		ownedStale := &resourcev1.ResourceClaimTemplate{
 			Namespace:       testDRANamespace,
 			Name:            "ws-pod-alive-gpu-oldhash1",
-			Labels:          map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, workspacesv1alpha1.SchemeGroupVersion.WithKind("Workspace"))},
 		}
 
@@ -3800,7 +3800,7 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 		assertions := assert.New(t)
 		pod := &corev1.Pod{
 			Labels: map[string]string{
-				workspaceobj.WorkspaceManagedByLabel: testWorkspaceName,
+				archiveobj.WorkspaceManagedByLabel: testWorkspaceName,
 			},
 			Annotations: map[string]string{
 				workspaceobj.WorkspacePlanFingerprintAnnotation: "topology",
@@ -3809,8 +3809,8 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 
 		changed := workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
 			Labels: map[string]string{
-				testTenantLabel:                      testTenantA,
-				workspaceobj.WorkspaceManagedByLabel: testForgedValue,
+				testTenantLabel:                    testTenantA,
+				archiveobj.WorkspaceManagedByLabel: testForgedValue,
 			},
 			Annotations: map[string]string{
 				testDoNotDisrupt: testTrueValue,
@@ -3819,7 +3819,7 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 		})
 
 		assertions.True(changed, "apply new keys")
-		assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "rc label wins over a reserved user key")
+		assertions.Equal(testWorkspaceName, pod.Labels[archiveobj.WorkspaceManagedByLabel], "rc label wins over a reserved user key")
 		assertions.Equal("topology", pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "rc annotation wins over a reserved user key")
 		assertions.Equal(testTenantA, pod.Labels[testTenantLabel])
 		assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt])
@@ -3838,7 +3838,7 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 		assertions.NotContains(pod.Annotations, testDoNotDisrupt)
 		assertions.Equal("42", pod.Annotations[testCostCenter])
 		assertions.Equal("keep", pod.Annotations[testForeignAnnotation], "keep keys that rc did not apply")
-		assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel])
+		assertions.Equal(testWorkspaceName, pod.Labels[archiveobj.WorkspaceManagedByLabel])
 
 		assertions.True(workspaceobj.ApplyWorkspacePodMetadata(pod, nil), "clearing podMetadata removes the applied keys")
 		assertions.NotContains(pod.Annotations, testCostCenter)
@@ -3891,7 +3891,7 @@ func TestWorkspacePodMetadata(t *testing.T) {
 		requirements.NoError(fixture.client.Get(ctx, fixture.key, pod), "create the runtime Pod")
 		assertions.Equal(testTenantA, pod.Labels[testTenantLabel], "apply user labels at creation")
 		assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt], "apply user annotations at creation")
-		assertions.Equal(fixture.workspace.Name, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "keep the rc label")
+		assertions.Equal(fixture.workspace.Name, pod.Labels[archiveobj.WorkspaceManagedByLabel], "keep the rc label")
 		fingerprint := pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation]
 		requirements.NotEmpty(fingerprint)
 
@@ -3914,7 +3914,7 @@ func TestWorkspacePodMetadata(t *testing.T) {
 		assertions.Equal("42", updated.Annotations[testCostCenter], "add an annotation in place")
 		assertions.NotContains(updated.Annotations, testDoNotDisrupt, "remove an annotation dropped from the spec")
 		assertions.Equal("keep", updated.Annotations[testForeignAnnotation], "keep annotations rc did not apply")
-		assertions.Equal(fixture.workspace.Name, updated.Labels[workspaceobj.WorkspaceManagedByLabel])
+		assertions.Equal(fixture.workspace.Name, updated.Labels[archiveobj.WorkspaceManagedByLabel])
 		assertions.Equal(workspaceobj.ReasonStarting, fixture.readyReason(t))
 	})
 
@@ -4782,7 +4782,7 @@ func TestWorkspacePodResize(t *testing.T) {
 		home := &corev1.PersistentVolumeClaim{
 			Name:      testResizeHomeClaimName,
 			Namespace: testNamespace,
-			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name},
+			Labels:    map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{
@@ -5063,7 +5063,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			home := &corev1.PersistentVolumeClaim{
 				Name:      testResizeHomeClaimName,
 				Namespace: testNamespace,
-				Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: workspace.Name},
+				Labels:    map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name},
 				Spec: corev1.PersistentVolumeClaimSpec{
 					Resources: corev1.VolumeResourceRequirements{
 						Requests: corev1.ResourceList{

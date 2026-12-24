@@ -1398,7 +1398,7 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 		secret := &corev1.Secret{
 			Name:      key.Name,
 			Namespace: ws.Namespace,
-			Labels:    map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name},
+			Labels:    map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name},
 			Type:      corev1.SecretTypeOpaque,
 		}
 		expiresAt := creds.ApplyToSecret(secret, repoPass, fallbackExpiry)

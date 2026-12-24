@@ -581,7 +581,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 		helper := &corev1.Pod{
 			Name: "lost-writer-helper", Namespace: ws.Namespace,
-			Labels: map[string]string{workspaceobj.WorkspaceManagedByLabel: ws.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
+			Labels: map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
 		requirements.NoError(controllerutil.SetControllerReference(ws, helper, scheme))
 		requirements.NoError(kubeClient.Create(ctx, helper))
 

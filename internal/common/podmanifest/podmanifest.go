@@ -14,10 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package podmanifest holds the constants the manager writes into rc runtime
-// Pods and rc-kube reads inside them: ports, paths, and subcommand names that
-// both sides must agree on. It holds constants only.
+// Package podmanifest is the wire contract between the manager and rc-kube
+// inside rc runtime Pods: the Pod Manifest that says which Modules run in each
+// container (manifest.go), the Module report rc-kube writes back
+// (report.go), and the ports, paths, and subcommand names both sides must
+// agree on.
 package podmanifest
+
+// RuntimeContainerName is the name of the Workspace runtime container, the
+// container that runs rc-kube serve and its Module host.
+const RuntimeContainerName = "rc-kube"
 
 // DefaultInternalLifecyclePort is the dedicated controller-only internal
 // gRPC port served by rc-kube inside Device Pods. It is never advertised in

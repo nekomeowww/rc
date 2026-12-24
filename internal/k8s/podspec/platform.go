@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
@@ -33,7 +34,7 @@ const EnvironmentRoot = envspec.DefaultOverlayMountRoot
 const RCKubeExecutable = RCKubeDirectory + "/" + runtimeContainerName
 
 const (
-	runtimeContainerName = "rc-kube"
+	runtimeContainerName = podmanifest.RuntimeContainerName
 	// imageExecutable is the rc-kube that an image provides on PATH. Linux
 	// runtime Pods created before the controller injected rc-kube use it.
 	imageExecutable        = runtimeContainerName

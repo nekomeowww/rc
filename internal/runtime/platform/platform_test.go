@@ -584,3 +584,64 @@ func TestPrepareHomeMounts(t *testing.T) {
 		}
 	})
 }
+
+func TestEnvironmentPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		os         corev1.OSName
+		mount      string
+		config     string
+		file       string
+		executable string
+	}{
+		{
+			os:         corev1.Linux,
+			mount:      testPrefixPath,
+			config:     "/run/rc/environments",
+			file:       "/run/rc/environments/activation.json",
+			executable: RCKubeExecutable,
+		},
+		{
+			os:         corev1.Windows,
+			mount:      `C:\opt\rc\envs\py`,
+			config:     `C:\run\rc\environments`,
+			file:       `C:\run\rc\environments\activation.json`,
+			executable: windowsExecutable,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.os), func(t *testing.T) {
+			t.Parallel()
+
+			runtime, err := Resolve(Target{OS: tt.os})
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.mount, runtime.EnvironmentMountPath("py"))
+			assert.Equal(t, tt.config, runtime.EnvironmentConfigPath())
+			assert.Equal(t, tt.file, runtime.EnvironmentConfigFile("activation.json"))
+			assert.Equal(t, tt.executable, runtime.Executable())
+		})
+	}
+}
+
+func TestFromPodFindsTheRCKubeOfThePod(t *testing.T) {
+	t.Parallel()
+
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+	injected, err := runtime.WorkspacePod(testRCKubeIntent())
+	require.NoError(t, err)
+
+	restored, err := FromPod(injected)
+	require.NoError(t, err)
+	assert.Equal(t, RCKubeExecutable, restored.ProcessTarget("development", injected.Name, runtimeContainerName).Executable)
+
+	// A Pod that an older controller created runs rc-kube from the image PATH.
+	legacy := injected.DeepCopy()
+	legacy.Spec.InitContainers = legacy.Spec.InitContainers[1:]
+	legacy.Spec.Containers[0].Command = []string{"rc-kube", serveCommand}
+	restored, err = FromPod(legacy)
+	require.NoError(t, err)
+	assert.Equal(t, "rc-kube", restored.ProcessTarget("development", legacy.Name, runtimeContainerName).Executable, "keep using the rc-kube of a running older Pod")
+}

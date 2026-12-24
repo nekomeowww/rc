@@ -52,3 +52,5 @@ func newTestSupervisor(t *testing.T, stateDirectory string, stopGrace time.Durat
 
 	return supervisor
 }
+
+const missingStartCommand = "command-must-not-run"

@@ -503,7 +503,9 @@ var _ = Describe("WorkspaceEnvironment revisions", func() {
 			ShellHooks:  []workspacesv1alpha1.EnvironmentActivationShellHook{{Name: "aliases", Script: testHookScript}},
 		}), "the derived activation, then the spec's, with the hook body recorded")
 		Expect(committed.Status.Activation).To(Equal(entry.Activation))
-		Expect(workspaceobj.FindEnvironmentRevision(committed.Status, 1)).To(BeNil(), "the blank revision it was drafted from holds nothing, and nothing pins it")
+		// The pass after the promotion is persisted collects the revision it
+		// replaced.
+		Expect(workspaceobj.FindEnvironmentRevision(fixture.reconcile(environment).Status, 1)).To(BeNil(), "the blank revision it was drafted from holds nothing, and nothing pins it")
 
 		revision, err := fixture.configMap("py-rev-2")
 		Expect(err).NotTo(HaveOccurred())

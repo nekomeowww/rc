@@ -64,6 +64,11 @@ const (
 // under envtest.
 var errNoLifecycle = errors.New("no lifecycle service under envtest")
 
+func TestMain(m *testing.M) {
+	ctrllog.SetLogger(logr.Discard())
+	os.Exit(m.Run())
+}
+
 func newScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 
@@ -81,8 +86,6 @@ func newScheme(t *testing.T) *runtime.Scheme {
 // returns a direct client.
 func startEnv(t *testing.T) client.Client {
 	t.Helper()
-
-	ctrllog.SetLogger(logr.Discard())
 
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "config", "crd", "bases")},
@@ -153,7 +156,7 @@ func startEnv(t *testing.T) client.Client {
 func newNamespace(t *testing.T, c client.Client) string {
 	t.Helper()
 
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "devices-"}}
+	ns := &corev1.Namespace{GenerateName: "devices-"}
 	require.NoError(t, c.Create(t.Context(), ns))
 
 	return ns.Name
@@ -161,7 +164,7 @@ func newNamespace(t *testing.T, c client.Client) string {
 
 func deviceDefinition() *devicesv1alpha1.DeviceDefinition {
 	return &devicesv1alpha1.DeviceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "iphone-duo-ios-27-2"},
+		Name: "iphone-duo-ios-27-2",
 		Spec: devicesv1alpha1.DeviceDefinitionSpec{
 			Platform: devicesv1alpha1.DevicePlatformAppleiOS,
 			Driver: devicedef.DriverConfig{
@@ -199,7 +202,7 @@ func deviceDefinition() *devicesv1alpha1.DeviceDefinition {
 func takeOver(t *testing.T, c client.Client, obj client.Object) {
 	t.Helper()
 
-	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "foreign-", Namespace: obj.GetNamespace()}}
+	owner := &corev1.ConfigMap{GenerateName: "foreign-", Namespace: obj.GetNamespace()}
 	require.NoError(t, c.Create(t.Context(), owner))
 
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
@@ -217,7 +220,8 @@ func takeOver(t *testing.T, c client.Client, obj client.Object) {
 
 func conditionReason(c client.Client, obj client.Object, conds func() []metav1.Condition, condType string) func() string {
 	return func() string {
-		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
+		err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)
+		if err != nil {
 			return err.Error()
 		}
 
@@ -233,7 +237,8 @@ func conditionReason(c client.Client, obj client.Object, conds func() []metav1.C
 // it.
 func controlledBy(c client.Client, obj client.Object, owner metav1.Object) func() bool {
 	return func() bool {
-		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
+		err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)
+		if err != nil {
 			return false
 		}
 
@@ -249,7 +254,8 @@ func settle(t *testing.T, c client.Client, obj client.Object) {
 	last, since := "", time.Now()
 
 	require.Eventually(t, func() bool {
-		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
+		err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)
+		if err != nil {
 			return false
 		}
 
@@ -262,6 +268,8 @@ func settle(t *testing.T, c client.Client, obj client.Object) {
 }
 
 func TestOwnershipConflictWatches(t *testing.T) {
+	t.Parallel()
+
 	c := startEnv(t)
 	require.NoError(t, c.Create(t.Context(), deviceDefinition()))
 
@@ -278,16 +286,18 @@ func TestOwnershipConflictWatches(t *testing.T) {
 	// owner controls now wakes the Devices and pools that report an
 	// ownership conflict in its namespace.
 	t.Run("recreates the Device Service after a foreign Service is deleted", func(t *testing.T) {
+		t.Parallel()
+
 		ns := newNamespace(t, c)
 		dev := &devicesv1alpha1.Device{
-			ObjectMeta: metav1.ObjectMeta{Name: "duo-service", Namespace: ns},
+			Name: "duo-service", Namespace: ns,
 			Spec: devicesv1alpha1.DeviceSpec{
 				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: deviceDefinition().Name},
 			},
 		}
 		require.NoError(t, c.Create(t.Context(), dev))
 
-		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: deviceobj.DeviceServiceName(dev.Name), Namespace: ns}}
+		svc := &corev1.Service{Name: deviceobj.DeviceServiceName(dev.Name), Namespace: ns}
 		require.Eventually(t, controlledBy(c, svc, dev), waitTimeout, waitInterval, "the Device creates its Service")
 
 		takeOver(t, c, svc)
@@ -298,14 +308,16 @@ func TestOwnershipConflictWatches(t *testing.T) {
 		settle(t, c, dev)
 		require.NoError(t, c.Delete(t.Context(), svc))
 
-		svc = &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: deviceobj.DeviceServiceName(dev.Name), Namespace: ns}}
+		svc = &corev1.Service{Name: deviceobj.DeviceServiceName(dev.Name), Namespace: ns}
 		assert.Eventually(t, controlledBy(c, svc, dev), waitTimeout, waitInterval, "the Device wakes and creates its Service again")
 	})
 
 	t.Run("recreates the pool GPU template after a foreign template is deleted", func(t *testing.T) {
+		t.Parallel()
+
 		ns := newNamespace(t, c)
 		pool := &devicesv1alpha1.DeviceWarmPool{
-			ObjectMeta: metav1.ObjectMeta{Name: "duo-gpu", Namespace: ns},
+			Name: "duo-gpu", Namespace: ns,
 			Spec: devicesv1alpha1.DeviceWarmPoolSpec{
 				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: deviceDefinition().Name},
 				Replicas:      1,
@@ -325,6 +337,7 @@ func TestOwnershipConflictWatches(t *testing.T) {
 		// The pool reports the conflict once it needs the template again.
 		var pods corev1.PodList
 		require.NoError(t, c.List(t.Context(), &pods, client.InNamespace(ns)))
+
 		for i := range pods.Items {
 			require.NoError(t, c.Delete(t.Context(), &pods.Items[i], client.GracePeriodSeconds(0)))
 		}
@@ -336,12 +349,14 @@ func TestOwnershipConflictWatches(t *testing.T) {
 		settle(t, c, pool)
 		require.NoError(t, c.Delete(t.Context(), tmpl))
 
-		tmpl = &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: tmpl.Name, Namespace: ns}}
+		tmpl = &resourcev1.ResourceClaimTemplate{Name: tmpl.Name, Namespace: ns}
 		assert.Eventually(t, controlledBy(c, tmpl, pool), waitTimeout, waitInterval, "the pool wakes and creates its GPU template again")
 	})
 }
 
 func TestWorkspaceManifestWatch(t *testing.T) {
+	t.Parallel()
+
 	c := startEnv(t)
 	require.NoError(t, c.Create(t.Context(), deviceDefinition()))
 
@@ -357,9 +372,11 @@ func TestWorkspaceManifestWatch(t *testing.T) {
 	// A change to a Secret labeled as a Workspace devices Secret now wakes
 	// the Devices of its namespace that attach to that Workspace.
 	t.Run("restores a deleted Workspace devices Secret", func(t *testing.T) {
+		t.Parallel()
+
 		ns := newNamespace(t, c)
 		dev := &devicesv1alpha1.Device{
-			ObjectMeta: metav1.ObjectMeta{Name: "duo-manifest", Namespace: ns},
+			Name: "duo-manifest", Namespace: ns,
 			Spec: devicesv1alpha1.DeviceSpec{
 				DefinitionRef: devicesv1alpha1.DeviceDefinitionRef{Name: deviceDefinition().Name},
 				Attachments: []devicesv1alpha1.DeviceWorkspaceAttachment{
@@ -376,7 +393,8 @@ func TestWorkspaceManifestWatch(t *testing.T) {
 		hasToken := func() bool {
 			var sec corev1.Secret
 
-			if err := c.Get(context.Background(), key, &sec); err != nil {
+			err := c.Get(context.Background(), key, &sec)
+			if err != nil {
 				return false
 			}
 

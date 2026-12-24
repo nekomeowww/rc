@@ -83,7 +83,7 @@ func TestDeviceDetach(t *testing.T) {
 		dev.Spec.Attachments = []devicesv1alpha1.DeviceWorkspaceAttachment{
 			{
 				WorkspaceName: "ws-lag",
-				Alias:         "duo",
+				Alias:         "lag",
 			},
 		}
 		h := newHarness(t, []client.Object{sampleDeviceDefinition(), dev})
@@ -102,7 +102,7 @@ func TestDeviceDetach(t *testing.T) {
 
 		manifest, data := manifestOf(t, h, "ws-lag")
 		assert.Empty(t, manifest.Devices, "the detached Device has no entry")
-		assert.NotContains(t, data, "token-duo", "the detached Device's token is revoked")
+		assert.NotContains(t, data, "token-lag", "the detached Device's token is revoked")
 		assert.Empty(t, h.device(dev.Name).Status.AttachedWorkspaces)
 	})
 }

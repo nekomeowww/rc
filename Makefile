@@ -288,7 +288,7 @@ cleanup-kind: ## Tear down a named Kind cluster.
 cleanup-test-e2e: cleanup-kind ## Tear down the Kind cluster used for e2e tests.
 
 .PHONY: lint
-lint: golangci-lint check-test-layout ## Run golangci-lint linter and the test layout check
+lint: golangci-lint check-test-layout lint-arch ## Run golangci-lint linter, the test layout check, and the import boundary check
 	# Keep formatters out of the goanalysis runner: goimports currently fails
 	# there with Go 1.26, while golangci-lint's dedicated fmt command is stable.
 	@for mod in $(GO_MODULES); do \
@@ -309,14 +309,14 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
 
-# Architecture governance and metrics targets (opt-in; not part of make lint).
+# Architecture governance and metrics targets. lint-arch runs as part of make lint; arch-metrics is opt-in.
 GODA ?= go run github.com/loov/goda@latest
 GOCOGNIT ?= go run github.com/uudashr/gocognit/cmd/gocognit@latest
 ARCH_COGNIT_TOP ?= 20
 
 .PHONY: lint-arch
 lint-arch: ## Enforce package and binary import boundaries.
-	go test -count=1 -run TestPackageImportBoundaries ./cmd/rc-manager
+	go test -count=1 ./test/arch
 
 .PHONY: arch-metrics
 arch-metrics: lint-arch ## Report package dependency graph stats (goda) and top cognitive complexity hotspots (gocognit).

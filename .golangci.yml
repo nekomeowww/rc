@@ -226,6 +226,13 @@ linters:
       - linters:
           - noctx
         path: test/utils/
+      # Zones, rules, and exceptions are data tables, where repeated paths
+      # read better inline than as constants; go list -json names its fields
+      # after the Go struct fields.
+      - linters:
+          - goconst
+          - tagliatelle
+        path: test/arch/
       # Tests build expected values with literals freely.
       - linters:
           - revive

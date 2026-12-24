@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/test/utils"
 )
 
@@ -109,6 +110,19 @@ var _ = Describe("Workspace runtime", func() {
 				service := findService(g, runtimeProcesses(g, workspaceNamespace, quietName))
 				g.Expect(service.Phase).To(Equal("Running"))
 				g.Expect(service.Command).To(ContainElement(ContainSubstring("sleep 3600")))
+			}, time.Minute, pollInterval).Should(Succeed())
+
+			By("listing every enabled Module of the runtime container as Running")
+			Eventually(func(g Gomega) {
+				report := runtimeModules(g, workspaceNamespace, quietName)
+				g.Expect(report.Cause).To(BeEmpty())
+				g.Expect(report.Modules).To(ContainElements(
+					SatisfyAll(HaveField("Name", "supervisor"), HaveField("State", podmanifest.ModuleRunning)),
+					SatisfyAll(HaveField("Name", "opsserver"), HaveField("State", podmanifest.ModuleRunning)),
+				))
+				for _, module := range report.Modules {
+					g.Expect(module.State).To(BeElementOf(podmanifest.ModuleRunning, podmanifest.ModuleDisabled), "Module %s", module.Name)
+				}
 			}, time.Minute, pollInterval).Should(Succeed())
 
 			By("waiting for the idle suspension")
@@ -441,6 +455,17 @@ func runtimeProcesses(g Gomega, ns, name string) []processEntry {
 	entries := []processEntry{}
 	g.Expect(json.Unmarshal([]byte(output), &entries)).To(Succeed(), "unexpected process list %q", output)
 	return entries
+}
+
+// runtimeModules lists the Module table of the runtime container through Pod
+// exec and the local Supervisor socket.
+func runtimeModules(g Gomega, ns, name string) podmanifest.ModuleReport {
+	pod := workspaceField(g, ns, name, "{.status.podName}")
+	output, err := utils.Kubectl("exec", pod, "-n", ns, "-c", "rc-kube", "--", "/opt/rc/bin/rc-kube", "modules", "-o", "json")
+	g.Expect(err).NotTo(HaveOccurred())
+	var report podmanifest.ModuleReport
+	g.Expect(json.Unmarshal([]byte(output), &report)).To(Succeed(), "unexpected Module table %q", output)
+	return report
 }
 
 func findService(g Gomega, entries []processEntry) processEntry {

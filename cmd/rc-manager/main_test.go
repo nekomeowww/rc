@@ -18,6 +18,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
@@ -372,4 +374,43 @@ func diffSortedStrings(left, right []string) []string {
 	}
 
 	return diff
+}
+
+// TestReconcileHooksWiring checks that every controller package that builds
+// a reconcilex Reconciler takes the hooks runManager attaches to the manager,
+// so no controller is left out of tracing and metering.
+func TestReconcileHooksWiring(t *testing.T) {
+	t.Parallel()
+
+	builds := map[string]bool{}
+	wired := map[string]bool{}
+
+	root := filepath.Join("..", "..", "internal", "controllers")
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+
+		pkg := filepath.Dir(path)
+		if strings.Contains(string(src), "reconcilex.New(") {
+			builds[pkg] = true
+		}
+
+		if strings.Contains(string(src), "reconcilex.WithManagerHooks(mgr)") {
+			wired[pkg] = true
+		}
+
+		return nil
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, builds)
+
+	for pkg := range builds {
+		assert.True(t, wired[pkg], "%s builds a reconcilex Reconciler without reconcilex.WithManagerHooks(mgr)", pkg)
+	}
 }

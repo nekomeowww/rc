@@ -490,7 +490,13 @@ Code also has to read top to bottom: a reader sees which options go in, what wor
 - **Options are data.** An `Option` only records a value. Work that can fail or does I/O (reading a file, building a transport, dialing) happens in the constructor or in the action that needs it and returns its error there. Do not store an error on the value for later methods to check.
 - **Methods are straight lines:** parse and validate, act, map the result, with early returns. Build a call's configuration once, in the constructor, instead of re-assembling it in a private helper on every call. Add a private helper only when it names a real concept or removes real duplication.
 - **Repeated mechanics get one utility.** Environment maps (merge, resolve, flatten to `KEY=value`), archive handling, and similar low-level work repeated across call sites belong in one named, tested helper, so domain code reads as domain steps.
-- **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, ordering, or error handling make it clearer.
+- **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.Values`, `lo.GroupBy`, `lo.EveryBy`, `lo.Uniq`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, several outputs, ordering, or error handling make it clearer.
+- **A membership map is a set.** Use `set.Set[K]` from `golang.org/x/exp/collection/set` (`set.Of`, `set.Collect`, `Insert`, `Contains`, `Intersection`) for a `map[K]bool` or `map[K]struct{}` that only answers "is this key present?". A map whose values carry data stays a map.
+- **Build empty maps and slices with `make`.** Write `make(map[K]V)` and `make([]T, 0)`, not `map[K]V{}` or `[]T{}`. A literal with elements, a struct literal, and a deliberate `var x []T` nil slice are fine.
+- **No `fmt` for plain conversion.** When the only formatting is string concatenation or an integer, use `+`, `strconv.Itoa`, `strconv.FormatInt`, `strconv.Quote`, and `errors.New(...)`. Keep `fmt` for `%w`, `%v` of structs, `%x`, width, or precision.
+- **Trust your own constructors.** Do not nil-check a receiver or parameter that only the package's constructor can produce: a nil there is a programmer error and should panic. Nil checks stay for values that are nil by design (optional dependencies, a nil map meaning "none", API results) and where a nil would otherwise panic later on a hot path instead of at startup.
+
+`perfsprint` in `.golangci.yml` reports single-verb `fmt` calls. The `revive` `enforce-map-style` and `enforce-slice-style` rules are configured there but stay disabled until the existing empty literals are converted. The `design/go-*` alint rules review the rest.
 
 ### Kubernetes Struct Merging, Validation & Controller Planning
 

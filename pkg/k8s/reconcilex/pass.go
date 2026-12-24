@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -336,10 +337,10 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 	var listOpts client.ListOptions
 	listOpts.ApplyOptions(opts)
 
-	listed := make(map[client.ObjectKey]bool, len(items))
+	listed := make(set.Set[client.ObjectKey], len(items))
 	for _, item := range items {
 		if obj, ok := item.(client.Object); ok {
-			listed[client.ObjectKeyFromObject(obj)] = true
+			listed.Insert(client.ObjectKeyFromObject(obj))
 		}
 	}
 
@@ -347,7 +348,7 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 	// the ones this list can show, so a pass makes no read for the children
 	// of another parent.
 	keys := p.exp.pending(itemGVK, func(key client.ObjectKey, written client.Object) bool {
-		if listed[key] {
+		if listed.Contains(key) {
 			return true
 		}
 
@@ -884,7 +885,7 @@ func mergeStrings(dst, src map[string]string) map[string]string {
 
 	out := maps.Clone(dst)
 	if out == nil {
-		out = map[string]string{}
+		out = make(map[string]string)
 	}
 
 	maps.Copy(out, src)

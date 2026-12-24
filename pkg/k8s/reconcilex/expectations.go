@@ -160,7 +160,7 @@ func (e *expectations) put(k expectationKey, exp expectation) {
 	defer e.mu.Unlock()
 
 	if e.entries == nil {
-		e.entries = map[expectationKey]expectation{}
+		e.entries = make(map[expectationKey]expectation)
 	}
 
 	// A pass drops an expectation when it reads the key again, but a child

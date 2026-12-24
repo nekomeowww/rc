@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -131,7 +132,7 @@ func (s *ConditionSet) DeriveReady(conds []metav1.Condition, generation int64, c
 		case cond == nil:
 			ready.Status = metav1.ConditionUnknown
 			ready.Reason = ReasonNotObserved
-			ready.Message = fmt.Sprintf("Condition %s has not been observed", t.Name)
+			ready.Message = "Condition " + t.Name + " has not been observed"
 
 			return ready
 		case cond.ObservedGeneration != generation:
@@ -188,38 +189,38 @@ func (s *ConditionSet) validate() error {
 		errs = append(errs, errors.New("condition set: ReadyReason is empty"))
 	}
 
-	seen := map[string]bool{}
+	seen := make(set.Set[string], len(s.Types))
 	for _, t := range s.Types {
 		switch {
 		case t.Name == "":
 			errs = append(errs, errors.New("condition set: a condition type has an empty name"))
 		case t.Name == s.Ready:
-			errs = append(errs, fmt.Errorf("condition set: %s is derived and must not be declared", t.Name))
-		case seen[t.Name]:
-			errs = append(errs, fmt.Errorf("condition set: %s is declared twice", t.Name))
+			errs = append(errs, errors.New("condition set: "+t.Name+" is derived and must not be declared"))
+		case seen.Contains(t.Name):
+			errs = append(errs, errors.New("condition set: "+t.Name+" is declared twice"))
 		}
 
 		if t.Polarity != TrueIsHealthy && t.Polarity != FalseIsHealthy {
 			errs = append(errs, fmt.Errorf("condition set: %s has an unknown polarity %d", t.Name, t.Polarity))
 		}
 
-		seen[t.Name] = true
+		seen.Insert(t.Name)
 	}
 
-	retained := map[string]bool{}
+	retained := make(set.Set[string], len(s.Retained))
 	for _, name := range s.Retained {
 		switch {
 		case name == "":
 			errs = append(errs, errors.New("condition set: a retained condition has an empty name"))
 		case name == s.Ready:
-			errs = append(errs, fmt.Errorf("condition set: %s is derived and must not be retained", name))
-		case seen[name]:
-			errs = append(errs, fmt.Errorf("condition set: %s is declared and retained", name))
-		case retained[name]:
-			errs = append(errs, fmt.Errorf("condition set: %s is retained twice", name))
+			errs = append(errs, errors.New("condition set: "+name+" is derived and must not be retained"))
+		case seen.Contains(name):
+			errs = append(errs, errors.New("condition set: "+name+" is declared and retained"))
+		case retained.Contains(name):
+			errs = append(errs, errors.New("condition set: "+name+" is retained twice"))
 		}
 
-		retained[name] = true
+		retained.Insert(name)
 	}
 
 	return errors.Join(errs...)

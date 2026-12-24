@@ -64,7 +64,7 @@ func (g *staleGuard) record(key client.ObjectKey, superseded []string) {
 	defer g.mu.Unlock()
 
 	if g.versions == nil {
-		g.versions = map[client.ObjectKey][]string{}
+		g.versions = make(map[client.ObjectKey][]string)
 	}
 
 	g.versions[key] = append(g.versions[key], superseded...)

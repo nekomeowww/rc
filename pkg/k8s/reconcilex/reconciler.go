@@ -111,7 +111,7 @@ func New[T client.Object, S any](name string, kube *Kube, ctl *Controller[T, S],
 	}
 
 	if kube == nil || kube.cached == nil {
-		return nil, fmt.Errorf("controller %s: Kube has no client", name)
+		return nil, errors.New("controller " + name + ": Kube has no client")
 	}
 
 	var cfg options

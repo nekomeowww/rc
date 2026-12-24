@@ -1,0 +1,568 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcilex_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+const (
+	labelReplicaOf = "example.com/replica-of"
+	labelState     = "example.com/state"
+	stateIdle      = "idle"
+	stateClaimed   = "claimed"
+	spareName      = "spare"
+	replicaName    = "replica"
+)
+
+// staleCache freezes what the cache returns for Pods: while frozen, Get
+// and List of Pods answer from the snapshot taken at freeze time, the way an
+// informer that has not seen the latest writes does. Writes still reach the
+// fake API server.
+type staleCache struct {
+	mu     sync.Mutex
+	frozen bool
+	pods   map[client.ObjectKey]*corev1.Pod
+}
+
+func (c *staleCache) freeze(t *testing.T, reader client.Client) {
+	t.Helper()
+
+	var list corev1.PodList
+	require.NoError(t, reader.List(context.Background(), &list))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.frozen = true
+	c.pods = map[client.ObjectKey]*corev1.Pod{}
+
+	for i := range list.Items {
+		c.pods[client.ObjectKeyFromObject(&list.Items[i])] = list.Items[i].DeepCopy()
+	}
+}
+
+func (c *staleCache) thaw() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.frozen = false
+}
+
+func (c *staleCache) funcs() interceptor.Funcs {
+	return interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+
+			pod, isPod := obj.(*corev1.Pod)
+			if !isPod || !c.frozen {
+				return cl.Get(ctx, key, obj, opts...)
+			}
+
+			cached, ok := c.pods[key]
+			if !ok {
+				return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
+			}
+
+			cached.DeepCopyInto(pod)
+
+			return nil
+		},
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+
+			pods, isPods := list.(*corev1.PodList)
+			if !isPods || !c.frozen {
+				return cl.List(ctx, list, opts...)
+			}
+
+			var listOpts client.ListOptions
+			listOpts.ApplyOptions(opts)
+
+			pods.Items = nil
+
+			for _, pod := range c.pods {
+				if listOpts.Namespace != "" && pod.Namespace != listOpts.Namespace {
+					continue
+				}
+
+				if listOpts.LabelSelector != nil && !listOpts.LabelSelector.Matches(labels.Set(pod.Labels)) {
+					continue
+				}
+
+				pods.Items = append(pods.Items, *pod.DeepCopy())
+			}
+
+			return nil
+		},
+	}
+}
+
+func reconcileRequest(name string) ctrl.Request {
+	return ctrl.Request{Namespace: testNamespace, Name: name}
+}
+
+// replicaPhase keeps want idle replica Pods of the Widget, counted from a
+// cached List.
+func replicaPhase(want int, created *int) reconcilex.Phase[*widgetPass] {
+	return reconcilex.Phase[*widgetPass]{
+		Name: "Replicas",
+		Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			w := s.Object()
+
+			pods, err := s.List[corev1.PodList](
+				client.InNamespace(w.Namespace),
+				client.MatchingLabels{labelReplicaOf: w.Name, labelState: stateIdle},
+			)
+			if err != nil {
+				return reconcilex.Observation{}, err
+			}
+
+			for n := len(pods.Items); n < want; n++ {
+				*created++
+
+				err = s.Create(&corev1.Pod{
+					Namespace: w.Namespace,
+					Name:      fmt.Sprintf("%s-replica-%d", w.Name, *created),
+					Labels:    map[string]string{labelReplicaOf: w.Name, labelState: stateIdle},
+					Spec:      corev1.PodSpec{Containers: []corev1.Container{{Name: replicaName, Image: w.Spec.Image}}},
+				})
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+			}
+
+			return reconcilex.Observation{}, nil
+		},
+	}
+}
+
+func TestPassList(t *testing.T) {
+	t.Parallel()
+
+	t.Run("counts its own creates while the cache lags them", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(2, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		for range 3 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		// The Widget Pod plus two replicas, never a third.
+		assert.Equal(t, 3, h.calls.get("create"))
+	})
+
+	t.Run("creates a replacement once the cache shows a replica that left the selector", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+
+		created := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, replicaPhase(1, &created))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.Equal(t, 1, created)
+
+		// Another controller claims the replica, and the cache catches up.
+		cache.thaw()
+
+		var replica corev1.Pod
+		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "w-replica-1"}, &replica))
+
+		replica.Labels[labelState] = stateClaimed
+		require.NoError(t, h.client.Update(context.Background(), &replica))
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 2, created, "the claimed replica no longer counts")
+	})
+
+	t.Run("lists its own deletes as terminating", func(t *testing.T) {
+		t.Parallel()
+
+		replica := &corev1.Pod{
+			Namespace: testNamespace,
+			Name:      "w-replica-0",
+			UID:       "replica-uid",
+			Labels:    map[string]string{labelReplicaOf: "w", labelState: stateIdle},
+		}
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), replica)
+
+		var terminating []bool
+
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "ScaleDown",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				pods, err := s.List[corev1.PodList](client.MatchingLabels{labelReplicaOf: "w"})
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+
+				for i := range pods.Items {
+					pod := &pods.Items[i]
+					terminating = append(terminating, pod.DeletionTimestamp != nil)
+
+					err = s.Delete(pod)
+					if err != nil {
+						return reconcilex.Observation{}, err
+					}
+				}
+
+				return reconcilex.Observation{}, nil
+			},
+		})
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		for range 2 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, []bool{false, true}, terminating)
+		assert.Equal(t, 1, h.calls.get("delete"))
+	})
+}
+
+func TestPassAdopt(t *testing.T) {
+	t.Parallel()
+
+	spare := func() *corev1.Pod {
+		return &corev1.Pod{
+			Namespace: testNamespace,
+			Name:      spareName,
+			UID:       "spare-uid",
+			Labels:    map[string]string{labelState: stateIdle},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "example.com/v1",
+				Kind:       "Pool",
+				Name:       "pool",
+				UID:        "pool-uid",
+				Controller: new(true),
+			}},
+		}
+	}
+
+	// claimPhase claims one idle Pod unless the Widget already controls one,
+	// found by label from the cache.
+	claimPhase := func(claims *int) reconcilex.Phase[*widgetPass] {
+		return reconcilex.Phase[*widgetPass]{
+			Name: "Claim",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				w := s.Object()
+
+				mine, err := s.List[corev1.PodList](client.MatchingLabels{labelReplicaOf: w.Name, labelState: stateClaimed})
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+
+				for i := range mine.Items {
+					if metav1.IsControlledBy(&mine.Items[i], w) {
+						return reconcilex.Observation{}, nil
+					}
+				}
+
+				idle, err := s.List[corev1.PodList](client.MatchingLabels{labelState: stateIdle})
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+
+				for i := range idle.Items {
+					err = s.Adopt(&idle.Items[i], func(pod *corev1.Pod) {
+						pod.Labels[labelState] = stateClaimed
+						pod.Labels[labelReplicaOf] = w.Name
+					})
+					if apierrors.IsConflict(err) {
+						continue
+					}
+
+					if err != nil {
+						return reconcilex.Observation{}, err
+					}
+
+					*claims++
+
+					return reconcilex.Observation{}, nil
+				}
+
+				return reconcilex.Observation{}, nil
+			},
+		}
+	}
+
+	t.Run("does not claim a second child while the cache lags the claim", func(t *testing.T) {
+		t.Parallel()
+
+		second := spare()
+		second.Name = "spare-2"
+		second.UID = "spare-2-uid"
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), spare(), second)
+
+		claims := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, claimPhase(&claims))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		for range 3 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, 1, claims)
+
+		cache.thaw()
+
+		var claimed corev1.PodList
+		require.NoError(t, h.client.List(context.Background(), &claimed, client.MatchingLabels{labelState: stateClaimed}))
+		require.Len(t, claimed.Items, 1)
+		assert.True(t, metav1.IsControlledBy(&claimed.Items[0], h.widget()))
+	})
+
+	t.Run("reads the adopted child by name while the cache lags", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), spare())
+
+		var controlled []bool
+
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{
+			Name: "ClaimByName",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: spareName})
+				if err != nil || pod == nil {
+					return reconcilex.Observation{}, err
+				}
+
+				controlled = append(controlled, metav1.IsControlledBy(pod, s.Object()))
+				if metav1.IsControlledBy(pod, s.Object()) {
+					return reconcilex.Observation{}, nil
+				}
+
+				return reconcilex.Observation{}, s.Adopt(pod, nil)
+			},
+		})
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		for range 2 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, []bool{false, true}, controlled)
+	})
+
+	t.Run("loses a race to a competing claim with a conflict", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), newWidget("rival", "busybox"), spare())
+
+		claims := 0
+		c := widgetController()
+		c.Phases = append(c.Phases, claimPhase(&claims))
+		r := h.reconciler(c)
+
+		var stale corev1.Pod
+		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: spareName}, &stale))
+
+		// The rival claims first.
+		_, err := r.Reconcile(context.Background(), reconcileRequest("rival"))
+		require.NoError(t, err)
+		require.Equal(t, 1, claims)
+
+		// A claim from the copy read before the rival's write conflicts.
+		rejected := &adoptOnce{pod: stale.DeepCopy()}
+		c2 := widgetController()
+		c2.Phases = append(c2.Phases, reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Act: rejected.act})
+		_, err = h.reconciler(c2).Reconcile(context.Background(), reconcileRequest("w"))
+		require.NoError(t, err)
+		assert.True(t, apierrors.IsConflict(rejected.err), "got %v", rejected.err)
+
+		var pod corev1.Pod
+		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: spareName}, &pod))
+		assert.Equal(t, "rival", metav1.GetControllerOf(&pod).Name)
+	})
+
+	t.Run("refuses a child without a resourceVersion", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		attempt := &adoptOnce{pod: spare()}
+		c := widgetController()
+		c.Phases = append(c.Phases, reconcilex.Phase[*widgetPass]{Name: "Claim", Act: attempt.act})
+
+		_, err := reconcileWidget(t, h.reconciler(c))
+		require.ErrorContains(t, err, "no resourceVersion")
+		assert.Equal(t, 0, h.calls.get("update"))
+	})
+}
+
+// adoptOnce adopts pod in the first pass and keeps the error.
+type adoptOnce struct {
+	pod  *corev1.Pod
+	done bool
+	err  error
+}
+
+func (a *adoptOnce) act(s *widgetPass) (reconcilex.Observation, error) {
+	if a.done {
+		return reconcilex.Observation{}, nil
+	}
+
+	a.done = true
+	a.err = s.Adopt(a.pod, nil)
+
+	if apierrors.IsConflict(a.err) {
+		return reconcilex.Observation{}, nil
+	}
+
+	return reconcilex.Observation{}, a.err
+}
+
+func TestPassDeleteUnchanged(t *testing.T) {
+	t.Parallel()
+
+	replica := func() *corev1.Pod {
+		return &corev1.Pod{
+			Namespace: testNamespace,
+			Name:      replicaName,
+			UID:       "replica-uid",
+			Labels:    map[string]string{labelState: stateIdle},
+		}
+	}
+
+	deletePhase := func(results *[]bool) reconcilex.Phase[*widgetPass] {
+		return reconcilex.Phase[*widgetPass]{
+			Name: "Recycle",
+			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: replicaName})
+				if err != nil {
+					return reconcilex.Observation{}, err
+				}
+
+				if pod == nil {
+					pod = replica()
+				}
+
+				gone, err := s.DeleteUnchanged(pod)
+				*results = append(*results, gone)
+
+				return reconcilex.Observation{}, err
+			},
+		}
+	}
+
+	t.Run("does not delete a child that changed since the pass read it", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), replica())
+
+		var results []bool
+
+		c := widgetController()
+		c.Phases = append(c.Phases, deletePhase(&results))
+		r := h.reconciler(c)
+
+		// The cache keeps the copy from before a claim relabels the replica.
+		cache.freeze(t, h.client)
+
+		var pod corev1.Pod
+		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: replicaName}, &pod))
+		pod.Labels[labelState] = stateClaimed
+		require.NoError(t, h.client.Update(context.Background(), &pod))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, []bool{false}, results)
+
+		var after corev1.Pod
+		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: replicaName}, &after))
+		assert.Nil(t, after.DeletionTimestamp)
+	})
+
+	t.Run("deletes an unchanged child once and reports a missing one as gone", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), replica())
+
+		var results []bool
+
+		c := widgetController()
+		c.Phases = append(c.Phases, deletePhase(&results))
+		r := h.reconciler(c)
+
+		cache.freeze(t, h.client)
+
+		for range 2 {
+			_, err := reconcileWidget(t, r)
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, 1, h.calls.get("delete"), "the second pass sees its own delete")
+
+		cache.thaw()
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, []bool{true, true, true}, results)
+	})
+}

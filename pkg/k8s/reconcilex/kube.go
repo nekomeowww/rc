@@ -319,6 +319,9 @@ func (k *Kube) DeleteOne[T client.Object](ctx context.Context, obj T, opts ...cl
 // OwnerReferences, setting newOwner as controller reference, running mutate,
 // and issuing an Update that preserves target's ResourceVersion CAS so
 // concurrent adopters receive a Conflict error.
+//
+// It records no expectation. A controller on the phase-table model adopts
+// with Pass.Adopt, which its own later reads see before the cache does.
 func (k *Kube) AdoptInto[T client.Object](
 	ctx context.Context,
 	newOwner client.Object,

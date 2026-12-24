@@ -383,3 +383,92 @@ func TestResizeStorage(t *testing.T) {
 		assert.Equal(t, "10Gi", size.String(), "the foreign PVC keeps its size")
 	})
 }
+
+// committingEnvironment returns an Environment named name with a bound,
+// owned draft PVC and a commit request in flight.
+func committingEnvironment(t *testing.T, name string) (*workspacesv1alpha1.WorkspaceEnvironment, []client.Object) {
+	t.Helper()
+
+	env := newRegressionEnvironment(name)
+	env.Spec.Commit = 1
+	env.Generation = 2
+	env.Status.DraftVolumeClaimName = volumeclaim.Name(volumeclaim.EnvironmentDraft, name, 2)
+
+	return env, []client.Object{
+		boundClaim(t, env, env.Status.CurrentVolumeClaimName),
+		boundClaim(t, env, env.Status.DraftVolumeClaimName),
+	}
+}
+
+// pendingCommit returns the pending commit ConfigMap of env, as rcctl writes
+// it, with envSpec.
+func pendingCommit(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment, envSpec string) *corev1.ConfigMap {
+	t.Helper()
+
+	activation, err := json.Marshal(workspacesv1alpha1.EnvironmentActivation{})
+	require.NoError(t, err)
+
+	pending := &corev1.ConfigMap{
+		Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
+		Namespace: env.Namespace,
+		Labels: map[string]string{
+			workspacesv1alpha1.EnvironmentLabel: env.Name,
+		},
+		Data: map[string]string{
+			workspacesv1alpha1.EnvironmentEnvSpecKey:    envSpec,
+			workspacesv1alpha1.EnvironmentActivationKey: string(activation),
+		},
+	}
+	// rcctl sets a non-controller owner reference.
+	require.NoError(t, controllerutil.SetOwnerReference(env, pending, workspacetest.NewScheme(t)))
+
+	return pending
+}
+
+// ROOT CAUSE:
+//
+// readCommitSource trusted the pending commit ConfigMap by name. One that
+// an earlier Environment of the same name left behind, before garbage
+// collection removed it, was promoted into the new Environment's revision
+// and then deleted.
+//
+// A pending commit ConfigMap that does not reference this Environment's UID
+// now rejects the commit with InvalidPendingCommit and is left alone.
+func TestCommitPendingOwnership(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects a pending commit of an earlier Environment of the same name", func(t *testing.T) {
+		t.Parallel()
+
+		env, children := committingEnvironment(t, "commit-foreign-pending")
+		earlier := env.DeepCopy()
+		earlier.UID = "earlier-incarnation-uid"
+		pending := pendingCommit(t, earlier, testValidEnvSpec)
+		fixture := newRegressionFixture(t, env, append(children, pending)...)
+
+		require.NoError(t, fixture.reconcile(fixture.reconciler(fixture.server)))
+
+		persisted := fixture.environment()
+		assert.Equal(t, int64(1), persisted.Status.CurrentRevision, "the foreign content is not promoted")
+		assert.True(t, fixture.exists(new(corev1.ConfigMap), pending.Name), "the foreign ConfigMap is not deleted")
+
+		committed := meta.FindStatusCondition(persisted.Status.Conditions, condCommitted)
+		require.NotNil(t, committed)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonInvalidPendingCommit, committed.Reason)
+	})
+
+	t.Run("accepts the pending commit rcctl wrote for this Environment", func(t *testing.T) {
+		t.Parallel()
+
+		env, children := committingEnvironment(t, "commit-own-pending")
+		fixture := newRegressionFixture(t, env, append(children, pendingCommit(t, env, testValidEnvSpec))...)
+
+		require.NoError(t, fixture.reconcile(fixture.reconciler(fixture.server)))
+
+		persisted := fixture.environment()
+		assert.Equal(t, int64(2), persisted.Status.CurrentRevision)
+		rev := workspaceobj.FindEnvironmentRevision(persisted.Status, 2)
+		require.NotNil(t, rev)
+		assert.Equal(t, workspacesv1alpha1.ComputeEnvSpecDigest([]byte(testValidEnvSpec)), rev.EnvSpecDigest)
+	})
+}

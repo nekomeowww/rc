@@ -399,6 +399,8 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 				workspacesv1alpha1.EnvironmentEnvSpecKey: testValidEnvSpec,
 			},
 		}
+		// rcctl sets a non-controller owner reference.
+		require.NoError(t, controllerutil.SetOwnerReference(env, pending, scheme))
 		foreignCM := &corev1.ConfigMap{
 			Name:      workspacesv1alpha1.EnvironmentEnvSpecName(env.Name),
 			Namespace: testNamespace,
@@ -1737,6 +1739,8 @@ func TestEnvironmentBlockVolumePods(t *testing.T) {
 				workspacesv1alpha1.EnvironmentEnvSpecKey: pendingSpec,
 			},
 		}
+		// rcctl sets a non-controller owner reference.
+		require.NoError(t, controllerutil.SetOwnerReference(env, pending, scheme))
 
 		kube := fake.NewClientBuilder().
 			WithScheme(scheme).

@@ -295,7 +295,8 @@ func (fixture *environmentFixture) commit(env *workspacesv1alpha1.WorkspaceEnvir
 func (fixture *environmentFixture) writePendingCommit(env *workspacesv1alpha1.WorkspaceEnvironment, envSpec string, activation workspacesv1alpha1.EnvironmentActivation) {
 	data, err := json.Marshal(activation)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+
+	pending := &corev1.ConfigMap{
 		Name:      workspacesv1alpha1.EnvironmentPendingCommitName(env.Name),
 		Namespace: fixture.namespace,
 		Labels:    map[string]string{workspacesv1alpha1.EnvironmentLabel: env.Name},
@@ -303,7 +304,10 @@ func (fixture *environmentFixture) writePendingCommit(env *workspacesv1alpha1.Wo
 			workspacesv1alpha1.EnvironmentEnvSpecKey:    envSpec,
 			workspacesv1alpha1.EnvironmentActivationKey: string(data),
 		},
-	})).To(Succeed())
+	}
+	// rcctl sets a non-controller owner reference.
+	Expect(controllerutil.SetOwnerReference(fixture.get(env), pending, k8sClient.Scheme())).To(Succeed())
+	Expect(k8sClient.Create(ctx, pending)).To(Succeed())
 }
 
 func (fixture *environmentFixture) configMap(name string) (*corev1.ConfigMap, error) {

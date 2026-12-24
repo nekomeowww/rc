@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -245,6 +246,14 @@ func readCommitSource(pass *environmentPass, nextRevision int64) (commitSource, 
 // returns the content and captured image, or what the commit waits for.
 func acceptPendingCommit(pass *environmentPass, draft *corev1.PersistentVolumeClaim, pending *corev1.ConfigMap) (workspaceobj.EnvironmentRevisionContent, string, reconcilex.Observation, error) {
 	env := pass.Object()
+
+	// rcctl sets a non-controller owner reference. A pending commit without
+	// one for this Environment's UID was left by an earlier Environment of
+	// the same name, or written by someone else.
+	if !lo.ContainsBy(pending.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.UID == env.UID }) {
+		return workspaceobj.EnvironmentRevisionContent{}, "", reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonInvalidPendingCommit,
+			"ConfigMap %s is not owned by WorkspaceEnvironment %s; write the commit again with rcctl env commit", pending.Name, env.Name), nil
+	}
 
 	content, err := workspaceobj.DecodeEnvironmentRevisionContent(pending)
 	if err != nil {

@@ -52,7 +52,7 @@ type Listeners struct {
 func New(tb testing.TB) *Listeners {
 	tb.Helper()
 
-	l := &Listeners{sockets: map[string]*socket{}}
+	l := &Listeners{sockets: make(map[string]*socket)}
 	tb.Cleanup(l.closeAll)
 
 	return l

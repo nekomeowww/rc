@@ -151,7 +151,7 @@ func DeleteEphemeralOf(ctx context.Context, kube client.Client, ws *workspacesv1
 		return fmt.Errorf("list ephemeral Docker PVCs: %w", err)
 	}
 
-	candidates := map[string]*corev1.PersistentVolumeClaim{}
+	candidates := make(map[string]*corev1.PersistentVolumeClaim, len(claims.Items))
 	for i := range claims.Items {
 		candidates[claims.Items[i].Name] = &claims.Items[i]
 	}

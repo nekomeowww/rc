@@ -222,7 +222,7 @@ func ValidateCloneSource(
 	if claim == nil {
 		return "", conditions.Block(
 			reasonEnvironmentNotReady,
-			fmt.Sprintf("Waiting for source PVC %s of WorkspaceEnvironment %s", name, env.Name),
+			"Waiting for source PVC "+name+" of WorkspaceEnvironment "+env.Name,
 		)
 	}
 
@@ -234,7 +234,7 @@ func ValidateCloneSource(
 	if IsLost(claim) {
 		return "", conditions.Block(
 			workspacesv1alpha1.ReasonVolumeClaimLost,
-			fmt.Sprintf("Source PVC %s is lost or terminating", name),
+			"Source PVC "+name+" is lost or terminating",
 		)
 	}
 

@@ -26,6 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"golang.org/x/exp/collection/set"
 )
 
 // ErrNotFound reports that the original supervisor process no longer exists.
@@ -183,21 +185,21 @@ func DecodeServices(encoded string) ([]Service, error) {
 		return nil, fmt.Errorf("unmarshal services: %w", err)
 	}
 
-	names := make(map[string]struct{}, len(services))
+	names := make(set.Set[string], len(services))
 
 	for _, service := range services {
 		if service.Name == "" {
 			return nil, errors.New("service name is required")
 		}
 
-		if _, exists := names[service.Name]; exists {
-			return nil, fmt.Errorf("service %s is defined twice", service.Name)
+		if names.Contains(service.Name) {
+			return nil, errors.New("service " + service.Name + " is defined twice")
 		}
 
-		names[service.Name] = struct{}{}
+		names.Insert(service.Name)
 
 		if len(service.Command) == 0 || service.Command[0] == "" {
-			return nil, fmt.Errorf("service %s has no command", service.Name)
+			return nil, errors.New("service " + service.Name + " has no command")
 		}
 	}
 

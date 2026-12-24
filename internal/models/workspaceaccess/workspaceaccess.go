@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -132,13 +133,12 @@ func Upsert(ctx context.Context, kube client.Client, namespace string) error {
 	}
 
 	if applyRole {
-		ruleConfigs := make([]*rbacv1ac.PolicyRuleApplyConfiguration, 0, len(desiredRules))
-		for _, rule := range desiredRules {
-			ruleConfigs = append(ruleConfigs, rbacv1ac.PolicyRule().
+		ruleConfigs := lo.Map(desiredRules, func(rule rbacv1.PolicyRule, _ int) *rbacv1ac.PolicyRuleApplyConfiguration {
+			return rbacv1ac.PolicyRule().
 				WithAPIGroups(rule.APIGroups...).
 				WithResources(rule.Resources...).
-				WithVerbs(rule.Verbs...))
-		}
+				WithVerbs(rule.Verbs...)
+		})
 
 		role := rbacv1ac.Role(ServiceAccountName, namespace).WithRules(ruleConfigs...)
 

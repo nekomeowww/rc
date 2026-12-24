@@ -70,7 +70,7 @@ func (c *StalePods) Freeze(tb testing.TB) {
 	defer c.mu.Unlock()
 
 	c.frozen = true
-	c.pods = map[client.ObjectKey]*corev1.Pod{}
+	c.pods = make(map[client.ObjectKey]*corev1.Pod, len(list.Items))
 
 	for i := range list.Items {
 		c.pods[client.ObjectKeyFromObject(&list.Items[i])] = list.Items[i].DeepCopy()

@@ -67,14 +67,14 @@ func CheckOwnership(
 	if !metav1.IsControlledBy(existing, ws) {
 		return conditions.Block(
 			ReasonConflict,
-			fmt.Sprintf("ResourceClaimTemplate %s exists but is not owned by Workspace %s", existing.Name, ws.Name),
+			"ResourceClaimTemplate "+existing.Name+" exists but is not owned by Workspace "+ws.Name,
 		)
 	}
 
 	if !existing.DeletionTimestamp.IsZero() {
 		return conditions.Block(
 			ReasonConflict,
-			fmt.Sprintf("ResourceClaimTemplate %s is terminating", existing.Name),
+			"ResourceClaimTemplate "+existing.Name+" is terminating",
 		)
 	}
 

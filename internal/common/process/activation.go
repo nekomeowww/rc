@@ -63,11 +63,11 @@ func (activation RuntimeActivation) Validate() error {
 
 	names := lo.Map(activation.Environments, func(environment EnvironmentActivation, _ int) string { return environment.Name })
 	if duplicates := lo.FindDuplicates(names); len(duplicates) > 0 {
-		return fmt.Errorf("environment %s is listed twice", duplicates[0])
+		return errors.New("environment " + duplicates[0] + " is listed twice")
 	}
 
 	if activation.Default != "" && !slices.Contains(names, activation.Default) {
-		return fmt.Errorf("default environment %s is not a Prefix environment of the runtime", activation.Default)
+		return errors.New("default environment " + activation.Default + " is not a Prefix environment of the runtime")
 	}
 
 	return nil
@@ -117,7 +117,7 @@ func (activation Activation) Validate() error {
 
 	names := lo.Map(activation.Env, func(variable ActivationVariable, _ int) string { return variable.Name })
 	if duplicates := lo.FindDuplicates(names); len(duplicates) > 0 {
-		return fmt.Errorf("activation variable %s is set twice", duplicates[0])
+		return errors.New("activation variable " + duplicates[0] + " is set twice")
 	}
 
 	if slices.Contains(activation.PathPrepend, "") {

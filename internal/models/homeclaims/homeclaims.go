@@ -20,6 +20,7 @@ package homeclaims
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -109,7 +110,7 @@ func DeleteWithUID(ctx context.Context, kube client.Client, namespace, name stri
 	}
 
 	if uid == "" {
-		return false, fmt.Errorf("delete Workspace home PersistentVolumeClaim %s: missing observed UID", name)
+		return false, errors.New("delete Workspace home PersistentVolumeClaim " + name + ": missing observed UID")
 	}
 
 	claim := &corev1.PersistentVolumeClaim{

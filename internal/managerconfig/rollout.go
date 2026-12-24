@@ -27,8 +27,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/samber/lo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -285,7 +287,7 @@ func (m *RolloutMetrics) Record(ctx context.Context, flag, rule, variant string)
 func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 	errs := make(field.ErrorList, 0, len(s.Rules))
 
-	names := make(map[string]struct{}, len(s.Rules))
+	names := make(set.Set[string], len(s.Rules))
 	for i, rule := range s.Rules {
 		errs = append(errs, rule.validate(fldPath.Child("rules").Index(i), names)...)
 	}
@@ -301,13 +303,12 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 	}
 
 	if s.Rules != nil {
-		out.Rules = make([]RolloutRule[T], len(s.Rules))
-		for i, r := range s.Rules {
-			out.Rules[i] = RolloutRule[T]{
+		out.Rules = lo.Map(s.Rules, func(r RolloutRule[T], _ int) RolloutRule[T] {
+			return RolloutRule[T]{
 				RuleMatcher: r.clone(),
 				Value:       r.Value,
 			}
-		}
+		})
 	}
 
 	return out

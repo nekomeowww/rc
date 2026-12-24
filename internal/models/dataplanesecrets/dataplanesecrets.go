@@ -76,7 +76,7 @@ func ValidateExternal(secret *corev1.Secret, name, key string) error {
 	if secret == nil {
 		return conditions.Block(
 			workspacesv1alpha1.WorkspaceReasonAccessTokenNotFound,
-			fmt.Sprintf("Data Plane access token Secret %s not found", name),
+			"Data Plane access token Secret "+name+" not found",
 		)
 	}
 
@@ -193,7 +193,7 @@ func hasConsumer(secret *corev1.Secret) bool {
 func withConsumer(objectLabels map[string]string, consumer string) map[string]string {
 	next := maps.Clone(objectLabels)
 	if next == nil {
-		next = map[string]string{}
+		next = make(map[string]string)
 	}
 
 	if _, ok := next[metadata.LabelSecretConsumer]; !ok {

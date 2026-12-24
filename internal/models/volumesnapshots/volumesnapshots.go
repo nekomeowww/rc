@@ -28,6 +28,7 @@ package volumesnapshots
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -150,7 +151,7 @@ func New(
 		spec["volumeSnapshotClassName"] = cfg.snapshotClassName
 	}
 
-	annotations := map[string]string{}
+	annotations := make(map[string]string)
 	if cfg.homeUID != "" {
 		annotations[ArchiveHomeUIDAnnotation] = string(cfg.homeUID)
 	}
@@ -292,12 +293,12 @@ func ResolveSourceMode(ctx context.Context, live client.Reader, ws *workspacesv1
 		return "", fmt.Errorf("get restore VolumeSnapshot %s: %w", name, err)
 	}
 	if !metav1.IsControlledBy(snap, ws) || !IsReadyToUse(snap) || snap.GetDeletionTimestamp() != nil || snap.GetUID() == "" {
-		return "", fmt.Errorf("VolumeSnapshot %s is not a ready Workspace archive", name)
+		return "", errors.New("VolumeSnapshot " + name + " is not a ready Workspace archive")
 	}
 
 	bound, _, err := unstructured.NestedString(snap.Object, "status", "boundVolumeSnapshotContentName")
 	if err != nil || bound == "" {
-		return "", fmt.Errorf("VolumeSnapshot %s has no bound content", name)
+		return "", errors.New("VolumeSnapshot " + name + " has no bound content")
 	}
 
 	content := new(unstructured.Unstructured)
@@ -309,12 +310,12 @@ func ResolveSourceMode(ctx context.Context, live client.Reader, ws *workspacesv1
 
 	ref, _, err := unstructured.NestedMap(content.Object, "spec", "volumeSnapshotRef")
 	if err != nil || ref["namespace"] != ws.Namespace || ref["name"] != name || ref["uid"] != string(snap.GetUID()) || content.GetDeletionTimestamp() != nil {
-		return "", fmt.Errorf("VolumeSnapshot %s content binding does not match", name)
+		return "", errors.New("VolumeSnapshot " + name + " content binding does not match")
 	}
 
 	mode, _, err := unstructured.NestedString(content.Object, "spec", "sourceVolumeMode")
 	if err != nil || (mode != string(corev1.PersistentVolumeBlock) && mode != string(corev1.PersistentVolumeFilesystem)) {
-		return "", fmt.Errorf("VolumeSnapshot %s has no valid source volume mode", name)
+		return "", errors.New("VolumeSnapshot " + name + " has no valid source volume mode")
 	}
 
 	return corev1.PersistentVolumeMode(mode), nil

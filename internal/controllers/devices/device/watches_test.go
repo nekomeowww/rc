@@ -160,6 +160,29 @@ func TestRuntimeDefinitionMapper(t *testing.T) {
 		}, names(reqs))
 	})
 
+	// ROOT CAUSE:
+	//
+	// The Device copy of hasGlob looked only for '*', '?', and '['. A
+	// pattern with a path.Match escape such as `team\-c` selects team-c
+	// during resolution, but the mapper took it for a literal namespace and
+	// listed the namespace "team\-c", so no Device in team-c woke.
+	//
+	// A backslash now counts as a pattern character, as it does in
+	// runtimedefinitionctrl.NamespaceMapper.
+	t.Run("enqueues the Devices an escaped pattern selects", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleRuntimeDefinition("none")
+		def.Spec.Match.Namespaces = []string{
+			`team\-c`,
+		}
+
+		reqs := runtimeDefinitionMapper(newReader(t, devs()...))(t.Context(), def)
+		assert.ElementsMatch(t, []string{
+			"team-c/far",
+		}, names(reqs))
+	})
+
 	t.Run("enqueues every Device without a namespace selector", func(t *testing.T) {
 		t.Parallel()
 

@@ -42,6 +42,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
@@ -97,14 +98,9 @@ func (r *WorktreeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return stderrors.New("worktree runner image must not be empty")
 	}
 
-	err := mgr.GetFieldIndexer().IndexField(context.Background(), &repositoriesv1alpha1.Worktree{}, worktreeRepositoryIndex, worktreeRepositoryIndexValues)
+	err := repoindex.Register(context.Background(), mgr.GetFieldIndexer())
 	if err != nil {
-		return fmt.Errorf("index Worktrees by Repository: %w", err)
-	}
-
-	err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues)
-	if err != nil {
-		return fmt.Errorf("index Workspaces by mounted Worktree: %w", err)
+		return fmt.Errorf("register Repository indexes: %w", err)
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).

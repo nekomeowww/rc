@@ -2,98 +2,18 @@ package repositories
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-const repositoryOperationFinalizer = "repositories.rc.ayaka.io/parent-access"
-
-// releaseRepositoryOperation waits for consumers to stop before releasing the
-// parent. A lost Job alone is not proof that its Pods have stopped. Deletion
-// uses foreground propagation, then removes the operation's finalizer last.
-func releaseRepositoryOperation(ctx context.Context, cur client.Client, reader client.Reader, owner client.Object, repositoryName, key, jobName string) (bool, error) {
-	if jobName != "" { //nolint:nestif // legacy multi-step branch
-		job := new(batchv1.Job)
-
-		err := reader.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: jobName}, job)
-		if err != nil && !errors.IsNotFound(err) {
-			return false, fmt.Errorf("get: %w", err)
-		}
-
-		if err == nil && metav1.IsControlledBy(job, owner) {
-			if !owner.GetDeletionTimestamp().IsZero() {
-				if job.DeletionTimestamp.IsZero() {
-					policy := metav1.DeletePropagationForeground
-
-					err := cur.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &policy})
-					if err != nil && !errors.IsNotFound(err) {
-						return false, fmt.Errorf("delete: %w", err)
-					}
-				}
-
-				return false, nil
-			}
-
-			if !repoobj.JobFinished(job) {
-				return false, nil
-			}
-
-			if job.Spec.TTLSecondsAfterFinished == nil {
-				job.Spec.TTLSecondsAfterFinished = new(repoobj.ExecJobTTLSeconds)
-
-				err := cur.Update(ctx, job)
-				if err != nil {
-					return false, fmt.Errorf("update: %w", err)
-				}
-			}
-		}
-
-		pods := new(corev1.PodList)
-
-		err = reader.List(ctx, pods, client.InNamespace(owner.GetNamespace()), client.MatchingLabels{batchv1.JobNameLabel: jobName})
-		if err != nil {
-			return false, fmt.Errorf("list: %w", err)
-		}
-
-		for _, pod := range pods.Items {
-			if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-				return false, nil
-			}
-		}
-	}
-
-	err := (repositoryaccess.Gate{Client: cur, Reader: reader}).ReleaseNamed(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: repositoryName}, key)
-	if err != nil {
-		return false, err
-	}
-
-	if controllerutil.ContainsFinalizer(owner, repositoryOperationFinalizer) {
-		before := owner.DeepCopyObject().(client.Object)
-		controllerutil.RemoveFinalizer(owner, repositoryOperationFinalizer)
-
-		err := cur.Patch(ctx, owner, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return false, fmt.Errorf("patch: %w", err)
-		}
-	}
-
-	return true, nil
-}
 
 // setRepositoryStorageReady applies an operation result only to the captured
 // Repository UID and generation. A late result cannot update a newer spec.

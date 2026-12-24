@@ -2,18 +2,14 @@ package repositories
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -32,165 +28,6 @@ const (
 	statusVolumeName  = "status-data"
 	statusNoopCommand = "noop"
 )
-
-func statusTime(minute int) metav1.Time {
-	return metav1.NewTime(time.Date(2026, time.March, 1, 12, minute, 0, 0, time.UTC))
-}
-
-func runningWorktreeExec(t *testing.T, scheme *runtime.Scheme) (*repositoriesv1alpha1.WorktreeExec, *batchv1.Job) {
-	t.Helper()
-
-	exec := &repositoriesv1alpha1.WorktreeExec{
-		Name: statusExecName, Namespace: ownershipNamespace, UID: "exec-uid",
-		Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: ownershipWorktreeName}, Command: []string{statusNoopCommand}},
-		Status: repositoriesv1alpha1.WorktreeExecStatus{JobName: statusExecName, Conditions: []metav1.Condition{{
-			Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "CommandRunning", LastTransitionTime: statusTime(0),
-		}}},
-	}
-	job := &batchv1.Job{Name: statusExecName, Namespace: ownershipNamespace}
-	require.NoError(t, controllerutil.SetControllerReference(exec, job, scheme))
-
-	return exec, job
-}
-
-func TestWorktreeExecRecordsCompletedAtOnce(t *testing.T) {
-	t.Parallel()
-
-	for _, scenario := range []struct {
-		name   string
-		status batchv1.JobStatus
-		want   metav1.Time
-	}{
-		{
-			name: "succeeded Job uses its completion time",
-			status: batchv1.JobStatus{CompletionTime: new(statusTime(5)), Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: statusTime(6)},
-			}},
-			want: statusTime(5),
-		},
-		{
-			name: "failed Job uses its failure transition time",
-			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: statusTime(7)},
-			}},
-			want: statusTime(7),
-		},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			scheme := ownershipScheme(t)
-			exec, job := runningWorktreeExec(t, scheme)
-			job.Status = scenario.status
-			kube := indexedFake(scheme).WithStatusSubresource(exec, job).WithObjects(exec, job).Build()
-			r := &WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)}
-
-			_, err := r.Reconcile(ctx, request)
-			require.NoError(t, err)
-
-			current := new(repositoriesv1alpha1.WorktreeExec)
-			require.NoError(t, kube.Get(ctx, request.NamespacedName, current))
-			require.NotNil(t, current.Status.CompletedAt)
-			assert.True(t, current.Status.CompletedAt.Equal(&scenario.want))
-			condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded)
-			require.NotNil(t, condition)
-			assert.NotEqual(t, metav1.ConditionUnknown, condition.Status)
-
-			// A later terminal write or reconcile never moves the completion time.
-			require.NoError(t, worktreeExecStatus.setAt(ctx, kube, request.NamespacedName, metav1.ConditionFalse, "Other", "other", statusExecName, new(statusTime(30))))
-			_, err = r.Reconcile(ctx, request)
-			require.NoError(t, err)
-			require.NoError(t, kube.Get(ctx, request.NamespacedName, current))
-			assert.True(t, current.Status.CompletedAt.Equal(&scenario.want))
-		})
-	}
-}
-
-func TestWorktreeExecJobLostRecordsCompletedAt(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	exec, _ := runningWorktreeExec(t, scheme)
-	kube := indexedFake(scheme).WithStatusSubresource(exec).WithObjects(exec).Build()
-	r := &WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-	before := metav1.NewTime(time.Now().Add(-time.Second))
-
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
-	require.NoError(t, err)
-
-	current := new(repositoriesv1alpha1.WorktreeExec)
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(exec), current))
-	assert.True(t, meta.IsStatusConditionFalse(current.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded))
-	require.NotNil(t, current.Status.CompletedAt, "a failure without a finished Job records the time it was written")
-	assert.False(t, current.Status.CompletedAt.Before(&before))
-}
-
-func TestWorktreeExecBackfillsCompletedAtFromSucceededCondition(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	exec, _ := runningWorktreeExec(t, scheme)
-	exec.Status.Conditions[0] = metav1.Condition{Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionTrue, Reason: "CommandSucceeded", LastTransitionTime: statusTime(9)}
-	kube := indexedFake(scheme).WithStatusSubresource(exec).WithObjects(exec).Build()
-	r := &WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)}
-
-	for range 2 {
-		_, err := r.Reconcile(ctx, request)
-		require.NoError(t, err)
-
-		current := new(repositoriesv1alpha1.WorktreeExec)
-		require.NoError(t, kube.Get(ctx, request.NamespacedName, current))
-		require.NotNil(t, current.Status.CompletedAt)
-
-		want := statusTime(9)
-		assert.True(t, current.Status.CompletedAt.Equal(&want), "backfill keeps the original result time")
-	}
-}
-
-func TestRepositoryExecCompletedAt(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	newExec := func(name string, conditions ...metav1.Condition) *repositoriesv1alpha1.RepositoryExec {
-		return &repositoriesv1alpha1.RepositoryExec{
-			Name: name, Namespace: ownershipNamespace, UID: types.UID(name + "-uid"), Finalizers: []string{repositoryOperationFinalizer},
-			Spec:   repositoriesv1alpha1.RepositoryExecSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: statusParentName}, Command: []string{statusNoopCommand}},
-			Status: repositoriesv1alpha1.RepositoryExecStatus{JobName: name, Conditions: conditions},
-		}
-	}
-	running := newExec("running", metav1.Condition{Type: repositoriesv1alpha1.RepositoryExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "CommandRunning", LastTransitionTime: statusTime(0)})
-	job := &batchv1.Job{Name: running.Name, Namespace: ownershipNamespace, Status: batchv1.JobStatus{
-		CompletionTime: new(statusTime(3)),
-		Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: statusTime(3)}},
-	}}
-	require.NoError(t, controllerutil.SetControllerReference(running, job, scheme))
-
-	legacy := newExec("legacy", metav1.Condition{Type: repositoriesv1alpha1.RepositoryExecConditionSucceeded, Status: metav1.ConditionFalse, Reason: "CommandFailed", LastTransitionTime: statusTime(4)})
-	legacy.Status.JobName = ""
-	kube := indexedFake(scheme).WithStatusSubresource(running, legacy, job).WithObjects(running, legacy, job).Build()
-	r := &RepositoryExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-
-	for _, scenario := range []struct {
-		exec *repositoriesv1alpha1.RepositoryExec
-		want metav1.Time
-	}{{exec: running, want: statusTime(3)}, {exec: legacy, want: statusTime(4)}} {
-		for range 2 {
-			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(scenario.exec)})
-			require.NoError(t, err)
-
-			current := new(repositoriesv1alpha1.RepositoryExec)
-			require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(scenario.exec), current))
-			require.NotNil(t, current.Status.CompletedAt, scenario.exec.Name)
-			assert.True(t, current.Status.CompletedAt.Equal(&scenario.want), scenario.exec.Name)
-		}
-	}
-}
 
 func deletionBlocked(t *testing.T, kube client.Client, object client.Object) *metav1.Condition {
 	t.Helper()
@@ -333,7 +170,7 @@ func TestRepositoryDeletionBlockedReportsGarbageCollectionWaits(t *testing.T) {
 	require.NoError(t, controllerutil.SetControllerReference(repository, claim, scheme))
 	claim.Finalizers = []string{"kubernetes.io/pvc-protection"}
 	pod := &corev1.Pod{
-		Name: testSyncPodName, Namespace: ownershipNamespace,
+		Name: "sync-pod", Namespace: ownershipNamespace,
 		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: repoobj.WorkerVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: statusParentName}}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}

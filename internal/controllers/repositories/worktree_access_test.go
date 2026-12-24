@@ -19,6 +19,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
+	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/worktrees"
@@ -94,8 +96,9 @@ func TestExecCannotStartAfterClose(t *testing.T) {
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 	}).Build()
-	r := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
+	r, err := worktreeexecctrl.New(repotest.Kube(kube), ownershipRunnerImage)
+	require.NoError(t, err)
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
 	require.NoError(t, err)
 	require.True(t, injected)
 
@@ -117,8 +120,9 @@ func TestExecAdmittedBeforeCloseKeepsCleanupWaiting(t *testing.T) {
 	_, worktree, _ := ownershipStorage(t)
 	exec := &repositoriesv1alpha1.WorktreeExec{Name: "early-exec", Namespace: ownershipNamespace, UID: "early-exec-uid", Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-early-writer"}}}
 	kube := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(worktree, exec).Build()
-	r := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
+	r, err := worktreeexecctrl.New(repotest.Kube(kube), ownershipRunnerImage)
+	require.NoError(t, err)
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
 	require.NoError(t, err)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(exec), new(batchv1.Job)), "the admitted exec created its Job")
 	require.NoError(t, kube.Delete(ctx, worktree))

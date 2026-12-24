@@ -39,6 +39,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -131,7 +132,7 @@ func (r *RepositoryReconciler) reconcileRepository(ctx context.Context, req ctrl
 	// Sync owns readiness until its result is persisted. An old completed bootstrap
 	// must not turn a failed or running sync back into StorageReady=True.
 	if condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady); condition != nil &&
-		condition.ObservedGeneration == repository.Generation && (condition.Reason == "SyncRunning" || condition.Reason == repositorySyncFailed) {
+		condition.ObservedGeneration == repository.Generation && (condition.Reason == repositorysyncctrl.ReasonSyncRunning || condition.Reason == repositorysyncctrl.ReasonSyncFailed) {
 		return nil
 	}
 

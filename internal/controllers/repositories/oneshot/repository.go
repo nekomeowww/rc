@@ -1,0 +1,163 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package oneshot
+
+import (
+	"fmt"
+
+	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+// Gate returns the Repository access gate of a pass. Its reads bypass the
+// cache: the gate is a compare-and-swap that runs only before a consumer is
+// created or after it stopped.
+func Gate[T client.Object](pass *reconcilex.Pass[T]) repositoryaccess.Gate {
+	return repositoryaccess.Gate{Client: pass.Kube().Client(), Reader: pass.Kube().LiveReader()}
+}
+
+// StopJob deletes the request's Job with foreground propagation, so its Pods
+// stop before the Job disappears. It does nothing for a Job that is already
+// terminating.
+func StopJob[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job) error {
+	if !job.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	uid := job.UID
+	policy := metav1.DeletePropagationForeground
+
+	err := pass.Kube().Client().Delete(pass, job, &client.DeleteOptions{PropagationPolicy: &policy, Preconditions: &metav1.Preconditions{UID: &uid}})
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("stop Job %s: %w", job.Name, err)
+	}
+
+	return nil
+}
+
+// JobPodsStopped reports whether every Pod of jobName has terminated. Pods
+// that use a volume keep its reservation until they stop: a lost or finished
+// Job alone is no proof of that.
+func JobPodsStopped[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool, error) {
+	pods, err := pass.List[corev1.PodList](client.InNamespace(pass.Object().GetNamespace()), client.MatchingLabels{batchv1.JobNameLabel: jobName})
+	if err != nil {
+		return false, err
+	}
+
+	for index := range pods.Items {
+		if !conditions.IsPodTerminal(&pods.Items[index]) {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
+// RetainJob sets a finished Job's TTL so Kubernetes removes it after the
+// request no longer needs it.
+func RetainJob[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job, seconds int32) error {
+	if job.Spec.TTLSecondsAfterFinished != nil || !job.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
+	next := job.DeepCopy()
+	next.Spec.TTLSecondsAfterFinished = new(seconds)
+
+	err := pass.Kube().Client().Patch(pass, next, client.MergeFromWithOptions(job, client.MergeFromWithOptimisticLock{}))
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("set TTL on Job %s: %w", job.Name, err)
+	}
+
+	return nil
+}
+
+// ReleaseRepository waits for the request's Job and its Pods to stop, then
+// drops holderKey from the Repository named repositoryName. While the request
+// is being deleted it stops the Job first. It reports done once nothing of
+// the request uses the parent volume any more.
+func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey, jobName string) (bool, error) {
+	if jobName != "" {
+		stopped, err := settleJob(pass, jobName)
+		if err != nil || !stopped {
+			return false, err
+		}
+	}
+
+	return true, ReleaseHolder(pass, repositoryName, holderKey)
+}
+
+// settleJob stops the request's Job while the request is being deleted, and
+// otherwise hands a finished Job to Kubernetes retention. It reports whether
+// every Pod of the Job has stopped.
+func settleJob[T client.Object](pass *reconcilex.Pass[T], jobName string) (bool, error) {
+	job, err := pass.Get[batchv1.Job](client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: jobName})
+	if err != nil {
+		return false, err
+	}
+
+	if job != nil && metav1.IsControlledBy(job, pass.Object()) {
+		if !pass.Object().GetDeletionTimestamp().IsZero() {
+			return false, StopJob(pass, job)
+		}
+
+		if !repoobj.JobFinished(job) {
+			return false, nil
+		}
+
+		err := RetainJob(pass, job, repoobj.ExecJobTTLSeconds)
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return JobPodsStopped(pass, jobName)
+}
+
+// ReleaseHolder drops holderKey from the current Repository named
+// repositoryName. It reads the access Lease from the cache first, so a holder
+// that is already gone costs no API call.
+func ReleaseHolder[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey string) error {
+	repository, err := pass.Get[repositoriesv1alpha1.Repository](client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: repositoryName})
+	if err != nil || repository == nil {
+		return err
+	}
+
+	lease, err := pass.Get[coordinationv1.Lease](repositoryaccess.LeaseKey(repository))
+	if err != nil {
+		return err
+	}
+
+	if !repositoryaccess.Holds(lease, holderKey) {
+		return nil
+	}
+
+	err = Gate(pass).Release(pass, repository, holderKey)
+	if err != nil {
+		return fmt.Errorf("release Repository %s: %w", repositoryName, err)
+	}
+
+	return nil
+}

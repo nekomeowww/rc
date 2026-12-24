@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package repositories
+package repositoryexecctrl
 
 import (
 	"context"
@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
 )
@@ -63,7 +64,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		Expect(k8sClient.Create(ctx, exec)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, exec)).To(Succeed()) })
 
-		reconciler := &RepositoryExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: runnerImage}
+		reconciler := newReconciler(k8sClient, runnerImage)
 		execKey := types.NamespacedName{Name: execName, Namespace: testNamespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
 		Expect(err).NotTo(HaveOccurred())
@@ -134,7 +135,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		Expect(k8sClient.Create(ctx, exec)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, exec))).To(Succeed()) })
 
-		reconciler := &RepositoryExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := newReconciler(k8sClient, testRunnerImage)
 		execKey := types.NamespacedName{Name: execName, Namespace: testNamespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
 		Expect(err).NotTo(HaveOccurred())
@@ -202,7 +203,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, exec)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, exec)).To(Succeed()) })
 
-		reconciler := &RepositoryExecReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := newReconciler(k8sClient, testRunnerImage)
 		key := types.NamespacedName{Name: exec.Name, Namespace: exec.Namespace}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 
@@ -250,14 +251,14 @@ var _ = Describe("RepositoryExec Controller", func() {
 			Expect(condition).NotTo(BeNil())
 			Expect(condition.Reason).To(Equal("JobScheduled"))
 		}}
-		reconciler := &RepositoryExecReconciler{Client: observingClient, APIReader: observingClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		reconciler := newReconciler(observingClient, testRunnerImage)
 		key := client.ObjectKeyFromObject(exec)
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 
 		Expect(err).To(MatchError(ContainSubstring(createErr.Error())))
 
-		reconciler.Client = k8sClient
+		reconciler = newReconciler(k8sClient, testRunnerImage)
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -302,12 +303,7 @@ var _ = Describe("RepositoryExec Controller", func() {
 		Expect(k8sClient.Create(ctx, exec)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, exec))).To(Succeed()) })
 
-		reconciler := &RepositoryExecReconciler{
-			Client:      k8sClient,
-			APIReader:   k8sClient,
-			Scheme:      k8sClient.Scheme(),
-			RunnerImage: testRunnerImage,
-		}
+		reconciler := newReconciler(k8sClient, testRunnerImage)
 		execKey := client.ObjectKeyFromObject(exec)
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: execKey})
@@ -385,4 +381,11 @@ func failedRepositoryStatus(name string) repositoriesv1alpha1.RepositoryStatus {
 	status.Conditions[0].Message = "fatal: remote error: upload-pack: not our ref c545def"
 
 	return status
+}
+
+func newReconciler(c client.Client, runnerImage string) *Reconciler {
+	r, err := New(repotest.Kube(c), runnerImage)
+	Expect(err).NotTo(HaveOccurred())
+
+	return r
 }

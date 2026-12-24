@@ -39,6 +39,8 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
 
@@ -322,7 +324,8 @@ var _ = Describe("Repository Controller", func() {
 			Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repositoryName}},
 		}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
-		reconciler := &RepositorySyncReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: repositoryTestRunnerImage}
+		reconciler, err := repositorysyncctrl.New(repotest.Kube(k8sClient), repositoryTestRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
 
 		requestKey := client.ObjectKeyFromObject(request)
 		for range 3 {
@@ -335,8 +338,12 @@ var _ = Describe("Repository Controller", func() {
 		Expect(succeeded).NotTo(BeNil())
 		Expect(succeeded.Status).To(Equal(metav1.ConditionFalse))
 		Expect(succeeded.Message).To(ContainSubstring("fatal: early EOF"))
-		Expect(request.Finalizers).To(BeEmpty(), "a failed request releases the Repository and can expire")
+		// The finalizer stays until deletion; a failed request is deleted at
+		// once because it never held the Repository.
 		Expect(k8sClient.Delete(ctx, request)).To(Succeed())
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: requestKey})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, requestKey, new(repositoriesv1alpha1.RepositorySync)))).To(BeTrue(), "a failed request releases the Repository and can expire")
 	})
 
 	It("rejects a non-positive parent volume size", func() {

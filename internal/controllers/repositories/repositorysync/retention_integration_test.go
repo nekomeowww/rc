@@ -1,6 +1,22 @@
 //go:build integration
 
-package repositories
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package repositorysyncctrl
 
 import (
 	"context"
@@ -12,6 +28,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 )
 
 var _ = Describe("RepositorySync retention", func() {
@@ -26,16 +44,22 @@ var _ = Describe("RepositorySync retention", func() {
 	})
 	It("deletes an expired request after removing its access finalizer", func() {
 		ctx := context.Background()
-		request := &repositoriesv1alpha1.RepositorySync{Name: "sync-retention-zero", Namespace: testNamespace, Finalizers: []string{repositoryOperationFinalizer}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}, TTLSecondsAfterFinished: new(int32(0))}}
+		request := &repositoriesv1alpha1.RepositorySync{Name: "sync-retention-zero", Namespace: testNamespace, Finalizers: []string{Finalizer}, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "retention-source"}, TTLSecondsAfterFinished: new(int32(0))}}
 		Expect(k8sClient.Create(ctx, request)).To(Succeed())
 
 		now := metav1.Now()
 		request.Status.CompletedAt = &now
 		request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionFalse, Reason: "RepositoryNotFound", Message: "Repository does not exist", LastTransitionTime: now, ObservedGeneration: request.Generation}}
 		Expect(k8sClient.Status().Update(ctx, request)).To(Succeed())
-		r := RepositorySyncReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: syncTestRunnerImage}
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+		r, err := New(repotest.Kube(k8sClient), testRunnerImage)
 		Expect(err).NotTo(HaveOccurred())
+		// One pass deletes the expired request and the next releases its
+		// finalizer.
+		for range 2 {
+			_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync)))).To(BeTrue())
 	})
 })

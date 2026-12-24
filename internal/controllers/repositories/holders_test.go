@@ -5,15 +5,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	batchv1 "k8s.io/api/batch/v1"
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -21,21 +18,6 @@ import (
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
-
-// legacyWriteLease is the Lease an older controller or rcctl created for a
-// Worktree writer, owned by that writer.
-func legacyWriteLease(t *testing.T, worktree *repositoriesv1alpha1.Worktree, owner client.Object) *coordinationv1.Lease {
-	t.Helper()
-
-	holder := string(owner.GetUID())
-	lease := &coordinationv1.Lease{
-		Name: worktrees.LegacyWriteLeaseName(worktree), Namespace: worktree.Namespace, Labels: map[string]string{worktrees.LegacyHolderLabel: owner.GetName()},
-		Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder},
-	}
-	require.NoError(t, controllerutil.SetControllerReference(owner, lease, ownershipScheme(t)))
-
-	return lease
-}
 
 func writingWorkspace(worktree *repositoriesv1alpha1.Worktree) *workspacesv1alpha1.Workspace {
 	return &workspacesv1alpha1.Workspace{
@@ -53,141 +35,6 @@ func holdersOf(t *testing.T, reader client.Reader, worktree *repositoriesv1alpha
 	require.NoError(t, err)
 
 	return state
-}
-
-func TestUpgradeImportsLegacyWriteLeaseAndMountAnnotationWithoutDeadlock(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	_, worktree, claim := ownershipStorage(t)
-	workspace := writingWorkspace(worktree)
-	// An older controller admitted the mount in mount-holders and the writer
-	// in a Lease owned by the Workspace.
-	worktree.Annotations = map[string]string{"repositories.rc.ayaka.io/mount-holders": `{"` + ownershipWorkspaceUID + `/` + ownershipWorkspaceName + `":true}`}
-	lease := legacyWriteLease(t, worktree, workspace)
-	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, workspace, lease).Build()
-	r := WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-
-	changed, err := r.reconcileWorktreeHolders(ctx, worktree)
-	require.NoError(t, err)
-	assert.True(t, changed)
-	state := holdersOf(t, kube, worktree)
-	require.Len(t, state.Holders, 1, "the mount and the Lease are one Workspace holder")
-	assert.Equal(t, worktrees.Write, state.Holders[0].Mode)
-	assert.Equal(t, workspace.UID, state.Holders[0].UID)
-	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(lease), new(coordinationv1.Lease))), "the imported Lease is removed")
-	current := new(repositoriesv1alpha1.Worktree)
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), current))
-	assert.NotContains(t, current.Annotations, "repositories.rc.ayaka.io/mount-holders")
-
-	// Deletion waits for the imported writer, then finishes once the
-	// Workspace unmounts and releases it: no deadlock on legacy state.
-	require.NoError(t, kube.Delete(ctx, current))
-
-	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
-	result, err := r.Reconcile(ctx, request)
-	require.NoError(t, err)
-	assert.Positive(t, result.RequeueAfter)
-	require.NoError(t, kube.Get(ctx, request.NamespacedName, current))
-	blocked := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
-	require.NotNil(t, blocked)
-	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, blocked.Reason)
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
-	workspace.Spec.Mounts = nil
-	require.NoError(t, kube.Update(ctx, workspace))
-	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*current}, nil))
-
-	for range 3 {
-		_, err = r.Reconcile(ctx, request)
-		require.NoError(t, err)
-	}
-
-	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, request.NamespacedName, new(repositoriesv1alpha1.Worktree))))
-}
-
-func TestUpgradeImportsRunningExecLeaseAndKeepsItsJob(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	_, worktree, _ := ownershipStorage(t)
-	worktree.Generation, worktree.Status.ObservedGeneration = 1, 1
-	worktree.Status.Conditions[0].ObservedGeneration = 1
-	exec := &repositoriesv1alpha1.WorktreeExec{
-		Name: "upgraded-exec", Namespace: ownershipNamespace, UID: "upgraded-exec-uid",
-		Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-upgrade"}},
-		Status: repositoriesv1alpha1.WorktreeExecStatus{JobName: "upgraded-exec", Conditions: []metav1.Condition{{
-			Type: repositoriesv1alpha1.WorktreeExecConditionSucceeded, Status: metav1.ConditionUnknown, Reason: "JobCreatedBeforeUpgrade",
-		}}},
-	}
-	job := &batchv1.Job{Name: exec.Name, Namespace: exec.Namespace}
-	require.NoError(t, controllerutil.SetControllerReference(exec, job, scheme))
-	lease := legacyWriteLease(t, worktree, exec)
-	kube := indexedFake(scheme).WithStatusSubresource(exec, worktree).WithObjects(worktree, exec, job, lease).Build()
-
-	_, err := (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
-	require.NoError(t, err)
-	state := holdersOf(t, kube, worktree)
-	require.Len(t, state.Holders, 1)
-	assert.Equal(t, worktrees.KindWorktreeExec, state.Holders[0].Kind)
-
-	execs := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme, RunnerImage: ownershipRunnerImage}
-	_, err = execs.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
-	require.NoError(t, err)
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(job), job), "an imported writer keeps its running Job")
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(exec), exec))
-	assert.Equal(t, "CommandRunning", meta.FindStatusCondition(exec.Status.Conditions, repositoriesv1alpha1.WorktreeExecConditionSucceeded).Reason)
-}
-
-func TestLegacyLeaseFromOldRcctlStillBlocksSecondWriter(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	_, worktree, _ := ownershipStorage(t)
-	worktree.Generation, worktree.Status.ObservedGeneration = 1, 1
-	worktree.Status.Conditions[0].ObservedGeneration = 1
-	// An old rcctl reserved the Worktree for a Workspace, then patched its spec.
-	workspace := writingWorkspace(worktree)
-	lease := legacyWriteLease(t, worktree, workspace)
-	second := &repositoriesv1alpha1.WorktreeExec{Name: "second-writer", Namespace: ownershipNamespace, UID: "second-writer-uid", Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: worktree.Name}, Command: []string{"probe-second"}}}
-	kube := indexedFake(scheme).WithObjects(worktree, workspace, lease, second).Build()
-	execs := WorktreeExecReconciler{Client: kube, APIReader: kube, Scheme: scheme}
-
-	admitted, err := execs.acquireClaim(ctx, second, worktree)
-	require.NoError(t, err)
-	assert.False(t, admitted, "a Lease written by an old rcctl blocks a second writer")
-
-	_, err = (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
-	require.NoError(t, err)
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	admitted, err = execs.acquireClaim(ctx, second, worktree)
-	require.NoError(t, err)
-	assert.False(t, admitted, "after import the reservation is a holder and still blocks")
-	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).ReleaseExcept(ctx, workspace, []repositoriesv1alpha1.Worktree{*worktree}, nil))
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	admitted, err = execs.acquireClaim(ctx, second, worktree)
-	require.NoError(t, err)
-	assert.True(t, admitted)
-}
-
-func TestLegacyLeaseOfUnwantedOwnerKeepsBlockingUntilGone(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	scheme := ownershipScheme(t)
-	_, worktree, _ := ownershipStorage(t)
-	workspace := writingWorkspace(worktree)
-	workspace.Spec.Mounts = nil
-	lease := legacyWriteLease(t, worktree, workspace)
-	kube := indexedFake(scheme).WithObjects(worktree, workspace, lease).Build()
-
-	changed, err := (&WorktreeReconciler{Client: kube, APIReader: kube, Scheme: scheme}).reconcileWorktreeHolders(ctx, worktree)
-	require.NoError(t, err)
-	assert.False(t, changed, "an owner that no longer mounts the Worktree is not imported")
-	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(lease), lease), "the Lease keeps blocking until its owner or GC removes it")
-	assert.Empty(t, holdersOf(t, kube, worktree).Holders)
 }
 
 func TestSweepNeverRemovesHolderWhosePodsRun(t *testing.T) {

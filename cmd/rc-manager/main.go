@@ -55,6 +55,9 @@ import (
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
+	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
+	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
+	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
@@ -373,11 +376,9 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "repositories-repositoryexec",
-			Setup: (&repositoriescontroller.RepositoryExecReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Setup: func(manager ctrl.Manager) error {
+				return repositoryexecctrl.SetupWithManager(manager, deps.runnerImage)
+			},
 		},
 		{
 			Name: "repositories-worktree",
@@ -474,20 +475,14 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			}).SetupWithManager,
 		},
 		{
-			Name: "repositories-worktreeexec",
-			Setup: (&repositoriescontroller.WorktreeExecReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Name:  "repositories-worktreeexec",
+			Setup: func(manager ctrl.Manager) error { return worktreeexecctrl.SetupWithManager(manager, deps.runnerImage) },
 		},
 		{
 			Name: "repositories-repositorysync",
-			Setup: (&repositoriescontroller.RepositorySyncReconciler{
-				RunnerImage: deps.runnerImage,
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-			}).SetupWithManager,
+			Setup: func(manager ctrl.Manager) error {
+				return repositorysyncctrl.SetupWithManager(manager, deps.runnerImage)
+			},
 		},
 		{
 			Name: "workspaces-actor",

@@ -14,10 +14,10 @@ internal/controllers/*         Control plane reconcilers (configs, devices, repo
 internal/objects/*             Domain object logic & lifecycle helpers scoped by API group and object
   repositories/volumeaccess    Repository volume access gate (hold set on a labeled Lease)
   repositories/worktree        Worktree ownership, mount access hold set, bootstrap, and clone storage planning
+  workspaces/archive           Workspace storage archive planning; s3archive holds the only AWS SDK client
   workspaces/needy             needy Actor daemon, bridge, and runner specs and daemon demand
 internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
 internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
-internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client
 internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
 internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle, process)
 internal/rckube/*              In-Pod rc-kube daemon (actions, osprocess)
@@ -73,7 +73,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
 | `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |
 | `pkg/sshproto` | Shared mTLS SSH Data Plane constants (`DefaultPort`, `ProtocolALPN`, `ErrUnauthorized`) and OpenSSH host/authorized-key helpers | Sharing SSH wire constants and key helpers between Gateway and in-Pod SSH server |
-| `pkg/aws` | S3 archive client: prefix-scoped STS credentials and prefix deletion | Only through `internal/storagearchive/s3archive`, so binaries other than the manager do not link the AWS SDK |
+| `pkg/aws` | S3 archive client: prefix-scoped STS credentials and prefix deletion | Only through `internal/objects/workspaces/archive/s3archive`, so binaries other than the manager do not link the AWS SDK |
 | `pkg/cfval` | Typed configuration values that keep their origin (default, explicit, observed), plus the `cfvalgen` generator | Layering configuration and reporting where a value came from |
 | `pkg/metadatagen` | Loads the `apis/metadata` label and annotation registry and generates Go constants, catalogs, and Markdown reference docs | Adding or changing a label or annotation (`make generate`) |
 | `pkg/pki/zerotrust` | Provider-agnostic workload identity mTLS abstractions and reloading external TLS configs | Serving or dialing mTLS between the Gateway and workloads |

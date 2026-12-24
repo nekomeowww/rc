@@ -32,7 +32,7 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
@@ -716,7 +716,7 @@ func TestHotMount(t *testing.T) {
 				cfg.StorageArchive.Bucket = testArchiveBucket
 				cfg.StorageArchive.Region = testArchiveRegion
 			}),
-			StorageArchive: storagearchive.Config{
+			StorageArchive: archiveobj.Config{
 				RepoPasswordSecret: testArchiveHMACSecret,
 			},
 			StorageArchiveClient: &fakeStorageArchiveClient{},
@@ -736,10 +736,10 @@ func TestHotMount(t *testing.T) {
 		assert.Equal(t, workspaceobj.ReasonUnmounting, ready.Reason)
 		assert.Nil(t, persisted.Status.StorageArchive, "SyncSuspended must not advance archive state before claims are released")
 
-		err = baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(wsObj)}, new(corev1.Pod))
+		err = baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveobj.HoldPodName(wsObj)}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "SyncSuspended must not create an archive hold Pod while hot mounts are stopping")
 
-		err = baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.PushJobName(wsObj)}, new(batchv1.Job))
+		err = baseClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: archiveobj.PushJobName(wsObj)}, new(batchv1.Job))
 		assert.True(t, apierrors.IsNotFound(err), "SyncSuspended must not create an archive push Job while hot mounts are stopping")
 	})
 }

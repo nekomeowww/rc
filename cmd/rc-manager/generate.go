@@ -26,7 +26,7 @@ import (
 
 // Only non-secret archive settings may enter the manager document.
 func main() {
-	const archive = "github.com/nekomeowww/rc/internal/storagearchive.Config"
+	const archive = "github.com/nekomeowww/rc/internal/objects/workspaces/archive.Config"
 	const manager = "github.com/nekomeowww/rc/internal/managerconfig."
 	err := cfvalgen.Write(cfvalgen.Config{
 		Projects: []cfvalgen.Projection{

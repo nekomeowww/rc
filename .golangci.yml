@@ -135,6 +135,8 @@ linters:
           alias: workspaceobj
         - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/workspace
           alias: workspace
+        - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/archive
+          alias: archiveobj
         - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/needy
           alias: needyobj
         - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/workspace

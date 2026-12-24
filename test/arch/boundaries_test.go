@@ -95,7 +95,6 @@ var zones = []zone{
 			"internal/models",
 			"internal/managerconfig",
 			"internal/metrics",
-			"internal/storagearchive",
 		},
 	},
 	{
@@ -281,7 +280,7 @@ var binaryRules = []binaryRule{
 		DenyZones: []string{"rckube", "datad-pod", "datad-manager"},
 		DenyImports: []string{
 			"internal/controllers/...",
-			"internal/storagearchive/s3archive/...",
+			"internal/objects/workspaces/archive/s3archive/...",
 			"pkg/aws/...",
 			"github.com/aws/aws-sdk-go-v2/...",
 		},

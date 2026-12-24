@@ -56,8 +56,8 @@ import (
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
@@ -1336,7 +1336,7 @@ func TestSetWorkspaceStatus(t *testing.T) {
 		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.workspace))
 
 		holdPod := &corev1.Pod{
-			Name:       storagearchive.HoldPodName(fixture.workspace),
+			Name:       archiveobj.HoldPodName(fixture.workspace),
 			Namespace:  fixture.workspace.Namespace,
 			Finalizers: []string{"example.com/hold-test"},
 			OwnerReferences: []metav1.OwnerReference{
@@ -1735,7 +1735,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			},
 		}
 		job := &batchv1.Job{
-			Name:      storagearchive.PushJobName(ws),
+			Name:      archiveobj.PushJobName(ws),
 			Namespace: testNamespace,
 			UID:       "archive-fail-job-uid",
 			OwnerReferences: []metav1.OwnerReference{
@@ -1783,7 +1783,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		require.NoError(t, base.Update(ctx, ws))
 		require.NoError(t, base.Status().Update(ctx, job))
 
-		archiveCfg := storagearchive.Config{
+		archiveCfg := archiveobj.Config{
 			DefaultBucket:      testArchiveBucket,
 			RepoPasswordSecret: testArchiveHMACSecret,
 		}

@@ -24,7 +24,7 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
 // Finding codes of the RuntimeDefinition checks (ADR 0016).
@@ -293,7 +293,7 @@ func (r *RuntimeReport) checkWorkspace(ctx context.Context, store *managerconfig
 		return
 	}
 
-	decision, ok, err := workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{}).DecideRuntimeDefinition(ws, defs)
+	decision, ok, err := workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{}).DecideRuntimeDefinition(ws, defs)
 	if err != nil || !ok {
 		// A platform error is the controller's to report; a Workspace that
 		// does not run on Linux uses no RuntimeDefinition.

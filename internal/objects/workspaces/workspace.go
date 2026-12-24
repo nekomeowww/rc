@@ -41,7 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
@@ -103,7 +103,7 @@ type ResolvedWorkspace struct {
 	HomeVolume           homeVolumeInput
 	HomeBlockVolume      bool
 	HomeReadWriteOncePod bool
-	RestoreArchive       *storagearchive.RestorePlan
+	RestoreArchive       *archiveobj.RestorePlan
 	StorageArchiveStatus *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	VolumeMounts         []corev1.VolumeMount
 	Volumes              []corev1.Volume

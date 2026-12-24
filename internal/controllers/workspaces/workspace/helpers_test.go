@@ -48,8 +48,8 @@ import (
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
@@ -334,7 +334,7 @@ func resolveTestWarmPoolConfig(
 	target, err := store.ResolveForWarmPool(tb.Context(), pool, nil)
 	require.NoError(tb, err)
 
-	return workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{})
+	return workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{})
 }
 
 func newTestWorkspaceManagerConfig(
@@ -349,10 +349,10 @@ func newTestWorkspaceManagerConfig(
 	target, err := store.ResolveForWorkspace(tb.Context(), ws, nil)
 	require.NoError(tb, err)
 
-	return workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{})
+	return workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{})
 }
 
-func withTestStorageArchive(archive storagearchive.Config) func(*managerconfig.ManagerConfig) {
+func withTestStorageArchive(archive archiveobj.Config) func(*managerconfig.ManagerConfig) {
 	return func(cfg *managerconfig.ManagerConfig) {
 		sa := managerconfig.StorageArchiveConfig{
 			ClusterName:       archive.ClusterName,
@@ -763,10 +763,10 @@ type fakeStorageArchiveClient struct {
 	mintedPrefixes  []string
 	mintedDurations []time.Duration
 	deletedPrefixes []string
-	mintFunc        func(prefix string, call int) (*storagearchive.Credentials, error)
+	mintFunc        func(prefix string, call int) (*archiveobj.Credentials, error)
 }
 
-func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string, sessionDuration time.Duration) (*storagearchive.Credentials, error) {
+func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _, prefix string, sessionDuration time.Duration) (*archiveobj.Credentials, error) {
 	f.mintedPrefixes = append(f.mintedPrefixes, prefix)
 	f.mintedDurations = append(f.mintedDurations, sessionDuration)
 
@@ -774,7 +774,7 @@ func (f *fakeStorageArchiveClient) MintScopedCredentials(_ context.Context, _, _
 		return f.mintFunc(prefix, len(f.mintedPrefixes))
 	}
 
-	return &storagearchive.Credentials{
+	return &archiveobj.Credentials{
 		AccessKeyID:     "ASIATESTACCESSKEY",
 		SecretAccessKey: "test-secret-key",
 		SessionToken:    "test-session-token",

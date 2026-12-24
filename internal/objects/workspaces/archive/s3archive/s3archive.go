@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package s3archive implements storagearchive.Client on S3 and AWS STS. It is
+// Package s3archive implements archive.Client on S3 and AWS STS. It is
 // the only storage archive package that links the AWS SDK, so packages that
 // only plan archives, and the binaries that link them, do not.
 package s3archive
@@ -24,11 +24,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	pkgaws "github.com/nekomeowww/rc/pkg/aws"
 )
 
-// Client adapts pkg/aws.S3ArchiveClient to storagearchive.Client.
+// Client adapts pkg/aws.S3ArchiveClient to archiveobj.Client.
 type Client struct {
 	client *pkgaws.S3ArchiveClient
 }
@@ -45,7 +45,7 @@ func New(ctx context.Context, opts ...pkgaws.S3ArchiveClientOption) (*Client, er
 
 // NewFromConfig builds the archive Client that cfg configures, or returns
 // (nil, nil) when cfg configures no archive credential source.
-func NewFromConfig(ctx context.Context, cfg storagearchive.Config) (storagearchive.Client, error) {
+func NewFromConfig(ctx context.Context, cfg archiveobj.Config) (archiveobj.Client, error) {
 	hasRole := cfg.AccessRoleARN != ""
 	hasStatic := cfg.StaticAccessKeyID != "" && cfg.StaticSecretAccessKey != ""
 
@@ -82,13 +82,13 @@ func NewFromConfig(ctx context.Context, cfg storagearchive.Config) (storagearchi
 }
 
 // MintScopedCredentials mints prefix-scoped S3 credentials via pkg/aws.
-func (c *Client) MintScopedCredentials(ctx context.Context, bucket, _, prefix string, sessionDuration time.Duration) (*storagearchive.Credentials, error) {
+func (c *Client) MintScopedCredentials(ctx context.Context, bucket, _, prefix string, sessionDuration time.Duration) (*archiveobj.Credentials, error) {
 	creds, err := c.client.MintScopedCredentials(ctx, bucket, prefix, sessionDuration)
 	if err != nil {
 		return nil, err
 	}
 
-	return &storagearchive.Credentials{
+	return &archiveobj.Credentials{
 		AccessKeyID:     creds.AccessKeyID,
 		SecretAccessKey: creds.SecretAccessKey,
 		SessionToken:    creds.SessionToken,

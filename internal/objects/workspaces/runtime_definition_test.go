@@ -39,7 +39,7 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
@@ -525,7 +525,7 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 	target, err := store.ResolveForWorkspace(t.Context(), ws, nil)
 	require.NoError(t, err)
 
-	cfg := ReconcileHomeConfig(target, storagearchive.Config{})
+	cfg := ReconcileHomeConfig(target, archiveobj.Config{})
 
 	resolved, err := PlanPlatform(ws, cfg)
 	if err != nil {
@@ -697,7 +697,7 @@ func TestDecideRuntimeDefinitionGolden(t *testing.T) {
 			target, err := store.ResolveForWorkspace(t.Context(), ws, nil)
 			require.NoError(t, err)
 
-			decision, ok, err := ReconcileHomeConfig(target, storagearchive.Config{}).DecideRuntimeDefinition(ws, defs)
+			decision, ok, err := ReconcileHomeConfig(target, archiveobj.Config{}).DecideRuntimeDefinition(ws, defs)
 			require.NoError(t, err)
 			require.True(t, ok, "every golden case runs on Linux")
 

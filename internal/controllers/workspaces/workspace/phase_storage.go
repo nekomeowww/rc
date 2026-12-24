@@ -26,7 +26,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -112,7 +112,7 @@ func (s *workspaceState) observeUnboundHome() (reconcilex.Observation, error) {
 	// Cancel the restore through the normal suspend path, which stops
 	// consumers before dropping the unbound PVC. Never initiate fallback.
 	if ws.DesiredSuspended() && homeclaims.RecoverableFromArchive(raw) &&
-		storagearchive.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID) {
+		archiveobj.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID) {
 		s.home = homeRestoreCancelled
 		return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, "Workspace home volume restore waits for the Workspace to run"), nil
 	}
@@ -148,7 +148,7 @@ func (s *workspaceState) observeUnboundHome() (reconcilex.Observation, error) {
 // plan, so it reports the conflict even while RuntimeResolved waits for it.
 func homeConflict(state *workspaceState) reconcilex.Observation {
 	// An archived home is safe in the archive while its old claim goes away.
-	if volumeclaim.IsTerminating(state.homeErr) && storagearchive.IsArchived(state.raw()) {
+	if volumeclaim.IsTerminating(state.homeErr) && archiveobj.IsArchived(state.raw()) {
 		return reconcilex.Healthy(reasonHomeArchived, "%s", state.ws.ArchivedHomeStatusMessage())
 	}
 
@@ -182,7 +182,7 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 		return state.createHome()
 
 	case homeMissing:
-		if !storagearchive.IsArchiving(raw) {
+		if !archiveobj.IsArchiving(raw) {
 			return reconcilex.Observation{}, nil
 		}
 

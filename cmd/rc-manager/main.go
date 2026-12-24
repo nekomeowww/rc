@@ -77,9 +77,9 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/archive/s3archive"
 	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
-	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/storagearchive/s3archive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/telemetry"
@@ -282,7 +282,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		}
 	}
 
-	archiveConfig, err := storagearchive.LoadConfigFromEnv()
+	archiveConfig, err := archiveobj.LoadConfigFromEnv()
 	if err != nil {
 		setupLog.Error(err, "Invalid storage archive configuration")
 		os.Exit(1)
@@ -380,8 +380,8 @@ type controllerRegistrationDeps struct {
 	cfgRuntime managerConfigRuntime
 	// Repository and Worktree Jobs hold the startup image until manager restart.
 	runnerImage    string
-	archiveConfig  storagearchive.Config
-	archiveClient  storagearchive.Client
+	archiveConfig  archiveobj.Config
+	archiveClient  archiveobj.Client
 	wsMetrics      *metrics.WorkspaceMetrics
 	processRuntime *podexec.KubeRuntime
 }

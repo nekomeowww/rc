@@ -21,8 +21,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/internal/storagearchive/s3archive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/archive/s3archive"
 )
 
 func TestNewFromConfig(t *testing.T) {
@@ -31,7 +31,7 @@ func TestNewFromConfig(t *testing.T) {
 	t.Run("returns no client without a credential source", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := s3archive.NewFromConfig(t.Context(), storagearchive.Config{DefaultRegion: "us-west-2"})
+		client, err := s3archive.NewFromConfig(t.Context(), archiveobj.Config{DefaultRegion: "us-west-2"})
 		require.NoError(t, err)
 		require.Nil(t, client)
 	})
@@ -39,7 +39,7 @@ func TestNewFromConfig(t *testing.T) {
 	t.Run("rejects a role and static credentials together", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := s3archive.NewFromConfig(t.Context(), storagearchive.Config{
+		_, err := s3archive.NewFromConfig(t.Context(), archiveobj.Config{
 			AccessRoleARN:         "arn:aws:iam::123456789012:role/archive",
 			StaticAccessKeyID:     "access",
 			StaticSecretAccessKey: "secret",

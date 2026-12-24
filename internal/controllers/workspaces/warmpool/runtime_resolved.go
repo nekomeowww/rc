@@ -23,7 +23,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -40,7 +40,7 @@ func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, fmt.Errorf("resolve manager config: %w", err)
 	}
 
-	run.cfg = workspaceobj.ReconcileHomeConfig(target, storagearchive.Config{})
+	run.cfg = workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{})
 
 	defs, err := run.List[configsv1alpha1.RuntimeDefinitionList]()
 	if err != nil {

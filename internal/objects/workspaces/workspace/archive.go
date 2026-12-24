@@ -41,7 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -72,7 +72,7 @@ const (
 // message describing ws's archived home backend.
 func (ws *Workspace) ArchivedHomeStatusMessage() string {
 	if ws != nil && ws.Raw != nil && ws.Raw.Status.StorageArchive != nil &&
-		storagearchive.IsVolumeSnapshot(ws.Raw.Status.StorageArchive.SnapshotID) {
+		archiveobj.IsVolumeSnapshot(ws.Raw.Status.StorageArchive.SnapshotID) {
 		return archivedVolumeSnapshotMessage
 	}
 
@@ -99,7 +99,7 @@ type snapshotFallbackEntry struct {
 // VolumeSnapshots, scoped STS credential Secrets, failure backoff, and
 // deletion cleanup without mutating ws.Raw.Status.
 type Archiver struct {
-	client storagearchive.Client
+	client archiveobj.Client
 	clk    clock.PassiveClock
 
 	mu                sync.Mutex
@@ -108,7 +108,7 @@ type Archiver struct {
 }
 
 // NewArchiver constructs an Archiver with its STS/S3 client and clock.
-func NewArchiver(archiveClient storagearchive.Client, clk clock.PassiveClock) *Archiver {
+func NewArchiver(archiveClient archiveobj.Client, clk clock.PassiveClock) *Archiver {
 	return &Archiver{client: archiveClient, clk: reconcilex.ClockOrReal(clk)}
 }
 
@@ -116,7 +116,7 @@ func NewArchiver(archiveClient storagearchive.Client, clk clock.PassiveClock) *A
 // snapshots need a live lookup until the next archived status is persisted.
 func snapshotSourceMode(ctx context.Context, live client.Reader, raw *workspacesv1alpha1.Workspace) (corev1.PersistentVolumeMode, error) {
 	archive := raw.Status.StorageArchive
-	name, ok := storagearchive.VolumeSnapshotNameFromID(archive.SnapshotID)
+	name, ok := archiveobj.VolumeSnapshotNameFromID(archive.SnapshotID)
 	if !ok {
 		return "", nil
 	}
@@ -135,7 +135,7 @@ func (a *Archiver) ResolveVolumeSnapshotRestore(ws *Workspace) (string, string) 
 		return "", ""
 	}
 
-	snapName, ok := storagearchive.VolumeSnapshotNameFromID(ws.Raw.Status.StorageArchive.SnapshotID)
+	snapName, ok := archiveobj.VolumeSnapshotNameFromID(ws.Raw.Status.StorageArchive.SnapshotID)
 	if !ok {
 		return "", ""
 	}
@@ -270,7 +270,7 @@ func (a *Archiver) NeedsVolumeSnapshotFallback(ws *Workspace) bool {
 func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) error {
 	raw, plan := ws.Raw, ws.Plan
 
-	if !storagearchive.Enabled(raw) || !ws.IsLinux() {
+	if !archiveobj.Enabled(raw) || !ws.IsLinux() {
 		var err error
 		if raw.Status.StorageArchive != nil {
 			err = cleanupSuspended(ctx, kube, live, ws, false)
@@ -284,18 +284,18 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		return conditions.Block(workspaceobj.ReasonSuspended, "Workspace runtime is suspended")
 	}
 
-	if homeclaims.RecoverableFromArchive(raw) && (plan.HomeClaimUnbound || (plan.HomeClaimMissing && storagearchive.IsRestoring(raw))) {
-		if name, ok := storagearchive.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
+	if homeclaims.RecoverableFromArchive(raw) && (plan.HomeClaimUnbound || (plan.HomeClaimMissing && archiveobj.IsRestoring(raw))) {
+		if name, ok := archiveobj.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
 			return a.cancelSnapshotRestore(ctx, kube, live, ws, name)
 		}
 	}
 
-	if storagearchive.IsArchived(raw) {
+	if archiveobj.IsArchived(raw) {
 		return a.syncArchived(ctx, kube, live, ws)
 	}
 
-	incompleteRestore := storagearchive.IsRestoring(raw) &&
-		(raw.Status.StorageArchive == nil || !storagearchive.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID))
+	incompleteRestore := archiveobj.IsRestoring(raw) &&
+		(raw.Status.StorageArchive == nil || !archiveobj.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID))
 
 	// Never create archive-hold/push Pods against an unbound PVC or an
 	// incomplete S3 restore. A bound PVC restored from a CSI VolumeSnapshot is
@@ -330,7 +330,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 	after := plan.ManagerConfig.StorageArchive.AfterSuspended(raw.Spec.Storage.Archive)
 	useVolSnap := plan.ManagerConfig.StorageArchive.UseVolumeSnapshot(raw)
 
-	if !storagearchive.IsArchiving(raw) && elapsed < after {
+	if !archiveobj.IsArchiving(raw) && elapsed < after {
 		if useVolSnap {
 			// VolumeSnapshot archiving runs on network-attached CSI volumes:
 			// no hold Pod is needed, so compute nodes can scale to zero
@@ -338,7 +338,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 			_, err := archiveartifacts.DeleteOwnedLive[corev1.Pod](
 				ctx, kube, live,
 				raw,
-				client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)},
+				client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.HoldPodName(raw)},
 				"archive hold Pod",
 			)
 			if err != nil {
@@ -377,8 +377,8 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 // wedged scheduler.
 func (a *Archiver) EnsureHoldPodForSuspend(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) (bool, time.Duration, error) {
 	raw, plan := ws.Raw, ws.Plan
-	if !storagearchive.Enabled(raw) || !ws.IsLinux() || !ws.HomeBound() ||
-		storagearchive.IsArchived(raw) || storagearchive.IsRestoring(raw) ||
+	if !archiveobj.Enabled(raw) || !ws.IsLinux() || !ws.HomeBound() ||
+		archiveobj.IsArchived(raw) || archiveobj.IsRestoring(raw) ||
 		plan == nil || plan.HomeClaimName == "" || ws.HomeNode() == "" ||
 		plan.ManagerConfig.StorageArchive.UseVolumeSnapshot(raw) {
 		return true, 0, nil
@@ -386,7 +386,7 @@ func (a *Archiver) EnsureHoldPodForSuspend(ctx context.Context, kube client.Clie
 
 	hold := new(corev1.Pod)
 
-	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)}, hold)
+	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.HoldPodName(raw)}, hold)
 	if err != nil {
 		return false, 0, fmt.Errorf("get archive hold Pod: %w", err)
 	}
@@ -456,7 +456,7 @@ func (a *Archiver) CleanupForTerminatingHome(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *Workspace,
 ) (bool, error) {
-	if !storagearchive.Enabled(ws.Raw) && ws.Raw.Status.StorageArchive == nil {
+	if !archiveobj.Enabled(ws.Raw) && ws.Raw.Status.StorageArchive == nil {
 		return false, nil
 	}
 
@@ -487,17 +487,17 @@ func (a *Archiver) FinalizeSucceededPushWithMissingHome(
 	ws *Workspace,
 ) (bool, error) {
 	raw, plan := ws.Raw, ws.Plan
-	if !storagearchive.Enabled(raw) || !ws.IsLinux() || !storagearchive.IsArchiving(raw) {
+	if !archiveobj.Enabled(raw) || !ws.IsLinux() || !archiveobj.IsArchiving(raw) {
 		return false, nil
 	}
 
 	job := new(batchv1.Job)
 
-	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.PushJobName(raw)}, job)
+	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.PushJobName(raw)}, job)
 	if err != nil {
 		return false, fmt.Errorf("get Workspace archive Job: %w", err)
 	}
-	if found && metav1.IsControlledBy(job, raw) && storagearchive.JobSucceeded(job) {
+	if found && metav1.IsControlledBy(job, raw) && archiveobj.JobSucceeded(job) {
 		plan.HomeClaimMissing = true
 
 		err = a.completePushJob(ctx, kube, live, ws, job, a.clk.Now())
@@ -525,7 +525,7 @@ func (a *Archiver) FinalizeSucceededPushWithMissingHome(
 	// Never promote a previously archived snapshot from an earlier cycle as
 	// proof that the current missing PVC was archived.
 	if raw.Status.StorageArchive != nil &&
-		storagearchive.VolumeSnapshotPrefix+current.GetName() == raw.Status.StorageArchive.SnapshotID {
+		archiveobj.VolumeSnapshotPrefix+current.GetName() == raw.Status.StorageArchive.SnapshotID {
 		return false, nil
 	}
 
@@ -545,13 +545,13 @@ func (a *Archiver) FinalizeSucceededPushWithMissingHome(
 // reconciles issue no extra live API calls.
 func (a *Archiver) ReleaseHoldOnScheduledPod(ctx context.Context, kube client.Client, ws *Workspace) error {
 	raw := ws.Raw
-	if !ws.IsLinux() || (!storagearchive.Enabled(raw) && raw.Status.StorageArchive == nil) {
+	if !ws.IsLinux() || (!archiveobj.Enabled(raw) && raw.Status.StorageArchive == nil) {
 		return nil
 	}
 
 	key := client.ObjectKey{
 		Namespace: raw.Namespace,
-		Name:      storagearchive.HoldPodName(raw),
+		Name:      archiveobj.HoldPodName(raw),
 	}
 
 	hold := new(corev1.Pod)
@@ -576,15 +576,15 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 
 	a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 
-	removedHold, err := reconcileHoldBeforeTransition(ctx, kube, live, ws, storagearchive.Enabled(raw))
+	removedHold, err := reconcileHoldBeforeTransition(ctx, kube, live, ws, archiveobj.Enabled(raw))
 	if err != nil {
 		return err
 	}
 	if !removedHold && (!plan.HomeBlockVolume || plan.HomeReadWriteOncePod) {
 		return conditions.Block(workspaceobj.ReasonProvisioning, "Stopping warm-suspend hold Pod before wake")
 	}
-	if storagearchive.Enabled(raw) {
-		err = cancelJobBeforeWake(ctx, kube, live, raw, storagearchive.PushJobName(raw), "archive push Job", "Cancelling in-flight archive Job before wake")
+	if archiveobj.Enabled(raw) {
+		err = cancelJobBeforeWake(ctx, kube, live, raw, archiveobj.PushJobName(raw), "archive push Job", "Cancelling in-flight archive Job before wake")
 		if err != nil {
 			return err
 		}
@@ -593,21 +593,21 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 		return nil
 	}
 
-	restoreJobName := storagearchive.RestoreJobName(raw)
-	if !storagearchive.Enabled(raw) {
+	restoreJobName := archiveobj.RestoreJobName(raw)
+	if !archiveobj.Enabled(raw) {
 		return cancelJobBeforeWake(ctx, kube, live, raw, restoreJobName, "archive restore Job", "Cancelling in-flight archive restore Job before wake")
 	}
 
-	if !storagearchive.IsArchived(raw) && !storagearchive.IsRestoring(raw) {
+	if !archiveobj.IsArchived(raw) && !archiveobj.IsRestoring(raw) {
 		return a.settleRestoreBeforeWake(ctx, kube, live, ws, restoreJobName)
 	}
 
-	if storagearchive.IsArchived(raw) {
+	if archiveobj.IsArchived(raw) {
 		a.clearFailureBackoff(raw.UID, archiveRetryPhaseRestore)
 	}
 
 	snapID := raw.Status.StorageArchive.SnapshotID
-	if storagearchive.IsVolumeSnapshot(snapID) {
+	if archiveobj.IsVolumeSnapshot(snapID) {
 		// CSI VolumeSnapshot restores populate the Home PVC directly via
 		// PVC.Spec.DataSource with zero restore Jobs, initContainers, or STS
 		// credential Secrets.
@@ -631,13 +631,13 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 		return conditions.BlockFor("RestoreFailed", "Waiting to retry the archive restore", remaining)
 	}
 
-	useJob := archiveCfg.UseRestoreJob() || storagearchive.UseExt4BlockRestore(snapID, plan.HomeBlockVolume)
+	useJob := archiveCfg.UseRestoreJob() || archiveobj.UseExt4BlockRestore(snapID, plan.HomeBlockVolume)
 
-	if !useJob && storagearchive.IsExt4BlockSnapshot(snapID) && !plan.HomeBlockVolume {
+	if !useJob && archiveobj.IsExt4BlockSnapshot(snapID) && !plan.HomeBlockVolume {
 		return errors.New("cannot restore ext4-block archive snapshot onto a Filesystem home PVC")
 	}
 
-	target, repoPass, err := resolveArchiveTargetAndPass(raw, archiveCfg, useJob && storagearchive.UseExt4BlockRestore(snapID, plan.HomeBlockVolume))
+	target, repoPass, err := resolveArchiveTargetAndPass(raw, archiveCfg, useJob && archiveobj.UseExt4BlockRestore(snapID, plan.HomeBlockVolume))
 	if err != nil {
 		return err
 	}
@@ -648,7 +648,7 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 	}
 
 	if useJob {
-		restoreJob := storagearchive.BuildRestoreJob(
+		restoreJob := archiveobj.BuildRestoreJob(
 			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, *target,
 			plan.ManagerConfig.ArchivePlacement(raw, plan),
 		)
@@ -660,9 +660,9 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 	}
 
 	plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, "")
-	plan.RestoreArchive = &storagearchive.RestorePlan{
+	plan.RestoreArchive = &archiveobj.RestorePlan{
 		Target:          *target,
-		SecretName:      storagearchive.CredsSecretName(raw),
+		SecretName:      archiveobj.CredsSecretName(raw),
 		KopiaImage:      archiveCfg.KopiaImageOrDefault(),
 		HomeBlockVolume: plan.HomeBlockVolume,
 		Config:          archiveCfg,
@@ -676,8 +676,8 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 // Workspace is restoring via initContainer and restore-home has not yet exited 0.
 func (a *Archiver) EnsureRestoreCredsFresh(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) (time.Duration, error) {
 	raw := ws.Raw
-	if !storagearchive.Enabled(raw) || !storagearchive.IsRestoring(raw) || !ws.IsLinux() ||
-		!storagearchive.PodHasRestoreInitContainer(ws.Pod) || storagearchive.RestoreInitSucceeded(ws.Pod) {
+	if !archiveobj.Enabled(raw) || !archiveobj.IsRestoring(raw) || !ws.IsLinux() ||
+		!archiveobj.PodHasRestoreInitContainer(ws.Pod) || archiveobj.RestoreInitSucceeded(ws.Pod) {
 		return 0, nil
 	}
 
@@ -689,11 +689,11 @@ func (a *Archiver) MarkActive(ctx context.Context, kube client.Client, ws *Works
 	raw := ws.Raw
 	a.clearAllState(raw.UID)
 
-	if !storagearchive.Enabled(raw) {
+	if !archiveobj.Enabled(raw) {
 		return nil
 	}
-	if storagearchive.IsRestoring(raw) || storagearchive.IsArchiving(raw) {
-		err := archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, storagearchive.CredsSecretName(raw))
+	if archiveobj.IsRestoring(raw) || archiveobj.IsArchiving(raw) {
+		err := archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			return err
 		}
@@ -706,8 +706,8 @@ func (a *Archiver) MarkActive(ctx context.Context, kube client.Client, ws *Works
 
 // CleanupForDeletion deletes owned archive Pods, Jobs, VolumeSnapshots,
 // credential Secrets, and the S3 prefix when a Workspace is being deleted.
-func (a *Archiver) CleanupForDeletion(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, archiveCfg storagearchive.Config) (bool, error) {
-	if !storagearchive.Enabled(ws) && ws.Status.StorageArchive == nil {
+func (a *Archiver) CleanupForDeletion(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, archiveCfg archiveobj.Config) (bool, error) {
+	if !archiveobj.Enabled(ws) && ws.Status.StorageArchive == nil {
 		a.clearAllState(ws.UID)
 		return true, nil
 	}
@@ -730,7 +730,7 @@ func (a *Archiver) CleanupForDeletion(ctx context.Context, kube client.Client, l
 		return false, err
 	}
 
-	if storagearchive.Enabled(ws) && a.client != nil {
+	if archiveobj.Enabled(ws) && a.client != nil {
 		if target := archiveCfg.ResolveTarget(ws); target.Bucket != "" {
 			err = a.client.DeletePrefix(ctx, target.Bucket, target.Region, target.Prefix)
 			if err != nil {
@@ -772,7 +772,7 @@ func (a *Archiver) syncArchived(ctx context.Context, kube client.Client, live cl
 		return err
 	}
 
-	if snapName, ok := storagearchive.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
+	if snapName, ok := archiveobj.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
 		snaps, err := volumesnapshots.ListOwnedLive(ctx, live, raw)
 		if err != nil {
 			return err
@@ -800,7 +800,7 @@ func (a *Archiver) settleRestoreBeforeWake(ctx context.Context, kube client.Clie
 
 	a.clearFailureBackoff(raw.UID, archiveRetryPhaseRestore)
 
-	if storagearchive.IsArchiving(raw) {
+	if archiveobj.IsArchiving(raw) {
 		err := cancelUnreadyVolumeSnapshots(ctx, kube, live, raw)
 		if err != nil {
 			return err
@@ -817,7 +817,7 @@ func (a *Archiver) settleRestoreBeforeWake(ctx context.Context, kube client.Clie
 	if err != nil {
 		return fmt.Errorf("get Workspace archive restore Job: %w", err)
 	}
-	if found && storagearchive.JobSucceeded(job) {
+	if found && archiveobj.JobSucceeded(job) {
 		return a.syncObservedRestoreJob(ctx, kube, live, ws, job, plan.ManagerConfig.StorageArchive)
 	}
 
@@ -1071,7 +1071,7 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 	now time.Time,
 ) error {
 	raw, plan := ws.Raw, ws.Plan
-	snapshotID := storagearchive.VolumeSnapshotPrefix + current.GetName()
+	snapshotID := archiveobj.VolumeSnapshotPrefix + current.GetName()
 
 	// Persist Archived BEFORE deleting the Home PVC so a crash cannot leave
 	// the Workspace in VolumeClaimLost.
@@ -1200,7 +1200,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 
 	job := new(batchv1.Job)
 
-	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.PushJobName(raw)}, job)
+	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.PushJobName(raw)}, job)
 	if err != nil {
 		return fmt.Errorf("get Workspace archive Job: %w", err)
 	}
@@ -1211,7 +1211,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 			return err
 		}
 
-		pushJob := storagearchive.BuildPushJob(
+		pushJob := archiveobj.BuildPushJob(
 			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, *target,
 			plan.ManagerConfig.ArchivePlacement(raw, plan),
 		)
@@ -1228,7 +1228,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 	}
 
 	switch {
-	case storagearchive.JobSucceeded(job):
+	case archiveobj.JobSucceeded(job):
 		err = a.completePushJob(ctx, kube, live, ws, job, now)
 		if err != nil {
 			return err
@@ -1236,13 +1236,13 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 
 		return conditions.Block(workspaceobj.ReasonSuspended, archivedHomeMessage)
 
-	case storagearchive.JobFailed(job):
+	case archiveobj.JobFailed(job):
 		err = recordArchiveJobFailure(ctx, live, ws, job, "archive Job", "keeping local PVC intact for retry", workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "ArchiveFailed")
 		if err != nil {
 			return err
 		}
 
-		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, storagearchive.CredsSecretName(raw))
+		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
 		}
@@ -1265,7 +1265,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 	}
 }
 
-func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace, job *batchv1.Job, archiveCfg storagearchive.Config) error {
+func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace, job *batchv1.Job, archiveCfg archiveobj.Config) error {
 	raw, plan := ws.Raw, ws.Plan
 
 	err := archiveartifacts.CheckOwner(raw, job)
@@ -1274,7 +1274,7 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 	}
 
 	switch {
-	case storagearchive.JobSucceeded(job):
+	case archiveobj.JobSucceeded(job):
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateActive, "")
 
 		err = ws.requireRecorded(workspaceobj.ReasonProvisioning, "Workspace home volume restored; cleaning up restore Job")
@@ -1289,7 +1289,7 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 			return err
 		}
 
-		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, storagearchive.CredsSecretName(raw))
+		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			return err
 		}
@@ -1302,7 +1302,7 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 
 		return nil
 
-	case storagearchive.JobFailed(job):
+	case archiveobj.JobFailed(job):
 		err = recordArchiveJobFailure(ctx, live, ws, job, "archive restore Job", "will retry", workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, "RestoreFailed")
 		if err != nil {
 			return err
@@ -1337,7 +1337,7 @@ func (a *Archiver) ensureHoldPod(ctx context.Context, kube client.Client, live c
 
 	pod := new(corev1.Pod)
 
-	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)}, pod)
+	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.HoldPodName(raw)}, pod)
 	if err != nil {
 		return fmt.Errorf("get archive hold Pod: %w", err)
 	}
@@ -1351,24 +1351,24 @@ func (a *Archiver) ensureHoldPod(ctx context.Context, kube client.Client, live c
 func createHoldPod(ctx context.Context, kube client.Client, ws *Workspace) error {
 	raw, plan := ws.Raw, ws.Plan
 	mgrCfg := plan.ManagerConfig
-	hold := storagearchive.BuildHoldPod(
+	hold := archiveobj.BuildHoldPod(
 		raw,
 		plan.HomeClaimName,
 		plan.HomeBlockVolume,
 		mgrCfg.StorageArchive,
 		mgrCfg.ArchivePlacement(raw, plan),
-		storagearchive.WithHoldNodeName(ws.HomeNode()),
+		archiveobj.WithHoldNodeName(ws.HomeNode()),
 	)
 
 	return archiveartifacts.CreateOwned(ctx, kube, raw, hold, "archive hold Pod")
 }
 
-func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, target storagearchive.Target, repoPass string, archiveCfg storagearchive.Config) (time.Time, error) {
+func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, target archiveobj.Target, repoPass string, archiveCfg archiveobj.Config) (time.Time, error) {
 	if a.client == nil {
 		return time.Time{}, errors.New("storage archive client is not configured")
 	}
 
-	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
+	key := client.ObjectKey{Namespace: ws.Namespace, Name: archiveobj.CredsSecretName(ws)}
 
 	existing := new(corev1.Secret)
 	found, err := archiveartifacts.FindOneLive(ctx, live, key, existing)
@@ -1416,8 +1416,8 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 	return expiresAt, nil
 }
 
-func (a *Archiver) refreshRestoreCredsSecret(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, archiveCfg storagearchive.Config) (time.Duration, error) {
-	key := client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.CredsSecretName(ws)}
+func (a *Archiver) refreshRestoreCredsSecret(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace, archiveCfg archiveobj.Config) (time.Duration, error) {
+	key := client.ObjectKey{Namespace: ws.Namespace, Name: archiveobj.CredsSecretName(ws)}
 
 	secret := new(corev1.Secret)
 	err := live.Get(ctx, key, secret)
@@ -1427,18 +1427,18 @@ func (a *Archiver) refreshRestoreCredsSecret(ctx context.Context, kube client.Cl
 
 	now := a.clk.Now().UTC()
 	if err == nil {
-		expiresAt, hasExpiry := storagearchive.CredsExpiresAt(secret)
-		if !hasExpiry && !storagearchive.SecretHasSessionToken(secret) {
+		expiresAt, hasExpiry := archiveobj.CredsExpiresAt(secret)
+		if !hasExpiry && !archiveobj.SecretHasSessionToken(secret) {
 			return 0, nil
 		}
 		if hasExpiry {
-			if refreshAt := expiresAt.Add(-storagearchive.CredsRefreshMargin); now.Before(refreshAt) {
+			if refreshAt := expiresAt.Add(-archiveobj.CredsRefreshMargin); now.Before(refreshAt) {
 				return refreshAt.Sub(now), nil
 			}
 		}
 	}
 
-	isBlock := ws.Status.StorageArchive != nil && storagearchive.IsExt4BlockSnapshot(ws.Status.StorageArchive.SnapshotID)
+	isBlock := ws.Status.StorageArchive != nil && archiveobj.IsExt4BlockSnapshot(ws.Status.StorageArchive.SnapshotID)
 
 	target, repoPass, err := resolveArchiveTargetAndPass(ws, archiveCfg, isBlock)
 	if err != nil {
@@ -1455,7 +1455,7 @@ func (a *Archiver) refreshRestoreCredsSecret(ctx context.Context, kube client.Cl
 	if expiresAt.IsZero() {
 		return 0, nil
 	}
-	if delay := expiresAt.Add(-storagearchive.CredsRefreshMargin).Sub(now); delay > 0 {
+	if delay := expiresAt.Add(-archiveobj.CredsRefreshMargin).Sub(now); delay > 0 {
 		return delay, nil
 	}
 
@@ -1490,7 +1490,7 @@ func reconcileHoldBeforeTransition(ctx context.Context, kube client.Client, live
 	raw, plan := ws.Raw, ws.Plan
 	holdKey := client.ObjectKey{
 		Namespace: raw.Namespace,
-		Name:      storagearchive.HoldPodName(raw),
+		Name:      archiveobj.HoldPodName(raw),
 	}
 	holdPod := new(corev1.Pod)
 
@@ -1501,7 +1501,7 @@ func reconcileHoldBeforeTransition(ctx context.Context, kube client.Client, live
 	if !holdFound {
 		return true, nil
 	}
-	if keepNodePinned && storagearchive.IsNodePinnedHoldPod(holdPod, plan.HomeClaimName) {
+	if keepNodePinned && archiveobj.IsNodePinnedHoldPod(holdPod, plan.HomeClaimName) {
 		err = archiveartifacts.CheckOwner(raw, holdPod)
 		if err != nil {
 			return false, err
@@ -1524,7 +1524,7 @@ func cancelJobBeforeWake(ctx context.Context, kube client.Client, live client.Re
 		return err
 	}
 
-	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, storagearchive.CredsSecretName(raw))
+	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 	if err != nil {
 		return err
 	}
@@ -1532,10 +1532,10 @@ func cancelJobBeforeWake(ctx context.Context, kube client.Client, live client.Re
 	return conditions.Block(workspaceobj.ReasonProvisioning, msg)
 }
 
-func resolveArchiveTargetAndPass(raw *workspacesv1alpha1.Workspace, archiveCfg storagearchive.Config, isBlock bool) (*storagearchive.Target, string, error) {
+func resolveArchiveTargetAndPass(raw *workspacesv1alpha1.Workspace, archiveCfg archiveobj.Config, isBlock bool) (*archiveobj.Target, string, error) {
 	target := archiveCfg.ResolveTarget(raw)
 
-	err := storagearchive.ValidateTarget(target)
+	err := archiveobj.ValidateTarget(target)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1585,7 +1585,7 @@ func deletePushAndRestoreJobs(ctx context.Context, kube client.Client, live clie
 	_, err = archiveartifacts.DeleteOwnedLive[batchv1.Job](
 		ctx, kube, live,
 		raw,
-		client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.RestoreJobName(raw)},
+		client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.RestoreJobName(raw)},
 		"archive restore Job",
 	)
 
@@ -1596,7 +1596,7 @@ func deleteArchiveArtifacts(ctx context.Context, kube client.Client, live client
 	allRemoved, err := archiveartifacts.DeleteOwnedLive[corev1.Pod](
 		ctx, kube, live,
 		ws,
-		client.ObjectKey{Namespace: ws.Namespace, Name: storagearchive.HoldPodName(ws)},
+		client.ObjectKey{Namespace: ws.Namespace, Name: archiveobj.HoldPodName(ws)},
 		"archive hold Pod",
 	)
 	if err != nil {
@@ -1604,8 +1604,8 @@ func deleteArchiveArtifacts(ctx context.Context, kube client.Client, live client
 	}
 
 	for _, job := range [2][2]string{
-		{storagearchive.PushJobName(ws), "archive push Job"},
-		{storagearchive.RestoreJobName(ws), "archive restore Job"},
+		{archiveobj.PushJobName(ws), "archive push Job"},
+		{archiveobj.RestoreJobName(ws), "archive restore Job"},
 	} {
 		removed, err := archiveartifacts.DeleteOwnedLive[batchv1.Job](
 			ctx, kube, live,
@@ -1620,7 +1620,7 @@ func deleteArchiveArtifacts(ctx context.Context, kube client.Client, live client
 		allRemoved = allRemoved && removed
 	}
 
-	err = archiveartifacts.DeleteSecret(ctx, kube, ws.Namespace, storagearchive.CredsSecretName(ws))
+	err = archiveartifacts.DeleteSecret(ctx, kube, ws.Namespace, archiveobj.CredsSecretName(ws))
 
 	return allRemoved, err
 }
@@ -1679,7 +1679,7 @@ func (a *Archiver) completePushJob(
 
 	a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 
-	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, storagearchive.CredsSecretName(raw))
+	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 	if err != nil {
 		return err
 	}
@@ -1705,7 +1705,7 @@ func (a *Archiver) completePushJob(
 	_, err = archiveartifacts.DeleteOwnedLive[corev1.Pod](
 		ctx, kube, live,
 		raw,
-		client.ObjectKey{Namespace: raw.Namespace, Name: storagearchive.HoldPodName(raw)},
+		client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.HoldPodName(raw)},
 		"archive hold Pod",
 	)
 
@@ -1717,13 +1717,13 @@ func readArchiveJobSnapshotID(ctx context.Context, live client.Reader, job *batc
 		return t.ExitCode == 0 && strings.TrimSpace(t.Message) != ""
 	})
 	if term != nil {
-		if candidate := strings.TrimSpace(term.Message); storagearchive.IsValidSnapshotID(candidate) {
+		if candidate := strings.TrimSpace(term.Message); archiveobj.IsValidSnapshotID(candidate) {
 			return candidate
 		}
 	}
 
-	if storagearchive.IsBlockPushJob(job) {
-		return storagearchive.Ext4BlockSnapshotPrefix + "latest"
+	if archiveobj.IsBlockPushJob(job) {
+		return archiveobj.Ext4BlockSnapshotPrefix + "latest"
 	}
 
 	return "latest"

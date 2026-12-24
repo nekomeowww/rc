@@ -45,7 +45,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
 func TestWorkspaceHomeWaitForFirstConsumer(t *testing.T) {
@@ -587,13 +587,13 @@ func TestStorageArchiveFinalizesSucceededPushWithMissingHome(t *testing.T) {
 				HomeVolumeClaimName: "workspace-lost-home-archiving-ws-home",
 				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 					State:      workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
-					SnapshotID: storagearchive.Ext4BlockSnapshotPrefix + "20261217T163457Z",
+					SnapshotID: archiveobj.Ext4BlockSnapshotPrefix + "20261217T163457Z",
 				},
 			},
 		}
 
 		pushJob := &batchv1.Job{
-			Name:      storagearchive.PushJobName(ws),
+			Name:      archiveobj.PushJobName(ws),
 			Namespace: testNamespace,
 			UID:       types.UID("uid-push-job"),
 			Spec: batchv1.JobSpec{
@@ -601,7 +601,7 @@ func TestStorageArchiveFinalizesSucceededPushWithMissingHome(t *testing.T) {
 					Spec: corev1.PodSpec{
 						Containers: []corev1.Container{
 							{
-								Name:  storagearchive.BlockPushContainerName,
+								Name:  archiveobj.BlockPushContainerName,
 								Image: "example.com/block-archive:v1",
 							},
 						},
@@ -621,7 +621,7 @@ func TestStorageArchiveFinalizesSucceededPushWithMissingHome(t *testing.T) {
 		require.NoError(t, controllerutil.SetControllerReference(ws, pushJob, scheme))
 
 		credsSecret := &corev1.Secret{
-			Name:      storagearchive.CredsSecretName(ws),
+			Name:      archiveobj.CredsSecretName(ws),
 			Namespace: testNamespace,
 		}
 		require.NoError(t, controllerutil.SetControllerReference(ws, credsSecret, scheme))
@@ -654,7 +654,7 @@ func TestStorageArchiveFinalizesSucceededPushWithMissingHome(t *testing.T) {
 		require.NoError(t, kubeClient.Get(ctx, key, updated))
 		require.NotNil(t, updated.Status.StorageArchive)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, updated.Status.StorageArchive.State)
-		assert.Equal(t, storagearchive.Ext4BlockSnapshotPrefix+"latest", updated.Status.StorageArchive.SnapshotID)
+		assert.Equal(t, archiveobj.Ext4BlockSnapshotPrefix+"latest", updated.Status.StorageArchive.SnapshotID)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(pushJob), new(batchv1.Job)), "keep the push Job until Archived is persisted")
 
 		// The status write starts the pass that cleans up.
@@ -738,7 +738,7 @@ func TestStorageReadyHomeConflict(t *testing.T) {
 				HomeVolumeClaimName: "workspace-ws-fallback-terminating-home",
 				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
 					State:            workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
-					SnapshotID:       storagearchive.VolumeSnapshotPrefix + "ws-fallback-snap-1",
+					SnapshotID:       archiveobj.VolumeSnapshotPrefix + "ws-fallback-snap-1",
 					SourceVolumeMode: corev1.PersistentVolumeFilesystem,
 				},
 			},

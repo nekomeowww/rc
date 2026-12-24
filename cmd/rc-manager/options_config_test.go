@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
 func TestBuildExplicitOverlayOnlyOverridesPassedFlags(t *testing.T) {
@@ -153,7 +153,7 @@ func TestNeedyControllerNamespacePrecedence(t *testing.T) {
 func TestArchiveEnvOverlay(t *testing.T) {
 	t.Setenv("RC_ARCHIVE_S3_DISABLE_TLS", "false")
 
-	env := archiveEnvironment(storagearchive.Config{DisableTLS: false})
+	env := archiveEnvironment(archiveobj.Config{DisableTLS: false})
 	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte("storageArchive:\n  disableTLS: true\n"), "1", managerconfig.WithEnvironment(env))
 	require.NoError(t, err)
 	assert.Equal(t, new(false), store.Current().Config.StorageArchive.DisableTLS)
@@ -172,7 +172,7 @@ func TestStartupInputs(t *testing.T) {
 	flags, err := BuildExplicitOverlay(fs, opts)
 	require.NoError(t, err)
 
-	env := archiveEnvironment(storagearchive.Config{})
+	env := archiveEnvironment(archiveobj.Config{})
 	check := assert.New(t)
 	check.Equal(new(false), flags.Runtime.PodLevelResources)
 	check.Equal(new(false), flags.Docker.Lazy)

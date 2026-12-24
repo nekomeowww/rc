@@ -28,8 +28,8 @@ import (
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/storagearchive"
 	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -222,7 +222,7 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 		return s.blocked(err)
 	}
 
-	storagearchive.InjectRestoreInitContainer(pod, ws.Plan.RestoreArchive)
+	archiveobj.InjectRestoreInitContainer(pod, ws.Plan.RestoreArchive)
 
 	err = s.Create(pod)
 

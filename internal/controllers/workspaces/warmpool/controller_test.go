@@ -49,7 +49,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -403,14 +403,14 @@ func newTestWorkspaceManagerConfig(
 
 	store := workspacetest.NewManagerConfigStore(tb, mutate...)
 
-	return workspaceobj.ReconcileHomeConfig(store.Current().Resolved().ForWorkspace(ws), storagearchive.Config{})
+	return workspaceobj.ReconcileHomeConfig(store.Current().Resolved().ForWorkspace(ws), archiveobj.Config{})
 }
 
 func resolveWorkspaceConfigFromStore(
 	store *managerconfig.Store,
 	ws *workspacesv1alpha1.Workspace,
 ) workspaceobj.ReconciledManagerConfig {
-	return workspaceobj.ReconcileHomeConfig(store.Current().Resolved().ForWorkspace(ws), storagearchive.Config{})
+	return workspaceobj.ReconcileHomeConfig(store.Current().Resolved().ForWorkspace(ws), archiveobj.Config{})
 }
 
 func plannedWarmWorkspace(

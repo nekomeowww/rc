@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package storagearchive
+package archive
 
 import (
 	"fmt"
@@ -312,7 +312,7 @@ fi
 // 0444/0555 partial trees and that kopia_restore.sh resumes cleanly (skipping
 // already-restored files, restoring only missing entries, and re-applying 0555
 // directory permissions).
-// Enable with: RC_TEST_KOPIA_DOCKER=1 go test -v -run TestKopiaRestoreRetryContainer ./internal/storagearchive/...
+// Enable with: RC_TEST_KOPIA_DOCKER=1 go test -v -run TestKopiaRestoreRetryContainer ./internal/objects/workspaces/archive/...
 func TestKopiaRestoreRetryContainer(t *testing.T) {
 	t.Parallel()
 

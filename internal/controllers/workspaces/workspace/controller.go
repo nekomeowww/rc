@@ -37,8 +37,8 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -64,9 +64,9 @@ type WorkspaceReconciler struct {
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	// StorageArchive holds archive credentials loaded from the manager environment.
-	StorageArchive storagearchive.Config
+	StorageArchive archiveobj.Config
 	// StorageArchiveClient mints scoped STS credentials and cleans up S3 prefixes.
-	StorageArchiveClient storagearchive.Client
+	StorageArchiveClient archiveobj.Client
 	// Metrics records OpenTelemetry Workspace lifecycle metrics when non-nil.
 	Metrics *metrics.WorkspaceMetrics
 	// Clock supplies current time for timestamps and metrics; defaults to clock.RealClock{}.

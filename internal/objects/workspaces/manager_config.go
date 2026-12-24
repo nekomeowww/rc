@@ -24,7 +24,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
 const (
@@ -40,10 +40,10 @@ type ReconciledManagerConfig struct {
 	*managerconfig.ResolvedHomeConfig
 
 	Docker         DockerConfig
-	StorageArchive storagearchive.Config
+	StorageArchive archiveobj.Config
 }
 
-func ReconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) ReconciledManagerConfig {
+func ReconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets archiveobj.Config) ReconciledManagerConfig {
 	cfg := target.Effective
 
 	return ReconciledManagerConfig{

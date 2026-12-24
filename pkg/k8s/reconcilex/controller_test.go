@@ -49,8 +49,6 @@ var reachableConditions = &reconcilex.ConditionSet{
 
 type widgetState = *reconcilex.Pass[*Widget]
 
-func widgetConditionsOf(w *Widget) *[]metav1.Condition { return &w.Status.Conditions }
-
 func passAsState(p *reconcilex.Pass[*Widget]) (widgetState, error) { return p, nil }
 
 // reachablePhases reports Reachable=True and counts how often it ran.

@@ -133,10 +133,6 @@ func (c *staleCache) funcs() interceptor.Funcs {
 	}
 }
 
-func reconcileRequest(name string) ctrl.Request {
-	return ctrl.Request{Namespace: testNamespace, Name: name}
-}
-
 // replicaPhase keeps want idle replica Pods of the Widget, counted from a
 // cached List.
 func replicaPhase(want int, created *int) *reconcilex.Phase[*widgetPass] {
@@ -179,12 +175,12 @@ func TestPassList(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"))
+		h.faults = cache.funcs()
 
 		created := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, replicaPhase(2, &created))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(replicaPhase(2, &created)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -208,12 +204,12 @@ func TestPassList(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"))
+		h.faults = cache.funcs()
 
 		created := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, replicaPhase(1, &created))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(replicaPhase(1, &created)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -242,12 +238,12 @@ func TestPassList(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"))
+		h.faults = cache.funcs()
 
 		created := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, replicaPhase(2, &created))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(replicaPhase(2, &created)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -280,12 +276,12 @@ func TestPassList(t *testing.T) {
 		other := newWidget("a", "busybox")
 		other.Namespace = "other"
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), other, newWidget("c", "busybox"), newWidget("w", "busybox"))
+		h := newHarness(t, other, newWidget("c", "busybox"), newWidget("w", "busybox"))
+		h.faults = cache.funcs()
 
 		created := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, replicaPhase(2, &created))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(replicaPhase(2, &created)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -303,12 +299,12 @@ func TestPassList(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"))
+		h.faults = cache.funcs()
 
 		created := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, replicaPhase(1, &created))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(replicaPhase(1, &created)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -340,12 +336,12 @@ func TestPassList(t *testing.T) {
 			Labels:    map[string]string{labelReplicaOf: "w", labelState: stateIdle},
 		}
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), replica)
+		h := newHarness(t, newWidget("w", "busybox"), replica)
+		h.faults = cache.funcs()
 
 		var terminating []bool
 
-		c := widgetController()
-		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
+		scaleDown := &reconcilex.Phase[*widgetPass]{
 			Name: "ScaleDown",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				pods, err := s.List[corev1.PodList](client.MatchingLabels{labelReplicaOf: "w"})
@@ -365,8 +361,9 @@ func TestPassList(t *testing.T) {
 
 				return reconcilex.Observation{}, nil
 			},
-		})
-		r := h.reconciler(c)
+		}
+		ctl := newWidgetController(widgetPhases(scaleDown))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -454,12 +451,12 @@ func TestPassAdopt(t *testing.T) {
 		second.UID = "spare-2-uid"
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), spare(), second)
+		h := newHarness(t, newWidget("w", "busybox"), spare(), second)
+		h.faults = cache.funcs()
 
 		claims := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, claimPhase(&claims))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(claimPhase(&claims)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -482,12 +479,12 @@ func TestPassAdopt(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), spare())
+		h := newHarness(t, newWidget("w", "busybox"), spare())
+		h.faults = cache.funcs()
 
 		var controlled []bool
 
-		c := widgetController()
-		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
+		claimByName := &reconcilex.Phase[*widgetPass]{
 			Name: "ClaimByName",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: spareName})
@@ -502,8 +499,9 @@ func TestPassAdopt(t *testing.T) {
 
 				return reconcilex.Observation{}, s.Adopt(pod, nil)
 			},
-		})
-		r := h.reconciler(c)
+		}
+		ctl := newWidgetController(widgetPhases(claimByName))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -518,12 +516,11 @@ func TestPassAdopt(t *testing.T) {
 	t.Run("loses a race to a competing claim with a conflict", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"), newWidget("rival", "busybox"), spare())
+		h := newHarness(t, newWidget("w", "busybox"), newWidget("rival", "busybox"), spare())
 
 		claims := 0
-		c := widgetController()
-		c.Phases = append(c.Phases, claimPhase(&claims))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(claimPhase(&claims)))
+		r := h.reconciler(ctl)
 
 		var stale corev1.Pod
 		require.NoError(t, h.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: spareName}, &stale))
@@ -535,9 +532,8 @@ func TestPassAdopt(t *testing.T) {
 
 		// A claim from the copy read before the rival's write conflicts.
 		rejected := &adoptOnce{pod: stale.DeepCopy()}
-		c2 := widgetController()
-		c2.Phases = append(c2.Phases, &reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Act: rejected.act})
-		_, err = h.reconciler(c2).Reconcile(context.Background(), reconcileRequest("w"))
+		staleClaimer := h.reconciler(newWidgetController(widgetPhases(&reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Act: rejected.act})))
+		_, err = staleClaimer.Reconcile(context.Background(), reconcileRequest("w"))
 		require.NoError(t, err)
 		assert.True(t, apierrors.IsConflict(rejected.err), "got %v", rejected.err)
 
@@ -549,12 +545,11 @@ func TestPassAdopt(t *testing.T) {
 	t.Run("refuses a child without a resourceVersion", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, interceptor.Funcs{}, newWidget("w", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"))
 		attempt := &adoptOnce{pod: spare()}
-		c := widgetController()
-		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{Name: "Claim", Act: attempt.act})
+		ctl := newWidgetController(widgetPhases(&reconcilex.Phase[*widgetPass]{Name: "Claim", Act: attempt.act}))
 
-		_, err := reconcileWidget(t, h.reconciler(c))
+		_, err := reconcileWidget(t, h.reconciler(ctl))
 		require.ErrorContains(t, err, "no resourceVersion")
 		assert.Equal(t, 0, h.calls.get("update"))
 	})
@@ -619,13 +614,13 @@ func TestPassDeleteUnchanged(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), replica())
+		h := newHarness(t, newWidget("w", "busybox"), replica())
+		h.faults = cache.funcs()
 
 		var results []bool
 
-		c := widgetController()
-		c.Phases = append(c.Phases, deletePhase(&results))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(deletePhase(&results)))
+		r := h.reconciler(ctl)
 
 		// The cache keeps the copy from before a claim relabels the replica.
 		cache.freeze(t, h.client)
@@ -648,13 +643,13 @@ func TestPassDeleteUnchanged(t *testing.T) {
 		t.Parallel()
 
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), replica())
+		h := newHarness(t, newWidget("w", "busybox"), replica())
+		h.faults = cache.funcs()
 
 		var results []bool
 
-		c := widgetController()
-		c.Phases = append(c.Phases, deletePhase(&results))
-		r := h.reconciler(c)
+		ctl := newWidgetController(widgetPhases(deletePhase(&results)))
+		r := h.reconciler(ctl)
 
 		cache.freeze(t, h.client)
 
@@ -712,11 +707,11 @@ func TestPassExpectationRaces(t *testing.T) {
 
 		childKey := client.ObjectKey{Namespace: testNamespace, Name: "x"}
 		cache := new(staleCache)
-		h := newHarness(t, cache.funcs(), newWidget("w", "busybox"), newWidget("b", "busybox"))
+		h := newHarness(t, newWidget("w", "busybox"), newWidget("b", "busybox"))
+		h.faults = cache.funcs()
 
 		created := false
-		c := widgetController()
-		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
+		childPhase := &reconcilex.Phase[*widgetPass]{
 			Name: "Child",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				if s.Object().Name == "b" {
@@ -748,11 +743,12 @@ func TestPassExpectationRaces(t *testing.T) {
 
 				return reconcilex.Observation{}, nil
 			},
-		})
+		}
+		ctl := newWidgetController(widgetPhases(childPhase))
 
 		live := &gatedReader{Reader: h.live, key: childKey, entered: make(chan struct{}), open: make(chan struct{})}
 		kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(h.scheme))
-		r, err := reconcilex.New("widget", kube, c.build(), reconcilex.WithClock(h.clock))
+		r, err := reconcilex.New("widget", kube, ctl, reconcilex.WithClock(h.clock))
 		require.NoError(t, err)
 
 		cache.freeze(t, h.client)

@@ -50,7 +50,7 @@ func TestControllerValidate(t *testing.T) {
 	t.Run("accepts the widget table", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, widgetController().build().Validate())
+		require.NoError(t, newWidgetController(widgetPhases()).Validate())
 	})
 
 	t.Run("condition set", func(t *testing.T) {

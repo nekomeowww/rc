@@ -191,50 +191,40 @@ func observeOutdated(s *widgetPass) (reconcilex.Observation, error) {
 	return reconcilex.Healthy(reasonUpToDate, "Pod runs the current image"), nil
 }
 
-// widgetSpec holds the parts of the widget Controller as fields, so a test
-// can change one of them before it builds the Controller.
-type widgetSpec struct {
-	Conditions           *reconcilex.ConditionSet
-	ConditionsOf         func(*Widget) *[]metav1.Condition
-	NewState             func(*reconcilex.Pass[*Widget]) (*widgetPass, error)
-	Phases               []*reconcilex.Phase[*widgetPass]
-	ObservedGenerationOf func(*Widget) *int64
-	Finalizer            string
-	Finalize             func(*reconcilex.Pass[*Widget]) (bool, error)
-	ObserveDeletion      func(*reconcilex.Pass[*Widget]) error
+func widgetConditionsOf(w *Widget) *[]metav1.Condition { return &w.Status.Conditions }
+
+func widgetObservedGeneration(w *Widget) *int64 { return &w.Status.ObservedGeneration }
+
+// imageResolvedPhase reports spec.image. It has nothing to act on.
+func imageResolvedPhase() *reconcilex.Phase[*widgetPass] {
+	return &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Observe: observeImage}
 }
 
-func (w widgetSpec) build() *reconcilex.Controller[*Widget, *widgetPass] {
-	var opts []reconcilex.ControllerOption[*Widget]
-	if w.Finalizer != "" || w.Finalize != nil {
-		opts = append(opts, reconcilex.WithFinalizer(w.Finalizer, w.Finalize))
+// podReadyPhase reports the Pod and creates it once ImageResolved is healthy.
+func podReadyPhase() *reconcilex.Phase[*widgetPass] {
+	return &reconcilex.Phase[*widgetPass]{
+		Owns:    condPodReady,
+		Needs:   []string{condImageResolved},
+		Observe: observePod,
+		Act:     startPod,
 	}
-
-	if w.ObservedGenerationOf != nil {
-		opts = append(opts, reconcilex.WithObservedGeneration(w.ObservedGenerationOf))
-	}
-
-	if w.ObserveDeletion != nil {
-		opts = append(opts, reconcilex.WithObserveDeletion(w.ObserveDeletion))
-	}
-
-	return reconcilex.NewController(w.Conditions, w.ConditionsOf, w.NewState, w.Phases, opts...)
 }
 
-// widgetController returns the phase table under test. Tests change one
-// field at a time.
-func widgetController() widgetSpec {
-	return widgetSpec{
-		Conditions:   widgetConditions(),
-		ConditionsOf: func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
-		NewState:     newWidgetPass,
-		Phases: []*reconcilex.Phase[*widgetPass]{
-			{Owns: condImageResolved, Observe: observeImage},
-			{Owns: condPodReady, Needs: []string{condImageResolved}, Observe: observePod, Act: startPod},
-			{Owns: condOutdated, Observe: observeOutdated},
-		},
-		ObservedGenerationOf: func(w *Widget) *int64 { return &w.Status.ObservedGeneration },
-	}
+// outdatedPhase reports drift between the Pod and spec.image.
+func outdatedPhase() *reconcilex.Phase[*widgetPass] {
+	return &reconcilex.Phase[*widgetPass]{Owns: condOutdated, Observe: observeOutdated}
+}
+
+// widgetPhases returns the three widget phases followed by extra. A test that
+// changes one of the three builds the slice itself.
+func widgetPhases(extra ...*reconcilex.Phase[*widgetPass]) []*reconcilex.Phase[*widgetPass] {
+	return append([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReadyPhase(), outdatedPhase()}, extra...)
+}
+
+// newWidgetController builds the widget Controller from phases and the
+// options the test passes. It adds no option of its own.
+func newWidgetController(phases []*reconcilex.Phase[*widgetPass], opts ...reconcilex.ControllerOption[*Widget]) *reconcilex.Controller[*Widget, *widgetPass] {
+	return reconcilex.NewController(widgetConditions(), widgetConditionsOf, newWidgetPass, phases, opts...)
 }
 
 // calls counts the writes a fake API server received, by verb.
@@ -286,9 +276,13 @@ type harness struct {
 	live   client.Reader
 	calls  *calls
 	clock  *clocktesting.FakePassiveClock
+
+	// faults replaces how the cached client answers a verb. A test sets it
+	// before its first reconcile; a nil func passes the call through.
+	faults interceptor.Funcs
 }
 
-func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *harness {
+func newHarness(t *testing.T, objs ...client.Object) *harness {
 	t.Helper()
 
 	h := &harness{
@@ -307,56 +301,56 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 	counting := interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			h.calls.add("get")
-			if funcs.Get != nil {
-				return funcs.Get(ctx, c, key, obj, opts...)
+			if h.faults.Get != nil {
+				return h.faults.Get(ctx, c, key, obj, opts...)
 			}
 
 			return c.Get(ctx, key, obj, opts...)
 		},
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			h.calls.add("create")
-			if funcs.Create != nil {
-				return funcs.Create(ctx, c, obj, opts...)
+			if h.faults.Create != nil {
+				return h.faults.Create(ctx, c, obj, opts...)
 			}
 
 			return c.Create(ctx, obj, opts...)
 		},
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			h.calls.add("update")
-			if funcs.Update != nil {
-				return funcs.Update(ctx, c, obj, opts...)
+			if h.faults.Update != nil {
+				return h.faults.Update(ctx, c, obj, opts...)
 			}
 
 			return c.Update(ctx, obj, opts...)
 		},
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			h.calls.add("list")
-			if funcs.List != nil {
-				return funcs.List(ctx, c, list, opts...)
+			if h.faults.List != nil {
+				return h.faults.List(ctx, c, list, opts...)
 			}
 
 			return c.List(ctx, list, opts...)
 		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			h.calls.add("delete")
-			if funcs.Delete != nil {
-				return funcs.Delete(ctx, c, obj, opts...)
+			if h.faults.Delete != nil {
+				return h.faults.Delete(ctx, c, obj, opts...)
 			}
 
 			return c.Delete(ctx, obj, opts...)
 		},
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			h.calls.add("patch")
-			if funcs.Patch != nil {
-				return funcs.Patch(ctx, c, obj, patch, opts...)
+			if h.faults.Patch != nil {
+				return h.faults.Patch(ctx, c, obj, patch, opts...)
 			}
 
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			h.calls.add("status")
-			if funcs.SubResourcePatch != nil {
-				return funcs.SubResourcePatch(ctx, c, sub, obj, patch, opts...)
+			if h.faults.SubResourcePatch != nil {
+				return h.faults.SubResourcePatch(ctx, c, sub, obj, patch, opts...)
 			}
 
 			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
@@ -374,11 +368,13 @@ func newHarness(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *h
 	return h
 }
 
-func (h *harness) reconciler(c widgetSpec, opts ...reconcilex.Option) *reconcilex.Reconciler[*Widget] {
+// reconciler builds the Reconciler of ctl on the fake API server, with the
+// harness clock and live reader.
+func (h *harness) reconciler[S any](ctl *reconcilex.Controller[*Widget, S], opts ...reconcilex.Option) *reconcilex.Reconciler[*Widget] {
 	h.t.Helper()
 
 	kube := reconcilex.NewKube(h.client, reconcilex.WithLiveReader(h.live), reconcilex.WithScheme(h.scheme))
-	r, err := reconcilex.New("widget", kube, c.build(), append([]reconcilex.Option{reconcilex.WithClock(h.clock)}, opts...)...)
+	r, err := reconcilex.New("widget", kube, ctl, append([]reconcilex.Option{reconcilex.WithClock(h.clock)}, opts...)...)
 	require.NoError(h.t, err)
 
 	return r
@@ -398,7 +394,11 @@ func (h *harness) widget() *Widget {
 func reconcileWidget(t *testing.T, r *reconcilex.Reconciler[*Widget]) (ctrl.Result, error) {
 	t.Helper()
 
-	return r.Reconcile(context.Background(), ctrl.Request{Namespace: testNamespace, Name: "w"})
+	return r.Reconcile(context.Background(), reconcileRequest("w"))
+}
+
+func reconcileRequest(name string) ctrl.Request {
+	return ctrl.Request{Namespace: testNamespace, Name: name}
 }
 
 func newWidget(name, image string) *Widget {

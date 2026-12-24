@@ -145,15 +145,15 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 	t.Run("keeps reconciling after a no-op object patch", func(t *testing.T) { //nolint:paralleltest // shares the API server
 		createWidget(t, "noop", "busybox")
 
-		c := widgetController()
-		c.Phases = append(c.Phases, &reconcilex.Phase[*widgetPass]{
+		noopLabel := &reconcilex.Phase[*widgetPass]{
 			Name: "NoopLabel",
 			Act: func(s *widgetPass) (reconcilex.Observation, error) {
 				// The label is already there, so the API server changes nothing.
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels["a"] = "b" })
 			},
-		})
-		r := newReconciler(t, c.build())
+		}
+		ctl := newWidgetController(widgetPhases(noopLabel))
+		r := newReconciler(t, ctl)
 
 		// NOTICE: the API server answers a patch that changes nothing with
 		// the stored object, at the same resourceVersion (no etcd write).

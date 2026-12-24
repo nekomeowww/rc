@@ -709,6 +709,35 @@ func TestReconcilerStaleReads(t *testing.T) {
 		assert.Equal(t, 2, h.calls.get("create"))
 	})
 
+	// ROOT CAUSE:
+	//
+	// An expectation was dropped only when a pass read its key again. A
+	// child whose parent was deleted before the cache showed it was never
+	// read again, so its expectation, with a deep copy of the child, stayed
+	// in memory past its timeout for as long as the controller ran.
+	//
+	// Recording an expectation now drops every expired one.
+	t.Run("drops expired expectations no pass reads again", func(t *testing.T) {
+		t.Parallel()
+
+		cache := new(staleCache)
+		h := newHarness(t, cache.funcs(), newWidget("a", "busybox"), newWidget("w", "busybox"))
+		r := h.reconciler(widgetController())
+
+		cache.freeze(t, h.client)
+
+		_, err := r.Reconcile(context.Background(), reconcileRequest("a"))
+		require.NoError(t, err)
+		require.Equal(t, 1, reconcilex.PendingExpectations(r))
+
+		require.NoError(t, h.client.Delete(context.Background(), newWidget("a", "busybox")))
+		h.clock.SetTime(h.clock.Now().Add(6 * time.Minute))
+
+		_, err = reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, reconcilex.PendingExpectations(r), "only the create of w is expected")
+	})
+
 	t.Run("does not delete a child twice while the cache lags its delete", func(t *testing.T) {
 		t.Parallel()
 

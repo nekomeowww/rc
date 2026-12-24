@@ -163,6 +163,15 @@ func (e *expectations) put(k expectationKey, exp expectation) {
 		e.entries = map[expectationKey]expectation{}
 	}
 
+	// A pass drops an expectation when it reads the key again, but a child
+	// whose parent is gone may never be read again. Dropping every expired
+	// entry here bounds memory to the writes of the last timeout window.
+	for key, old := range e.entries {
+		if exp.at.Sub(old.at) > expectationTimeout {
+			delete(e.entries, key)
+		}
+	}
+
 	e.seq++
 	exp.seq = e.seq
 	e.entries[k] = exp

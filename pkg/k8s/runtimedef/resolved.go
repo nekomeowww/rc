@@ -16,6 +16,8 @@ limitations under the License.
 
 package runtimedef
 
+import "k8s.io/apimachinery/pkg/types"
+
 // Feature names an optional behavior a workload turns on, such as nested
 // Docker or a GPU. A Feature needs the matching Capability of its runtime.
 // +kubebuilder:validation:Enum=docker;gpu;dataPlane
@@ -72,6 +74,12 @@ type AppliedDefinition struct {
 	// +required
 	Name string `json:"name"`
 
+	// uid is the RuntimeDefinition metadata.uid. A definition deleted and
+	// created again under the same name has another uid, so it is not the
+	// applied definition.
+	// +optional
+	UID types.UID `json:"uid,omitempty"`
+
 	// generation is the RuntimeDefinition metadata.generation that applied.
 	// +optional
 	Generation int64 `json:"generation,omitempty"`
@@ -99,4 +107,11 @@ type SkippedDefinition struct {
 	// reason explains why the definition is not a candidate.
 	// +optional
 	Reason string `json:"reason,omitempty"`
+}
+
+// Identifies reports whether the applied definition is the RuntimeDefinition
+// object with this name and uid. The same name with another uid is a
+// different object. A nil AppliedDefinition identifies no object.
+func (a *AppliedDefinition) Identifies(name string, uid types.UID) bool {
+	return a != nil && a.Name == name && a.UID == uid
 }

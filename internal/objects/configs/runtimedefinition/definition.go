@@ -21,6 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -31,13 +32,15 @@ import (
 // priority, update policy, content, and whether it is accepted.
 type Definition struct {
 	Name         string
+	UID          types.UID
 	Generation   int64
 	Priority     int32
 	UpdatePolicy configsv1alpha1.RuntimeDefinitionUpdatePolicy
 	Spec         runtimedef.Definition
 	Match        managerconfig.RuntimeMatcher
 	// NotAccepted is empty for an accepted definition. Otherwise it is the
-	// reason the definition is not a candidate, and Match ignores match.when.
+	// reason the definition is not a candidate, and Match ignores match.when
+	// when that expression does not compile.
 	NotAccepted string
 }
 
@@ -46,7 +49,11 @@ type Definition struct {
 // every other definition is not accepted, with the reason taken from its
 // Accepted condition. The RuntimeDefinition controller compiles match.when
 // when it validates a definition, and compiled programs are cached by
-// expression, so NewDefinitions does not compile an expression again.
+// expression, so NewDefinitions does not compile a valid expression again.
+//
+// NOTICE: an expression that does not compile is not cached, so it is
+// compiled again on each call. Only definitions rejected for their when
+// expression pay this cost.
 func NewDefinitions(defs []configsv1alpha1.RuntimeDefinition) []Definition {
 	out := make([]Definition, 0, len(defs))
 
@@ -54,6 +61,7 @@ func NewDefinitions(defs []configsv1alpha1.RuntimeDefinition) []Definition {
 		item := &defs[i]
 		def := Definition{
 			Name:         item.Name,
+			UID:          item.UID,
 			Generation:   item.Generation,
 			Priority:     item.Spec.Priority,
 			UpdatePolicy: item.Spec.EffectiveUpdatePolicy(),
@@ -61,19 +69,24 @@ func NewDefinitions(defs []configsv1alpha1.RuntimeDefinition) []Definition {
 			NotAccepted:  notAcceptedReason(item),
 		}
 
-		def.Match = managerconfig.CompileStaticRuntimeMatch(&item.Spec.Match)
+		// An unaccepted definition still uses its when expression when it
+		// compiles, so it is reported as skipped only to the workloads it
+		// would have selected. Only an expression that does not compile
+		// falls back to the static selectors.
+		match, err := managerconfig.CompileRuntimeMatch(&item.Spec.Match)
 
-		if def.NotAccepted == "" {
-			match, err := managerconfig.CompileRuntimeMatch(&item.Spec.Match)
-			if err != nil {
-				// NOTICE: an accepted expression fails to compile here only
-				// while a manager with a different CEL environment runs before
-				// its controller has re-validated the definition (for example
-				// during a rolling upgrade). Not accepting it is the safe side.
-				def.NotAccepted = fmt.Sprintf("spec.match.when: %v", err)
-			} else {
-				def.Match = match
-			}
+		switch {
+		case err == nil:
+			def.Match = match
+		case def.NotAccepted == "":
+			// NOTICE: an accepted expression fails to compile here only
+			// while a manager with a different CEL environment runs before
+			// its controller has re-validated the definition (for example
+			// during a rolling upgrade). Not accepting it is the safe side.
+			def.NotAccepted = fmt.Sprintf("spec.match.when: %v", err)
+			def.Match = managerconfig.CompileStaticRuntimeMatch(&item.Spec.Match)
+		default:
+			def.Match = managerconfig.CompileStaticRuntimeMatch(&item.Spec.Match)
 		}
 
 		out = append(out, def)

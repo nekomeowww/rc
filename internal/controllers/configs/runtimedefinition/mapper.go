@@ -91,6 +91,8 @@ func NamespaceMapper[L any, P reconcilex.ObjectList[L]](reader client.Reader) fu
 	}
 }
 
+// hasGlob reports whether pattern uses path.Match syntax, including the
+// backslash escape, so it cannot be looked up as a literal namespace.
 func hasGlob(pattern string) bool {
-	return strings.ContainsAny(pattern, "*?[")
+	return strings.ContainsAny(pattern, `*?[\`)
 }

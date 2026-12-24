@@ -436,14 +436,15 @@ func (cfg ReconciledManagerConfig) workspaceRuntimeInput(
 }
 
 // AppliedRuntimeDefinitionDeleted reports whether recorded names an applied
-// RuntimeDefinition that is not in defs.
+// RuntimeDefinition that is not in defs. A definition with the recorded name
+// but another UID was deleted and created again.
 func AppliedRuntimeDefinitionDeleted(recorded *runtimedef.ResolvedRuntime, defs []configsv1alpha1.RuntimeDefinition) bool {
 	if recorded == nil || recorded.Definition == nil {
 		return false
 	}
 
 	return !lo.ContainsBy(defs, func(def configsv1alpha1.RuntimeDefinition) bool {
-		return def.Name == recorded.Definition.Name
+		return recorded.Definition.Identifies(def.Name, def.UID)
 	})
 }
 

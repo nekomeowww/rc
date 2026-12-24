@@ -69,6 +69,9 @@ var transientReasons = []string{
 	workspaceobj.ReasonRepositoryNotReady,
 	workspaceobj.ReasonEnvironmentNotReady,
 	workspaceobj.ReasonEnvironmentVolumePending,
+	// The controller labeled a referenced Secret and waits for the cache to
+	// show the label.
+	workspaceobj.ReasonSecretLabeled,
 	// The controller reports a missing runtime Pod for one pass before it
 	// creates the replacement.
 	workspacesv1alpha1.WorkspaceReasonRuntimeMissing,

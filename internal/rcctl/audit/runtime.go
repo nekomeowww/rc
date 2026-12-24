@@ -324,8 +324,11 @@ func (r *RuntimeReport) checkDevice(store *managerconfig.Store, dev *devicesv1al
 	}, deviceobj.WithCurrent(current))
 
 	if rejection, isRejection := errors.AsType[*deviceobj.Rejection](err); isRejection {
-		if isResolverReason(rejection.Reason) {
-			r.addDecision(ref, &runtimedefinition.Rejection{Reason: rejection.Reason, Message: rejection.Message}, nil, defs)
+		// A volume mode the winning definition does not support is a
+		// runtime finding too: it shows a Device that relied on a capability
+		// from a lower-priority definition.
+		if isResolverReason(rejection.Reason) || rejection.Reason == deviceobj.ReasonUnsupportedVolumeMode {
+			r.addDecision(ref, &runtimedefinition.Rejection{Reason: rejection.Reason, Message: rejection.Message}, rejection.Candidates, defs)
 		}
 
 		return

@@ -8,6 +8,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
 
 func readinessCondition(conditionType string, status metav1.ConditionStatus, reason string, generation int64) metav1.Condition {
@@ -110,6 +111,25 @@ func TestClassifyReadiness(t *testing.T) {
 			workspace: readinessWorkspace(2,
 				readinessCondition(ready, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, 2),
 				readinessCondition(runtimeReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, 2),
+			),
+			state:     ReadinessPending,
+			condition: ready,
+		},
+		// ROOT CAUSE:
+		//
+		// transientReasons had no SecretLabeled. The controller labels an
+		// unlabeled referenced Secret, reports DependenciesReady=False with
+		// SecretLabeled until the cache shows the label, and RuntimeReady and
+		// Ready carry that reason. A wait then ended with a runtime failure
+		// although the next pass proceeds without the user.
+		//
+		// SecretLabeled is now a transient reason.
+		{
+			name: "waits while the controller labels a referenced Secret",
+			workspace: readinessWorkspace(2,
+				readinessCondition(ready, metav1.ConditionFalse, workspaceobj.ReasonSecretLabeled, 2),
+				readinessCondition(runtimeReady, metav1.ConditionFalse, workspaceobj.ReasonSecretLabeled, 2),
+				readinessCondition(workspacesv1alpha1.WorkspaceConditionDependenciesReady, metav1.ConditionFalse, workspaceobj.ReasonSecretLabeled, 2),
 			),
 			state:     ReadinessPending,
 			condition: ready,

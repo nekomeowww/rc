@@ -598,6 +598,12 @@ Nothing else changes. Given `--features` (the JSON of
     non-zero with a `cause` (R10).
   - `--manifest` owns only the Data Plane flags in M2. Core flags such as
     `--health-listen` stay flags.
+  - R7 is data: `Registration.AfterRunning`. The zero value
+    `FailureEndsRun` makes a required Module's failure after Running end the
+    run like a Start failure (reverse stop, table with `cause`, non-zero
+    exit). Every M2 Module keeps it, which is what `serve` did before.
+    `FailureReported` is for Feature Modules that restart their own daemon,
+    such as Docker in M3.
 
 ### M3: Docker Module
 

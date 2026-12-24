@@ -64,6 +64,23 @@ type Stopper interface {
 	Stop(ctx context.Context) error
 }
 
+// FailurePolicy says what a failure after Running does to the container
+// run of a required Module. An optional Module's failure is always only
+// reported.
+type FailurePolicy string
+
+const (
+	// FailureEndsRun stops every Module in reverse order, writes the table,
+	// and ends the run with an error, so the kubelet restarts the container.
+	// It is the zero value: a core Module that fails means the container no
+	// longer does its job.
+	FailureEndsRun FailurePolicy = ""
+	// FailureReported marks the Module Failed and keeps the run going. The
+	// Module restarts its own daemon (design decision R7), so a Feature such
+	// as Docker breaking does not end the user's shell.
+	FailureReported FailurePolicy = "Reported"
+)
+
 // Registration describes one Module to the Runner. Requires is data, not a
 // method, so the Runner checks the graph before anything runs.
 type Registration struct {
@@ -79,6 +96,10 @@ type Registration struct {
 	// Module the manifest turns on is always required.
 	Core     bool
 	Required bool
+	// AfterRunning is what a failure after Running does when the Module is
+	// required. Probe and Start failures of a required Module always end the
+	// run.
+	AfterRunning FailurePolicy
 	// StartTimeout bounds Start and Ready together. Zero means no bound, for
 	// Modules whose start runs user work of unknown length.
 	StartTimeout time.Duration

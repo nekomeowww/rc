@@ -338,6 +338,31 @@ func TestRunner(t *testing.T) {
 		assert.Equal(t, podmanifest.ModuleFailed, report.Modules[2].State)
 	})
 
+	t.Run("keeps running when an optional Module fails after Running", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		exited := make(chan struct{})
+		optional := reg(log, "a", nil, func(m *fakeModule) {
+			m.serve = func(context.Context) error { <-exited; return nil }
+		})
+		optional.Required = false
+
+		runner := newTestRunner(t, []Registration{optional, reg(log, "b", nil)})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(ctx) }()
+
+		require.Eventually(t, runner.Ready, time.Second, time.Millisecond)
+		close(exited)
+		require.Eventually(t, func() bool { return status(runner, "a").State == podmanifest.ModuleFailed }, time.Second, time.Millisecond)
+
+		cancel()
+		require.NoError(t, <-done)
+	})
+
 	t.Run("reports an optional failure and keeps running", func(t *testing.T) {
 		t.Parallel()
 
@@ -416,16 +441,57 @@ func TestRunner(t *testing.T) {
 		require.ErrorContains(t, err, "required Module slow is Failed (StartTimeout)")
 	})
 
-	t.Run("marks a Module Failed when Serve returns after Running", func(t *testing.T) {
+	t.Run("ends the run when a required Module fails after Running", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		path := filepath.Join(t.TempDir(), "termination-log")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+		exited := make(chan struct{})
+		runner := newTestRunner(t, []Registration{
+			reg(log, "supervisor", nil, func(m *fakeModule) {
+				m.serve = func(context.Context) error { <-exited; return errors.New("accept: closed") }
+			}),
+			reg(log, "execd", []Name{"supervisor"}),
+		}, WithTerminationMessagePath(path))
+
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(t.Context()) }()
+
+		require.Eventually(t, runner.Ready, time.Second, time.Millisecond)
+		close(exited)
+
+		var required *RequiredModuleError
+		require.ErrorAs(t, <-done, &required)
+		assert.Equal(t, Name("supervisor"), required.Name)
+		assert.Equal(t, podmanifest.ReasonExited, required.Reason)
+		assert.Equal(t, []string{"start supervisor", "start execd", "stop execd", "stop supervisor"}, log.list())
+
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		report, err := podmanifest.DecodeTerminationMessage(string(data))
+		require.NoError(t, err)
+		assert.Equal(t, "supervisor", report.Cause)
+		assert.Equal(t, []podmanifest.ModuleState{podmanifest.ModuleFailed, podmanifest.ModuleRunning},
+			[]podmanifest.ModuleState{report.Modules[0].State, report.Modules[1].State})
+	})
+
+	t.Run("keeps running when a Module that restarts itself fails after Running", func(t *testing.T) {
 		t.Parallel()
 
 		log := new(eventLog)
 		exited := make(chan struct{})
-		runner := newTestRunner(t, []Registration{
-			reg(log, "a", nil, func(m *fakeModule) {
-				m.serve = func(context.Context) error { <-exited; return errors.New("accept: closed") }
-			}),
+		feature := reg(log, "a", nil, func(m *fakeModule) {
+			m.serve = func(context.Context) error { <-exited; return errors.New("accept: closed") }
 		})
+		feature.Core = false
+		feature.Enabled = func(*podmanifest.Manifest) bool { return true }
+		feature.AfterRunning = FailureReported
+
+		runner := newTestRunner(t, []Registration{feature})
 
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)

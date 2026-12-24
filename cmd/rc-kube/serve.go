@@ -180,6 +180,13 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 		}
 	}
 
+	// NOTICE: every Module here keeps the zero AfterRunning policy,
+	// FailureEndsRun: a failure after Running ends serve and the kubelet
+	// restarts the container, as rc-kube serve did before Modules. The Data
+	// Plane listeners are Feature Modules but keep it too, because they have
+	// no restart of their own; FailureReported is for Feature Modules that
+	// restart their daemon, such as Docker (slice M3).
+	//
 	// The table order is the start order wherever Requires leaves a choice.
 	// It keeps the order rc-kube serve had before Modules: activation, edit
 	// session baseline, initialize actions, the Data Plane identity, the

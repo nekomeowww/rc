@@ -117,6 +117,9 @@ type Runner struct {
 
 	mu    sync.Mutex
 	cause Name
+	// fatal is the error that ended the run; ended is closed when it is set.
+	fatal error
+	ended chan struct{}
 }
 
 type entry struct {
@@ -183,6 +186,7 @@ func NewRunner(container string, manifest *podmanifest.Manifest, table []Registr
 		stop:      options.stopTimeout,
 		logger:    options.logger,
 		now:       options.now,
+		ended:     make(chan struct{}),
 	}
 
 	now := runner.now()
@@ -334,19 +338,18 @@ func (r *Runner) Ready() bool {
 // Run starts the Modules and blocks until ctx ends, then stops them in
 // reverse order. A required Module that fails its Probe or Start ends the
 // run early with a *RequiredModuleError; an optional one is only reported.
-// A failure after Running marks the Module Failed and does not end the run:
-// restarting belongs to the Module.
+// A failure after Running marks the Module Failed and, for a required
+// Module, ends the run too unless its registration says FailureReported:
+// then restarting belongs to the Module.
 func (r *Runner) Run(ctx context.Context) error {
 	r.publish()
-
-	var fatal error
 
 	for _, e := range r.entries {
 		if !e.enabled {
 			continue
 		}
 
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || r.hasEnded() {
 			break
 		}
 
@@ -354,25 +357,49 @@ func (r *Runner) Run(ctx context.Context) error {
 
 		state := r.state(e)
 		if e.required && (state.State == podmanifest.ModuleFailed || state.State == podmanifest.ModuleUnavailable) {
-			r.mu.Lock()
-			r.cause = e.reg.Name
-			r.mu.Unlock()
-
-			fatal = &RequiredModuleError{Name: e.reg.Name, State: state.State, Reason: state.Reason, Message: state.Message}
+			r.endRun(e, state)
 			r.skipRest(e)
 
 			break
 		}
 	}
 
-	if fatal == nil {
-		<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-r.ended:
 	}
 
 	r.stopAll()
 	r.publish()
 
-	return fatal
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.fatal
+}
+
+// endRun records the first required failure as the cause of the run and
+// wakes Run. Later failures keep their state but do not replace the cause.
+func (r *Runner) endRun(e *entry, state podmanifest.ModuleStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.fatal != nil {
+		return
+	}
+
+	r.cause = e.reg.Name
+	r.fatal = &RequiredModuleError{Name: e.reg.Name, State: state.State, Reason: state.Reason, Message: state.Message}
+	close(r.ended)
+}
+
+func (r *Runner) hasEnded() bool {
+	select {
+	case <-r.ended:
+		return true
+	default:
+		return false
+	}
 }
 
 // skipRest marks the enabled Modules after cause that never started: the
@@ -557,7 +584,8 @@ func describeServeResult(err error) error {
 }
 
 // watchServe marks a Running Module Failed when its Serve returns before the
-// Runner stops it.
+// Runner stops it, and ends the run when the Module is required and its
+// AfterRunning policy says so.
 func (r *Runner) watchServe(e *entry) {
 	if e.serveDone == nil {
 		return
@@ -571,6 +599,10 @@ func (r *Runner) watchServe(e *entry) {
 		}
 
 		r.set(e, podmanifest.ModuleFailed, podmanifest.ReasonExited, describeServeResult(e.serveErr).Error())
+
+		if e.required && e.reg.AfterRunning == FailureEndsRun {
+			r.endRun(e, r.state(e))
+		}
 	}()
 }
 

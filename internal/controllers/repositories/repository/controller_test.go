@@ -445,6 +445,75 @@ func TestCallBudget(t *testing.T) {
 	})
 }
 
+// ROOT CAUSE:
+//
+// A bootstrap that failed, or a missing Credential, made every pass acquire
+// the bootstrap reservation again for the same recorded failure. The
+// release phase then dropped it, and the Lease change started the next pass:
+// the Repository wrote its access Lease in a loop without any change.
+//
+// A recorded bootstrap failure is now final for its generation, and the
+// Credential is checked before the reservation is acquired.
+func TestPersistentBootstrapFailure(t *testing.T) {
+	t.Parallel()
+
+	failedJob := func(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *batchv1.Job) {
+		t.Helper()
+
+		repository, claim, job := readyRepository(t)
+		repository.Status.Conditions = nil
+		repository.Status.LastUpdatedAt = nil
+		job.Status = batchv1.JobStatus{Failed: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}}
+
+		return repository, claim, job
+	}
+
+	missingCredential := func(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *batchv1.Job) {
+		t.Helper()
+
+		repository, claim, _ := readyRepository(t)
+		repository.Spec.Remote.CredentialRef = &repositoriesv1alpha1.RepositoryCredentialReference{Name: "missing"}
+		repository.Status.Conditions = nil
+		repository.Status.LastUpdatedAt = nil
+
+		return repository, claim, nil
+	}
+
+	for name, tc := range map[string]struct {
+		fixture func(t *testing.T) (*repositoriesv1alpha1.Repository, *corev1.PersistentVolumeClaim, *batchv1.Job)
+		reason  string
+	}{
+		"a failed bootstrap Job": {fixture: failedJob, reason: "BootstrapFailed"},
+		"a missing Credential":   {fixture: missingCredential, reason: "CredentialNotFound"},
+	} {
+		t.Run("stops writing the access Lease after "+name+" is recorded", func(t *testing.T) {
+			t.Parallel()
+
+			repository, claim, job := tc.fixture(t)
+			objects := []client.Object{repository, claim}
+			if job != nil {
+				objects = append(objects, job)
+			}
+
+			base := repotest.FakeBuilder(t, objects...).Build()
+			counter := k8stest.NewCallCounter()
+			r, err := repositoryctrl.New(repotest.Kube(counter.Wrap(base)), repotest.RunnerImage)
+			require.NoError(t, err)
+
+			for range 3 {
+				reconcileOnce(t, r)
+			}
+
+			assert.Equal(t, tc.reason, condition(t, base, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+
+			counter.Reset()
+			reconcileOnce(t, r)
+			reconcileOnce(t, r)
+			assert.Zero(t, counter.Snapshot().ObjectWrites(), "an unchanged failure writes nothing")
+		})
+	}
+}
+
 // syncJobBlindCache is a cache that has not delivered the sync's Job.
 type syncJobBlindCache struct{ client.Client }
 

@@ -23,6 +23,7 @@ import (
 	"context"
 	"sync"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -103,7 +104,7 @@ var (
 
 var (
 	registeredMu sync.Mutex
-	registered   = map[client.FieldIndexer]bool{}
+	registered   = make(set.Set[client.FieldIndexer])
 )
 
 // Register registers every index on indexer once. Each controller of the
@@ -113,7 +114,7 @@ func Register(ctx context.Context, indexer client.FieldIndexer) error {
 	registeredMu.Lock()
 	defer registeredMu.Unlock()
 
-	if registered[indexer] {
+	if registered.Contains(indexer) {
 		return nil
 	}
 
@@ -137,7 +138,7 @@ func Register(ctx context.Context, indexer client.FieldIndexer) error {
 		}
 	}
 
-	registered[indexer] = true
+	registered.Insert(indexer)
 
 	return nil
 }

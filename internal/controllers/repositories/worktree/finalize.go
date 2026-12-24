@@ -103,7 +103,7 @@ func finalize(req *worktreePass) (bool, error) {
 	if owned && claim.DeletionTimestamp.IsZero() && claim.Status.Phase != corev1.ClaimBound {
 		return block(worktree, &cleanupWait{
 			reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
-			message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to finish provisioning", claim.Name),
+			message: "Waiting for PersistentVolumeClaim " + claim.Name + " to finish provisioning",
 		}), nil
 	}
 
@@ -133,7 +133,7 @@ func finalize(req *worktreePass) (bool, error) {
 		if !claim.DeletionTimestamp.IsZero() {
 			return block(worktree, &cleanupWait{
 				reason:  repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume,
-				message: fmt.Sprintf("Waiting for PersistentVolumeClaim %s to be deleted", claim.Name),
+				message: "Waiting for PersistentVolumeClaim " + claim.Name + " to be deleted",
 			}), nil
 		}
 	}

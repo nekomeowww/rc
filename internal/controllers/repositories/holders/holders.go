@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -126,14 +127,13 @@ func repositoryNames(obj client.Object) []string {
 	case *repositoriesv1alpha1.Worktree:
 		return []string{typed.Spec.RepositoryRef.Name}
 	case *workspacesv1alpha1.Workspace:
-		names := make([]string, 0, len(typed.Spec.Mounts))
-		for _, mount := range typed.Spec.Mounts {
-			if mount.RepositoryRef != nil {
-				names = append(names, mount.RepositoryRef.Name)
+		return lo.FilterMap(typed.Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) (string, bool) {
+			if mount.RepositoryRef == nil {
+				return "", false
 			}
-		}
 
-		return names
+			return mount.RepositoryRef.Name, true
+		})
 	default:
 		return nil
 	}
@@ -144,27 +144,20 @@ func worktreeNames(obj client.Object) []string {
 	case *repositoriesv1alpha1.WorktreeExec:
 		return []string{typed.Spec.WorktreeRef.Name}
 	case *workspacesv1alpha1.Workspace:
-		names := make([]string, 0, len(typed.Spec.Mounts))
-		for _, mount := range typed.Spec.Mounts {
-			if mount.WorktreeRef != nil {
-				names = append(names, mount.WorktreeRef.Name)
+		return lo.FilterMap(typed.Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) (string, bool) {
+			if mount.WorktreeRef == nil {
+				return "", false
 			}
-		}
 
-		return names
+			return mount.WorktreeRef.Name, true
+		})
 	default:
 		return nil
 	}
 }
 
 func requests(namespace string, names []string) []reconcile.Request {
-	out := make([]reconcile.Request, 0, len(names))
-
-	for _, name := range names {
-		if name != "" {
-			out = append(out, reconcile.Request{Namespace: namespace, Name: name})
-		}
-	}
-
-	return out
+	return lo.FilterMap(names, func(name string, _ int) (reconcile.Request, bool) {
+		return reconcile.Request{Namespace: namespace, Name: name}, name != ""
+	})
 }

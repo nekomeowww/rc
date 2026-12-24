@@ -137,7 +137,7 @@ func (s *pass) revokeCredential() (bool, error) {
 
 	err = s.PatchObject(func(a *workspacesv1alpha1.Actor) {
 		if a.Annotations == nil {
-			a.Annotations = map[string]string{}
+			a.Annotations = make(map[string]string)
 		}
 
 		a.Annotations[needyobj.AnnotationCredentialRevoked] = "true"

@@ -88,7 +88,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 			}
 		}
 
-		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, fmt.Sprintf("Waiting for runtime Pod %s to terminate", pod.Name))
+		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForPods, "Waiting for runtime Pod "+pod.Name+" to terminate")
 	}
 
 	// NOTICE: the runtime Pod is confirmed gone live in this pass, and

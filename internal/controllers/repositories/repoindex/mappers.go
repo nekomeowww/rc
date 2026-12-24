@@ -22,9 +22,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,13 +85,9 @@ func ForRepository(reader client.Reader, d Dependents) handler.MapFunc {
 // the Repositories that own it. The Lease is owned, not controlled.
 func ForAccessLease(reader client.Reader, d Dependents) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var names []string
-
-		for _, owner := range obj.GetOwnerReferences() {
-			if owner.Kind == "Repository" && groupOf(owner.APIVersion) == repositoriesv1alpha1.GroupVersion.Group {
-				names = append(names, owner.Name)
-			}
-		}
+		names := lo.FilterMap(obj.GetOwnerReferences(), func(owner metav1.OwnerReference, _ int) (string, bool) {
+			return owner.Name, owner.Kind == "Repository" && groupOf(owner.APIVersion) == repositoriesv1alpha1.GroupVersion.Group
+		})
 
 		return d.Requests(ctx, reader, obj.GetNamespace(), names...)
 	}
@@ -222,12 +220,9 @@ func groupOf(apiVersion string) string {
 }
 
 func requestsFor(namespace string, names []string) []reconcile.Request {
-	requests := make([]reconcile.Request, 0, len(names))
-	for _, name := range compact(names) {
-		requests = append(requests, reconcile.Request{Namespace: namespace, Name: name})
-	}
-
-	return requests
+	return lo.Map(compact(names), func(name string, _ int) reconcile.Request {
+		return reconcile.Request{Namespace: namespace, Name: name}
+	})
 }
 
 func compact(values []string) []string {

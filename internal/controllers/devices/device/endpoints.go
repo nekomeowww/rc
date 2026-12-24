@@ -136,7 +136,7 @@ func (s *pass) syncService(svc, desired *corev1.Service) (*corev1.Service, error
 	next.Labels = maps.Clone(next.Labels)
 
 	if next.Labels == nil {
-		next.Labels = map[string]string{}
+		next.Labels = make(map[string]string)
 	}
 
 	maps.Copy(next.Labels, desired.Labels)

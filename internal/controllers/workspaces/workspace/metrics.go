@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -149,7 +150,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 type startAttempt struct {
 	kind             string
 	startedAt        time.Time
-	recordedFailures map[string]struct{}
+	recordedFailures set.Set[string]
 }
 
 type suspendAttempt struct {
@@ -208,13 +209,13 @@ func (t *workspaceMetricsTracker) markStartFailure(key types.NamespacedName, err
 		return startAttempt{}, false, false
 	}
 	if attempt.recordedFailures == nil {
-		attempt.recordedFailures = make(map[string]struct{})
+		attempt.recordedFailures = make(set.Set[string])
 	}
-	if _, seen := attempt.recordedFailures[errType]; seen {
+	if attempt.recordedFailures.Contains(errType) {
 		return attempt, true, false
 	}
 
-	attempt.recordedFailures[errType] = struct{}{}
+	attempt.recordedFailures.Insert(errType)
 	t.starts[key] = attempt
 
 	return attempt, true, true

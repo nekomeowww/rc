@@ -298,7 +298,7 @@ func ownWarmCompanion[P interface {
 	err = s.Adopt(obj, func(o P) {
 		labels := o.GetLabels()
 		if labels == nil {
-			labels = map[string]string{}
+			labels = make(map[string]string)
 		}
 
 		labels[deviceobj.LabelWarmPoolState] = deviceobj.WarmPoolStateClaimed
@@ -319,7 +319,7 @@ func ownWarmCompanion[P interface {
 
 func markClaimed(pod *corev1.Pod, deviceName string) {
 	if pod.Labels == nil {
-		pod.Labels = map[string]string{}
+		pod.Labels = make(map[string]string)
 	}
 
 	pod.Labels[deviceobj.LabelWarmPoolState] = deviceobj.WarmPoolStateClaimed

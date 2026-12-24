@@ -17,9 +17,12 @@ limitations under the License.
 package devicectrl
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,10 +39,7 @@ import (
 func syncAttachments(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 
-	desired := make([]string, 0, len(dev.Spec.Attachments))
-	for _, att := range dev.Spec.Attachments {
-		desired = append(desired, att.WorkspaceName)
-	}
+	desired := lo.Map(dev.Spec.Attachments, func(att devicesv1alpha1.DeviceWorkspaceAttachment, _ int) string { return att.WorkspaceName })
 
 	for _, ws := range dev.Status.AttachedWorkspaces {
 		if slices.Contains(desired, ws) {
@@ -151,7 +151,7 @@ func (s *pass) updateWorkspaceManifest(
 		}
 
 		if sec == nil {
-			return fmt.Errorf("workspace devices Secret %s was deleted while it was created", key.Name)
+			return errors.New("workspace devices Secret " + key.Name + " was deleted while it was created")
 		}
 
 		next, changed, err = edit(sec.Data)

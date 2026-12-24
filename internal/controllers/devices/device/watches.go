@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -82,7 +83,7 @@ var runtimeDefinitionIndex = reconcilex.FieldIndex[*devicesv1alpha1.Device]{
 // Device in any namespace, so it lists all Devices from the cache.
 func runtimeDefinitionMapper(reader client.Reader) func(context.Context, ...*configsv1alpha1.RuntimeDefinition) []ctrl.Request {
 	return func(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []ctrl.Request {
-		keys := map[client.ObjectKey]bool{}
+		keys := make(set.Set[client.ObjectKey])
 
 		add := func(selects func(namespace string) bool, opts ...client.ListOption) {
 			var list devicesv1alpha1.DeviceList
@@ -95,7 +96,7 @@ func runtimeDefinitionMapper(reader client.Reader) func(context.Context, ...*con
 
 			for i := range list.Items {
 				if selects(list.Items[i].Namespace) {
-					keys[client.ObjectKeyFromObject(&list.Items[i])] = true
+					keys.Insert(client.ObjectKeyFromObject(&list.Items[i]))
 				}
 			}
 		}

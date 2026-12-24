@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -330,15 +331,13 @@ func (r *Reconciler) config() needyobj.Config {
 var executorWorkspaces = reconcilex.FieldIndex[*workspacesv1alpha1.Actor]{
 	Field: executorWorkspaceIndex,
 	Extract: func(actor *workspacesv1alpha1.Actor) []string {
-		var names []string
-
-		for _, binding := range actor.Spec.Executors {
-			if binding.WorkspaceRef != nil && binding.WorkspaceRef.Name != "" {
-				names = append(names, binding.WorkspaceRef.Name)
+		return lo.FilterMap(actor.Spec.Executors, func(binding workspacesv1alpha1.ActorExecutor, _ int) (string, bool) {
+			if binding.WorkspaceRef == nil {
+				return "", false
 			}
-		}
 
-		return names
+			return binding.WorkspaceRef.Name, binding.WorkspaceRef.Name != ""
+		})
 	},
 }
 

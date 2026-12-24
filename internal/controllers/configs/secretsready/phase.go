@@ -73,7 +73,7 @@ func Phase[T client.Object]() *reconcilex.Phase[*State[T]] {
 }
 
 func observeSecrets[T client.Object](s *State[T]) (reconcilex.Observation, error) {
-	secrets := map[string]*corev1.Secret{}
+	secrets := make(map[string]*corev1.Secret)
 
 	for _, name := range configobj.SecretNames(s.refs) {
 		secret, err := s.Get[corev1.Secret](client.ObjectKey{Namespace: s.Object().GetNamespace(), Name: name})

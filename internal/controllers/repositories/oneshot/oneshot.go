@@ -24,6 +24,7 @@ limitations under the License.
 package oneshot
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -209,7 +210,7 @@ func CreateJob[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job) erro
 	}
 
 	if existing != nil {
-		return fmt.Errorf("job %s already exists", job.Name)
+		return errors.New("job " + job.Name + " already exists")
 	}
 
 	return pass.Create(job)

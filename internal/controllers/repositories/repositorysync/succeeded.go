@@ -17,8 +17,7 @@ limitations under the License.
 package repositorysyncctrl
 
 import (
-	"fmt"
-
+	"golang.org/x/exp/collection/set"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,14 +43,14 @@ const (
 // failureReasons are the parent StorageReady reasons that stay false until
 // the Repository spec or its cluster state changes. A failed sync is not
 // one: a new request may retry it.
-var failureReasons = map[string]bool{
-	"VolumeClaimConflict":           true,
-	"StorageClassChangeUnsupported": true,
-	"VolumeShrinkUnsupported":       true,
-	"CredentialNotFound":            true,
-	"BootstrapFailed":               true,
-	"BootstrapJobConflict":          true,
-}
+var failureReasons = set.Of[string](
+	"VolumeClaimConflict",
+	"StorageClassChangeUnsupported",
+	"VolumeShrinkUnsupported",
+	"CredentialNotFound",
+	"BootstrapFailed",
+	"BootstrapJobConflict",
+)
 
 func observeSucceeded(req *pass) (reconcilex.Observation, error) {
 	return req.record.Observe(), nil
@@ -113,13 +112,13 @@ func start(req *pass) (reconcilex.Observation, error) {
 	// retryable with a new request even though it made StorageReady false. A
 	// Repository that failed otherwise cannot become ready by waiting.
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
-	if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == repository.Generation && failureReasons[ready.Reason] {
+	if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == repository.Generation && failureReasons.Contains(ready.Reason) {
 		detail := ready.Message
 		if ready.Reason == "BootstrapFailed" {
 			detail = repoobj.CheckoutDiagnostic(detail)
 		}
 
-		message := fmt.Sprintf("Repository %s failed (%s)", repository.Name, ready.Reason)
+		message := "Repository " + repository.Name + " failed (" + ready.Reason + ")"
 		if detail != "" {
 			message += ": " + detail
 		}

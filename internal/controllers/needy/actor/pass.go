@@ -228,7 +228,7 @@ type daemonConns struct {
 func withDaemonConns(ctx context.Context, dialer needy.Dialer) (context.Context, func()) {
 	conns := &daemonConns{
 		dialer: dialer,
-		conns:  map[string]*needy.Client{},
+		conns:  make(map[string]*needy.Client),
 	}
 
 	return context.WithValue(ctx, daemonConnsKey{}, conns), conns.close
@@ -243,7 +243,7 @@ func daemonConnsFrom(ctx context.Context, dialer needy.Dialer) *daemonConns {
 
 	return &daemonConns{
 		dialer: dialer,
-		conns:  map[string]*needy.Client{},
+		conns:  make(map[string]*needy.Client),
 	}
 }
 

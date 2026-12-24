@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -45,7 +46,7 @@ import (
 // all objects of kind L from the cache.
 func NamespaceMapper[L any, P reconcilex.ObjectList[L]](reader client.Reader) func(context.Context, ...*configsv1alpha1.RuntimeDefinition) []ctrl.Request {
 	return func(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []ctrl.Request {
-		keys := map[client.ObjectKey]bool{}
+		keys := make(set.Set[client.ObjectKey])
 
 		add := func(selects func(namespace string) bool, opts ...client.ListOption) {
 			list := P(new(L))
@@ -59,7 +60,7 @@ func NamespaceMapper[L any, P reconcilex.ObjectList[L]](reader client.Reader) fu
 			err = apimeta.EachListItem(list, func(item runtime.Object) error {
 				obj, ok := item.(client.Object)
 				if ok && selects(obj.GetNamespace()) {
-					keys[client.ObjectKeyFromObject(obj)] = true
+					keys.Insert(client.ObjectKeyFromObject(obj))
 				}
 
 				return nil

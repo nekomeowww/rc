@@ -76,5 +76,5 @@ func deletionWait(p *reconcilex.Pass[*repositoriesv1alpha1.Repository]) (string,
 		return "", "", err
 	}
 
-	return repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume, fmt.Sprintf("Waiting for PersistentVolumeClaim %s to be deleted", claim.Name), nil
+	return repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume, "Waiting for PersistentVolumeClaim " + claim.Name + " to be deleted", nil
 }

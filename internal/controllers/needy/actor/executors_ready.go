@@ -63,7 +63,7 @@ func (s *pass) observeStartedExecutors() reconcilex.Observation {
 
 		switch {
 		case pod == nil:
-			s.executorFailure = fmt.Sprintf("Executor %s bridge Pod %s terminated unexpectedly (Pod not found)", binding.Name, name)
+			s.executorFailure = "Executor " + binding.Name + " bridge Pod " + name + " terminated unexpectedly (Pod not found)"
 		case !metav1.IsControlledBy(pod, actor):
 			s.executorFailure = fmt.Sprintf("Executor %s bridge Pod %s is not owned by Actor %s", binding.Name, name, actor.Name)
 		case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:

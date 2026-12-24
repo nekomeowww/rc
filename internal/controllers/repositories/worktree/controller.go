@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -181,12 +182,9 @@ func worktreesForPod(cache client.Reader) handler.MapFunc {
 
 // worktreesOfWorkspaces maps Workspaces to the Worktrees their specs mount.
 func worktreesOfWorkspaces(ctx context.Context, workspaces ...*workspacesv1alpha1.Workspace) []reconcile.Request {
-	requests := make([]reconcile.Request, 0, len(workspaces))
-	for _, workspace := range workspaces {
-		requests = append(requests, holders.WorktreesOf(ctx, workspace)...)
-	}
-
-	return requests
+	return lo.FlatMap(workspaces, func(workspace *workspacesv1alpha1.Workspace, _ int) []reconcile.Request {
+		return holders.WorktreesOf(ctx, workspace)
+	})
 }
 
 // workspaceMountsChanged passes the Workspace events that can change what a

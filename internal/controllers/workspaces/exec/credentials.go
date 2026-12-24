@@ -18,6 +18,7 @@ package execctrl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -160,7 +161,7 @@ func appendGenericCredential(ctx context.Context, readers startReaders, namespac
 	switch credential.Spec.Type {
 	case configsv1alpha1.CredentialTypeSSHPrivateKey:
 		if credential.Spec.SSHPrivateKey == nil {
-			return fmt.Errorf("sshPrivateKey Credential %s has no sshPrivateKey configuration", credential.Name)
+			return errors.New("sshPrivateKey Credential " + credential.Name + " has no sshPrivateKey configuration")
 		}
 
 		var err error
@@ -204,7 +205,7 @@ func appendGenericCredential(ctx context.Context, readers startReaders, namespac
 		}
 	case configsv1alpha1.CredentialTypeProcess:
 		if credential.Spec.Process == nil {
-			return fmt.Errorf("process Credential %s has no process configuration", credential.Name)
+			return errors.New("process Credential " + credential.Name + " has no process configuration")
 		}
 
 		for index, file := range credential.Spec.Process.Files {
@@ -225,7 +226,7 @@ func appendGenericCredential(ctx context.Context, readers startReaders, namespac
 
 		for _, variable := range credential.Spec.Process.Envs {
 			if previous, exists := creds.environment[variable.Name]; exists && previous != variable.Value {
-				return fmt.Errorf("selected Credentials define conflicting values for environment variable %s", variable.Name)
+				return errors.New("selected Credentials define conflicting values for environment variable " + variable.Name)
 			}
 
 			creds.environment[variable.Name] = variable.Value

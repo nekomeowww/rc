@@ -17,6 +17,7 @@ limitations under the License.
 package devicectrl
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -103,7 +104,7 @@ func (s *pass) ensureToken(name, key string) (string, error) {
 		}
 
 		if sec == nil {
-			return "", fmt.Errorf("token Secret %s was deleted while it was created", name)
+			return "", errors.New("token Secret " + name + " was deleted while it was created")
 		}
 	}
 
@@ -122,14 +123,14 @@ func (s *pass) ensureToken(name, key string) (string, error) {
 
 		next.Data = maps.Clone(next.Data)
 		if next.Data == nil {
-			next.Data = map[string][]byte{}
+			next.Data = make(map[string][]byte)
 		}
 
 		next.Data[key] = []byte(token)
 	}
 
 	if next.Labels == nil {
-		next.Labels = map[string]string{}
+		next.Labels = make(map[string]string)
 	}
 
 	next.Labels[deviceobj.LabelDeviceName] = dev.Name

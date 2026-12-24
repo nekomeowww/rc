@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -389,10 +390,9 @@ func (s *pass) recordRuntime() {
 	}
 
 	if len(next.Skipped) > 0 && (previous == nil || !equality.Semantic.DeepEqual(previous.Skipped, next.Skipped)) {
-		skipped := make([]string, 0, len(next.Skipped))
-		for _, def := range next.Skipped {
-			skipped = append(skipped, fmt.Sprintf("%q (%s)", def.Name, def.Reason))
-		}
+		skipped := lo.Map(next.Skipped, func(def runtimedef.SkippedDefinition, _ int) string {
+			return fmt.Sprintf("%q (%s)", def.Name, def.Reason)
+		})
 
 		s.Eventf(nil, corev1.EventTypeWarning, "RuntimeDefinitionSkipped", "ResolveRuntime",
 			"Skipped RuntimeDefinitions that are not accepted: %s", strings.Join(skipped, ", "))

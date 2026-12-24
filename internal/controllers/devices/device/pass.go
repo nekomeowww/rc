@@ -18,9 +18,11 @@ package devicectrl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,13 +103,13 @@ func (r *DeviceReconciler) newPass(p *reconcilex.Pass[*devicesv1alpha1.Device]) 
 func (s *pass) findPods() error {
 	dev := s.Object()
 
-	seen := map[string]bool{}
+	seen := make(set.Set[string], 2)
 	for _, name := range []string{dev.Status.RuntimePodName, deviceobj.DevicePodName(dev.Name)} {
-		if name == "" || seen[name] {
+		if name == "" || seen.Contains(name) {
 			continue
 		}
 
-		seen[name] = true
+		seen.Insert(name)
 
 		pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: dev.Namespace, Name: name})
 		if err != nil {
@@ -143,7 +145,7 @@ func (s *pass) findPods() error {
 
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if !seen[pod.Name] && metav1.IsControlledBy(pod, dev) {
+		if !seen.Contains(pod.Name) && metav1.IsControlledBy(pod, dev) {
 			s.classify(pod)
 		}
 	}
@@ -179,7 +181,7 @@ func (s *pass) podToken(pod *corev1.Pod) (string, error) {
 	}
 
 	if sec == nil {
-		return "", fmt.Errorf("read internal token Secret %s: not found", name)
+		return "", errors.New("read internal token Secret " + name + ": not found")
 	}
 
 	return strings.TrimSpace(string(sec.Data[deviceobj.InternalTokenSecretKey])), nil

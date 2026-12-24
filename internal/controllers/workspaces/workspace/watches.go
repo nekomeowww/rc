@@ -343,11 +343,9 @@ func (r *WorkspaceReconciler) repositoryLeaseHandler() handler.EventHandler {
 }
 
 func (r *WorkspaceReconciler) workspacesForRepositoryLease(ctx context.Context, leases ...*coordinationv1.Lease) []reconcile.Request {
-	var requests []reconcile.Request
-
-	for _, lease := range leases {
-		requests = append(requests, workspacesForRepositoryLease(ctx, lease)...)
-	}
+	requests := lo.FlatMap(leases, func(lease *coordinationv1.Lease, _ int) []reconcile.Request {
+		return workspacesForRepositoryLease(ctx, lease)
+	})
 
 	if len(leases) == 2 && releasesHolder(leases[0], leases[1]) {
 		if repository := leaseRepositoryName(leases[1]); repository != "" {
@@ -509,7 +507,7 @@ func (r *WorkspaceReconciler) workspaceForClaimEvent(ctx context.Context, obj cl
 // narrowed match still wakes the Workspaces it no longer selects.
 func (r *WorkspaceReconciler) workspacesForRuntimeDefinition(ctx context.Context, defs ...*configsv1alpha1.RuntimeDefinition) []reconcile.Request {
 	names := lo.Uniq(lo.Map(defs, func(def *configsv1alpha1.RuntimeDefinition, _ int) string { return def.Name }))
-	listOpts := [][]client.ListOption{}
+	listOpts := make([][]client.ListOption, 0, len(names))
 
 	for _, name := range names {
 		listOpts = append(listOpts, []client.ListOption{workspaceRuntimeDefinitionIndex.Matching(name)})

@@ -85,7 +85,7 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 
 	image := cfg.RunnerImage().ToValue()
 	if image == "" {
-		return nil, fmt.Errorf("warm pool %s has no image configured", pool.Name)
+		return nil, errors.New("warm pool " + pool.Name + " has no image configured")
 	}
 
 	// NOTICE: 8 base32 chars (40 bits) keep warm Pod names short while

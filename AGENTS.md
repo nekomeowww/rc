@@ -446,6 +446,9 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 ### Test Names and Regression Tests
 
 - Name a test function after the unit or behavior group (`TestPrepare`, `TestOverlayMountPath`), and put the specific case in `t.Run` subtest names or table entries written as short sentences (`"rejects a nested mount path"`). Avoid test function names that are whole sentences.
+- Put every unit test of `x.go` in one `x_test.go` in the same directory, and its envtest tests in `x_integration_test.go`. Do not split a source file's tests into topic files; a test belongs to the file that holds the function or reconcile step it exercises, even when that file is in another package.
+- Besides those, a package may only have `suite_test.go`, `main_test.go`, one `helpers_test.go` (and `helpers_integration_test.go`), `example_test.go`, `export_test.go`, `doc_test.go`, and `x_<os>_test.go` (`unix`, `windows`, `linux`, `darwin`) for platform-specific tests of `x.go` or `x_<os>.go`. Test-only directories such as the e2e suites under `test/` may keep scenario files.
+- `make lint` runs `hack/check-test-layout.sh`, which fails on any other test file name. Add a file to its allowlist only with a comment that gives the reason.
 - For a bug, write the reproducing test first and watch it fail for the reported reason before you fix the code.
 - Above a regression test, record the root cause so the test still explains itself later:
 

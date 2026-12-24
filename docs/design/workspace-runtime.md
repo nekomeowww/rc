@@ -447,8 +447,9 @@ from the spec and leaves keys that other controllers set.
 
 `spec.priorityClassName` sets the runtime Pod priority. Pod priority is
 immutable, so the value is part of the plan fingerprint. A change follows
-the topology rules below: it replaces an idle runtime Pod and reports
-`TopologyChangeBlocked` while executions are active. An empty value does not
+the topology rules below: it replaces an idle runtime Pod. While executions
+are active, the Pod keeps running and stays Ready, and `Outdated` is True with
+reason `PlanChangePending`. An empty value does not
 change the fingerprint, so existing Pods are not replaced when this field is
 added.
 `workspace create` and `run` expose `--pod-label`, `--pod-annotation`, and

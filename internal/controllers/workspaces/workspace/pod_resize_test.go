@@ -648,11 +648,17 @@ func TestWorkspacePodResize(t *testing.T) {
 			updatedWorkspace := new(workspacesv1alpha1.Workspace)
 			require.NoError(t, kubeClient.Get(ctx, key, updatedWorkspace))
 
+			// The healthy Pod stays Ready; the replacement that waits for idle
+			// is reported on Outdated.
 			ready := meta.FindStatusCondition(updatedWorkspace.Status.Conditions, workspacesv1alpha1.ConditionReady)
 			require.NotNil(t, ready)
-			assert.Equal(t, metav1.ConditionFalse, ready.Status)
-			assert.Equal(t, "TopologyChangeBlocked", ready.Reason)
-			assert.Equal(t, "Workspace resources changed while processes are active", ready.Message)
+			assert.Equal(t, metav1.ConditionTrue, ready.Status)
+
+			outdated := meta.FindStatusCondition(updatedWorkspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated)
+			require.NotNil(t, outdated)
+			assert.Equal(t, metav1.ConditionTrue, outdated.Status)
+			assert.Equal(t, workspacesv1alpha1.WorkspaceReasonPlanChangePending, outdated.Reason)
+			assert.Equal(t, "Workspace resources changed; the runtime Pod is replaced when no process is active", outdated.Message)
 		})
 	})
 }

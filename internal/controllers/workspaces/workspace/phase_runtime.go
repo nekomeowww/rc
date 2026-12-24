@@ -404,8 +404,13 @@ func (s *workspaceState) replaceOutdatedPod(fingerprint string) (bool, reconcile
 func (s *workspaceState) replaceRunningPod(subject string) (bool, reconcilex.Observation, error) {
 	ws := s.ws
 
+	// ADR 0016: a Pod with active processes keeps running, and
+	// RuntimeReady keeps what was observed of it. Outdated reports the
+	// replacement that waits for idle.
 	if s.active() {
-		return true, reconcilex.Unhealthy(workspaceobj.ReasonTopologyChangeBlocked, "Workspace %s changed while processes are active", subject), nil
+		s.pendingReplacement = subject
+
+		return true, reconcilex.Observation{}, nil
 	}
 
 	removed, err := s.r.hotMounter.RemoveAll(s, s.Kube().Client(), s.Kube().LiveReader(), ws.Raw, ws.RunnerImage())

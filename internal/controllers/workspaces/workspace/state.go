@@ -66,6 +66,9 @@ type workspaceState struct {
 	warmClaim *workspace.WarmClaim
 	// terminal is the diagnosis of a runtime Pod that finished or failed.
 	terminal *workspaceobj.TerminalRuntimePlan
+	// pendingReplacement names what changed when RuntimeReady keeps a busy
+	// Pod that must be replaced once idle; Outdated reports it.
+	pendingReplacement string
 	// home is what StorageReady found about the Home PVC.
 	home homeState
 	// leaseExpiry is when the earliest executor lease expires, or zero.

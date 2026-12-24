@@ -1380,7 +1380,7 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		status = &workspacesv1alpha1.WorkspaceLifecycleStatus{}
 	}
 
-	return []clioutput.Field{
+	fields := []clioutput.Field{
 		{Name: "Name", Value: workspace.Name},
 		{Name: "Namespace", Value: workspace.Namespace},
 		{Name: "Created", Value: clioutput.Timestamp(workspace.CreationTimestamp)},
@@ -1419,8 +1419,15 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Environment variables", Value: workspaceEnvironmentNames(workspace.Spec.Env)},
 		{Name: "Lifecycle", Value: lifecycle},
 		{Name: "Services", Value: workspaceServiceSummary(workspace.Spec.Services)},
-		{Name: "Conditions", Value: clioutput.Conditions(workspace.Status.Conditions)},
 	}
+
+	fields = append(fields, command.ResolvedRuntimeFields(
+		workspace.Status.Runtime,
+		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeResolved),
+		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated),
+	)...)
+
+	return append(fields, clioutput.Field{Name: "Conditions", Value: clioutput.Conditions(workspace.Status.Conditions)})
 }
 
 // podMetadataSummary renders key=value pairs sorted by key.

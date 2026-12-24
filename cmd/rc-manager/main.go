@@ -79,6 +79,7 @@ import (
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/internal/storagearchive/s3archive"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/telemetry"
@@ -303,7 +304,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	startup := cfgRuntime.store.Current().Config
 	effectiveArchiveConfig := archiveConfig.WithManagerConfig(startup.StorageArchive)
 
-	archiveClient, err := effectiveArchiveConfig.NewClient(context.Background())
+	archiveClient, err := s3archive.NewFromConfig(context.Background(), effectiveArchiveConfig)
 	if err != nil {
 		setupLog.Error(err, "Unable to initialize storage archive client")
 		os.Exit(1)

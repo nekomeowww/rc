@@ -89,6 +89,16 @@ func TestPackageImportBoundaries(t *testing.T) {
 		)
 	})
 
+	t.Run("rcctl does not link the storage archive S3 client or the AWS SDK", func(t *testing.T) {
+		t.Parallel()
+		assertNoPrefix(t,
+			listDeps(t, "./cmd/rcctl"),
+			"github.com/nekomeowww/rc/internal/storagearchive/s3archive",
+			"github.com/nekomeowww/rc/pkg/aws",
+			"github.com/aws/aws-sdk-go-v2",
+		)
+	})
+
 	t.Run("object packages do not import controllers or manager wiring", func(t *testing.T) {
 		t.Parallel()
 		assertNoPrefix(t,

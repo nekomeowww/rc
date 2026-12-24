@@ -90,7 +90,7 @@ func TestHotMount(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: testArchiveKind, Name: ws.Name, UID: ws.UID, Controller: new(true)}},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
-			WithStatusSubresource(ws, home, oldPod).WithObjects(ws, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+			WithStatusSubresource(ws, home, oldPod).WithObjects(ws, home, oldPod).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(ws)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -129,7 +129,7 @@ func TestHotMount(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(ws, home, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}, &repositoriesv1alpha1.Worktree{}).
-			WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+			WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(ws)
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -246,7 +246,7 @@ func TestHotMount(t *testing.T) {
 				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 			},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(ws, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(ws, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		reconciler.ensureCollaborators()
 
@@ -683,7 +683,7 @@ func TestHotMount(t *testing.T) {
 		baseClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 			WithObjects(sc, wsObj, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		// Simulate a hot-mount cleanup Pod appearing at the first live Pod

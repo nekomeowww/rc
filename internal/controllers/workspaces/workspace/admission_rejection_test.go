@@ -77,7 +77,7 @@ func newAdmissionFixture(t *testing.T, homeBound bool) *admissionFixture {
 	base := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
 		WithObjects(objects...).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		Build()
 	fixture := &admissionFixture{
 		ctx:       context.Background(),

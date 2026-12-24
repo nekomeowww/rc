@@ -186,7 +186,7 @@ func TestWorkspaceStatus(t *testing.T) {
 		ws.Spec.Environments = []workspacesv1alpha1.WorkspaceEnvironmentReference{{Name: "missing"}}
 		scheme := newTestScheme(t)
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithObjects(ws).Build()
 		reads := 0
 		kubeClient := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -233,7 +233,7 @@ func TestEnvironmentStatus(t *testing.T) {
 			Name: "storage-env", Namespace: testNamespace, UID: "storage-env-uid",
 			Spec: workspacesv1alpha1.WorkspaceEnvironmentSpec{Image: testRuntimeImage, Storage: workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("1Gi")}},
 		}
-		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).Build()
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(environment, &corev1.PersistentVolumeClaim{}).WithObjects(environment).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 		reconciler := &environmentctrl.WorkspaceEnvironmentReconciler{Client: kube, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		key := client.ObjectKeyFromObject(environment)
 		reconcileEnvironment := func() *metav1.Condition {
@@ -694,7 +694,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
 			WithObjects(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		counter := k8stest.NewCallCounter()
@@ -772,7 +772,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, home, &corev1.Pod{}).
 			WithObjects(ws, home).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		cfgStore := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
@@ -845,7 +845,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -908,7 +908,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(fixture.reconciler.Scheme).
 			WithStatusSubresource(fixture.workspace, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}).
 			WithObjects(fixture.workspace.DeepCopy()).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		cachedCounter := k8stest.NewCallCounter()
@@ -1036,7 +1036,7 @@ func TestWorkspaceCallBudget(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, home, &corev1.Pod{}, &repositoriesv1alpha1.Worktree{}, &repositoriesv1alpha1.Repository{}).
 			WithObjects(ws, home, readyWorktree(appWorktree), readyWorktree(libWorktree), repository).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 		reconciler := &WorkspaceReconciler{
 			Client:    base,

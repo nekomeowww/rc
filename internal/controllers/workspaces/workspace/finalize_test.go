@@ -269,6 +269,6 @@ func TestFinalizeCallBudget(t *testing.T) {
 
 		snap := live.Snapshot()
 		assert.Equal(t, int64(1), snap.Gets, "one live read of the runtime Pod")
-		assert.Equal(t, int64(4), snap.Lists, "one live list each of claimed warm Pods, hot-mount helpers, hot-mount cleanups, and Repositories")
+		assert.Equal(t, int64(3), snap.Lists, "one live list each of claimed warm Pods, hot-mount helpers, and hot-mount cleanups; Repository holds come from the cache index")
 	})
 }

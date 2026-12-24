@@ -53,7 +53,8 @@ func indexedFake(scheme *runtime.Scheme) *fake.ClientBuilder {
 	return fake.NewClientBuilder().WithScheme(scheme).
 		WithIndex(&workspacesv1alpha1.Workspace{}, worktrees.WorkspaceWorktreeIndex, worktrees.WorkspaceWorktreeIndexValues).
 		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames).
-		WithIndex(&repositoriesv1alpha1.Worktree{}, workspace.WorktreeHolderIndex, workspace.WorktreeHolderIndexValues)
+		WithIndex(&repositoriesv1alpha1.Worktree{}, workspace.WorktreeHolderIndex, workspace.WorktreeHolderIndexValues).
+		WithIndex(&coordinationv1.Lease{}, workspace.RepositoryHolderIndex, workspace.RepositoryHolderIndexValues)
 }
 
 func ownershipStorage(t *testing.T) (*repositoriesv1alpha1.Repository, *repositoriesv1alpha1.Worktree, *corev1.PersistentVolumeClaim) {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +32,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/internal/worktrees"
@@ -195,5 +197,58 @@ func TestReleaseOldWorktreeMounts(t *testing.T) {
 		calls := counter.Snapshot()
 		assert.Zero(t, calls.Reads(), "a cached hold that matches the plan needs no live read")
 		assert.Zero(t, calls.ObjectWrites(), "a steady-state pass writes nothing")
+	})
+}
+
+func heldRepositoryLease(t *testing.T, repository *repositoriesv1alpha1.Repository, holders ...holdset.Holder) *coordinationv1.Lease {
+	t.Helper()
+
+	store := repositoryaccess.Gate{}.Store(repository)
+	lease := &coordinationv1.Lease{
+		Name:            store.Key.Name,
+		Namespace:       store.Key.Namespace,
+		Labels:          store.Labels,
+		OwnerReferences: store.OwnerReferences,
+	}
+	require.NoError(t, holdset.Encode(lease, repositoryaccess.StateAnnotation, holdset.State{Holders: holders}))
+
+	return lease
+}
+
+func TestReleaseRepositoryMounts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("releases the holds the cache index shows without listing Repositories", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{Name: "repo-ws", Namespace: testObjNamespace, UID: "repo-ws-uid"}
+		other := &workspacesv1alpha1.Workspace{Name: "other-ws", Namespace: testObjNamespace, UID: "other-ws-uid"}
+		mounted := &repositoriesv1alpha1.Repository{Name: "mounted", Namespace: testObjNamespace, UID: "mounted-uid"}
+		unrelated := &repositoriesv1alpha1.Repository{Name: "unrelated", Namespace: testObjNamespace, UID: "unrelated-uid"}
+
+		holder := repositoryaccess.Holder(repositoryaccess.KindWorkspace, ws, repositoryaccess.Mount)
+		otherHolder := repositoryaccess.Holder(repositoryaccess.KindWorkspace, other, repositoryaccess.Mount)
+		mountedLease := heldRepositoryLease(t, mounted, holder, otherHolder)
+		unrelatedLease := heldRepositoryLease(t, unrelated, otherHolder)
+
+		objects := []client.Object{ws, other, mounted, unrelated, mountedLease, unrelatedLease}
+		cache := fake.NewClientBuilder().
+			WithScheme(workspacetest.NewScheme(t)).
+			WithObjects(objects...).
+			WithIndex(new(repositoriesv1alpha1.Worktree), WorktreeHolderIndex, WorktreeHolderIndexValues).
+			WithIndex(new(coordinationv1.Lease), RepositoryHolderIndex, RepositoryHolderIndexValues).
+			Build()
+		counter := k8stest.NewCallCounter()
+		live := counter.Wrap(cache)
+
+		require.NoError(t, ReleaseRepositoryMounts(t.Context(), cache, live, ws))
+
+		assert.Zero(t, counter.Snapshot().Lists, "the release must not list Repositories or Leases live")
+		assert.EqualValues(t, 1, counter.Snapshot().Gets, "only the Lease ws holds is read live")
+
+		current := new(coordinationv1.Lease)
+		require.NoError(t, cache.Get(t.Context(), client.ObjectKeyFromObject(mountedLease), current))
+		assert.False(t, repositoryaccess.Holds(current, holder.Key()), "ws's hold is released")
+		assert.True(t, repositoryaccess.Holds(current, otherHolder.Key()), "another Workspace keeps its hold")
 	})
 }

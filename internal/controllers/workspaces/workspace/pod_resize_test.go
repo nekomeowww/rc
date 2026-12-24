@@ -276,7 +276,7 @@ func TestWorkspacePodResize(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithStatusSubresource(workspace, pod, home, activeExec).
 			WithObjects(workspace, home, pod, activeExec).
 			Build()
@@ -380,7 +380,7 @@ func TestWorkspacePodResize(t *testing.T) {
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithIndex(&workspacesv1alpha1.Workspace{}, environmentctrl.ReferenceIndexField, func(object client.Object) []string {
 				ws, _ := object.(*workspacesv1alpha1.Workspace)
 				return environmentctrl.ExtractWorkspaceReferences(ws)
@@ -541,7 +541,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			objects := append([]client.Object{workspace, home, pod}, extraObjects...)
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				WithStatusSubresource(objects...).
 				WithObjects(objects...).
 				Build()

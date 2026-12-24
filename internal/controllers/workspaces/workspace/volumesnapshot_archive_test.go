@@ -147,7 +147,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
 			WithObjects(sc, fallbackSC, ws, homePVC, runtimePod).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -362,7 +362,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -443,7 +443,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -551,7 +551,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -657,7 +657,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(primarySC, plainSC, ws, failedPVC, failEvent).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -741,7 +741,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, &corev1.PersistentVolumeClaim{}).
 			WithObjects(sc, ws).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		store, err := managerconfig.NewStore(cfg, nil, "1")
@@ -846,7 +846,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, homePVC, staleSnap).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -929,7 +929,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, oldSnap).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -1029,7 +1029,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(ws, pendingPVC, snap).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -1131,7 +1131,7 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws).
 			WithObjects(primarySC, ws, pendingPVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{

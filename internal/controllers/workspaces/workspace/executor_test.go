@@ -258,7 +258,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(workspace, actor, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}, &appsv1.Deployment{}).
-		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 		WithObjects(workspace, actor, executorSecret(workspace)).Build()
 	startReadyRuntimes(t, kube, workspace)
 

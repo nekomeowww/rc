@@ -134,7 +134,8 @@ func withCacheIndexes(direct client.Client) client.Client {
 	return cacheIndexedClient{
 		Client: direct,
 		indexes: map[string]client.IndexerFunc{
-			workspace.WorktreeHolderIndex: workspace.WorktreeHolderIndexValues,
+			workspace.WorktreeHolderIndex:   workspace.WorktreeHolderIndexValues,
+			workspace.RepositoryHolderIndex: workspace.RepositoryHolderIndexValues,
 		},
 	}
 }

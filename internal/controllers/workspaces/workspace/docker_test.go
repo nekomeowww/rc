@@ -654,7 +654,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			fc := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, dockerPVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				WithObjects(ws, homePVC, dockerPVC).
 				Build()
 
@@ -762,7 +762,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 			fc := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, dockerPVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				WithObjects(ws, homePVC, dockerPVC).
 				Build()
 

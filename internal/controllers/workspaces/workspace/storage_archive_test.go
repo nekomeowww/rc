@@ -157,7 +157,7 @@ func TestStorageArchive(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 			WithObjects(sc, wsObj, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		archiveClient := &fakeStorageArchiveClient{}
@@ -348,7 +348,7 @@ func TestStorageArchive(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 			WithObjects(sc, wsObj, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		archiveClient := &fakeStorageArchiveClient{}
@@ -450,7 +450,7 @@ func TestStorageArchive(t *testing.T) {
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 				WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 				WithObjects(sc.DeepCopy(), wsObj, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			reconciler := &WorkspaceReconciler{
@@ -545,7 +545,7 @@ func TestStorageArchive(t *testing.T) {
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).
 				WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 				WithObjects(sc.DeepCopy(), wsObj, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			reconciler := &WorkspaceReconciler{
@@ -682,7 +682,7 @@ func TestStorageArchive(t *testing.T) {
 				WithScheme(scheme).
 				WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 				WithObjects(sc.DeepCopy(), wsObj, homePVC, credsSecret).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			archiveClient := &fakeStorageArchiveClient{}
@@ -787,7 +787,7 @@ func TestStorageArchive(t *testing.T) {
 				WithScheme(scheme).
 				WithStatusSubresource(wsObj, &batchv1.Job{}).
 				WithObjects(sc.DeepCopy(), wsObj, credsSecret).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			reconciler := &WorkspaceReconciler{
@@ -946,7 +946,7 @@ func TestStorageArchive(t *testing.T) {
 				WithScheme(scheme).
 				WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &batchv1.Job{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).
 				WithObjects(wsObj, pvc).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(configYAML), "rv-1")
@@ -1403,7 +1403,7 @@ rollouts:
 				WithScheme(scheme).
 				WithStatusSubresource(ws, pushJob).
 				WithObjects(ws, pushJob).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			archiveClient := &fakeStorageArchiveClient{}
@@ -1566,7 +1566,7 @@ rollouts:
 				kube := fake.NewClientBuilder().WithScheme(scheme).
 					WithStatusSubresource(ws, claim, &batchv1.Job{}).
 					WithObjects(objects...).
-					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 					WithInterceptorFuncs(interceptor.Funcs{
 						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 							if tc.foreignJob != "" || replaced || client.ObjectKeyFromObject(obj) != key {
@@ -1730,7 +1730,7 @@ func TestStorageArchiveWake(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 			WithObjects(sc, wsObj, homePVC, inFlightJob, credsSecret).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -1847,7 +1847,7 @@ func TestStorageArchiveWake(t *testing.T) {
 				WithScheme(scheme).
 				WithStatusSubresource(wsObj, homePVC, &batchv1.Job{}).
 				WithObjects(sc, wsObj, homePVC).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			archiveClient := &fakeStorageArchiveClient{
@@ -2165,7 +2165,7 @@ func TestStorageArchiveWake(t *testing.T) {
 				WithScheme(scheme).
 				WithStatusSubresource(&workspacesv1alpha1.Workspace{}, &batchv1.Job{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}).
 				WithObjects(wsObj, pvc).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(configYAML), "rv-1")
@@ -2571,7 +2571,7 @@ rollouts:
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, restoreJob).
 				WithObjects(ws, homePVC, restoreJob).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			wrappedClient := interceptor.NewClient(baseClient, interceptor.Funcs{
@@ -2743,7 +2743,7 @@ rollouts:
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, wt, &batchv1.Job{}).
 				WithObjects(ws, homePVC, wt).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			reconciler := &WorkspaceReconciler{
@@ -2883,7 +2883,7 @@ rollouts:
 				WithScheme(scheme).
 				WithStatusSubresource(ws, homePVC, wt, repo).
 				WithObjects(ws, homePVC, wt, repo).
-				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+				WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 				Build()
 
 			reconciler := &WorkspaceReconciler{
@@ -2982,7 +2982,7 @@ rollouts:
 				fc := fake.NewClientBuilder().
 					WithScheme(scheme).
 					WithStatusSubresource(ws, homePVC).
-					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 					WithObjects(ws, homePVC, holdPod).
 					Build()
 
@@ -3075,7 +3075,7 @@ rollouts:
 				baseClient := fake.NewClientBuilder().
 					WithScheme(scheme).
 					WithStatusSubresource(ws, homePVC).
-					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 					WithObjects(ws, homePVC).
 					WithInterceptorFuncs(interceptor.Funcs{
 						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -3996,7 +3996,7 @@ func TestStorageArchiveTerminatingHomeDeadlock(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, homePVC).
 			WithObjects(ws, homePVC, runtimePod, holdPod).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -4148,7 +4148,7 @@ func TestStorageArchiveTerminatingHomeDeadlock(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, homePVC, pushJob).
 			WithObjects(ws, homePVC, pushJob, credsSecret, holdPod).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		var events []string
@@ -4315,7 +4315,7 @@ func TestStorageArchiveFinalizesSucceededPushWithMissingHome(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, pushJob).
 			WithObjects(ws, pushJob, credsSecret).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		reconciler := &WorkspaceReconciler{
@@ -4451,7 +4451,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 			WithScheme(scheme).
 			WithStatusSubresource(ws, homePVC, &batchv1.Job{}).
 			WithObjects(ws, homePVC, runtimePod).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
 		archiveClient := &fakeStorageArchiveClient{}
@@ -4604,7 +4604,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 		fc := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(ws, homePVC).
-			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			WithObjects(ws, homePVC, holdPod).
 			Build()
 
@@ -4750,7 +4750,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 					WithScheme(scheme).
 					WithStatusSubresource(ws, homePVC).
 					WithObjects(ws, homePVC, runtimePod).
-					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 					Build()
 
 				reconciler := &WorkspaceReconciler{

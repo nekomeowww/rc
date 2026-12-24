@@ -22,6 +22,7 @@ import (
 
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,7 +44,9 @@ import (
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -94,6 +97,14 @@ var (
 			return workspace.WorktreeHolderIndexValues(worktree)
 		},
 	}
+	// repositoryHolderIndex indexes Repository access Leases by the UIDs of
+	// the Workspaces that hold them.
+	repositoryHolderIndex = reconcilex.FieldIndex[*coordinationv1.Lease]{
+		Field: workspace.RepositoryHolderIndex,
+		Extract: func(lease *coordinationv1.Lease) []string {
+			return workspace.RepositoryHolderIndexValues(lease)
+		},
+	}
 )
 
 // SetupWithManager registers the field indexes and watches of the Workspace
@@ -116,6 +127,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		workspaceObjectRefIndex.Register,
 		workspaceRuntimeDefinitionIndex.Register,
 		worktreeHolderIndex.Register,
+		repositoryHolderIndex.Register,
 	} {
 		err := register(ctx, mgr)
 		if err != nil {
@@ -143,6 +155,11 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, byIndex(workspaceEnvironmentIndex, client.Object.GetName)).
 		Watches(&repositoriesv1alpha1.Repository{}, byIndex(workspaceMountIndex, repositoryMountKey)).
 		Watches(&repositoriesv1alpha1.Worktree{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForWorktree)).
+		// NOTICE: the manager caches only Repository access Leases
+		// (repositoryaccess.LeaseCacheSelector), so this watch sees no other
+		// Lease. It wakes the Workspaces a hold set names, so a hold the cache
+		// delivers after a release pass is released on the next one.
+		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(workspacesForRepositoryLease)).
 		Watches(&corev1.ConfigMap{}, byIndex(workspaceObjectRefIndex, objectRefKey("ConfigMap")),
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		// NOTICE: the manager caches only Secrets labeled
@@ -284,6 +301,24 @@ func (r *WorkspaceReconciler) workspacesForWorktree(ctx context.Context, obj cli
 	}
 
 	return lo.Uniq(requests)
+}
+
+// workspacesForRepositoryLease wakes the Workspaces a Repository access
+// Lease's hold set names.
+func workspacesForRepositoryLease(_ context.Context, obj client.Object) []reconcile.Request {
+	lease, ok := obj.(*coordinationv1.Lease)
+	if !ok {
+		return nil
+	}
+
+	state, err := repositoryaccess.Decode(lease)
+	if err != nil {
+		return nil
+	}
+
+	return lo.Uniq(lo.FilterMap(state.Holders, func(holder holdset.Holder, _ int) (reconcile.Request, bool) {
+		return reconcile.Request{Namespace: lease.Namespace, Name: holder.Name}, holder.Kind == repositoryaccess.KindWorkspace && holder.Name != ""
+	}))
 }
 
 // workspacesForSecret wakes the Workspaces that reference the Secret and the

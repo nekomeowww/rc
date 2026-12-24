@@ -31,6 +31,7 @@ require (
 	github.com/labstack/echo-otel/v5 v5.0.0
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/maypok86/otter/v2 v2.4.0
+	github.com/moby/sys/mountinfo v0.8.0
 	github.com/nekomeowww/bo v1.1.1
 	github.com/nekomeowww/rc/enva v0.0.0
 	github.com/nekomeowww/xo v1.18.1
@@ -169,7 +170,6 @@ require (
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/patternmatcher v0.6.1 // indirect
 	github.com/moby/spdystream v0.5.1 // indirect
-	github.com/moby/sys/mountinfo v0.8.0 // indirect
 	github.com/moby/term v0.5.2 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect

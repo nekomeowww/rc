@@ -121,7 +121,9 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput,
 		return nil, rejection
 	}
 
-	podPlan, desiredGPUTemplate, err := planResources(in, cfg)
+	gpuMode, _ := decision.Plan.FeatureMode(runtimedef.FeatureGPU)
+
+	podPlan, desiredGPUTemplate, err := planResources(in, cfg, runtimedef.GPUMode(gpuMode))
 	if err != nil {
 		return nil, err
 	}

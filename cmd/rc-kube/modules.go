@@ -1,0 +1,231 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/samber/lo"
+	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
+
+	"github.com/nekomeowww/rc/internal/rckube/module"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"github.com/nekomeowww/rc/pkg/output"
+	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
+)
+
+type modulesOptions struct {
+	probe             bool
+	runtimeDefinition string
+	blockDevices      []string
+	spiffeDir         string
+	output            output.Options
+}
+
+// probeReport is the result of rc-kube modules --probe.
+type probeReport struct {
+	Probes []module.ProbeResult  `json:"probes"`
+	Claims []module.ClaimVerdict `json:"claims,omitempty"`
+}
+
+// newModulesCommand returns the rc-kube modules subcommand.
+//
+// TODO: without --probe, the command is meant to list Module states from the
+// Supervisor socket (design section 5, "Listing"). The Module host that owns
+// those states lands in slice M2; until then --probe is required.
+func newModulesCommand() *cobra.Command {
+	var opts modulesOptions
+
+	cmd := &cobra.Command{
+		Use:   "modules --probe",
+		Short: "Report what this Pod provides for the Features its runtime claims",
+		Long: `Run every read-only Probe and print what it observed and which
+RuntimeDefinition capability paths it confirms or contradicts.
+
+With --runtime-definition, also compare the claims in FILE with the Probe
+results and print one verdict per claim. FILE is JSON or YAML holding either a
+Runtime Definition (pod and capabilities, as in RuntimeDefinition spec) or a
+Resolved Runtime (status.runtime of a Workspace, with its features).
+
+The report changes nothing and fails nothing: the command exits 0 whatever
+the Probes find. Only invalid flags or an unreadable FILE make it fail.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runModules(cmd, opts)
+		},
+	}
+
+	cmd.Flags().BoolVar(&opts.probe, "probe", false, "Run the Probes without starting anything")
+	cmd.Flags().StringVar(&opts.runtimeDefinition, "runtime-definition", "", "Compare the claims of a Runtime Definition or Resolved Runtime file with the Probe results")
+	cmd.Flags().StringArrayVar(&opts.blockDevices, "block-device", nil, "Block device path the block Probe checks (repeatable; default: every block device under /dev)")
+	cmd.Flags().StringVar(&opts.spiffeDir, "spiffe-dir", "", "Directory of the SPIFFE Workload API socket or PodCertificate credentials (default "+strconv.Quote(providerspiffe.DefaultSocketDir)+")")
+	opts.output.AddFlags(cmd, false)
+
+	return cmd
+}
+
+func runModules(cmd *cobra.Command, opts modulesOptions) error {
+	if !opts.probe {
+		return errors.New("rc-kube modules needs --probe: listing Module states is not available yet")
+	}
+
+	err := opts.output.Validate(false)
+	if err != nil {
+		return err
+	}
+
+	var claims []module.Claim
+
+	if opts.runtimeDefinition != "" {
+		claims, err = readClaims(opts.runtimeDefinition)
+		if err != nil {
+			return err
+		}
+	}
+
+	probeOpts := []module.ProbeOption{module.WithBlockDevices(opts.blockDevices...)}
+	if opts.spiffeDir != "" {
+		probeOpts = append(probeOpts, module.WithSPIFFEDir(opts.spiffeDir))
+	}
+
+	results := module.RunProbes(cmd.Context(), module.NewHost(), module.NewProbes(probeOpts...))
+	report := probeReport{Probes: results}
+
+	if opts.runtimeDefinition != "" {
+		report.Claims = module.CompareClaims(claims, results)
+	}
+
+	return writeProbeReport(cmd.OutOrStdout(), opts.output, report)
+}
+
+// runtimeClaimsDocument accepts both a Runtime Definition and a Resolved
+// Runtime: the first has pod and capabilities, the second has features.
+type runtimeClaimsDocument struct {
+	runtimedef.Definition
+
+	Features []runtimedef.EnabledFeature `json:"features,omitempty"`
+}
+
+func readClaims(path string) ([]module.Claim, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read runtime definition: %w", err)
+	}
+
+	var doc runtimeClaimsDocument
+
+	err = yaml.Unmarshal(data, &doc)
+	if err != nil {
+		return nil, fmt.Errorf("decode runtime definition %s: %w", path, err)
+	}
+
+	if doc.Capabilities == nil && len(doc.Features) == 0 {
+		return nil, fmt.Errorf("%s holds neither capabilities nor features", path)
+	}
+
+	claims := slices.Concat(module.ListDefinitionClaims(&doc.Definition), module.ListFeatureClaims(doc.Features))
+	slices.Sort(claims)
+
+	return slices.Compact(claims), nil
+}
+
+func writeProbeReport(writer io.Writer, opts output.Options, report probeReport) error {
+	err := opts.PrintValue(writer, report, probeTable(report.Probes))
+	if err != nil || opts.Format == output.FormatJSON || opts.Format == output.FormatYAML || len(report.Claims) == 0 {
+		return err
+	}
+
+	_, err = io.WriteString(writer, "\n")
+	if err != nil {
+		return fmt.Errorf("write probe report: %w", err)
+	}
+
+	return opts.PrintValue(writer, report, claimTable(report.Claims))
+}
+
+func probeTable(results []module.ProbeResult) output.Table {
+	return output.Table{
+		Columns: []output.Column{
+			{Name: "PROBE"},
+			{Name: "STATUS"},
+			{Name: "REASON"},
+			{Name: "CONFIRMS", Flexible: true},
+			{Name: "CONTRADICTS", Flexible: true},
+			{Name: "FACTS", Flexible: true, MaxWidth: 60},
+			{Name: "MESSAGE", Flexible: true, MaxWidth: 60},
+		},
+		Rows: lo.Map(results, func(result module.ProbeResult, _ int) []any {
+			return []any{
+				result.Name,
+				result.Status,
+				result.Reason,
+				joinClaims(result.Confirms()),
+				joinClaims(result.Contradicts()),
+				summarizeFacts(result.Facts),
+				result.Message,
+			}
+		}),
+	}
+}
+
+func claimTable(verdicts []module.ClaimVerdict) output.Table {
+	return output.Table{
+		Columns: []output.Column{
+			{Name: "CLAIM"},
+			{Name: "VERDICT"},
+			{Name: "PROBES"},
+			{Name: "MESSAGE", Flexible: true, MaxWidth: 80},
+		},
+		Rows: lo.Map(verdicts, func(verdict module.ClaimVerdict, _ int) []any {
+			probes := lo.Map(verdict.Probes, func(name module.ProbeName, _ int) string { return string(name) })
+
+			return []any{
+				verdict.Claim,
+				verdict.Verdict,
+				strings.Join(probes, ","),
+				verdict.Message,
+			}
+		}),
+	}
+}
+
+func joinClaims(claims []module.Claim) string {
+	return strings.Join(lo.Map(claims, func(claim module.Claim, _ int) string { return string(claim) }), ",")
+}
+
+// summarizeFacts renders facts on one line: flags, then sorted attributes,
+// then the instance count. -o json or -o yaml shows them in full.
+func summarizeFacts(facts module.Facts) string {
+	parts := slices.Clone(facts.Flags)
+	for _, key := range slices.Sorted(maps.Keys(facts.Attributes)) {
+		parts = append(parts, key+"="+facts.Attributes[key])
+	}
+
+	if len(facts.Instances) > 0 {
+		parts = append(parts, "instances="+strconv.Itoa(len(facts.Instances)))
+	}
+
+	return strings.Join(parts, " ")
+}

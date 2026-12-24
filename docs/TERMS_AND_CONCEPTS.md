@@ -401,9 +401,11 @@ Feature and always run.
 
 ### Probe
 
-**Proposed.** A read-only check a Module runs before it starts. It verifies
-that the host provides what the Runtime Definition claims for the decided
-mode, and reports the facts it observed.
+A read-only check of the host a Pod runs on. It verifies that the host
+provides what the Runtime Definition claims for the decided mode, and reports
+the facts it observed. `rc-kube modules --probe` runs the catalogue
+(`internal/rckube/module`) as a report; Modules will run their Probe before
+they start.
 
 *Avoid*: health check, condition.
 

@@ -24,6 +24,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -337,7 +338,15 @@ type WorkspaceDataPlanePodConfig struct {
 	SPIFFESocketFile     string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
 	GatewaySPIFFEID      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
 	PodCertificateSigner string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
-	Insecure             bool
+	// SPIFFEMode is the Data Plane Feature mode the resolver decided
+	// (status.runtime.features). It selects the SPIFFE CSI volume or the
+	// PodCertificate projection on Linux.
+	//
+	// NOTICE: it is left out of the Workspace Plan fingerprint because the
+	// Resolved Runtime fingerprint already covers the decided Features, and
+	// adding it would replace every running Data Plane Pod.
+	SPIFFEMode runtimedef.SPIFFEMode `json:"-"`
+	Insecure   bool
 }
 
 // DevicesVolumeName is the Pod volume name for hot-synced attached Device
@@ -832,6 +841,10 @@ func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
 	return ports, args, volumes, mounts, nil
 }
 
+// dataPlaneSPIFFEWiring renders the Data Plane identity in the mode the
+// resolver decided: the SPIFFE CSI Workload API socket, or a PodCertificate
+// projection with its trust bundle. Manager configuration supplies only the
+// settings of that mode (socket directory, signer name), never the mode.
 func dataPlaneSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig) (
 	corev1.Volume, corev1.VolumeMount, []string, error,
 ) {
@@ -846,47 +859,67 @@ func dataPlaneSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig) (
 		ReadOnly:  true,
 	}
 
-	if signer := strings.TrimSpace(cfg.PodCertificateSigner); signer != "" {
-		gwID, err := spiffeid.FromString(strings.TrimSpace(cfg.GatewaySPIFFEID))
-		if err != nil {
-			return corev1.Volume{}, corev1.VolumeMount{}, nil, fmt.Errorf("parse data plane gateway SPIFFE ID: %w", err)
-		}
+	switch cfg.SPIFFEMode {
+	case runtimedef.SPIFFEModePodCertificate:
+		vol, args, err := podCertificateSPIFFEWiring(cfg, socketDir)
 
-		trustDomain := gwID.TrustDomain().Name()
-		vol := corev1.Volume{
-			Name: spiffeVolumeName,
-			Projected: &corev1.ProjectedVolumeSource{
-				Sources: []corev1.VolumeProjection{
-					{
-						PodCertificate: &corev1.PodCertificateProjection{
-							SignerName:           signer,
-							KeyType:              podCertificateKeyType,
-							CredentialBundlePath: providerspiffe.CredentialBundleFile,
-							MaxExpirationSeconds: ptr.To(podCertificateMaxExpirationSeconds),
-						},
+		return vol, mount, args, err
+	case runtimedef.SPIFFEModeCSI:
+		vol, args := csiSPIFFEWiring(cfg, socketDir)
+
+		return vol, mount, args, nil
+	default:
+		return corev1.Volume{}, corev1.VolumeMount{}, nil, fmt.Errorf("render data plane identity: unsupported SPIFFE mode %q", cfg.SPIFFEMode)
+	}
+}
+
+func podCertificateSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig, socketDir string) (corev1.Volume, []string, error) {
+	signer := strings.TrimSpace(cfg.PodCertificateSigner)
+	if signer == "" {
+		return corev1.Volume{}, nil, errors.New("render data plane identity: SPIFFE mode PodCertificate needs a PodCertificate signer (set --data-plane-pod-certificate-signer)")
+	}
+
+	gwID, err := spiffeid.FromString(strings.TrimSpace(cfg.GatewaySPIFFEID))
+	if err != nil {
+		return corev1.Volume{}, nil, fmt.Errorf("parse data plane gateway SPIFFE ID: %w", err)
+	}
+
+	trustDomain := gwID.TrustDomain().Name()
+	vol := corev1.Volume{
+		Name: spiffeVolumeName,
+		Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{
+				{
+					PodCertificate: &corev1.PodCertificateProjection{
+						SignerName:           signer,
+						KeyType:              podCertificateKeyType,
+						CredentialBundlePath: providerspiffe.CredentialBundleFile,
+						MaxExpirationSeconds: ptr.To(podCertificateMaxExpirationSeconds),
 					},
-					{
-						ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{
-							SignerName: ptr.To(signer),
-							LabelSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									spiffeTrustDomainLabelKey: trustDomain,
-								},
+				},
+				{
+					ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{
+						SignerName: ptr.To(signer),
+						LabelSelector: &metav1.LabelSelector{
+							MatchLabels: map[string]string{
+								spiffeTrustDomainLabelKey: trustDomain,
 							},
-							Path: trustDomain + providerspiffe.TrustBundleFileSuffix,
 						},
+						Path: trustDomain + providerspiffe.TrustBundleFileSuffix,
 					},
 				},
 			},
-		}
-		args := []string{
-			"--spiffe-credential-dir", socketDir,
-			"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
-		}
-
-		return vol, mount, args, nil
+		},
+	}
+	args := []string{
+		"--spiffe-credential-dir", socketDir,
+		"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
 	}
 
+	return vol, args, nil
+}
+
+func csiSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig, socketDir string) (corev1.Volume, []string) {
 	socketFile := cfg.SPIFFESocketFile
 	if socketFile == "" {
 		socketFile = providerspiffe.DefaultSocketFile
@@ -904,7 +937,7 @@ func dataPlaneSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig) (
 		"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
 	}
 
-	return vol, mount, args, nil
+	return vol, args
 }
 
 func (runtime Runtime) devicesPodWiring(secretName string) ([]corev1.Volume, []corev1.VolumeMount) {

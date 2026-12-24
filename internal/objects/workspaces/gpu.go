@@ -30,8 +30,10 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -41,6 +43,9 @@ const (
 
 	ReasonDRAPlanInvalid    = "InvalidDRAConfiguration"
 	ReasonDRATemplateFailed = "DRATemplateConflict"
+	// ReasonGPUModeUnserved: the configured GPU path cannot serve the GPU
+	// mode the resolver decided.
+	ReasonGPUModeUnserved = runtimedefinition.ReasonGPUModeUnserved
 )
 
 // GPUResourceNames are the extended resources that a Workspace's spec.gpu
@@ -93,10 +98,30 @@ type PlannedWorkspaceGPU struct {
 // PlanGPU computes the Workspace's container resources, optional
 // synthesized DRA ResourceClaimTemplate, merged Pod/Container claims, and
 // order-independent claims hash without performing any cluster I/O.
+//
+// mode is the GPU Feature mode the resolver decided, or GPUModeUnset when the
+// plan has no GPU Feature. Manager config supplies the GPU path (DRA or
+// extended resources) and its settings; a decided mode that path cannot
+// serve is a blocking condition, never a claim for another mode.
 func PlanGPU(
 	workspace *workspacesv1alpha1.Workspace,
+	mode runtimedef.GPUMode,
 	gpu managerconfig.GPUConfig,
 ) (PlannedWorkspaceGPU, error) {
+	if workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0 {
+		// NOTICE: a workload outside Linux has no Resolved Runtime, so mode
+		// is GPUModeUnset there and the configured GPU path applies as is.
+		err := runtimedefinition.CheckGPUModeServed(&gpu, mode)
+		if err != nil {
+			return PlannedWorkspaceGPU{}, conditions.Block(ReasonGPUModeUnserved, err.Error())
+		}
+	}
+
+	// TODO: HostDevice, NVProxy, and VFIO render the same DRA claim or the
+	// same extended resources (decision R8 of the Pod Modules design).
+	// Render a mode differently only with evidence from a runtime build
+	// that needs another Pod change for it.
+
 	var (
 		desiredTemplate *resourcev1.ResourceClaimTemplate
 		synthesized     *corev1.PodResourceClaim

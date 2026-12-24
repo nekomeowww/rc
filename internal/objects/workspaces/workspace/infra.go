@@ -119,6 +119,7 @@ func (ws *Workspace) SyncDataPlane(ctx context.Context, kube client.Client, live
 		SPIFFESocketFile:     providerspiffe.DefaultSocketFile,
 		GatewaySPIFFEID:      gatewayID,
 		PodCertificateSigner: strings.TrimSpace(dpCfg.PodCertificateSigner),
+		SPIFFEMode:           resolved.RuntimeDef.DecidedSPIFFEMode(),
 		EnableSSH:            raw.Spec.DataPlane.SSH != nil && raw.Spec.DataPlane.SSH.Enabled,
 	}
 	resolved.DataPlaneStatus = &workspacesv1alpha1.WorkspaceDataPlaneStatus{

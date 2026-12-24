@@ -25,6 +25,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	workspace "github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -301,4 +302,50 @@ func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
 
 	require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, req.NamespacedName, worktree.UID, writer.Key()))
 	reconcileUntilGone(t, r, kube, req)
+}
+
+// ROOT CAUSE:
+//
+// Deleting a pending clone released the clone reservation only if the cached
+// Lease already showed it. When the Lease informer delivered the reservation
+// after the Worktree had recorded VolumeDeleted, every later pass returned
+// early, so the reservation stayed. The Worktree still exists, so the
+// Repository's sweep of gone owners could not remove it either.
+//
+// A Worktree that recorded VolumeDeleted still releases a clone reservation
+// the cache shows later.
+func TestDeletedVolumeReleasesLateCloneReservation(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	repository, worktree, claim := ownershipStorage(t)
+	repository.UID = "ownership-parent-uid"
+	scheme := ownershipScheme(t)
+	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim, repository).WithObjects(repository, worktree, claim).Build()
+	require.NoError(t, kube.Delete(ctx, claim))
+	r := newReconciler(t, kube, kube)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+
+	for range 3 {
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
+	require.Equal(t, "VolumeDeleted", meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
+
+	// The Lease informer delivers the clone reservation only now.
+	gate := repositoryaccess.Gate{Client: kube, Reader: kube}
+	_, err := holdset.Update(ctx, gate.Store(repository), func(_ client.Object, state *holdset.State) (bool, error) {
+		state.Put(repoobj.CloneHolder(worktree))
+		return true, nil
+	})
+	require.NoError(t, err)
+
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	busy, err := gate.Busy(ctx, repository, "next-writer")
+	require.NoError(t, err)
+	assert.False(t, busy, "the late clone reservation is released")
 }

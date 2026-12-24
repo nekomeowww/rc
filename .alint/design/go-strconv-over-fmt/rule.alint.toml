@@ -1,0 +1,21 @@
+name = "go-strconv-over-fmt"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+`fmt` parses its format string at run time and boxes every argument. When the only formatting is putting strings together or printing an integer, Go code says that directly: `+` for concatenation, `strconv.Itoa`, `strconv.FormatInt`, `strconv.FormatUint`, `strconv.FormatBool`, and `strconv.Quote` for conversion, and `errors.New(...)` for an error with no wrapped cause.
+
+Report a finding when a call to `fmt.Sprintf`, `fmt.Sprint`, or `fmt.Errorf` in the reviewed file has a constant format string whose verbs are all one of these, and the file shows each argument's type:
+- `%s` with an argument the file shows is a `string` (a string literal, a `string` variable, parameter, or field, or a `string(...)` conversion).
+- `%d` with an argument the file shows is an integer type.
+- `%q` with an argument the file shows is a `string`.
+- `%t` with an argument the file shows is a `bool`.
+A constant `fmt.Errorf` or `fmt.Sprintf` message with no verbs at all is also a finding. This includes format strings with several such verbs mixed with literal text, such as `fmt.Sprintf("%s/%s", ns, name)` or `fmt.Errorf("unknown mode %s", mode)` where `mode` is a `string`. Anchor the finding on the call. Write the replacement expression, for example `ns + "/" + name`, `"pod-" + strconv.Itoa(i)`, or `errors.New("unknown mode " + mode)`.
+
+Do not report:
+- A `fmt.Errorf` that contains `%w` anywhere, even when its other verbs are plain `%s` or `%d`, or any call that uses `%v`, `%+v`, `%#v`, `%T`, `%x`, `%X`, `%o`, `%b`, `%e`, `%f`, `%g`, `%p`, `%c`, `%U`, or a width, precision, padding, or flag (`%5d`, `%-10s`, `%.2f`, `%08x`, `%+d`).
+- A `%s` or `%q` argument whose type the file does not show as `string`: a named type, an error, a `fmt.Stringer`, a byte slice, or the result of a call defined elsewhere. Do not guess types.
+- A format string that is not a constant, or that is reused as a named constant (a message template).
+- `fmt.Fprintf`, `fmt.Printf`, `fmt.Fprintln`, and other writer or print functions; logging calls; `t.Errorf` and other test helpers.
+- Generated code and tests.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "no finding applies", no explanations of why a call is allowed.
+"""

@@ -1,0 +1,24 @@
+name = "go-lo-collections"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+A loop whose whole job is a collection transform reads better as the named transform. Go code uses `github.com/samber/lo` (or stdlib `slices` and `maps`) for these: `lo.Map`, `lo.Filter`, `lo.FilterMap`, `lo.Keys`, `lo.Values`, `lo.Entries`, `lo.FromEntries`, `lo.Associate`, `lo.KeyBy`, `lo.GroupBy`, `lo.Every`, `lo.EveryBy`, `lo.Some`, `lo.SomeBy`, `lo.Contains`, `lo.Intersect`, `lo.Difference`, `lo.Without`, `lo.Uniq`, `lo.ForEach`. A loop stays when early returns, ordering, or error handling make it clearer.
+
+Report a finding when a `for ... range` loop in the reviewed file does exactly one of these, and nothing else:
+- Appends a transformed element of each input to one output slice (`lo.Map`), or appends the elements that pass one condition (`lo.Filter`), or both (`lo.FilterMap`).
+- Collects only the keys or only the values of a map into a slice (`lo.Keys`, `lo.Values`, `maps.Keys` with `slices.Collect`).
+- Builds one map from a slice by a key, or groups a slice into a map of slices (`lo.KeyBy`, `lo.Associate`, `lo.GroupBy`).
+- Computes one boolean in a variable that is true when all or any elements match, with no other work and no early return (`lo.EveryBy`, `lo.SomeBy`, `lo.ContainsBy`).
+- Removes duplicates, or keeps the elements of one slice that are in or not in another (`lo.Uniq`, `lo.Intersect`, `lo.Difference`, `lo.Without`).
+The loop body must be a few lines with no side effects other than building that one result. Anchor the finding on the `for` statement; code that is not a `for` loop (an `append` of a slice, a single conditional) is never a finding. Name the `lo` (or `slices`/`maps`) function that replaces it.
+
+Do not report a loop that:
+- Returns early with any value (including `return true` on the first match) or an error, uses `break`, `continue` with more than one condition, or `goto`, or handles an error from a call in its body.
+- Writes more than one output (two slices, a slice and a map, a counter and a slice), or mutates state outside a local result (struct fields, logs, metrics, channels, I/O).
+- Ranges by index over a slice of large struct values (not pointers), or takes `&items[i]`, to avoid copying each element (such as a Kubernetes object); `lo` would copy each one by value.
+- Depends on index arithmetic, sorted output, or the order of map iteration for correctness.
+- Is the implementation of a collection helper itself, or a loop over a channel, a reader, or an iterator with side effects.
+- Intersects, unions, or subtracts maps used as sets: a separate set rule owns those.
+- Already uses `lo`, `slices`, or `maps`; also skip generated code.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "no finding applies", no explanations of why a call is allowed.
+"""

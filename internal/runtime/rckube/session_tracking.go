@@ -134,11 +134,6 @@ func NewSessionTracking(home string, opts ...SessionTrackingOption) SessionTrack
 	return tracking
 }
 
-// EnvDirectoryName is the directory under rc-kube's runtime root,
-// podlayout.Runtime.Run, that holds the state of a Workspace's environments,
-// such as /run/rc/env on Linux.
-const EnvDirectoryName = "env"
-
 // baselineFileName names the baseline of an edit session in the
 // environments directory.
 const baselineFileName = "baseline.gob"
@@ -146,7 +141,7 @@ const baselineFileName = "baseline.gob"
 // BaselineFile is where an editor Pod keeps the snapshot that its rc-kube
 // takes when the edit session starts.
 func BaselineFile() string {
-	return filepath.Join(podlayout.Current().Run, EnvDirectoryName, baselineFileName)
+	return filepath.Join(podlayout.Current().Run, podlayout.EnvDirectoryName, baselineFileName)
 }
 
 // PrepareSessionBaseline snapshots what tracking tracks into path when the

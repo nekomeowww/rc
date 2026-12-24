@@ -34,7 +34,7 @@ import (
 
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
 )
 
 const (
@@ -133,7 +133,7 @@ func prepareTestActivationDir(t *testing.T) string {
 		require.NoError(t, os.Unsetenv(name))
 	}
 
-	require.NoError(t, runtime.PrepareActivation(activationFile, directory))
+	require.NoError(t, rcshell.PrepareActivation(activationFile, directory))
 
 	return directory
 }
@@ -207,7 +207,7 @@ func TestEnvaCommand(t *testing.T) {
 		jsonOutput, err := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "env", testEnvaNodeName, testEnvaJSONFlag)
 		require.NoError(t, err)
 
-		var diff runtime.EnvironmentDiff
+		var diff rcshell.EnvironmentDiff
 
 		require.NoError(t, json.Unmarshal([]byte(jsonOutput), &diff))
 		assert.Equal(t, "javascript", diff.Set[testEnvaLangVar])
@@ -379,7 +379,7 @@ func TestEnvaRunPathResolution(t *testing.T) {
 		require.NoError(t, os.Unsetenv(name))
 	}
 
-	require.NoError(t, runtime.PrepareActivation(activationFile, directory))
+	require.NoError(t, rcshell.PrepareActivation(activationFile, directory))
 
 	t.Run("resolves tool present only in target environment PATH", func(t *testing.T) {
 		output, runErr := runEnvaCommand(t, nil, testEnvaDirFlag, directory, "run", testEnvaNodeName, "--", "js-only-tool")
@@ -398,7 +398,7 @@ func TestEnvaRunPathResolution(t *testing.T) {
 //
 // In a blank Workspace with no Prefix WorkspaceEnvironments mounted, rc-kube
 // serve skips PrepareActivation and never writes /run/rc/env/activation.json.
-// Before the fix, envaOptions.open called runtime.OpenRuntimeEnvironments
+// Before the fix, envaOptions.open called rcshell.OpenRuntimeEnvironments
 // unconditionally, so `enva status`, `enva list`, and other subcommands failed
 // with a raw filesystem ENOENT error ("read activation metadata ...: no such
 // file or directory").
@@ -434,7 +434,7 @@ func TestEnvaEmptyActivation(t *testing.T) {
 		},
 	} {
 		t.Run(dirCase.name, func(t *testing.T) {
-			t.Setenv(runtime.ActivationDirectoryVariable, dirCase.dir(t))
+			t.Setenv(rcshell.ActivationDirectoryVariable, dirCase.dir(t))
 
 			t.Run("status reports no environments in text and JSON", func(t *testing.T) {
 				output, err := runEnvaCommand(t, nil, "status")
@@ -490,8 +490,8 @@ func TestEnvaEmptyActivation(t *testing.T) {
 
 	t.Run("returns error on invalid JSON in default activation directory", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, runtime.ActivationMetadataFileName), []byte("{invalid"), 0o600))
-		t.Setenv(runtime.ActivationDirectoryVariable, dir)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, rcshell.ActivationMetadataFileName), []byte("{invalid"), 0o600))
+		t.Setenv(rcshell.ActivationDirectoryVariable, dir)
 
 		_, err := runEnvaCommand(t, nil, "status")
 		require.ErrorContains(t, err, "decode activation metadata")
@@ -502,8 +502,8 @@ func TestEnvaEmptyActivation(t *testing.T) {
 
 	t.Run("returns error on non-ENOENT read failure in default activation directory", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(dir, runtime.ActivationMetadataFileName), 0o755))
-		t.Setenv(runtime.ActivationDirectoryVariable, dir)
+		require.NoError(t, os.Mkdir(filepath.Join(dir, rcshell.ActivationMetadataFileName), 0o755))
+		t.Setenv(rcshell.ActivationDirectoryVariable, dir)
 
 		_, err := runEnvaCommand(t, nil, "status")
 		require.ErrorContains(t, err, "read activation metadata")

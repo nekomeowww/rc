@@ -151,6 +151,8 @@ linters:
           alias: processwire
         - pkg: github.com/nekomeowww/rc/internal/rckube/actions
           alias: lifecycleactions
+        - pkg: github.com/nekomeowww/rc/internal/rckube/shell
+          alias: rcshell
     wsl_v5:
       allow-whole-block: true
       disable:

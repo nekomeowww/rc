@@ -110,7 +110,7 @@ install -d -m 0700 -o 1000 -g 1000 /home/agent/.cache
 EOF
 
 # Source the rc-env profile stub that rc-kube writes at Pod start (see
-# internal/rckube/activation.go): login shells through /etc/profile.d,
+# internal/rckube/shell/activation.go): login shells through /etc/profile.d,
 # interactive bash through /etc/bash.bashrc, and sh through ENV, which rc-kube
 # sets.
 RUN <<'EOF'

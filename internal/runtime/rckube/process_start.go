@@ -13,6 +13,7 @@ import (
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/rckube/osprocess"
+	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
 )
 
 // processStart owns resources until either a running process or a recorded
@@ -299,7 +300,7 @@ func (attempt *processStart) prepareCommand(ctx context.Context, request process
 	// An interactive shell activates the environments from rc-kube's
 	// scripts, so it needs no rc file in the image.
 	if request.TTY && supervisor.shellActivation != "" {
-		argv, requestEnvironment = ActivateShell(supervisor.shellActivation, argv, requestEnvironment)
+		argv, requestEnvironment = rcshell.ActivateShell(supervisor.shellActivation, argv, requestEnvironment)
 	}
 
 	command := exec.CommandContext(context.Background(), argv[0], argv[1:]...)

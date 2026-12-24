@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rckube
+package shell
 
 import (
 	"cmp"
@@ -36,16 +36,16 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
-// ShellFormat selects the syntax rendered by EnvironmentDiff.Format.
-type ShellFormat string
+// Format selects the syntax rendered by EnvironmentDiff.Format.
+type Format string
 
 const (
-	// ShellFormatPOSIX renders POSIX shell export/unset statements (sh, bash, zsh).
-	ShellFormatPOSIX ShellFormat = "posix"
-	// ShellFormatFish renders fish set -gx / set -e statements.
-	ShellFormatFish ShellFormat = "fish"
-	// ShellFormatPowerShell renders PowerShell Set-Item / Remove-Item statements.
-	ShellFormatPowerShell ShellFormat = "pwsh"
+	// FormatPOSIX renders POSIX shell export/unset statements (sh, bash, zsh).
+	FormatPOSIX Format = "posix"
+	// FormatFish renders fish set -gx / set -e statements.
+	FormatFish Format = "fish"
+	// FormatPowerShell renders PowerShell Set-Item / Remove-Item statements.
+	FormatPowerShell Format = "pwsh"
 )
 
 const (
@@ -55,14 +55,14 @@ const (
 
 // ParseShellFormat validates a shell format name or common alias (sh, bash,
 // zsh, posix, fish, pwsh, powershell).
-func ParseShellFormat(name string) (ShellFormat, error) {
+func ParseShellFormat(name string) (Format, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", string(ShellFormatPOSIX), "sh", shellNameBash, "zsh":
-		return ShellFormatPOSIX, nil
-	case string(ShellFormatFish):
-		return ShellFormatFish, nil
-	case string(ShellFormatPowerShell), shellNamePowerShell:
-		return ShellFormatPowerShell, nil
+	case "", string(FormatPOSIX), "sh", shellNameBash, "zsh":
+		return FormatPOSIX, nil
+	case string(FormatFish):
+		return FormatFish, nil
+	case string(FormatPowerShell), shellNamePowerShell:
+		return FormatPowerShell, nil
 	default:
 		return "", fmt.Errorf("unsupported shell format %q (supported: posix, fish, pwsh)", name)
 	}
@@ -101,14 +101,14 @@ type EnvironmentDiff struct {
 
 // Format renders diff as shell statements in format so callers can apply it
 // with eval / source / Invoke-Expression.
-func (diff EnvironmentDiff) Format(format ShellFormat) string {
+func (diff EnvironmentDiff) Format(format Format) string {
 	var output strings.Builder
 
 	for _, key := range diff.Unset {
 		switch format {
-		case ShellFormatFish:
+		case FormatFish:
 			fmt.Fprintf(&output, "set -e %s\n", key)
-		case ShellFormatPowerShell:
+		case FormatPowerShell:
 			fmt.Fprintf(&output, "Remove-Item -LiteralPath %s -ErrorAction SilentlyContinue\n", powerShellQuote("Env:"+key))
 		default:
 			fmt.Fprintf(&output, "unset %s\n", key)
@@ -119,9 +119,9 @@ func (diff EnvironmentDiff) Format(format ShellFormat) string {
 		value := diff.Set[key]
 
 		switch format {
-		case ShellFormatFish:
+		case FormatFish:
 			fmt.Fprintf(&output, "set -gx %s %s\n", key, fishQuote(value))
-		case ShellFormatPowerShell:
+		case FormatPowerShell:
 			fmt.Fprintf(&output, "Set-Item -LiteralPath %s -Value %s\n", powerShellQuote("Env:"+key), powerShellQuote(value))
 		default:
 			fmt.Fprintf(&output, "export %s=%s\n", key, posixQuote(value))

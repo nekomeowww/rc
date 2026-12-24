@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rckube
+package shell
 
 import (
 	"bytes"
@@ -33,13 +33,17 @@ import (
 
 	"github.com/samber/lo"
 
+	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
+
+// runtimeOSWindows is the runtime.GOOS value of Windows builds.
+const runtimeOSWindows = "windows"
 
 const (
 	// ActivationDirectoryName is the directory under the runtime root that
 	// holds the activation scripts, such as /run/rc/env on Linux.
-	ActivationDirectoryName = EnvDirectoryName
+	ActivationDirectoryName = podlayout.EnvDirectoryName
 	// ProfileScriptName is the POSIX profile stub under the activation
 	// directory. Shells source it to restore PATH and run shell hooks.
 	ProfileScriptName = "profile.sh"

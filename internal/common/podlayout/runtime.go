@@ -4,6 +4,11 @@ package podlayout
 
 import "path/filepath"
 
+// EnvDirectoryName is the directory under rc-kube's runtime root,
+// Runtime.Run, that holds the state of a Workspace's environments, such as
+// /run/rc/env on Linux.
+const EnvDirectoryName = "env"
+
 // Runtime is the native rc-kube layout selected at compile time.
 type Runtime struct {
 	Home      string

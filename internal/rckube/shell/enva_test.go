@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rckube
+package shell
 
 import (
 	"os"
@@ -238,15 +238,15 @@ func TestRuntimeEnvironments(t *testing.T) {
 		assert.Equal(t, nodeEnvName, diff.Set[activeEnvironmentVariable])
 		assert.Contains(t, diff.Unset, "VIRTUAL_ENV")
 
-		posix := diff.Format(ShellFormatPOSIX)
+		posix := diff.Format(FormatPOSIX)
 		assert.Contains(t, posix, "unset VIRTUAL_ENV\n")
 		assert.Contains(t, posix, "export NODE_ENV='development'\n")
 
-		fish := diff.Format(ShellFormatFish)
+		fish := diff.Format(FormatFish)
 		assert.Contains(t, fish, "set -e VIRTUAL_ENV\n")
 		assert.Contains(t, fish, "set -gx NODE_ENV 'development'\n")
 
-		pwsh := diff.Format(ShellFormatPowerShell)
+		pwsh := diff.Format(FormatPowerShell)
 		assert.Contains(t, pwsh, "Remove-Item -LiteralPath 'Env:VIRTUAL_ENV' -ErrorAction SilentlyContinue\n")
 		assert.Contains(t, pwsh, "Set-Item -LiteralPath 'Env:NODE_ENV' -Value 'development'\n")
 	})
@@ -298,31 +298,31 @@ func TestParseShellFormat(t *testing.T) {
 
 	cases := []struct {
 		input string
-		want  ShellFormat
+		want  Format
 	}{
 		{
 			input: "",
-			want:  ShellFormatPOSIX,
+			want:  FormatPOSIX,
 		},
 		{
 			input: "bash",
-			want:  ShellFormatPOSIX,
+			want:  FormatPOSIX,
 		},
 		{
 			input: "zsh",
-			want:  ShellFormatPOSIX,
+			want:  FormatPOSIX,
 		},
 		{
 			input: "fish",
-			want:  ShellFormatFish,
+			want:  FormatFish,
 		},
 		{
 			input: "pwsh",
-			want:  ShellFormatPowerShell,
+			want:  FormatPowerShell,
 		},
 		{
 			input: "powershell",
-			want:  ShellFormatPowerShell,
+			want:  FormatPowerShell,
 		},
 	}
 	for _, tc := range cases {

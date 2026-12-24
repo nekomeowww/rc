@@ -62,6 +62,7 @@ words:
   - rbacv1
   - rcctl
   - rcplatform
+  - rcshell
   - reconcilex
   - regcred
   - repositoriesv1alpha1

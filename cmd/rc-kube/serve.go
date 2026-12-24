@@ -31,6 +31,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
+	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
 	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
 	"github.com/nekomeowww/rc/pkg/opshttp"
 )
@@ -78,7 +79,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 	// Before the initialize actions and the supervisor, so every
 	// process started without a shell inherits the Home and default
 	// activations.
-	activationDirectory := filepath.Join(podlayout.Current().Run, runtime.ActivationDirectoryName)
+	activationDirectory := filepath.Join(podlayout.Current().Run, rcshell.ActivationDirectoryName)
 
 	if opts.runtime.activationFile != "" {
 		executableDir, err := resolveExecutableDir()
@@ -86,12 +87,12 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 			return err
 		}
 
-		var activationOptions []runtime.ActivationOption
+		var activationOptions []rcshell.ActivationOption
 		if executableDir != "" {
-			activationOptions = append(activationOptions, runtime.WithRCPath(executableDir))
+			activationOptions = append(activationOptions, rcshell.WithRCPath(executableDir))
 		}
 
-		err = runtime.PrepareActivation(opts.runtime.activationFile, activationDirectory, activationOptions...)
+		err = rcshell.PrepareActivation(opts.runtime.activationFile, activationDirectory, activationOptions...)
 		if err != nil {
 			return err
 		}

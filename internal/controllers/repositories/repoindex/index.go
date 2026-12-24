@@ -28,6 +28,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -39,6 +40,9 @@ const (
 	WorktreeRefField    = "spec.worktreeRef.name"
 	JobNameField        = "status.jobName"
 	VolumeClaimField    = "status.volumeClaimName"
+	// BootstrapJobField is the deterministic name of an object's bootstrap
+	// Job, so a Job of another owner that holds the name maps back to it.
+	BootstrapJobField = "bootstrapJobName"
 	repositoryNameField = "metadata.name"
 )
 
@@ -81,6 +85,14 @@ var (
 		Field:   JobNameField,
 		Extract: func(e *repositoriesv1alpha1.WorktreeExec) []string { return nonEmpty(e.Status.JobName) },
 	}
+	WorktreeBootstrapJob = reconcilex.FieldIndex[*repositoriesv1alpha1.Worktree]{
+		Field:   BootstrapJobField,
+		Extract: func(w *repositoriesv1alpha1.Worktree) []string { return []string{repoobj.WorktreeBootstrapJobName(w)} },
+	}
+	RepositoryBootstrapJob = reconcilex.FieldIndex[*repositoriesv1alpha1.Repository]{
+		Field:   BootstrapJobField,
+		Extract: func(r *repositoriesv1alpha1.Repository) []string { return []string{repoobj.RepositoryBootstrapJobName(r)} },
+	}
 	WorkspaceWorktree = reconcilex.FieldIndex[*workspacesv1alpha1.Workspace]{
 		Field:   worktrees.WorkspaceWorktreeIndex,
 		Extract: func(w *workspacesv1alpha1.Workspace) []string { return worktrees.WorkspaceWorktreeIndexValues(w) },
@@ -113,6 +125,8 @@ func Register(ctx context.Context, indexer client.FieldIndexer) error {
 		ExecJob.RegisterIndexer,
 		WorktreeExecWorktree.RegisterIndexer,
 		WorktreeExecJob.RegisterIndexer,
+		WorktreeBootstrapJob.RegisterIndexer,
+		RepositoryBootstrapJob.RegisterIndexer,
 		WorkspaceWorktree.RegisterIndexer,
 	} {
 		err := register(ctx, indexer)

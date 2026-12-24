@@ -35,6 +35,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
 
 const (
@@ -104,6 +105,18 @@ func TestMappers(t *testing.T) {
 		assert.Equal(t, []reconcile.Request{request(repoName)}, repoindex.ForPod(kube, repoindex.Repositories)(t.Context(), pod))
 	})
 
+	t.Run("maps a Job of any owner to the object whose bootstrap Job name it holds", func(t *testing.T) {
+		t.Parallel()
+
+		worktreeJob := &batchv1.Job{Name: repoobj.WorktreeBootstrapJobName(worktree), Namespace: namespace}
+		worktreeList := func() client.ObjectList { return new(repositoriesv1alpha1.WorktreeList) }
+		assert.Equal(t, []reconcile.Request{request("child")}, repoindex.ForBootstrapJob(kube, worktreeList)(t.Context(), worktreeJob))
+
+		repositoryJob := &batchv1.Job{Name: repoobj.RepositoryBootstrapJobName(repository), Namespace: namespace}
+		repositoryList := func() client.ObjectList { return new(repositoriesv1alpha1.RepositoryList) }
+		assert.Equal(t, []reconcile.Request{request(repoName)}, repoindex.ForBootstrapJob(kube, repositoryList)(t.Context(), repositoryJob))
+	})
+
 	t.Run("maps a Pod to the Worktrees whose volume it mounts", func(t *testing.T) {
 		t.Parallel()
 
@@ -136,7 +149,7 @@ func TestRegister(t *testing.T) {
 		indexer := &countingIndexer{}
 		require.NoError(t, repoindex.Register(t.Context(), indexer))
 		require.NoError(t, repoindex.Register(t.Context(), indexer))
-		assert.Equal(t, 10, indexer.calls)
+		assert.Equal(t, 12, indexer.calls)
 	})
 }
 

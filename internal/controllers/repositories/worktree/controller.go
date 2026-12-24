@@ -148,6 +148,9 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		For(&repositoriesv1alpha1.Worktree{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&batchv1.Job{}).
+		// A Job of another owner that holds the bootstrap Job name blocks
+		// the checkout until it is deleted.
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForBootstrapJob(cache, func() client.ObjectList { return new(repositoriesv1alpha1.WorktreeList) }))).
 		// A clone waits for its Repository: readiness, the source volume,
 		// and the access Lease that admits it.
 		Watches(&repositoriesv1alpha1.Repository{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForRepository(cache, repoindex.CloningWorktrees))).

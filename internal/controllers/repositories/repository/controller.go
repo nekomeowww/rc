@@ -143,6 +143,9 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		// The Job of a RepositorySync keeps the sync's reservation until it
 		// stops; checkout Jobs name their Repository in a label.
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(checkoutJobRepository)).
+		// A Job of another owner that holds the bootstrap Job name blocks
+		// the bootstrap until it is deleted.
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForBootstrapJob(cache, func() client.ObjectList { return new(repositoriesv1alpha1.RepositoryList) }))).
 		// Consumers change the access Lease; it is owned, not controlled.
 		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForAccessLease(cache, repoindex.Repositories))).
 		// Pods of the parent volume keep a deleting Repository waiting and a

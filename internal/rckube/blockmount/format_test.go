@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package blockmount
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFormatBlockRunner(t *testing.T) {
+func TestFormatRunner(t *testing.T) {
 	t.Parallel()
 
 	t.Run("invokes formatFn with configured block device", func(t *testing.T) {
@@ -33,9 +33,9 @@ func TestFormatBlockRunner(t *testing.T) {
 
 		var gotDevice string
 
-		runner := &formatBlockRunner{
-			opts: formatBlockOptions{
-				blockDevice: "/dev/docker-data",
+		runner := &formatRunner{
+			opts: FormatOptions{
+				BlockDevice: "/dev/docker-data",
 			},
 			formatFn: func(_ context.Context, devicePath string) error {
 				gotDevice = devicePath
@@ -50,9 +50,9 @@ func TestFormatBlockRunner(t *testing.T) {
 	t.Run("propagates format errors", func(t *testing.T) {
 		t.Parallel()
 
-		runner := &formatBlockRunner{
-			opts: formatBlockOptions{
-				blockDevice: "/dev/docker-data",
+		runner := &formatRunner{
+			opts: FormatOptions{
+				BlockDevice: "/dev/docker-data",
 			},
 			formatFn: func(_ context.Context, _ string) error {
 				return errors.New("mkfs.ext4 failed")
@@ -66,7 +66,7 @@ func TestFormatBlockRunner(t *testing.T) {
 	t.Run("rejects empty block device flag", func(t *testing.T) {
 		t.Parallel()
 
-		err := runFormatBlock(context.Background(), formatBlockOptions{})
+		err := Format(context.Background(), FormatOptions{})
 		require.EqualError(t, err, "--block-device must be set")
 	})
 }

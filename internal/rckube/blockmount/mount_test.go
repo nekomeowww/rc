@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package blockmount
 
 import (
 	"context"
@@ -32,7 +32,7 @@ import (
 
 const testMountBlockDevice = "/dev/rc-block-home"
 
-func TestMountBlockRunnerLifecycle(t *testing.T) {
+func TestMountRunnerLifecycle(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -46,13 +46,13 @@ func TestMountBlockRunnerLifecycle(t *testing.T) {
 		unmountedPath string
 	)
 
-	runner := &mountBlockRunner{
-		opts: mountBlockOptions{
-			blockDevice: testMountBlockDevice,
-			mountPath:   mountPath,
-			readyFile:   readyFile,
-			uid:         1000,
-			gid:         1000,
+	runner := &mountRunner{
+		opts: MountOptions{
+			BlockDevice: testMountBlockDevice,
+			MountPath:   mountPath,
+			ReadyFile:   readyFile,
+			UID:         1000,
+			GID:         1000,
 		},
 		mountFn: func(_ context.Context, opts blockdev.Ext4Options) error {
 			mountedOpts = opts
@@ -88,18 +88,18 @@ func TestMountBlockRunnerLifecycle(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "ready file should be removed on shutdown")
 }
 
-func TestMountBlockRunnerMountFailure(t *testing.T) {
+func TestMountRunnerMountFailure(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 	readyFile := filepath.Join(dir, ".rc-mount-home-ready")
 	unmountCalled := false
 
-	runner := &mountBlockRunner{
-		opts: mountBlockOptions{
-			blockDevice: testMountBlockDevice,
-			mountPath:   filepath.Join(dir, "agent"),
-			readyFile:   readyFile,
+	runner := &mountRunner{
+		opts: MountOptions{
+			BlockDevice: testMountBlockDevice,
+			MountPath:   filepath.Join(dir, "agent"),
+			ReadyFile:   readyFile,
 		},
 		mountFn: func(_ context.Context, _ blockdev.Ext4Options) error {
 			return errors.New("mkfs failed")
@@ -120,7 +120,7 @@ func TestMountBlockRunnerMountFailure(t *testing.T) {
 	assert.True(t, os.IsNotExist(statErr))
 }
 
-func TestMountBlockRunnerInstallDir(t *testing.T) {
+func TestMountRunnerInstallDir(t *testing.T) {
 	t.Parallel()
 
 	t.Run("InstallsBeforeMountingAndWritingReadyFile", func(t *testing.T) {
@@ -134,12 +134,12 @@ func TestMountBlockRunnerInstallDir(t *testing.T) {
 
 		var events []string
 
-		runner := &mountBlockRunner{
-			opts: mountBlockOptions{
-				blockDevice: testMountBlockDevice,
-				mountPath:   filepath.Join(dir, "agent"),
-				readyFile:   readyFile,
-				installDir:  installDir,
+		runner := &mountRunner{
+			opts: MountOptions{
+				BlockDevice: testMountBlockDevice,
+				MountPath:   filepath.Join(dir, "agent"),
+				ReadyFile:   readyFile,
+				InstallDir:  installDir,
 			},
 			installFn: func(targetDir string) error {
 				assert.Equal(t, installDir, targetDir)
@@ -181,12 +181,12 @@ func TestMountBlockRunnerInstallDir(t *testing.T) {
 		readyFile := filepath.Join(dir, ".rc-mount-home-ready")
 		mountCalled := false
 
-		runner := &mountBlockRunner{
-			opts: mountBlockOptions{
-				blockDevice: testMountBlockDevice,
-				mountPath:   filepath.Join(dir, "agent"),
-				readyFile:   readyFile,
-				installDir:  filepath.Join(dir, "bin"),
+		runner := &mountRunner{
+			opts: MountOptions{
+				BlockDevice: testMountBlockDevice,
+				MountPath:   filepath.Join(dir, "agent"),
+				ReadyFile:   readyFile,
+				InstallDir:  filepath.Join(dir, "bin"),
 			},
 			installFn: func(_ string) error {
 				return errors.New("copy failed")

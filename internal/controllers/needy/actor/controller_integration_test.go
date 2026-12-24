@@ -39,7 +39,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
 func TestActorManagerWatches(t *testing.T) { //nolint:paralleltest // one envtest API server for the test
@@ -85,9 +85,9 @@ func TestActorManagerWatches(t *testing.T) { //nolint:paralleltest // one envtes
 		require.NoError(t, kube.Create(ctx, &corev1.Namespace{Name: testNamespace}))
 
 		deployment := &appsv1.Deployment{
-			Name:      needypod.DaemonName,
+			Name:      needyobj.DaemonName,
 			Namespace: testNamespace,
-			Spec:      needypod.DaemonDeploymentSpec(needyTestConfig(), 1),
+			Spec:      needyobj.DaemonDeploymentSpec(needyTestConfig(), 1),
 		}
 		require.NoError(t, kube.Create(ctx, deployment))
 		deployment.Status = appsv1.DeploymentStatus{
@@ -114,10 +114,10 @@ func TestActorManagerWatches(t *testing.T) { //nolint:paralleltest // one envtes
 		}, 30*time.Second, 100*time.Millisecond, "the Actor waits for the daemon client Secret")
 
 		require.NoError(t, kube.Create(ctx, &corev1.Secret{
-			Name:      needypod.ClientSecretName,
+			Name:      needyobj.ClientSecretName,
 			Namespace: testNamespace,
 			Labels:    map[string]string{metadata.LabelSecretConsumer: "needy"},
-			Data:      map[string][]byte{needypod.ClientTokenKey: []byte("needy-client.rc.token")},
+			Data:      map[string][]byte{needyobj.ClientTokenKey: []byte("needy-client.rc.token")},
 		}))
 
 		assert.Eventually(t, func() bool {

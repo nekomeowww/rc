@@ -29,7 +29,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -89,7 +89,7 @@ func TestActorFinalizeDeletesBridgePod(t *testing.T) {
 
 	harness.reconcile()
 
-	bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+	bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 
 	var bridgePod corev1.Pod
 	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
@@ -98,7 +98,7 @@ func TestActorFinalizeDeletesBridgePod(t *testing.T) {
 	bridgePod.Status.PodIP = testBridgePodIP
 	bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
 		{
-			Name:  needypod.ActorBridgeContainer,
+			Name:  needyobj.ActorBridgeContainer,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		},
 	}
@@ -143,7 +143,7 @@ func TestActorFinalizeCredentialRevocation(t *testing.T) {
 
 		// Simulate transient daemon unavailability: Deployment exists with 0 available replicas.
 		var deployment appsv1.Deployment
-		require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: needypod.DaemonName}, &deployment))
+		require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: needyobj.DaemonName}, &deployment))
 		deployment.Status.AvailableReplicas = 0
 		require.NoError(t, harness.client.Status().Update(context.Background(), &deployment))
 
@@ -173,7 +173,7 @@ func TestActorFinalizeCredentialRevocation(t *testing.T) {
 		harness.reconcile()
 
 		var deployment appsv1.Deployment
-		require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: needypod.DaemonName}, &deployment))
+		require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: needyobj.DaemonName}, &deployment))
 		require.NoError(t, harness.client.Delete(context.Background(), &deployment))
 
 		require.NoError(t, harness.client.Delete(context.Background(), harness.actor()))

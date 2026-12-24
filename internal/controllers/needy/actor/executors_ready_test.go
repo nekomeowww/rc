@@ -38,7 +38,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -120,7 +120,7 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 	assert.Empty(t, harness.daemon.created)
 	assert.Empty(t, harness.daemon.minted)
 
-	bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+	bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 
 	var bridgePod corev1.Pod
 
@@ -149,7 +149,7 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 	assert.Equal(t, []string{"device", "bridge", "--listen", "0.0.0.0:7788"}, container.Args)
 	require.Len(t, container.Ports, 1)
 	assert.Equal(t, int32(7788), container.Ports[0].ContainerPort)
-	assert.Equal(t, needypod.BridgePortName, container.Ports[0].Name)
+	assert.Equal(t, needyobj.BridgePortName, container.Ports[0].Name)
 	assert.Nil(t, container.ReadinessProbe, "bridge Pod must not use a TCPSocket ReadinessProbe (Cilium drops host-originated probes under strict Ingress NetworkPolicies)")
 	require.NotNil(t, container.SecurityContext)
 	assert.False(t, *container.SecurityContext.AllowPrivilegeEscalation)
@@ -165,7 +165,7 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 	bridgePod.Status.PodIP = testBridgePodIP
 	bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
 		{
-			Name:  needypod.ActorBridgeContainer,
+			Name:  needyobj.ActorBridgeContainer,
 			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
 		},
 	}
@@ -180,7 +180,7 @@ func TestActorRunsWithEndpointBridgePod(t *testing.T) {
 	// Mark the bridge container Running with a PodIP and reconcile again.
 	bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
 		{
-			Name:  needypod.ActorBridgeContainer,
+			Name:  needyobj.ActorBridgeContainer,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		},
 	}
@@ -255,7 +255,7 @@ func TestActorFailsWhenBridgePodFails(t *testing.T) {
 
 	var bridgePod corev1.Pod
 
-	bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+	bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
 	assert.Equal(t, int32(8899), bridgePod.Spec.Containers[0].Ports[0].ContainerPort)
 
@@ -271,7 +271,7 @@ func TestActorFailsWhenBridgePodFails(t *testing.T) {
 func TestActorRejectsForeignBridgePod(t *testing.T) {
 	t.Parallel()
 
-	bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+	bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 	foreignPod := &corev1.Pod{
 		Name:      bridgePodName,
 		Namespace: testNamespace,
@@ -280,7 +280,7 @@ func TestActorRejectsForeignBridgePod(t *testing.T) {
 			PodIP: "10.244.1.99",
 			ContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name:  needypod.ActorBridgeContainer,
+					Name:  needyobj.ActorBridgeContainer,
 					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 				},
 			},
@@ -318,7 +318,7 @@ func TestActorWaitsForTerminatingBridgePod(t *testing.T) {
 	t.Parallel()
 
 	now := metav1.NewTime(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
-	bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+	bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 	terminatingPod := &corev1.Pod{
 		Name:              bridgePodName,
 		Namespace:         testNamespace,
@@ -338,7 +338,7 @@ func TestActorWaitsForTerminatingBridgePod(t *testing.T) {
 			PodIP: testBridgePodIP,
 			ContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name:  needypod.ActorBridgeContainer,
+					Name:  needyobj.ActorBridgeContainer,
 					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 				},
 			},
@@ -378,7 +378,7 @@ func TestEnsureBridgePodHandlesAlreadyExists(t *testing.T) {
 		},
 	}
 
-	bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+	bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 	kube := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&workspacesv1alpha1.Actor{}, &corev1.Pod{}, &appsv1.Deployment{}).
 		WithObjects(actor, daemonClientSecret(), availableDaemon()).
@@ -457,7 +457,7 @@ func TestActorFailsWhenBridgePodDiesWhileRunning(t *testing.T) {
 			// Create Bridge Pod and bring it Ready.
 			harness.reconcile()
 
-			bridgePodName := needypod.ActorBridgePodName(testActor(), testBridgeExec)
+			bridgePodName := needyobj.ActorBridgePodName(testActor(), testBridgeExec)
 
 			var bridgePod corev1.Pod
 			require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: bridgePodName}, &bridgePod))
@@ -466,7 +466,7 @@ func TestActorFailsWhenBridgePodDiesWhileRunning(t *testing.T) {
 			bridgePod.Status.PodIP = testBridgePodIP
 			bridgePod.Status.ContainerStatuses = []corev1.ContainerStatus{
 				{
-					Name:  needypod.ActorBridgeContainer,
+					Name:  needyobj.ActorBridgeContainer,
 					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 				},
 			}
@@ -499,11 +499,11 @@ func TestActorBridgePodNameIncorporatesUID(t *testing.T) {
 	second := testActor()
 	second.UID = "22222222-2222-2222-2222-222222222222"
 
-	firstName := needypod.ActorBridgePodName(first, testBridgeExec)
-	secondName := needypod.ActorBridgePodName(second, testBridgeExec)
+	firstName := needyobj.ActorBridgePodName(first, testBridgeExec)
+	secondName := needyobj.ActorBridgePodName(second, testBridgeExec)
 
 	assert.NotEqual(t, firstName, secondName, "recreated Actor with same name and new UID must not collide with terminating bridge Pod")
-	assert.Equal(t, firstName, needypod.ActorBridgePodName(first, testBridgeExec), "name must remain deterministic for the same Actor UID")
+	assert.Equal(t, firstName, needyobj.ActorBridgePodName(first, testBridgeExec), "name must remain deterministic for the same Actor UID")
 	assert.LessOrEqual(t, len(firstName), 63)
 	assert.LessOrEqual(t, len(secondName), 63)
 }
@@ -532,11 +532,11 @@ func TestActorExecutorReadiness(t *testing.T) {
 	t.Run("waits for native executor connectivity then succeeds", func(t *testing.T) {
 		t.Parallel()
 		harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
-		harness.daemon.offline[needypod.WorkspaceRunnerName(testExecutorName)] = true
+		harness.daemon.offline[needyobj.WorkspaceRunnerName(testExecutorName)] = true
 		harness.reconcile()
 		assert.Empty(t, harness.daemon.created)
 		assert.Equal(t, "ExecutorWarming", readyReason(harness.actor()))
-		harness.daemon.offline[needypod.WorkspaceRunnerName(testExecutorName)] = false
+		harness.daemon.offline[needyobj.WorkspaceRunnerName(testExecutorName)] = false
 		harness.reconcile()
 		assert.Len(t, harness.daemon.created, 1)
 		harness.daemon.runs[testRunID] = needy.Run{ID: testRunID, State: needyv1.RunState_RUN_STATE_FINISHED, ExitCode: new(int32(0))}

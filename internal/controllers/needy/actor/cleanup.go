@@ -26,7 +26,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -115,7 +115,7 @@ func (s *pass) endRunnerPod() (bool, error) {
 // the Actor. It reports whether the credential is revoked.
 func (s *pass) revokeCredential() (bool, error) {
 	actor := s.Object()
-	if !needypod.ActorNeedsCredentialRevocation(actor) {
+	if !needyobj.ActorNeedsCredentialRevocation(actor) {
 		return true, nil
 	}
 
@@ -140,7 +140,7 @@ func (s *pass) revokeCredential() (bool, error) {
 			a.Annotations = map[string]string{}
 		}
 
-		a.Annotations[needypod.AnnotationCredentialRevoked] = "true"
+		a.Annotations[needyobj.AnnotationCredentialRevoked] = "true"
 	})
 	if err != nil {
 		return false, err
@@ -199,7 +199,7 @@ func (r *Reconciler) finalize(base *reconcilex.Pass[*workspacesv1alpha1.Actor]) 
 		return false, err
 	}
 
-	if needypod.ActorNeedsCredentialRevocation(base.Object()) && state.deployment != nil {
+	if needyobj.ActorNeedsCredentialRevocation(base.Object()) && state.deployment != nil {
 		daemon, err := state.daemon()
 		if errors.Is(err, errDaemonNotReady) {
 			// The daemon Deployment watch starts the next pass.

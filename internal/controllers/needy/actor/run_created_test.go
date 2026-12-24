@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
 func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
@@ -60,7 +60,7 @@ func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
 	var credential corev1.Secret
 
 	require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testActorName + "-needy-runner"}, &credential))
-	assert.Equal(t, harness.daemon.credentials[testActorRunner], string(credential.Data[needypod.CredentialKey]))
+	assert.Equal(t, harness.daemon.credentials[testActorRunner], string(credential.Data[needyobj.CredentialKey]))
 	assert.Equal(t, testActorName, credential.OwnerReferences[0].Name)
 
 	spec := harness.pod().Spec
@@ -69,7 +69,7 @@ func TestActorStartsARunOnItsOwnRunner(t *testing.T) {
 	assert.Equal(t, []int64{testKVMGroup}, spec.SecurityContext.SupplementalGroups)
 	assert.Equal(t, map[string]string{testKVMResource: testTrueValue}, spec.NodeSelector)
 	assert.Len(t, spec.Tolerations, 1)
-	assert.Equal(t, int64((time.Hour + needypod.ActorStartGrace).Seconds()), *spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64((time.Hour + needyobj.ActorStartGrace).Seconds()), *spec.ActiveDeadlineSeconds)
 	container := spec.Containers[0]
 	assert.Equal(t, testNeedyImage, container.Image)
 	assert.Equal(t, resource.MustParse("1"), container.Resources.Limits[testKVMResource])

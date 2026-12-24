@@ -26,7 +26,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -58,7 +58,7 @@ func (s *pass) observeStartedExecutors() reconcilex.Observation {
 			continue
 		}
 
-		name := needypod.ActorBridgePodName(actor, binding.Name)
+		name := needyobj.ActorBridgePodName(actor, binding.Name)
 		pod := s.bridgePods[binding.Name]
 
 		switch {
@@ -109,11 +109,11 @@ func (s *pass) observeExecutorsBeforeStart() reconcilex.Observation {
 			case !isWorkspaceServing(workspace):
 				waitFor(workspacesv1alpha1.ActorReasonWaitingForExecutor, "Waiting for Workspace %s to wake and become Ready", workspace.Name)
 			default:
-				bindings[binding.Name] = needy.ExecutorBinding{Runner: needypod.WorkspaceRunnerName(workspace.Name)}
+				bindings[binding.Name] = needy.ExecutorBinding{Runner: needyobj.WorkspaceRunnerName(workspace.Name)}
 			}
 
 		case binding.Endpoint != nil:
-			name := needypod.ActorBridgePodName(actor, binding.Name)
+			name := needyobj.ActorBridgePodName(actor, binding.Name)
 			pod := s.bridgePods[binding.Name]
 
 			switch {
@@ -129,7 +129,7 @@ func (s *pass) observeExecutorsBeforeStart() reconcilex.Observation {
 				waitFor(workspacesv1alpha1.ActorReasonExecutorNotReady, "Waiting for bridge Pod %s of executor %s to be running", name, binding.Name)
 			default:
 				bindings[binding.Name] = needy.ExecutorBinding{
-					Endpoint: needy.BridgeDialEndpoint(pod.Status.PodIP, needypod.ActorBridgePort(binding.Endpoint)),
+					Endpoint: needy.BridgeDialEndpoint(pod.Status.PodIP, needyobj.ActorBridgePort(binding.Endpoint)),
 				}
 			}
 		}
@@ -181,7 +181,7 @@ func (s *pass) createBridgePods() error {
 			continue
 		}
 
-		desired := needypod.ActorBridgePod(actor, binding)
+		desired := needyobj.ActorBridgePod(actor, binding)
 
 		err := s.Create(desired)
 		if err != nil {
@@ -247,7 +247,7 @@ func isBridgePodRunning(pod *corev1.Pod) bool {
 	}
 
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == needypod.ActorBridgeContainer && status.State.Running != nil {
+		if status.Name == needyobj.ActorBridgeContainer && status.State.Running != nil {
 			return true
 		}
 	}

@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -40,7 +40,7 @@ var errDaemonNotReady = errors.New("the namespace's needy daemon is not ready")
 type pass struct {
 	*reconcilex.Pass[*workspacesv1alpha1.Actor]
 
-	cfg     needypod.Config
+	cfg     needyobj.Config
 	daemons *daemonConns
 
 	deployment   *appsv1.Deployment
@@ -85,12 +85,12 @@ func (r *Reconciler) newPass(p *reconcilex.Pass[*workspacesv1alpha1.Actor]) (*pa
 
 	var err error
 
-	state.deployment, err = state.Get[appsv1.Deployment](state.key(needypod.DaemonName))
+	state.deployment, err = state.Get[appsv1.Deployment](state.key(needyobj.DaemonName))
 	if err != nil {
 		return nil, err
 	}
 
-	state.clientSecret, err = state.Get[corev1.Secret](state.key(needypod.ClientSecretName))
+	state.clientSecret, err = state.Get[corev1.Secret](state.key(needyobj.ClientSecretName))
 	if err != nil {
 		return nil, err
 	}
@@ -104,19 +104,19 @@ func (r *Reconciler) newPass(p *reconcilex.Pass[*workspacesv1alpha1.Actor]) (*pa
 		}
 
 		if binding.Endpoint != nil {
-			state.bridgePods[binding.Name], err = state.Get[corev1.Pod](state.key(needypod.ActorBridgePodName(actor, binding.Name)))
+			state.bridgePods[binding.Name], err = state.Get[corev1.Pod](state.key(needyobj.ActorBridgePodName(actor, binding.Name)))
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	state.runnerPod, err = state.Get[corev1.Pod](state.key(needypod.ActorPodName(actor)))
+	state.runnerPod, err = state.Get[corev1.Pod](state.key(needyobj.ActorPodName(actor)))
 	if err != nil {
 		return nil, err
 	}
 
-	state.credential, err = state.Get[corev1.Secret](state.key(needypod.ActorCredentialSecretName(actor)))
+	state.credential, err = state.Get[corev1.Secret](state.key(needyobj.ActorCredentialSecretName(actor)))
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func (s *pass) daemon() (*needy.Client, error) {
 		return nil, errDaemonNotReady
 	}
 
-	return s.daemons.dial(s, s.Object().Namespace, string(s.clientSecret.Data[needypod.ClientTokenKey]))
+	return s.daemons.dial(s, s.Object().Namespace, string(s.clientSecret.Data[needyobj.ClientTokenKey]))
 }
 
 // daemonError turns ErrUnauthenticated from a daemon call into a wait.
@@ -213,7 +213,7 @@ func isDaemonAvailable(deployment *appsv1.Deployment, clientSecret *corev1.Secre
 	return deployment != nil &&
 		deployment.Status.AvailableReplicas > 0 &&
 		clientSecret != nil &&
-		len(clientSecret.Data[needypod.ClientTokenKey]) > 0
+		len(clientSecret.Data[needyobj.ClientTokenKey]) > 0
 }
 
 type daemonConnsKey struct{}
@@ -252,7 +252,7 @@ func (c *daemonConns) dial(ctx context.Context, namespace, token string) (*needy
 		return conn, nil
 	}
 
-	raw, err := c.dialer.Dial(ctx, needypod.DaemonAddress(namespace), token)
+	raw, err := c.dialer.Dial(ctx, needyobj.DaemonAddress(namespace), token)
 	if err != nil {
 		return nil, fmt.Errorf("dial needy daemon: %w", err)
 	}

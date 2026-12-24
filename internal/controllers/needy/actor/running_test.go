@@ -28,7 +28,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -63,7 +63,7 @@ func TestActorFollowsTheRunAndRevokesAfterThePodEnds(t *testing.T) {
 	require.NoError(t, harness.client.Status().Update(context.Background(), pod))
 	harness.reconcile()
 	assert.Equal(t, []string{testActorRunner, testActorRunner}, harness.daemon.revoked)
-	assert.Equal(t, testTrueValue, harness.actor().Annotations[needypod.AnnotationCredentialRevoked])
+	assert.Equal(t, testTrueValue, harness.actor().Annotations[needyobj.AnnotationCredentialRevoked])
 }
 
 func TestActorStopsAtMaxRunDuration(t *testing.T) {

@@ -36,7 +36,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -50,8 +50,8 @@ const (
 	testProxyURL     = "socks5h://203.0.113.10:1080"
 )
 
-func needyTestConfig() needypod.Config {
-	return needypod.Config{
+func needyTestConfig() needyobj.Config {
+	return needyobj.Config{
 		Image:           testNeedyImage,
 		KVMResource:     testKVMResource,
 		KVMNodeSelector: labels.Set{testKVMResource: testTrueValue},
@@ -219,15 +219,15 @@ func testActor() *workspacesv1alpha1.Actor {
 
 func availableDaemon() *appsv1.Deployment {
 	return &appsv1.Deployment{
-		Name: needypod.DaemonName, Namespace: testNamespace,
+		Name: needyobj.DaemonName, Namespace: testNamespace,
 		Status: appsv1.DeploymentStatus{AvailableReplicas: 1},
 	}
 }
 
 func daemonClientSecret() *corev1.Secret {
 	return &corev1.Secret{
-		Name: needypod.ClientSecretName, Namespace: testNamespace,
-		Data: map[string][]byte{needypod.ClientTokenKey: []byte("needy-client.rc.token")},
+		Name: needyobj.ClientSecretName, Namespace: testNamespace,
+		Data: map[string][]byte{needyobj.ClientTokenKey: []byte("needy-client.rc.token")},
 	}
 }
 

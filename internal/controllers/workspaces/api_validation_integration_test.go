@@ -40,8 +40,8 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
-	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
 const (
@@ -221,7 +221,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
 		Expect(k8sClient.Create(ctx, actor)).To(Succeed())
 		// The needy controller provisions the executor Secret.
-		Expect(k8sClient.Create(ctx, &corev1.Secret{Name: needypod.ExecutorSecretName(workspace.Name), Namespace: namespace.Name})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Secret{Name: needyobj.ExecutorSecretName(workspace.Name), Namespace: namespace.Name})).To(Succeed())
 
 		// The runtime starts and turns Ready at now; the owner reconciler
 		// below runs after the idle timeout.

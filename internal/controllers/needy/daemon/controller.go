@@ -41,7 +41,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
 )
@@ -86,13 +86,13 @@ type Reconciler struct {
 	client.Client
 
 	Scheme        *runtime.Scheme
-	Config        needypod.Config
+	Config        needyobj.Config
 	managerConfig *managerconfig.Store
 	now           func() time.Time
 }
 
 // NewReconciler builds a namespace needy Reconciler.
-func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needypod.Config, opts ...Option) *Reconciler {
+func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needyobj.Config, opts ...Option) *Reconciler {
 	r := &Reconciler{
 		Client: c,
 		Scheme: scheme,
@@ -114,9 +114,9 @@ func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needypod.Config,
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile handles one namespace; the request name is always
-// needypod.DaemonName.
+// needyobj.DaemonName.
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
-	cfg := needypod.ResolveConfig(r.managerConfig, r.Config)
+	cfg := needyobj.ResolveConfig(r.managerConfig, r.Config)
 	if !cfg.IsEnabled() {
 		return ctrl.Result{}, nil
 	}
@@ -131,10 +131,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 
 	var deployment appsv1.Deployment
 
-	err = r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: needypod.DaemonName}, &deployment)
+	err = r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: needyobj.DaemonName}, &deployment)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("get needy daemon Deployment %s/%s: %w", namespace, needypod.DaemonName, err)
+			return ctrl.Result{}, fmt.Errorf("get needy daemon Deployment %s/%s: %w", namespace, needyobj.DaemonName, err)
 		}
 
 		if !demand.ShouldExist() {
@@ -163,7 +163,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return managed
 	}))
 	daemonPods := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
-		return object.GetLabels()[workspacesv1alpha1.NeedyComponentLabel] == needypod.ComponentDaemon.String()
+		return object.GetLabels()[workspacesv1alpha1.NeedyComponentLabel] == needyobj.ComponentDaemon.String()
 	}))
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -175,7 +175,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *Reconciler) ensureNamespace(ctx context.Context, namespace string, cfg needypod.Config, demand needypod.DaemonDemand) error {
+func (r *Reconciler) ensureNamespace(ctx context.Context, namespace string, cfg needyobj.Config, demand needyobj.DaemonDemand) error {
 	runners := make([]needy.StaticRunner, 0, len(demand.Executors))
 
 	for i := range demand.Executors {
@@ -222,22 +222,22 @@ func (r *Reconciler) ensureNamespace(ctx context.Context, namespace string, cfg 
 }
 
 // readDemand lists, from the cache, what the namespace needs from needy.
-func (r *Reconciler) readDemand(ctx context.Context, namespace string, now time.Time) (needypod.DaemonDemand, error) {
+func (r *Reconciler) readDemand(ctx context.Context, namespace string, now time.Time) (needyobj.DaemonDemand, error) {
 	var workspaces workspacesv1alpha1.WorkspaceList
 
 	err := r.List(ctx, &workspaces, client.InNamespace(namespace))
 	if err != nil {
-		return needypod.DaemonDemand{}, fmt.Errorf("list Workspaces in namespace %s: %w", namespace, err)
+		return needyobj.DaemonDemand{}, fmt.Errorf("list Workspaces in namespace %s: %w", namespace, err)
 	}
 
 	var actors workspacesv1alpha1.ActorList
 
 	err = r.List(ctx, &actors, client.InNamespace(namespace))
 	if err != nil {
-		return needypod.DaemonDemand{}, fmt.Errorf("list Actors in namespace %s: %w", namespace, err)
+		return needyobj.DaemonDemand{}, fmt.Errorf("list Actors in namespace %s: %w", namespace, err)
 	}
 
-	return needypod.NewDaemonDemand(workspaces.Items, actors.Items, now), nil
+	return needyobj.NewDaemonDemand(workspaces.Items, actors.Items, now), nil
 }
 
 // ensureExecutorCredential keeps one credential per executor Workspace. The
@@ -245,11 +245,11 @@ func (r *Reconciler) readDemand(ctx context.Context, namespace string, now time.
 func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *workspacesv1alpha1.Workspace) (needy.StaticRunner, error) {
 	secret := &corev1.Secret{
 		Namespace: workspace.Namespace,
-		Name:      needypod.ExecutorSecretName(workspace.Name),
+		Name:      needyobj.ExecutorSecretName(workspace.Name),
 	}
 
 	desiredLabels := map[string]string{
-		workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentExecutor.String(),
+		workspacesv1alpha1.NeedyComponentLabel: needyobj.ComponentExecutor.String(),
 		workspacesv1alpha1.NeedyWorkspaceLabel: workspace.Name,
 		metadata.LabelSecretConsumer:           secretConsumerNeedy,
 	}
@@ -262,13 +262,13 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 		maps.Copy(secret.Labels, desiredLabels)
 		// A credential from before plain secrets is replaced, which also
 		// moves the runner to the new form.
-		if !needy.IsSecret(string(secret.Data[needypod.CredentialKey])) {
+		if !needy.IsSecret(string(secret.Data[needyobj.CredentialKey])) {
 			credential, err := needy.NewSecret()
 			if err != nil {
 				return err
 			}
 
-			secret.Data = map[string][]byte{needypod.CredentialKey: []byte(credential)}
+			secret.Data = map[string][]byte{needyobj.CredentialKey: []byte(credential)}
 		}
 
 		return controllerutil.SetOwnerReference(workspace, secret, r.Scheme)
@@ -281,8 +281,8 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 	maps.Copy(labels, workspace.Spec.Needy.Executor.Labels)
 
 	return needy.StaticRunner{
-		Name:           needypod.WorkspaceRunnerName(workspace.Name),
-		CredentialHash: needy.Hash(string(secret.Data[needypod.CredentialKey])),
+		Name:           needyobj.WorkspaceRunnerName(workspace.Name),
+		CredentialHash: needy.Hash(string(secret.Data[needyobj.CredentialKey])),
 		Roles:          []needy.Role{needy.RoleExecutor},
 		Labels:         labels,
 	}, nil
@@ -293,36 +293,36 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace string) (needy.StaticClient, error) {
 	secret := &corev1.Secret{
 		Namespace: namespace,
-		Name:      needypod.ClientSecretName,
+		Name:      needyobj.ClientSecretName,
 	}
 
 	desiredLabels := map[string]string{
-		workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentClient.String(),
+		workspacesv1alpha1.NeedyComponentLabel: needyobj.ComponentClient.String(),
 		metadata.LabelSecretConsumer:           secretConsumerNeedy,
 	}
 
 	err := r.apply(ctx, secret, desiredLabels, func() error {
 		secret.Labels = maps.Clone(desiredLabels)
 
-		if !needy.IsSecret(string(secret.Data[needypod.ClientTokenKey])) {
+		if !needy.IsSecret(string(secret.Data[needyobj.ClientTokenKey])) {
 			token, err := needy.NewSecret()
 			if err != nil {
 				return err
 			}
 
-			secret.Data = map[string][]byte{needypod.ClientTokenKey: []byte(token)}
+			secret.Data = map[string][]byte{needyobj.ClientTokenKey: []byte(token)}
 		}
 
 		return nil
 	})
 	if err != nil {
-		return needy.StaticClient{}, fmt.Errorf("ensure needy client Secret %s/%s: %w", namespace, needypod.ClientSecretName, err)
+		return needy.StaticClient{}, fmt.Errorf("ensure needy client Secret %s/%s: %w", namespace, needyobj.ClientSecretName, err)
 	}
 
 	return needy.StaticClient{
-		Name:      needypod.ControllerClientName,
+		Name:      needyobj.ControllerClientName,
 		Access:    needy.AccessAdmin,
-		TokenHash: needy.Hash(string(secret.Data[needypod.ClientTokenKey])),
+		TokenHash: needy.Hash(string(secret.Data[needyobj.ClientTokenKey])),
 	}, nil
 }
 
@@ -341,17 +341,17 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 
 	secret := &corev1.Secret{
 		Namespace: namespace,
-		Name:      needypod.FilesSecretName,
+		Name:      needyobj.FilesSecretName,
 	}
 
 	desired := &corev1.Secret{
 		Labels: map[string]string{
-			workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String(),
+			workspacesv1alpha1.NeedyComponentLabel: needyobj.ComponentDaemon.String(),
 			metadata.LabelSecretConsumer:           secretConsumerNeedy,
 		},
 		Data: map[string][]byte{
-			needypod.RunnersFileKey: runnersFile,
-			needypod.ClientsFileKey: clientsFile,
+			needyobj.RunnersFileKey: runnersFile,
+			needyobj.ClientsFileKey: clientsFile,
 		},
 	}
 
@@ -362,7 +362,7 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensure needy daemon files Secret %s/%s: %w", namespace, needypod.FilesSecretName, err)
+		return fmt.Errorf("ensure needy daemon files Secret %s/%s: %w", namespace, needyobj.FilesSecretName, err)
 	}
 
 	return nil
@@ -370,8 +370,8 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 
 // ensureStateClaim creates the daemon's state claim once. A claim's spec is
 // immutable, so an existing one is kept as it is.
-func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string, cfg needypod.Config) error {
-	key := client.ObjectKey{Namespace: namespace, Name: needypod.StateClaimName}
+func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string, cfg needyobj.Config) error {
+	key := client.ObjectKey{Namespace: namespace, Name: needyobj.StateClaimName}
 
 	err := r.Get(ctx, key, &corev1.PersistentVolumeClaim{})
 	if err == nil {
@@ -382,7 +382,7 @@ func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string, cfg
 		return fmt.Errorf("get needy daemon state claim %s: %w", key, err)
 	}
 
-	err = client.IgnoreAlreadyExists(r.Create(ctx, needypod.StateClaim(namespace, cfg.DaemonStorageClass)))
+	err = client.IgnoreAlreadyExists(r.Create(ctx, needyobj.StateClaim(namespace, cfg.DaemonStorageClass)))
 	if err != nil {
 		return fmt.Errorf("create needy daemon state claim %s: %w", key, err)
 	}
@@ -390,15 +390,15 @@ func (r *Reconciler) ensureStateClaim(ctx context.Context, namespace string, cfg
 	return nil
 }
 
-func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, cfg needypod.Config, replicas int32) error {
+func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, cfg needyobj.Config, replicas int32) error {
 	deployment := &appsv1.Deployment{
 		Namespace: namespace,
-		Name:      needypod.DaemonName,
+		Name:      needyobj.DaemonName,
 	}
 
 	desired := &appsv1.Deployment{
-		Labels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()},
-		Spec:   needypod.DaemonDeploymentSpec(cfg, replicas),
+		Labels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyobj.ComponentDaemon.String()},
+		Spec:   needyobj.DaemonDeploymentSpec(cfg, replicas),
 	}
 
 	err := r.apply(ctx, deployment, desired, func() error {
@@ -411,7 +411,7 @@ func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, cfg nee
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensure needy daemon Deployment %s/%s: %w", namespace, needypod.DaemonName, err)
+		return fmt.Errorf("ensure needy daemon Deployment %s/%s: %w", namespace, needyobj.DaemonName, err)
 	}
 
 	return nil
@@ -420,12 +420,12 @@ func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, cfg nee
 func (r *Reconciler) ensureService(ctx context.Context, namespace string) error {
 	service := &corev1.Service{
 		Namespace: namespace,
-		Name:      needypod.DaemonName,
+		Name:      needyobj.DaemonName,
 	}
 
 	desired := &corev1.Service{
-		Labels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()},
-		Spec:   needypod.DaemonServiceSpec(),
+		Labels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needyobj.ComponentDaemon.String()},
+		Spec:   needyobj.DaemonServiceSpec(),
 	}
 
 	err := r.apply(ctx, service, desired, func() error {
@@ -436,14 +436,14 @@ func (r *Reconciler) ensureService(ctx context.Context, namespace string) error 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensure needy daemon Service %s/%s: %w", namespace, needypod.DaemonName, err)
+		return fmt.Errorf("ensure needy daemon Service %s/%s: %w", namespace, needyobj.DaemonName, err)
 	}
 
 	return nil
 }
 
-func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string, cfg needypod.Config) error {
-	for _, desired := range needypod.NamespacePolicies(cfg, namespace) {
+func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string, cfg needyobj.Config) error {
+	for _, desired := range needyobj.NamespacePolicies(cfg, namespace) {
 		policy := &networkingv1.NetworkPolicy{
 			Namespace: namespace,
 			Name:      desired.Name,
@@ -539,7 +539,7 @@ func namespaceRequest(_ context.Context, object client.Object) []reconcile.Reque
 	return []reconcile.Request{
 		{
 			Namespace: object.GetNamespace(),
-			Name:      needypod.DaemonName,
+			Name:      needyobj.DaemonName,
 		},
 	}
 }

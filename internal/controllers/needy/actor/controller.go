@@ -37,7 +37,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -189,7 +189,7 @@ func WithClock(now func() time.Time) Option {
 type Reconciler struct {
 	// Config is the manager's needy configuration, used when no
 	// configuration store is set.
-	Config needypod.Config
+	Config needyobj.Config
 
 	client        client.Client
 	scheme        *runtime.Scheme
@@ -209,7 +209,7 @@ type Reconciler struct {
 // NewReconciler returns the Actor Reconciler. Its phase table is built once,
 // by SetupWithManager or, without a manager, by the first Reconcile; a table
 // that does not validate is reported there.
-func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needypod.Config, opts ...Option) *Reconciler {
+func NewReconciler(c client.Client, scheme *runtime.Scheme, cfg needyobj.Config, opts ...Option) *Reconciler {
 	r := &Reconciler{
 		Config: cfg,
 		client: c,
@@ -275,10 +275,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	newList := func() client.ObjectList { return new(workspacesv1alpha1.ActorList) }
 	daemonDeployment := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
-		return object.GetName() == needypod.DaemonName
+		return object.GetName() == needyobj.DaemonName
 	}))
 	daemonClientSecret := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
-		return object.GetName() == needypod.ClientSecretName
+		return object.GetName() == needyobj.ClientSecretName
 	}))
 	// DaemonReady needs the Deployment and the manager's client Secret; the
 	// namespace controller writes them separately, so either can come last.
@@ -321,8 +321,8 @@ func (r *Reconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Actor],
 	return r.inner, r.buildErr
 }
 
-func (r *Reconciler) config() needypod.Config {
-	return needypod.ResolveConfig(r.managerConfig, r.Config)
+func (r *Reconciler) config() needyobj.Config {
+	return needyobj.ResolveConfig(r.managerConfig, r.Config)
 }
 
 // executorWorkspaces indexes Actors by the Workspaces they use as executors,
@@ -347,7 +347,7 @@ var executorWorkspaces = reconcilex.FieldIndex[*workspacesv1alpha1.Actor]{
 var daemonDemand = reconcilex.FieldIndex[*workspacesv1alpha1.Actor]{
 	Field: daemonDemandIndex,
 	Extract: func(actor *workspacesv1alpha1.Actor) []string {
-		if !needypod.ActorNeedsDaemon(actor) {
+		if !needyobj.ActorNeedsDaemon(actor) {
 			return nil
 		}
 

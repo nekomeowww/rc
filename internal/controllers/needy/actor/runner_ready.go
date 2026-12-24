@@ -29,7 +29,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -74,7 +74,7 @@ func (s *pass) startRunner() (reconcilex.Observation, error) {
 	}
 
 	actor := s.Object()
-	runner := needypod.ActorRunnerName(string(actor.UID))
+	runner := needyobj.ActorRunnerName(string(actor.UID))
 
 	failed, err := s.loadProfileSource()
 	if err != nil || !failed.IsZero() {
@@ -191,24 +191,24 @@ func (s *pass) ensureRunnerCredential(daemon *needy.Client, runner string) error
 			return fmt.Errorf("runner credential Secret %s is not controlled by Actor %s", existing.Name, actor.Name)
 		}
 
-		if needy.IsMintedCredential(string(existing.Data[needypod.CredentialKey]), runner) {
+		if needy.IsMintedCredential(string(existing.Data[needyobj.CredentialKey]), runner) {
 			return nil
 		}
 	}
 
-	credential, err := daemon.MintFreshCredential(s, runner, needypod.ActorMaxRunDuration(actor)+needypod.ActorStartGrace)
+	credential, err := daemon.MintFreshCredential(s, runner, needyobj.ActorMaxRunDuration(actor)+needyobj.ActorStartGrace)
 	if err != nil {
 		return err
 	}
 
-	data := map[string][]byte{needypod.CredentialKey: []byte(credential)}
+	data := map[string][]byte{needyobj.CredentialKey: []byte(credential)}
 
 	if existing == nil {
 		secret := &corev1.Secret{
 			Namespace: actor.Namespace,
-			Name:      needypod.ActorCredentialSecretName(actor),
+			Name:      needyobj.ActorCredentialSecretName(actor),
 			Labels: map[string]string{
-				workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentActor.String(),
+				workspacesv1alpha1.NeedyComponentLabel: needyobj.ComponentActor.String(),
 				metadata.LabelSecretConsumer:           secretConsumerNeedy,
 			},
 			Data: data,
@@ -251,7 +251,7 @@ func (s *pass) ensureProxyPolicy() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	desired, err := needypod.ActorProxyPolicy(actor, proxy)
+	desired, err := needyobj.ActorProxyPolicy(actor, proxy)
 	if err != nil {
 		return s.fail(workspacesv1alpha1.ActorReasonInvalidProfile, "%s", err.Error()), nil
 	}
@@ -300,7 +300,7 @@ func (s *pass) ensureRunnerPod(runner string) error {
 	actor := s.Object()
 
 	if s.runnerPod == nil {
-		desired := needypod.ActorRunnerPod(actor, s.cfg, actor.Spec.Proxy)
+		desired := needyobj.ActorRunnerPod(actor, s.cfg, actor.Spec.Proxy)
 
 		err := s.Create(desired)
 		if err != nil {

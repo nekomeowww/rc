@@ -24,7 +24,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -103,7 +103,7 @@ func (s *pass) followRun() (reconcilex.Observation, error) {
 	}
 
 	if !run.IsTerminal() && actor.Status.StopReason == "" {
-		if reason := needypod.ActorStopReason(actor, *run, s.Now()); reason != "" {
+		if reason := needyobj.ActorStopReason(actor, *run, s.Now()); reason != "" {
 			err = daemon.StopRunIfPresent(s, run.ID)
 			if err != nil {
 				return s.daemonError(err)
@@ -128,7 +128,7 @@ func (s *pass) followRun() (reconcilex.Observation, error) {
 }
 
 // publishRun copies the run record into the status.
-func (s *pass) publishRun(run needy.Run) needypod.ActorRunOutcome {
+func (s *pass) publishRun(run needy.Run) needyobj.ActorRunOutcome {
 	status := &s.Object().Status
 	status.RunState = run.StateName()
 	status.ActorState = run.ActorStateName()
@@ -140,7 +140,7 @@ func (s *pass) publishRun(run needy.Run) needypod.ActorRunOutcome {
 		status.LastActivityTime = &last
 	}
 
-	outcome := needypod.NewActorRunOutcome(run, status.StopReason)
+	outcome := needyobj.NewActorRunOutcome(run, status.StopReason)
 	status.Phase = outcome.Phase
 
 	if outcome.Phase.IsTerminal() {

@@ -37,7 +37,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 	"github.com/nekomeowww/rc/pkg/needy/profile"
 )
@@ -193,7 +193,7 @@ const (
 func TestActorProxyPolicy(t *testing.T) {
 	t.Parallel()
 
-	selected, err := needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{
+	selected, err := needyobj.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{
 		URL:         "socks5h://proxy:1080",
 		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "proxy"}},
 	})
@@ -203,15 +203,15 @@ func TestActorProxyPolicy(t *testing.T) {
 	assert.Equal(t, map[string]string{"app": "proxy"}, selected.Spec.Egress[0].To[0].PodSelector.MatchLabels)
 	assert.Equal(t, int32(1080), selected.Spec.Egress[0].Ports[0].Port.IntVal)
 
-	address, err := needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://203.0.113.7:1081"})
+	address, err := needyobj.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://203.0.113.7:1081"})
 	require.NoError(t, err)
 	assert.Equal(t, "203.0.113.7/32", address.Spec.Egress[0].To[0].IPBlock.CIDR)
 
-	external, err := needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy.example.com:1080"})
+	external, err := needyobj.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy.example.com:1080"})
 	require.NoError(t, err)
 	assert.Nil(t, external, "a proxy on the internet is reachable under the actor policy")
 
-	_, err = needypod.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy-user:super-secret@proxy.example.invalid"})
+	_, err = needyobj.ActorProxyPolicy(testActor(), &workspacesv1alpha1.ActorProxy{URL: "socks5h://proxy-user:super-secret@proxy.example.invalid"})
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "proxy-user")
 	assert.NotContains(t, err.Error(), "super-secret")
@@ -242,7 +242,7 @@ func TestActorRunsThroughItsProxy(t *testing.T) {
 	var volume *corev1.Volume
 
 	for i := range pod.Spec.Volumes {
-		if pod.Spec.Volumes[i].Name == needypod.ActorProxyVolume {
+		if pod.Spec.Volumes[i].Name == needyobj.ActorProxyVolume {
 			volume = &pod.Spec.Volumes[i]
 		}
 	}
@@ -310,7 +310,7 @@ func TestPairedSmokeSample(t *testing.T) {
 		actor.Spec.Profile.Inline,
 		needy.WithActorRunner("actor-smoke"),
 		needy.WithExecutors(map[string]needy.ExecutorBinding{
-			"dev": {Runner: needypod.WorkspaceRunnerName(workspace.Name)},
+			"dev": {Runner: needyobj.WorkspaceRunnerName(workspace.Name)},
 		}),
 	)
 	require.NoError(t, err)

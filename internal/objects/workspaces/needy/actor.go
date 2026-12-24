@@ -14,7 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package needypod
+// Package needy holds the needy Actor domain rules: the daemon, bridge, and
+// runner Pod, Service, PVC, and NetworkPolicy specs, the daemon demand of a
+// namespace, and the needy configuration resolved from the manager
+// configuration. It is imported with the canonical alias needyobj, because
+// pkg/needy already uses the name needy.
+package needy
 
 import (
 	"time"

@@ -40,11 +40,11 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
-	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -773,7 +773,7 @@ func TestWorkspaceNeedyExecutorService(t *testing.T) {
 	}
 
 	require.NotNil(t, credential)
-	assert.Equal(t, needypod.CredentialKey, credential.ValueFrom.SecretKeyRef.Key)
+	assert.Equal(t, needyobj.CredentialKey, credential.ValueFrom.SecretKeyRef.Key)
 
 	ws.Spec.Services[0].Name = workspaceobj.NeedyExecutorServiceName
 	_, _, reason, _ = workspaceobj.CompileWorkspaceServices(ws) //nolint:dogsled // test only inspects failure reason

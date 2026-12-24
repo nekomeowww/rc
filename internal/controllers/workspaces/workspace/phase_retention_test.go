@@ -45,8 +45,8 @@ import (
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
-	"github.com/nekomeowww/rc/internal/needypod"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -1525,7 +1525,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	namespace := daemonctrl.NewReconciler(
 		kube,
 		scheme,
-		needypod.Config{},
+		needyobj.Config{},
 		daemonctrl.WithManagerConfig(store),
 	)
 	_, err = namespace.Reconcile(ctx, reconcile.Request{Namespace: workspace.Namespace, Name: "needy-daemon"})
@@ -1560,7 +1560,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 	actorRec := actorctrl.NewReconciler(
 		kube,
 		scheme,
-		needypod.Config{},
+		needyobj.Config{},
 		actorctrl.WithAPIReader(kube),
 		actorctrl.WithManagerConfig(store),
 		actorctrl.WithDialer(daemon),
@@ -1617,7 +1617,7 @@ func TestActorExecutorLifecycle(t *testing.T) {
 // controller creates for an executor Workspace.
 func executorSecret(workspace *workspacesv1alpha1.Workspace) *corev1.Secret {
 	return &corev1.Secret{
-		Name:      needypod.ExecutorSecretName(workspace.Name),
+		Name:      needyobj.ExecutorSecretName(workspace.Name),
 		Namespace: workspace.Namespace,
 	}
 }

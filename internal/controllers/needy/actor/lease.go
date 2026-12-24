@@ -24,7 +24,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
 const messageExecutorRefused = "Executor use refused by owner suspension, deletion, temporary retention, or maximum duration"
@@ -44,7 +44,7 @@ func (s *pass) admitExecutors(force bool, opts ...workspacesmodel.LeaseOption) (
 			continue
 		}
 
-		if s.started() && !s.Now().Before(actor.Status.StartedAt.Add(needypod.ActorMaxRunDuration(actor))) {
+		if s.started() && !s.Now().Before(actor.Status.StartedAt.Add(needyobj.ActorMaxRunDuration(actor))) {
 			// Running owns stopping at the Actor deadline; an expired lease
 			// must not replace its MaxRunDuration outcome with a refusal.
 			continue
@@ -105,7 +105,7 @@ func (s *pass) acquireLease(name string, opts ...workspacesmodel.LeaseOption) (s
 
 	now := s.Now()
 
-	admitted, err := workspacesmodel.AcquireExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), live, actor, now, needypod.ActorLeaseUntil(actor, now), opts...)
+	admitted, err := workspacesmodel.AcquireExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), live, actor, now, needyobj.ActorLeaseUntil(actor, now), opts...)
 	if err != nil {
 		return "", err
 	}

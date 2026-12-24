@@ -75,9 +75,9 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
-	"github.com/nekomeowww/rc/internal/needypod"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/storagearchive/s3archive"
 	"github.com/nekomeowww/rc/internal/version"
@@ -506,7 +506,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: actorctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needypod.Config{},
+				needyobj.Config{},
 				actorctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
@@ -515,7 +515,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			Setup: daemonctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needypod.Config{},
+				needyobj.Config{},
 				daemonctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},

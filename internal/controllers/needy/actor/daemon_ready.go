@@ -18,7 +18,7 @@ package actorctrl
 
 import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -27,7 +27,7 @@ import (
 // namespace controller creates both; the Deployment watch wakes the Actor.
 func (s *pass) observeDaemon() (reconcilex.Observation, error) {
 	if reason := s.cfg.ActorUnavailableReason(); reason != "" {
-		if needypod.ActorNeedsDaemon(s.Object()) {
+		if needyobj.ActorNeedsDaemon(s.Object()) {
 			// NOTICE: the manager configuration store is not a watch source
 			// of this controller, so a configuration that enables needy is
 			// read again at configPoll.

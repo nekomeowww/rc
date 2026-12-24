@@ -34,7 +34,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -54,7 +54,7 @@ func TestActorConditions(t *testing.T) {
 		t.Parallel()
 
 		harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
-		harness.reconciler.Config = needypod.Config{}
+		harness.reconciler.Config = needyobj.Config{}
 		result := harness.reconcile()
 
 		actor := harness.actor()
@@ -134,9 +134,9 @@ func TestActorConditions(t *testing.T) {
 
 		var credential corev1.Secret
 
-		require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: needypod.ActorCredentialSecretName(testActor())}, &credential))
+		require.NoError(t, harness.client.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: needyobj.ActorCredentialSecretName(testActor())}, &credential))
 		assert.Equal(t, "needy", credential.Labels[metadata.LabelSecretConsumer])
-		assert.Equal(t, needypod.ComponentActor.String(), credential.Labels[workspacesv1alpha1.NeedyComponentLabel])
+		assert.Equal(t, needyobj.ComponentActor.String(), credential.Labels[workspacesv1alpha1.NeedyComponentLabel])
 	})
 }
 
@@ -210,7 +210,7 @@ func TestActorCallBudget(t *testing.T) {
 		pod.Status.Phase = corev1.PodSucceeded
 		require.NoError(t, harness.client.Status().Update(context.Background(), pod))
 		harness.reconcile()
-		require.Equal(t, "true", harness.actor().Annotations[needypod.AnnotationCredentialRevoked])
+		require.Equal(t, "true", harness.actor().Annotations[needyobj.AnnotationCredentialRevoked])
 		harness.reconcile()
 
 		cached.Reset()

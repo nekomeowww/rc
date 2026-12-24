@@ -26,7 +26,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
@@ -84,7 +84,7 @@ func (s *pass) createRun() (reconcilex.Observation, error) {
 		return s.fail(workspacesv1alpha1.ActorReasonInvalidProfile, "%s", err.Error()), nil
 	}
 
-	runName := needypod.ActorRunName(actor)
+	runName := needyobj.ActorRunName(actor)
 
 	run, err := daemon.EnsureRun(s, needy.RunSpec{
 		Name:          runName,
@@ -92,7 +92,7 @@ func (s *pass) createRun() (reconcilex.Observation, error) {
 		ProfileYAML:   profiles.RunYAML,
 		Args:          actor.Spec.Args,
 		Terminal:      actor.Spec.Terminal,
-		WaitForRunner: needypod.ActorStartGrace,
+		WaitForRunner: needyobj.ActorStartGrace,
 	})
 	if err != nil {
 		if errors.Is(err, needy.ErrUnauthenticated) {

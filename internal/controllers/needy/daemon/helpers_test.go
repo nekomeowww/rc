@@ -29,7 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
 const (
@@ -44,8 +44,8 @@ const (
 	testActorRunner  = "actor-0123abcd89ab"
 )
 
-func needyTestConfig() needypod.Config {
-	return needypod.Config{
+func needyTestConfig() needyobj.Config {
+	return needyobj.Config{
 		Image:           testNeedyImage,
 		KVMResource:     testKVMResource,
 		KVMNodeSelector: labels.Set{testKVMResource: testTrueValue},

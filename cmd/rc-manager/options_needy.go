@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
-	"github.com/nekomeowww/rc/internal/needypod"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
 // NeedyOptions configures needy Actors and executor Workspaces.
@@ -75,14 +75,14 @@ func (o *NeedyOptions) AddFlags(fs *pflag.FlagSet) {
 }
 
 // Build validates the needy flags and returns a NeedyConfig.
-func (o *NeedyOptions) Build() (needypod.Config, error) {
+func (o *NeedyOptions) Build() (needyobj.Config, error) {
 	config, err := o.parse()
 	if err != nil {
-		return needypod.Config{}, err
+		return needyobj.Config{}, err
 	}
 
 	if config.DaemonKVM && config.KVMResource == "" {
-		return needypod.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
+		return needyobj.Config{}, errors.New("--needy-daemon-kvm requires --needy-kvm-resource")
 	}
 
 	return config, nil
@@ -90,21 +90,21 @@ func (o *NeedyOptions) Build() (needypod.Config, error) {
 
 // parse decodes flag syntax before ConfigMap merging; cross-field validation
 // happens on the effective ManagerConfig rather than a partial overlay.
-func (o *NeedyOptions) parse() (needypod.Config, error) {
+func (o *NeedyOptions) parse() (needyobj.Config, error) {
 	selector, err := labels.ConvertSelectorToLabelsMap(o.KVMNodeSelector)
 	if err != nil {
-		return needypod.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
+		return needyobj.Config{}, fmt.Errorf("--needy-kvm-node-selector: %w", err)
 	}
 
 	var parsedTolerations []corev1.Toleration
 	if strings.TrimSpace(o.KVMTolerations) != "" {
 		err := yaml.UnmarshalStrict([]byte(o.KVMTolerations), &parsedTolerations)
 		if err != nil {
-			return needypod.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
+			return needyobj.Config{}, fmt.Errorf("--needy-kvm-tolerations: %w", err)
 		}
 	}
 
-	config := needypod.Config{
+	config := needyobj.Config{
 		Image:               o.Image,
 		KVMResource:         corev1.ResourceName(o.KVMResource),
 		KVMNodeSelector:     selector,
@@ -120,7 +120,7 @@ func (o *NeedyOptions) parse() (needypod.Config, error) {
 		if cidr = strings.TrimSpace(cidr); cidr != "" {
 			_, _, err := net.ParseCIDR(cidr)
 			if err != nil {
-				return needypod.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
+				return needyobj.Config{}, fmt.Errorf("--needy-gateway-block-cidrs: %w", err)
 			}
 
 			config.GatewayBlockCIDRs = append(config.GatewayBlockCIDRs, cidr)

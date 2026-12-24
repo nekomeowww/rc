@@ -14,6 +14,7 @@ internal/controllers/*         Control plane reconcilers (configs, devices, repo
 internal/objects/*             Domain object logic & lifecycle helpers scoped by API group and object
   repositories/volumeaccess    Repository volume access gate (hold set on a labeled Lease)
   repositories/worktree        Worktree ownership, mount access hold set, bootstrap, and clone storage planning
+  workspaces/needy             needy Actor daemon, bridge, and runner specs and daemon demand
 internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
 internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
 internal/storagearchive/*      Workspace storage archive planning; s3archive holds the only AWS SDK client

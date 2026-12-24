@@ -33,15 +33,17 @@ import (
 
 var (
 	// managerImage is the manager image to be built and loaded for testing.
-	managerImage = "example.com/rc:v0.0.1"
+	// Every image tag comes from utils.ImageTag, so concurrent checkouts do
+	// not load each other's images.
+	managerImage = "example.com/rc:" + utils.ImageTag()
 	// runnerImage is the minimal Workspace runtime image built from
 	// test/e2e/Dockerfile.runner. Its tag is not "latest", so Kind uses the
 	// loaded image instead of pulling.
-	runnerImage = "example.com/rc-runner:v0.0.1"
+	runnerImage = "example.com/rc-runner:" + utils.ImageTag()
 	// rcKubeImage is the rc-kube image that the manager injects into the
 	// runtime Pods. The runner image has no rc-kube or tini, so every runtime
 	// spec also checks the injection.
-	rcKubeImage = "example.com/rc-kube:v0.0.1"
+	rcKubeImage = "example.com/rc-kube:" + utils.ImageTag()
 	// shouldCleanupCertManager tracks whether CertManager was installed by this suite.
 	shouldCleanupCertManager = false
 )

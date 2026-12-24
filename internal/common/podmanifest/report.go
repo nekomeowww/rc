@@ -164,7 +164,7 @@ func (r *ModuleReport) EncodeTerminationMessage() []byte {
 		kept = slices.Delete(kept, last, last+1)
 	}
 
-	return r.encodeCompact(0, []ModuleStatus{})
+	return r.encodeCompact(0, make([]ModuleStatus, 0))
 }
 
 // encodeCompact renders r with messages cut to maxMessage bytes. A non-nil

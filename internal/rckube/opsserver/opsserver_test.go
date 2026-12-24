@@ -50,6 +50,7 @@ func TestModule(t *testing.T) {
 
 			response, err := http.DefaultClient.Do(request)
 			require.NoError(t, err)
+
 			_ = response.Body.Close()
 
 			return response.StatusCode

@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testExecd = "execd"
+
 func TestEncodeTerminationMessage(t *testing.T) {
 	t.Parallel()
 
@@ -34,10 +36,10 @@ func TestEncodeTerminationMessage(t *testing.T) {
 
 		report := &ModuleReport{
 			Fingerprint: "3f2a9c",
-			Cause:       "execd",
+			Cause:       testExecd,
 			Modules: []ModuleStatus{
 				{Name: "supervisor", Container: RuntimeContainerName, Required: true, State: ModuleRunning},
-				{Name: "execd", State: ModuleFailed, Reason: ReasonStartFailed, Message: "listen on :44772: address already in use"},
+				{Name: testExecd, State: ModuleFailed, Reason: ReasonStartFailed, Message: "listen on :44772: address already in use"},
 				{Name: "ssh", State: ModuleDisabled, Reason: ReasonNotInManifest},
 			},
 		}
@@ -50,11 +52,11 @@ func TestEncodeTerminationMessage(t *testing.T) {
 
 		decoded, err := DecodeTerminationMessage(string(data))
 		require.NoError(t, err)
-		assert.Equal(t, "execd", decoded.Cause)
+		assert.Equal(t, testExecd, decoded.Cause)
 		assert.Equal(t, "3f2a9c", decoded.Fingerprint)
 		assert.Equal(t, []ModuleStatus{
 			{Name: "supervisor", State: ModuleRunning},
-			{Name: "execd", State: ModuleFailed, Reason: ReasonStartFailed, Message: "listen on :44772: address already in use"},
+			{Name: testExecd, State: ModuleFailed, Reason: ReasonStartFailed, Message: "listen on :44772: address already in use"},
 			{Name: "ssh", State: ModuleDisabled, Reason: ReasonNotInManifest},
 		}, decoded.Modules)
 	})

@@ -80,9 +80,9 @@ type DataPlane struct {
 	// CredentialDir holds the SPIFFE Filesystem Delivery credentials of mode
 	// PodCertificate.
 	CredentialDir string `json:"credentialDir,omitempty"`
-	// GatewaySPIFFEID is the SPIFFE ID of the Data Plane Gateway allowed to
+	// GatewayID is the SPIFFE ID of the Data Plane Gateway allowed to
 	// connect.
-	GatewaySPIFFEID string `json:"gatewaySPIFFEID,omitempty"`
+	GatewayID string `json:"gatewayID,omitempty"`
 }
 
 // Development holds development-only settings. They are not Features, so the
@@ -133,7 +133,7 @@ func (d *DataPlane) validate(fldPath *field.Path, insecure bool) field.ErrorList
 			{name: "mode", value: string(d.Mode)},
 			{name: "spiffeSocket", value: d.SPIFFESocket},
 			{name: "credentialDir", value: d.CredentialDir},
-			{name: "gatewaySPIFFEID", value: d.GatewaySPIFFEID},
+			{name: "gatewayID", value: d.GatewayID},
 		}
 		for _, setting := range identity {
 			if setting.value != "" {
@@ -170,9 +170,9 @@ func (d *DataPlane) validate(fldPath *field.Path, insecure bool) field.ErrorList
 		}))
 	}
 
-	_, err := spiffeid.FromString(strings.TrimSpace(d.GatewaySPIFFEID))
+	_, err := spiffeid.FromString(strings.TrimSpace(d.GatewayID))
 	if err != nil {
-		errs = append(errs, field.Invalid(fldPath.Child("gatewaySPIFFEID"), d.GatewaySPIFFEID, err.Error()))
+		errs = append(errs, field.Invalid(fldPath.Child("gatewayID"), d.GatewayID, err.Error()))
 	}
 
 	return errs

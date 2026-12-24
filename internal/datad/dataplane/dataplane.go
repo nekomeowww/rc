@@ -75,7 +75,7 @@ type Options struct {
 	sshListen           string
 	spiffeSocket        string
 	spiffeCredentialDir string
-	gatewaySPIFFEID     string
+	gatewayID           string
 	insecure            bool
 }
 
@@ -91,7 +91,7 @@ func (o *Options) AddFlags(fs *pflag.FlagSet) {
 		"SPIFFE Workload API socket URI for Data Plane mTLS")
 	fs.StringVar(&o.spiffeCredentialDir, "spiffe-credential-dir", "",
 		"Directory containing SPIFFE Filesystem Delivery credentials (credential-bundle.private-key.x509.pem and *.spiffe-trust-bundle.x509.pem); overrides --spiffe-socket when set")
-	fs.StringVar(&o.gatewaySPIFFEID, "gateway-spiffe-id", "",
+	fs.StringVar(&o.gatewayID, "gateway-spiffe-id", "",
 		"Expected SPIFFE ID of the Data Plane Gateway allowed to connect over mTLS")
 	fs.BoolVar(&o.insecure, "data-plane-insecure", false,
 		"Serve the Workspace Data Plane without mTLS (for local testing or exec bridges only)")
@@ -133,7 +133,7 @@ func (o *Options) AddToManifest(m *podmanifest.Manifest) {
 		return
 	}
 
-	dataPlane.GatewaySPIFFEID = o.gatewaySPIFFEID
+	dataPlane.GatewayID = o.gatewayID
 
 	if credentialDir := strings.TrimSpace(o.spiffeCredentialDir); credentialDir != "" {
 		dataPlane.Mode = runtimedef.SPIFFEModePodCertificate
@@ -184,7 +184,7 @@ func (m *IdentityModule) Name() module.Name { return IdentityModuleName }
 // Start parses the Gateway SPIFFE ID and opens the X.509 source of the
 // decided mode.
 func (m *IdentityModule) Start(ctx context.Context) error {
-	parsedID, err := spiffeid.FromString(strings.TrimSpace(m.config.GatewaySPIFFEID))
+	parsedID, err := spiffeid.FromString(strings.TrimSpace(m.config.GatewayID))
 	if err != nil {
 		return fmt.Errorf("parse --gateway-spiffe-id: %w", err)
 	}

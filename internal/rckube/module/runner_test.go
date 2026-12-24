@@ -19,7 +19,6 @@ package module
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -117,7 +116,7 @@ func reg(log *eventLog, name Name, requires []Name, mutate ...func(*fakeModule))
 }
 
 func quietLogger() RunnerOption {
-	return WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return WithLogger(slog.New(slog.DiscardHandler))
 }
 
 func newTestRunner(t *testing.T, table []Registration, opts ...RunnerOption) *Runner {

@@ -26,10 +26,37 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/datad/dataplane"
+	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
+	"github.com/nekomeowww/rc/internal/rckube/editsession"
+	"github.com/nekomeowww/rc/internal/rckube/opsserver"
+	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-const testGatewaySPIFFEID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
+// Module names and flags the cases below repeat.
+var (
+	shellActivationName   = string(rcshell.ModuleName)
+	editSessionName       = string(editsession.ModuleName)
+	initializeActionsName = string(lifecycleactions.ModuleName)
+	identityName          = string(dataplane.IdentityModuleName)
+	supervisorName        = string(rcsupervisor.ModuleName)
+	execdName             = string(dataplane.ExecdModuleName)
+	envdName              = string(dataplane.EnvdModuleName)
+	sshName               = string(dataplane.SSHModuleName)
+	opsserverName         = string(opsserver.ModuleName)
+)
+
+const (
+	execdListenFlag = "--execd-listen"
+	insecureFlag    = "--data-plane-insecure"
+	gatewayIDFlag   = "--gateway-spiffe-id"
+	execdAddress    = ":44772"
+	healthAddress   = ":18080"
+)
+
+const testGatewayID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
 
 // parseServeFlags parses args the way rc-kube serve does.
 func parseServeFlags(t *testing.T, args ...string) (serveOptions, *pflag.FlagSet) {
@@ -76,37 +103,37 @@ func TestServeModules(t *testing.T) {
 	}{
 		{
 			name: "runs only the Supervisor without flags",
-			want: []string{"supervisor"},
+			want: []string{supervisorName},
 		},
 		{
 			name: "runs the health listener of the default Workspace Pod",
-			args: []string{"--socket", "/run/rc/rc-kube.sock", "--state-dir", "/home/agent/.rc/processes", "--health-listen", ":18080", "--transcript-scope", "workspace/0"},
-			want: []string{"supervisor", "opsserver"},
+			args: []string{"--socket", "/run/rc/rc-kube.sock", "--state-dir", "/home/agent/.rc/processes", "--health-listen", healthAddress, "--transcript-scope", "workspace/0"},
+			want: []string{supervisorName, opsserverName},
 		},
 		{
 			name: "runs activation, edit session, and initialize actions before the Supervisor",
 			args: []string{"--activation-file", "/run/rc/activation.json", "--edit-session", "--initialize-actions", "W10"},
-			want: []string{"shell-activation", "edit-session", "initialize-actions", "supervisor"},
+			want: []string{shellActivationName, editSessionName, initializeActionsName, supervisorName},
 		},
 		{
 			name: "runs the SPIFFE identity and every listener of a CSI Data Plane",
-			args: []string{"--health-listen", ":18080", "--execd-listen", ":44772", "--data-plane-listen", ":49983", "--ssh-listen", ":2222", "--spiffe-socket", "unix:///spiffe-workload-api/spire-agent.sock", "--gateway-spiffe-id", testGatewaySPIFFEID},
-			want: []string{"dataplane-identity", "supervisor", "execd", "envd", "ssh", "opsserver"},
+			args: []string{"--health-listen", healthAddress, execdListenFlag, execdAddress, "--data-plane-listen", ":49983", "--ssh-listen", ":2222", "--spiffe-socket", "unix:///spiffe-workload-api/spire-agent.sock", gatewayIDFlag, testGatewayID},
+			want: []string{identityName, supervisorName, execdName, envdName, sshName, opsserverName},
 		},
 		{
 			name: "runs only the listeners that have an address",
-			args: []string{"--data-plane-listen", ":49983", "--spiffe-credential-dir", "/spiffe-workload-api", "--gateway-spiffe-id", testGatewaySPIFFEID},
-			want: []string{"dataplane-identity", "supervisor", "envd"},
+			args: []string{"--data-plane-listen", ":49983", "--spiffe-credential-dir", "/spiffe-workload-api", gatewayIDFlag, testGatewayID},
+			want: []string{identityName, supervisorName, envdName},
 		},
 		{
 			name: "runs the listeners without identity when the Data Plane is insecure",
-			args: []string{"--execd-listen", ":44772", "--data-plane-insecure"},
-			want: []string{"supervisor", "execd"},
+			args: []string{execdListenFlag, execdAddress, insecureFlag},
+			want: []string{supervisorName, execdName},
 		},
 		{
 			name: "ignores identity flags without a listener",
-			args: []string{"--gateway-spiffe-id", testGatewaySPIFFEID, "--data-plane-insecure"},
-			want: []string{"supervisor"},
+			args: []string{gatewayIDFlag, testGatewayID, insecureFlag},
+			want: []string{supervisorName},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,17 +150,17 @@ func TestServeResolveManifest(t *testing.T) {
 	t.Run("builds the manifest the legacy flags describe", func(t *testing.T) {
 		t.Parallel()
 
-		opts, flags := parseServeFlags(t, "--execd-listen", ":44772", "--spiffe-credential-dir", " /spiffe-workload-api ", "--gateway-spiffe-id", testGatewaySPIFFEID)
+		opts, flags := parseServeFlags(t, execdListenFlag, execdAddress, "--spiffe-credential-dir", " /spiffe-workload-api ", gatewayIDFlag, testGatewayID)
 
 		manifest, err := opts.resolveManifest(flags)
 		require.NoError(t, err)
 		assert.Equal(t, &podmanifest.Manifest{
 			APIVersion: podmanifest.APIVersion,
 			DataPlane: &podmanifest.DataPlane{
-				Mode:            runtimedef.SPIFFEModePodCertificate,
-				ExecdListen:     ":44772",
-				CredentialDir:   "/spiffe-workload-api",
-				GatewaySPIFFEID: testGatewaySPIFFEID,
+				Mode:          runtimedef.SPIFFEModePodCertificate,
+				ExecdListen:   execdAddress,
+				CredentialDir: "/spiffe-workload-api",
+				GatewayID:     testGatewayID,
 			},
 		}, manifest)
 	})
@@ -144,17 +171,17 @@ func TestServeResolveManifest(t *testing.T) {
 		encoded, err := podmanifest.Encode(&podmanifest.Manifest{
 			APIVersion: podmanifest.APIVersion,
 			DataPlane: &podmanifest.DataPlane{
-				Mode:            runtimedef.SPIFFEModeCSI,
-				ExecdListen:     ":44772",
-				SSHListen:       ":2222",
-				SPIFFESocket:    "unix:///spiffe-workload-api/spire-agent.sock",
-				GatewaySPIFFEID: testGatewaySPIFFEID,
+				Mode:         runtimedef.SPIFFEModeCSI,
+				ExecdListen:  execdAddress,
+				SSHListen:    ":2222",
+				SPIFFESocket: "unix:///spiffe-workload-api/spire-agent.sock",
+				GatewayID:    testGatewayID,
 			},
 		})
 		require.NoError(t, err)
 
-		fromManifest := enabledModules(t, "--health-listen", ":18080", "--manifest", encoded)
-		fromFlags := enabledModules(t, "--health-listen", ":18080", "--execd-listen", ":44772", "--ssh-listen", ":2222", "--gateway-spiffe-id", testGatewaySPIFFEID)
+		fromManifest := enabledModules(t, "--health-listen", healthAddress, "--manifest", encoded)
+		fromFlags := enabledModules(t, "--health-listen", healthAddress, execdListenFlag, execdAddress, "--ssh-listen", ":2222", gatewayIDFlag, testGatewayID)
 		assert.Equal(t, fromFlags, fromManifest)
 	})
 
@@ -165,10 +192,10 @@ func TestServeResolveManifest(t *testing.T) {
 		require.NoError(t, err)
 
 		for _, flag := range [][]string{
-			{"--execd-listen", ":44772"},
-			{"--data-plane-insecure"},
+			{execdListenFlag, execdAddress},
+			{insecureFlag},
 			{"--spiffe-socket", "unix:///tmp/agent.sock"},
-			{"--gateway-spiffe-id", testGatewaySPIFFEID},
+			{gatewayIDFlag, testGatewayID},
 		} {
 			opts, flags := parseServeFlags(t, append([]string{"--manifest", encoded}, flag...)...)
 
@@ -183,7 +210,7 @@ func TestServeResolveManifest(t *testing.T) {
 		encoded, err := podmanifest.Encode(&podmanifest.Manifest{APIVersion: podmanifest.APIVersion})
 		require.NoError(t, err)
 
-		assert.Equal(t, []string{"supervisor", "opsserver"}, enabledModules(t, "--manifest", encoded, "--health-listen", ":18080"))
+		assert.Equal(t, []string{supervisorName, opsserverName}, enabledModules(t, "--manifest", encoded, "--health-listen", healthAddress))
 	})
 
 	t.Run("rejects an invalid manifest", func(t *testing.T) {

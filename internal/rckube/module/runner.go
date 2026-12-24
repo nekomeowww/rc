@@ -262,7 +262,7 @@ func validateTable(table []Registration) error {
 	visit = func(name Name, path []Name) error {
 		switch marks[name] {
 		case visiting:
-			cycle := append(path[slices.Index(path, name):], name)
+			cycle := slices.Concat(path[slices.Index(path, name):], []Name{name})
 
 			return fmt.Errorf("module table has a cycle: %s", strings.Join(lo.Map(cycle, func(n Name, _ int) string { return string(n) }), " -> "))
 		case visited:
@@ -319,14 +319,6 @@ func (r *Runner) Report() podmanifest.ModuleReport {
 	defer r.mu.Unlock()
 
 	return r.reportLocked()
-}
-
-func (r *Runner) reportLocked() podmanifest.ModuleReport {
-	return podmanifest.ModuleReport{
-		Fingerprint: r.manifest.Fingerprint,
-		Cause:       string(r.cause),
-		Modules:     lo.Map(r.entries, func(e *entry, _ int) podmanifest.ModuleStatus { return e.status }),
-	}
 }
 
 // Ready reports whether every enabled required Module is Running.
@@ -404,15 +396,15 @@ func (r *Runner) state(e *entry) podmanifest.ModuleStatus {
 
 // start runs one Module from dependency check to Running. It leaves the
 // Module Starting only when ctx ended meanwhile.
-func (r *Runner) start(ctx context.Context, e *entry) {
-	for _, dep := range e.reg.Requires {
+func (r *Runner) start(ctx context.Context, current *entry) {
+	for _, dep := range current.reg.Requires {
 		target := r.entry(dep)
 		if !target.enabled {
 			continue
 		}
 
 		if state := r.state(target); state.State != podmanifest.ModuleRunning {
-			r.set(e, podmanifest.ModuleUnavailable, podmanifest.ReasonDependencyUnavailable,
+			r.set(current, podmanifest.ModuleUnavailable, podmanifest.ReasonDependencyUnavailable,
 				fmt.Sprintf("requires %s, which is %s", dep, state.State))
 
 			return
@@ -426,35 +418,35 @@ func (r *Runner) start(ctx context.Context, e *entry) {
 		}
 	}
 
-	module, err := e.reg.New(Env{Manifest: r.manifest, built: built})
+	module, err := current.reg.New(Env{Manifest: r.manifest, built: built})
 	if err != nil {
-		r.set(e, podmanifest.ModuleFailed, podmanifest.ReasonStartFailed, "build: "+err.Error())
+		r.set(current, podmanifest.ModuleFailed, podmanifest.ReasonStartFailed, "build: "+err.Error())
 		return
 	}
 
-	e.module = module
+	current.module = module
 	// NOTICE: the Module context does not end with ctx, so Modules stop in
 	// reverse order in stopAll instead of all at once on a signal.
-	e.ctx, e.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	current.ctx, current.cancel = context.WithCancel(context.WithoutCancel(ctx))
 
 	if prober, ok := module.(Prober); ok {
-		_, err := prober.Probe(e.ctx, r.host)
+		_, err := prober.Probe(current.ctx, r.host)
 		if err != nil {
-			r.probeFailed(e, err)
+			r.probeFailed(current, err)
 			return
 		}
 	}
 
-	r.set(e, podmanifest.ModuleStarting, "", "")
+	r.set(current, podmanifest.ModuleStarting, "", "")
 
 	result := make(chan error, 1)
 
-	go func() { result <- r.startAndReady(e) }()
+	go func() { result <- r.startAndReady(current) }()
 
 	var timeout <-chan time.Time
 
-	if e.reg.StartTimeout > 0 {
-		timer := time.NewTimer(e.reg.StartTimeout)
+	if current.reg.StartTimeout > 0 {
+		timer := time.NewTimer(current.reg.StartTimeout)
 		defer timer.Stop()
 
 		timeout = timer.C
@@ -472,23 +464,24 @@ func (r *Runner) start(ctx context.Context, e *entry) {
 				reason = podmanifest.ReasonExited
 			}
 
-			r.set(e, podmanifest.ModuleFailed, reason, err.Error())
+			r.set(current, podmanifest.ModuleFailed, reason, err.Error())
 
 			return
 		}
 
-		r.set(e, podmanifest.ModuleRunning, "", "")
-		r.watchServe(e)
+		r.set(current, podmanifest.ModuleRunning, "", "")
+		r.watchServe(current)
 	case <-timeout:
-		e.cancel()
-		e.pending = result
-		r.set(e, podmanifest.ModuleFailed, podmanifest.ReasonStartTimeout,
-			fmt.Sprintf("start did not finish in %s", e.reg.StartTimeout))
+		current.cancel()
+		current.pending = result
+		r.set(current, podmanifest.ModuleFailed, podmanifest.ReasonStartTimeout,
+			fmt.Sprintf("start did not finish in %s", current.reg.StartTimeout))
 	case <-ctx.Done():
 		// Shutdown during start: end the Module's context and let stopAll
 		// wait for it.
-		e.cancel()
-		<-result
+		current.cancel()
+
+		<-result //nolint:errcheck // shutting down: the start result changes no state.
 	}
 }
 
@@ -496,34 +489,34 @@ var errExited = errors.New("serve returned before the Module was ready")
 
 // startAndReady runs Start, launches Serve, and waits for Ready. Serve
 // returning before Ready counts as a start failure.
-func (r *Runner) startAndReady(e *entry) error {
-	if starter, ok := e.module.(Starter); ok {
-		err := starter.Start(e.ctx)
+func (r *Runner) startAndReady(current *entry) error {
+	if starter, ok := current.module.(Starter); ok {
+		err := starter.Start(current.ctx)
 		if err != nil {
 			return err
 		}
 	}
 
-	e.started = true
+	current.started = true
 
-	if server, ok := e.module.(Server); ok {
-		e.serveDone = make(chan struct{})
+	if server, ok := current.module.(Server); ok {
+		current.serveDone = make(chan struct{})
 
 		go func() {
-			defer close(e.serveDone)
+			defer close(current.serveDone)
 
-			e.serveErr = server.Serve(e.ctx)
+			current.serveErr = server.Serve(current.ctx)
 		}()
 	}
 
-	readier, ok := e.module.(Readier)
+	readier, ok := current.module.(Readier)
 	if !ok {
-		return r.exitedEarly(e)
+		return r.exitedEarly(current)
 	}
 
 	ready := make(chan error, 1)
 
-	go func() { ready <- readier.Ready(e.ctx) }()
+	go func() { ready <- readier.Ready(current.ctx) }()
 
 	select {
 	case err := <-ready:
@@ -531,9 +524,9 @@ func (r *Runner) startAndReady(e *entry) error {
 			return fmt.Errorf("ready: %w", err)
 		}
 
-		return r.exitedEarly(e)
-	case <-e.serveDoneOrNil():
-		return fmt.Errorf("%w: %w", errExited, describeServeResult(e.serveErr))
+		return r.exitedEarly(current)
+	case <-current.serveDoneOrNil():
+		return fmt.Errorf("%w: %w", errExited, describeServeResult(current.serveErr))
 	}
 }
 
@@ -601,39 +594,39 @@ func (r *Runner) stopAll() {
 	stopCtx, cancel := context.WithTimeout(context.Background(), r.stop)
 	defer cancel()
 
-	for _, e := range slices.Backward(r.entries) {
-		if e.cancel == nil {
+	for _, current := range slices.Backward(r.entries) {
+		if current.cancel == nil {
 			continue
 		}
 
-		e.cancel()
+		current.cancel()
 
-		if e.pending != nil {
+		if current.pending != nil {
 			select {
-			case <-e.pending:
+			case <-current.pending: //nolint:errcheck // the start result is already recorded as StartTimeout.
 			case <-stopCtx.Done():
-				r.logger.Error("Module did not stop in time", "module", e.reg.Name)
+				r.logger.Error("Module did not stop in time", "module", current.reg.Name)
 
 				continue
 			}
 		}
 
-		if e.serveDone != nil {
+		if current.serveDone != nil {
 			select {
-			case <-e.serveDone:
+			case <-current.serveDone:
 			case <-stopCtx.Done():
-				r.logger.Error("Module did not stop in time", "module", e.reg.Name)
+				r.logger.Error("Module did not stop in time", "module", current.reg.Name)
 			}
 		}
 
-		stopper, ok := e.module.(Stopper)
-		if !ok || !e.started {
+		stopper, ok := current.module.(Stopper)
+		if !ok || !current.started {
 			continue
 		}
 
 		err := stopper.Stop(stopCtx)
 		if err != nil {
-			r.logger.Error("Failed to stop Module", "module", e.reg.Name, "error", err)
+			r.logger.Error("Failed to stop Module", "module", current.reg.Name, "error", err)
 		}
 	}
 }
@@ -675,5 +668,13 @@ func (r *Runner) publish() {
 	err := r.writer.write(report.EncodeTerminationMessage())
 	if err != nil {
 		r.logger.Error("Failed to write termination message", "error", err)
+	}
+}
+
+func (r *Runner) reportLocked() podmanifest.ModuleReport {
+	return podmanifest.ModuleReport{
+		Fingerprint: r.manifest.Fingerprint,
+		Cause:       string(r.cause),
+		Modules:     lo.Map(r.entries, func(e *entry, _ int) podmanifest.ModuleStatus { return e.status }),
 	}
 }

@@ -180,6 +180,9 @@ func writeProbeReport(writer io.Writer, opts output.Options, report probeReport)
 	return opts.PrintValue(writer, report, claimTable(report.Claims))
 }
 
+// messageColumn names the free-text column of every table.
+const messageColumn = "MESSAGE"
+
 func moduleTable(report podmanifest.ModuleReport, now time.Time) output.Table {
 	return output.Table{
 		Columns: []output.Column{
@@ -189,7 +192,7 @@ func moduleTable(report podmanifest.ModuleReport, now time.Time) output.Table {
 			{Name: "STATE"},
 			{Name: "REASON"},
 			{Name: "SINCE"},
-			{Name: "MESSAGE", Flexible: true, MaxWidth: 80},
+			{Name: messageColumn, Flexible: true, MaxWidth: 80},
 		},
 		Rows: lo.Map(report.Modules, func(status podmanifest.ModuleStatus, _ int) []any {
 			return []any{
@@ -214,7 +217,7 @@ func probeTable(results []module.ProbeResult) output.Table {
 			{Name: "CONFIRMS", Flexible: true},
 			{Name: "CONTRADICTS", Flexible: true},
 			{Name: "FACTS", Flexible: true, MaxWidth: 60},
-			{Name: "MESSAGE", Flexible: true, MaxWidth: 60},
+			{Name: messageColumn, Flexible: true, MaxWidth: 60},
 		},
 		Rows: lo.Map(results, func(result module.ProbeResult, _ int) []any {
 			return []any{
@@ -236,7 +239,7 @@ func claimTable(verdicts []module.ClaimVerdict) output.Table {
 			{Name: "CLAIM"},
 			{Name: "VERDICT"},
 			{Name: "PROBES"},
-			{Name: "MESSAGE", Flexible: true, MaxWidth: 80},
+			{Name: messageColumn, Flexible: true, MaxWidth: 80},
 		},
 		Rows: lo.Map(verdicts, func(verdict module.ClaimVerdict, _ int) []any {
 			probes := lo.Map(verdict.Probes, func(name module.ProbeName, _ int) string { return string(name) })

@@ -113,6 +113,7 @@ func TestListenerModule(t *testing.T) {
 
 		response, err := http.DefaultClient.Do(request)
 		require.NoError(t, err)
+
 		_ = response.Body.Close()
 		assert.Equal(t, http.StatusOK, response.StatusCode)
 
@@ -125,7 +126,7 @@ func TestListenerModule(t *testing.T) {
 func TestIdentityModule(t *testing.T) {
 	t.Parallel()
 
-	m, err := NewIdentityModule()(NewIdentityModuleParams{Config: &podmanifest.DataPlane{Mode: "CSI", GatewaySPIFFEID: "gateway"}})
+	m, err := NewIdentityModule()(NewIdentityModuleParams{Config: &podmanifest.DataPlane{Mode: "CSI", GatewayID: "gateway"}})
 	require.NoError(t, err)
 	require.ErrorContains(t, m.Start(t.Context()), "parse --gateway-spiffe-id")
 }

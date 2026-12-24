@@ -27,6 +27,11 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
+const (
+	dataPlaneModeField   = "m.dataPlane.mode"
+	dataPlaneSocketField = "m.dataPlane.spiffeSocket"
+)
+
 const testGatewayID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
 
 func csiManifest() *Manifest {
@@ -34,11 +39,11 @@ func csiManifest() *Manifest {
 		APIVersion:  APIVersion,
 		Fingerprint: "3f2a9c",
 		DataPlane: &DataPlane{
-			Mode:            runtimedef.SPIFFEModeCSI,
-			ExecdListen:     ":44772",
-			EnvdListen:      ":49983",
-			SPIFFESocket:    "unix:///spiffe-workload-api/spire-agent.sock",
-			GatewaySPIFFEID: testGatewayID,
+			Mode:         runtimedef.SPIFFEModeCSI,
+			ExecdListen:  ":44772",
+			EnvdListen:   ":49983",
+			SPIFFESocket: "unix:///spiffe-workload-api/spire-agent.sock",
+			GatewayID:    testGatewayID,
 		},
 	}
 }
@@ -55,10 +60,10 @@ func TestEncode(t *testing.T) {
 			"pod certificate": {
 				APIVersion: APIVersion,
 				DataPlane: &DataPlane{
-					Mode:            runtimedef.SPIFFEModePodCertificate,
-					SSHListen:       ":2222",
-					CredentialDir:   "/run/rc/spiffe",
-					GatewaySPIFFEID: testGatewayID,
+					Mode:          runtimedef.SPIFFEModePodCertificate,
+					SSHListen:     ":2222",
+					CredentialDir: "/run/rc/spiffe",
+					GatewayID:     testGatewayID,
 				},
 			},
 			"insecure": {
@@ -80,10 +85,10 @@ func TestEncode(t *testing.T) {
 		t.Parallel()
 
 		manifest := csiManifest()
-		manifest.DataPlane.GatewaySPIFFEID = ""
+		manifest.DataPlane.GatewayID = ""
 
 		_, err := Encode(manifest)
-		require.ErrorContains(t, err, "manifest.dataPlane.gatewaySPIFFEID")
+		require.ErrorContains(t, err, "manifest.dataPlane.gatewayID")
 	})
 
 	t.Run("rejects another apiVersion", func(t *testing.T) {
@@ -139,34 +144,34 @@ func TestManifestValidate(t *testing.T) {
 		{
 			name:   "needs a mode",
 			mutate: func(m *Manifest) { m.DataPlane.Mode = "" },
-			want:   []string{"m.dataPlane.mode"},
+			want:   []string{dataPlaneModeField},
 		},
 		{
 			name:   "rejects an unknown mode",
 			mutate: func(m *Manifest) { m.DataPlane.Mode = "Vault" },
-			want:   []string{"m.dataPlane.mode"},
+			want:   []string{dataPlaneModeField},
 		},
 		{
 			name: "needs the credential directory of mode PodCertificate",
 			mutate: func(m *Manifest) {
 				m.DataPlane.Mode = runtimedef.SPIFFEModePodCertificate
 			},
-			want: []string{"m.dataPlane.credentialDir", "m.dataPlane.spiffeSocket"},
+			want: []string{"m.dataPlane.credentialDir", dataPlaneSocketField},
 		},
 		{
 			name:   "needs the socket of mode CSI",
 			mutate: func(m *Manifest) { m.DataPlane.SPIFFESocket, m.DataPlane.CredentialDir = "", "/run/rc/spiffe" },
-			want:   []string{"m.dataPlane.spiffeSocket", "m.dataPlane.credentialDir"},
+			want:   []string{dataPlaneSocketField, "m.dataPlane.credentialDir"},
 		},
 		{
 			name:   "rejects an invalid gateway SPIFFE ID",
-			mutate: func(m *Manifest) { m.DataPlane.GatewaySPIFFEID = "rc-gateway" },
-			want:   []string{"m.dataPlane.gatewaySPIFFEID"},
+			mutate: func(m *Manifest) { m.DataPlane.GatewayID = "rc-gateway" },
+			want:   []string{"m.dataPlane.gatewayID"},
 		},
 		{
 			name:   "rejects identity settings on an insecure Data Plane",
 			mutate: func(m *Manifest) { m.Development = &Development{InsecureDataPlane: true} },
-			want:   []string{"m.dataPlane.mode", "m.dataPlane.spiffeSocket", "m.dataPlane.gatewaySPIFFEID"},
+			want:   []string{dataPlaneModeField, dataPlaneSocketField, "m.dataPlane.gatewayID"},
 		},
 		{
 			name: "rejects an insecure switch without a Data Plane",

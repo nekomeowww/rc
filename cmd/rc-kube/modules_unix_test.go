@@ -44,8 +44,8 @@ func TestModulesCommandListing(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(socketPath) })
 
 	report := podmanifest.ModuleReport{Modules: []podmanifest.ModuleStatus{
-		{Name: "supervisor", Container: podmanifest.RuntimeContainerName, Required: true, State: podmanifest.ModuleRunning, Since: time.Now().Add(-41 * time.Second)},
-		{Name: "execd", Container: podmanifest.RuntimeContainerName, Required: true, State: podmanifest.ModuleDisabled, Reason: podmanifest.ReasonNotInManifest, Since: time.Now()},
+		{Name: supervisorName, Container: podmanifest.RuntimeContainerName, Required: true, State: podmanifest.ModuleRunning, Since: time.Now().Add(-41 * time.Second)},
+		{Name: execdName, Container: podmanifest.RuntimeContainerName, Required: true, State: podmanifest.ModuleDisabled, Reason: podmanifest.ReasonNotInManifest, Since: time.Now()},
 	}}
 
 	server := rcsupervisor.NewServer(
@@ -60,11 +60,13 @@ func TestModulesCommandListing(t *testing.T) {
 
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		require.NoError(t, <-done)
 	})
 	require.Eventually(t, server.Ready, time.Second, time.Millisecond)
 
 	t.Run("prints the Module table", func(t *testing.T) {
+		t.Parallel()
+
 		out, err := runModulesCommand(t, "--socket", socketPath)
 		require.NoError(t, err)
 		assert.Contains(t, out, "NAME")
@@ -74,6 +76,8 @@ func TestModulesCommandListing(t *testing.T) {
 	})
 
 	t.Run("prints the Module table as JSON", func(t *testing.T) {
+		t.Parallel()
+
 		out, err := runModulesCommand(t, "--socket", socketPath, "-o", "json")
 		require.NoError(t, err)
 

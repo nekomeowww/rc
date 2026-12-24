@@ -4422,6 +4422,128 @@ func TestStorageArchiveFinalizesSucceededPushWithMissingHome(t *testing.T) {
 func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 	t.Parallel()
 
+	// ROOT CAUSE:
+	//
+	// holdPodReadyForSuspend lets the suspension go on 15 seconds after the
+	// hold Pod was created, but the pass that waited for the hold Pod asked
+	// for no requeue. A hold Pod that stayed Pending without a
+	// PodScheduled condition made no further event, so the deadline was
+	// never checked again and the runtime Pod kept running.
+	//
+	// The fix requeues the pass at the scheduling deadline.
+	t.Run("requeues at the hold Pod scheduling deadline", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		clk := testingclock.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "hold-deadline-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-hold-deadline-ws"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Image:        testRuntimeImage,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-hold-deadline-ws-home",
+				PodName:             "hold-deadline-ws",
+			},
+		}
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-hold-deadline-ws-home",
+			Namespace: testNamespace,
+			Annotations: map[string]string{
+				testSelectedNodeAnnotation: auditTestNodeName,
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{
+					corev1.ReadWriteOnce,
+				},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("10Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+		runtimePod := &corev1.Pod{
+			Name:      ws.Name,
+			Namespace: testNamespace,
+			Spec: corev1.PodSpec{
+				NodeName: auditTestNodeName,
+				Containers: []corev1.Container{
+					{
+						Name:  "runtime",
+						Image: testRuntimeImage,
+					},
+				},
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, runtimePod, scheme))
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, homePVC, &batchv1.Job{}).
+			WithObjects(ws, homePVC, runtimePod).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
+			Build()
+		reconciler := &WorkspaceReconciler{
+			Client:    kubeClient,
+			APIReader: kubeClient,
+			Scheme:    scheme,
+			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = auditTestArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
+			StorageArchive: storagearchive.Config{
+				RepoPasswordSecret: testArchiveHMACSecret,
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+		key := client.ObjectKeyFromObject(ws)
+
+		// The first pass creates the hold Pod, and the second sees it Pending.
+		for pass := range 2 {
+			res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+			assert.Equal(t, 15*time.Second, res.RequeueAfter, "the scheduling deadline needs a requeue")
+
+			if pass == 0 {
+				// The fake client does not set creationTimestamp; the API server does.
+				hold := new(corev1.Pod)
+				require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}, hold))
+				hold.CreationTimestamp = metav1.NewTime(clk.Now())
+				require.NoError(t, kubeClient.Update(ctx, hold))
+			}
+		}
+
+		// No hold Pod event arrives; the pass at the deadline stops the runtime.
+		clk.Step(15 * time.Second)
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		live := new(corev1.Pod)
+		err = kubeClient.Get(ctx, client.ObjectKeyFromObject(runtimePod), live)
+		assert.True(t, apierrors.IsNotFound(err) || !live.DeletionTimestamp.IsZero(), "the runtime Pod stops after the scheduling deadline")
+	})
+
 	t.Run("creates node-pinned hold pod before deleting runtime pod on suspend and keeps it through push completion", func(t *testing.T) {
 		t.Parallel()
 
@@ -4519,7 +4641,7 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 		// 1a. Suspend while runtime Pod still exists: creates node-pinned hold Pod and keeps runtime Pod alive until hold Pod is scheduled.
 		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
-		assert.Zero(t, res.RequeueAfter, "the hold Pod watch starts the next pass once it schedules")
+		assert.Equal(t, 15*time.Second, res.RequeueAfter, "the hold Pod watch starts the next pass once it schedules, at the latest at the scheduling deadline")
 
 		holdPod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: storagearchive.HoldPodName(ws)}, holdPod))

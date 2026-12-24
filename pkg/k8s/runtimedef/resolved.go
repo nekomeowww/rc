@@ -111,7 +111,7 @@ type SkippedDefinition struct {
 
 // Identifies reports whether the applied definition is the RuntimeDefinition
 // object with this name and uid. The same name with another uid is a
-// different object.
-func (a AppliedDefinition) Identifies(name string, uid types.UID) bool {
-	return a.Name == name && a.UID == uid
+// different object. A nil AppliedDefinition identifies no object.
+func (a *AppliedDefinition) Identifies(name string, uid types.UID) bool {
+	return a != nil && a.Name == name && a.UID == uid
 }

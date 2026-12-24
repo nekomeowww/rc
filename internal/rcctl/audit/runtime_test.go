@@ -13,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
@@ -290,7 +290,7 @@ func TestScanRuntimeResolution(t *testing.T) {
 			},
 		}
 
-		objects = append(objects, block, runtimeDefinition("placement", 20, accepted(), withNodeSelector(testPoolKey, "a")))
+		objects = append(objects, block, runtimeDefinition("placement", 20, accepted(), withNodeSelector("topology.example.com/zone", "zone-a")))
 
 		report := scanRuntime(t, runtimeClient(t, objects...))
 

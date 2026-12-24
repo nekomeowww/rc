@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -65,11 +64,11 @@ func TestNewCurrent(t *testing.T) {
 		t.Parallel()
 
 		recreated := []configsv1alpha1.RuntimeDefinition{
-			{ObjectMeta: metav1.ObjectMeta{Name: "old", UID: "uid-recreated"}},
+			{Name: recorded.Definition.Name, UID: "uid-recreated"},
 		}
 
 		current, deleted := NewCurrent(false, recorded, recreated)
 		assert.Nil(t, current.Recorded)
-		assert.Equal(t, "old", deleted)
+		assert.Equal(t, recorded.Definition.Name, deleted)
 	})
 }

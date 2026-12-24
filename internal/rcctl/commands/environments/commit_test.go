@@ -571,7 +571,9 @@ func TestWaitCommitted(t *testing.T) {
 		t.Parallel()
 
 		environment := &workspacesv1alpha1.WorkspaceEnvironment{
-			ObjectMeta: metav1.ObjectMeta{Name: "py", Namespace: testNamespace, Generation: 2},
+			Name:       "py",
+			Namespace:  testNamespace,
+			Generation: 2,
 			Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Commit: 1},
 			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
 				Conditions: []metav1.Condition{{
@@ -590,7 +592,7 @@ func TestWaitCommitted(t *testing.T) {
 
 		_, err := waitCommitted(ctx, kube, client.ObjectKeyFromObject(environment), 1)
 		require.Error(t, err)
-		assert.NotErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
 		assert.Contains(t, err.Error(), "environment commit rejected: ConfigMap py-envspec belongs to something else")
 	})
 }

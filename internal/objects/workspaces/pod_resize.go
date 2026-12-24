@@ -127,7 +127,21 @@ func PlanPodResourceResize(pod *corev1.Pod, desired corev1.ResourceRequirements)
 	}, true
 }
 
+// ObservedAllocatedResources returns the resources the kubelet allocated to
+// the runtime (pod-level resources, or the runtime container plus the Docker
+// sidecar), or nil when it reports none. An empty report is nil too, so a
+// container without requests or limits does not cost a status write that
+// changes nothing.
 func ObservedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
+	allocated := observedAllocatedResources(pod)
+	if allocated == nil || (len(allocated.Requests) == 0 && len(allocated.Limits) == 0 && len(allocated.Claims) == 0) {
+		return nil
+	}
+
+	return allocated
+}
+
+func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
 	if pod.Spec.Resources != nil {
 		return observedPodLevelAllocatedResources(pod)
 	}

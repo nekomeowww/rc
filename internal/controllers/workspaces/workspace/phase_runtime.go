@@ -253,6 +253,12 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 	ws.Pod = pod
 	raw.Status.PodName = pod.Name
 	raw.Status.RuntimeImage = ws.Plan.Image
+	// The Pod was just built from the spec, so its resources match it and the
+	// kubelet has allocated nothing yet. Reporting that now saves the next
+	// pass a status write that would only change the ResourcesResizing message.
+	ws.Plan.ResourcesResizing = nil
+	ws.Plan.AllocatedResources = nil
+	ws.Plan.ResourcesResizingChecked = true
 
 	if decision := s.decision(); decision != nil {
 		s.recordRuntime(decision.Runtime())

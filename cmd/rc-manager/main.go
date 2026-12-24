@@ -53,6 +53,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
 	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
 	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
@@ -361,6 +362,10 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		{
 			Name:  credentialctrl.Name,
 			Setup: credentialctrl.SetupWithManager,
+		},
+		{
+			Name:  runtimedefinitionctrl.Name,
+			Setup: runtimedefinitionctrl.SetupWithManager,
 		},
 		{
 			Name: "repositories-repository",

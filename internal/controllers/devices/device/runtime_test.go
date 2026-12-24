@@ -34,13 +34,16 @@ import (
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const testRuntimeClass = "gvisor"
 
+// sampleRuntimeDefinition returns an accepted RuntimeDefinition that matches
+// testRuntimeClass.
 func sampleRuntimeDefinition(name string) *configsv1alpha1.RuntimeDefinition {
-	return &configsv1alpha1.RuntimeDefinition{
+	return k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 		Name:       name,
 		Generation: 1,
 		Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -50,7 +53,7 @@ func sampleRuntimeDefinition(name string) *configsv1alpha1.RuntimeDefinition {
 				},
 			},
 		},
-	}
+	})
 }
 
 func gvisorDevice(name string) *devicesv1alpha1.Device {
@@ -85,6 +88,8 @@ func editRuntimeDefinition(t *testing.T, h *harness, name string, mutate func(*c
 	mutate(&def)
 	def.Generation++
 	require.NoError(t, h.base.Update(h.ctx, &def))
+	// The RuntimeDefinition controller accepts the new generation.
+	require.NoError(t, h.base.Status().Update(h.ctx, k8stest.AcceptRuntimeDefinition(&def)))
 }
 
 func disableHostUsers(def *configsv1alpha1.RuntimeDefinition) {

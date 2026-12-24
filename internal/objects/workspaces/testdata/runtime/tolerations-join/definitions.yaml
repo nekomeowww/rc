@@ -15,3 +15,11 @@ spec:
       - key: pool.example.com/definition
         operator: Exists
         effect: NoSchedule
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 3
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

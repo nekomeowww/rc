@@ -21,13 +21,9 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -128,27 +124,4 @@ func runtimeDefinitionMapper(reader client.Reader) func(context.Context, ...*con
 
 func hasGlob(pattern string) bool {
 	return strings.ContainsAny(pattern, "*?[")
-}
-
-// runtimeDefinitionChanged passes RuntimeDefinition events that can change a
-// resolution: create, delete, a spec change, and a change of Accepted.
-var runtimeDefinitionChanged = predicate.Funcs{
-	UpdateFunc: func(e event.UpdateEvent) bool {
-		if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
-			return true
-		}
-
-		before, okOld := e.ObjectOld.(*configsv1alpha1.RuntimeDefinition)
-		after, okNew := e.ObjectNew.(*configsv1alpha1.RuntimeDefinition)
-		if !okOld || !okNew {
-			return false
-		}
-
-		accepted := configsv1alpha1.RuntimeDefinitionConditionAccepted
-
-		return !equality.Semantic.DeepEqual(
-			meta.FindStatusCondition(before.Status.Conditions, accepted),
-			meta.FindStatusCondition(after.Status.Conditions, accepted),
-		)
-	},
 }

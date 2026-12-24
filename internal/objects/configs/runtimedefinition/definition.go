@@ -19,6 +19,9 @@ package runtimedefinition
 import (
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -38,14 +41,12 @@ type Definition struct {
 	NotAccepted string
 }
 
-// NewDefinitions converts RuntimeDefinitions into resolver inputs and compiles
-// each match.when. A definition whose expression does not compile is not
-// accepted, with the compile error as the reason.
-//
-// TODO: compiling here stands in for the RuntimeDefinition controller's
-// Accepted condition. Ticket T2b adds the controller; then this reads
-// Accepted=True at the current generation instead of compiling, and an
-// expression that fails to compile is reported on the definition itself.
+// NewDefinitions converts RuntimeDefinitions into resolver inputs. Only a
+// definition with Accepted=True at its current generation is a candidate;
+// every other definition is not accepted, with the reason taken from its
+// Accepted condition. The RuntimeDefinition controller compiles match.when
+// when it validates a definition, and compiled programs are cached by
+// expression, so NewDefinitions does not compile an expression again.
 func NewDefinitions(defs []configsv1alpha1.RuntimeDefinition) []Definition {
 	out := make([]Definition, 0, len(defs))
 
@@ -57,17 +58,45 @@ func NewDefinitions(defs []configsv1alpha1.RuntimeDefinition) []Definition {
 			Priority:     item.Spec.Priority,
 			UpdatePolicy: item.Spec.EffectiveUpdatePolicy(),
 			Spec:         item.Spec.ToDefinition(),
+			NotAccepted:  notAcceptedReason(item),
 		}
 
-		match, err := managerconfig.CompileRuntimeMatch(&item.Spec.Match)
-		if err != nil {
-			def.NotAccepted = fmt.Sprintf("spec.match.when: %v", err)
-			match = managerconfig.CompileStaticRuntimeMatch(&item.Spec.Match)
+		def.Match = managerconfig.CompileStaticRuntimeMatch(&item.Spec.Match)
+
+		if def.NotAccepted == "" {
+			match, err := managerconfig.CompileRuntimeMatch(&item.Spec.Match)
+			if err != nil {
+				// NOTICE: an accepted expression fails to compile here only
+				// while a manager with a different CEL environment runs before
+				// its controller has re-validated the definition (for example
+				// during a rolling upgrade). Not accepting it is the safe side.
+				def.NotAccepted = fmt.Sprintf("spec.match.when: %v", err)
+			} else {
+				def.Match = match
+			}
 		}
 
-		def.Match = match
 		out = append(out, def)
 	}
 
 	return out
+}
+
+// notAcceptedReason returns "" when def is Accepted=True at its current
+// generation, and otherwise why it is not a candidate.
+func notAcceptedReason(def *configsv1alpha1.RuntimeDefinition) string {
+	cond := meta.FindStatusCondition(def.Status.Conditions, configsv1alpha1.RuntimeDefinitionConditionAccepted)
+
+	switch {
+	case cond == nil:
+		return "RuntimeDefinition has not been validated yet"
+	case cond.ObservedGeneration != def.Generation:
+		return fmt.Sprintf("RuntimeDefinition generation %d has not been validated yet", def.Generation)
+	case cond.Status == metav1.ConditionTrue:
+		return ""
+	case cond.Message != "":
+		return cond.Message
+	default:
+		return "RuntimeDefinition is not accepted: " + cond.Reason
+	}
 }

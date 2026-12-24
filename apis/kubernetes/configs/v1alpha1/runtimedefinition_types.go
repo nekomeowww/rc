@@ -69,9 +69,23 @@ const (
 	RuntimeDefinitionUpdatePolicyPin RuntimeDefinitionUpdatePolicy = "Pin"
 )
 
-// RuntimeDefinitionConditionAccepted reports whether a RuntimeDefinition is
-// valid and therefore a candidate for the workloads it selects.
-const RuntimeDefinitionConditionAccepted = "Accepted"
+const (
+	// RuntimeDefinitionConditionAccepted reports whether a RuntimeDefinition
+	// is valid and therefore a candidate for the workloads it selects. Only
+	// Accepted=True at the current generation makes a definition a candidate.
+	RuntimeDefinitionConditionAccepted = "Accepted"
+	// RuntimeDefinitionConditionReady is derived from Accepted.
+	RuntimeDefinitionConditionReady = "Ready"
+)
+
+const (
+	// RuntimeDefinitionReasonAccepted is the reason of Accepted=True.
+	RuntimeDefinitionReasonAccepted = "Accepted"
+	// RuntimeDefinitionReasonInvalid is the reason of Accepted=False. The
+	// message lists every invalid field, for example a match.when expression
+	// that does not compile against the manager's CEL environment.
+	RuntimeDefinitionReasonInvalid = "Invalid"
+)
 
 // RuntimeDefinitionSpec defines the desired state of RuntimeDefinition.
 type RuntimeDefinitionSpec struct {
@@ -136,12 +150,9 @@ func (s *RuntimeDefinitionSpec) EffectiveUpdatePolicy() RuntimeDefinitionUpdateP
 // RuntimeDefinitionStatus defines the observed state of RuntimeDefinition.
 type RuntimeDefinitionStatus struct {
 	// conditions represent the current state of the RuntimeDefinition
-	// resource. Accepted=True means the definition is valid and is a candidate
-	// for the workloads it selects.
-	//
-	// TODO: no controller sets Accepted yet. Until the RuntimeDefinition
-	// controller exists, the resolver's callers compile match.when
-	// themselves and treat a compile failure as not accepted.
+	// resource. The RuntimeDefinition controller sets Accepted. Accepted=True
+	// at the current generation means the definition is valid and is a
+	// candidate for the workloads it selects. Ready is derived from Accepted.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

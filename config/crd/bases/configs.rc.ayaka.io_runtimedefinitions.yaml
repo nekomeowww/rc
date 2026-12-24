@@ -1256,11 +1256,9 @@ spec:
               conditions:
                 description: |-
                   conditions represent the current state of the RuntimeDefinition
-                  resource. Accepted=True means the definition is valid and is a candidate
-                  for the workloads it selects.
-
-                  controller exists, the resolver's callers compile match.when
-                  themselves and treat a compile failure as not accepted.
+                  resource. The RuntimeDefinition controller sets Accepted. Accepted=True
+                  at the current generation means the definition is valid and is a
+                  candidate for the workloads it selects. Ready is derived from Accepted.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

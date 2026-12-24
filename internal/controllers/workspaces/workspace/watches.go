@@ -25,13 +25,11 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -42,6 +40,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
@@ -157,7 +156,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForClaimEvent),
 			builder.WithPredicates(claimWarningEvents())).
 		Watches(&configsv1alpha1.RuntimeDefinition{}, reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
-			builder.WithPredicates(runtimeDefinitionChanged()))
+			builder.WithPredicates(runtimedefinitionctrl.ResolverInputChanged()))
 
 	if reconcilex.HasGVK(mgr, resourcev1.SchemeGroupVersion.WithKind("ResourceClaimTemplate")) {
 		ctrlBuilder = ctrlBuilder.Owns(&resourcev1.ResourceClaimTemplate{})
@@ -316,35 +315,6 @@ func (r *WorkspaceReconciler) workspaceForClaimEvent(ctx context.Context, obj cl
 	}
 
 	return []reconcile.Request{{Namespace: claim.Namespace, Name: owner.Name}}
-}
-
-// runtimeDefinitionChanged passes a RuntimeDefinition whose spec or Accepted
-// condition changed: either can change which definition applies.
-func runtimeDefinitionChanged() predicate.Predicate {
-	return predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
-				return true
-			}
-
-			before, okOld := e.ObjectOld.(*configsv1alpha1.RuntimeDefinition)
-			after, okNew := e.ObjectNew.(*configsv1alpha1.RuntimeDefinition)
-			if !okOld || !okNew {
-				return true
-			}
-
-			accepted := func(def *configsv1alpha1.RuntimeDefinition) metav1.ConditionStatus {
-				cond := meta.FindStatusCondition(def.Status.Conditions, configsv1alpha1.RuntimeDefinitionConditionAccepted)
-				if cond == nil {
-					return metav1.ConditionUnknown
-				}
-
-				return cond.Status
-			}
-
-			return accepted(before) != accepted(after)
-		},
-	}
 }
 
 // workspacesForRuntimeDefinition wakes the Workspaces whose Pod runs on the

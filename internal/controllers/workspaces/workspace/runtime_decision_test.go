@@ -33,15 +33,16 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const testPoolKey = "pool.example.com/name"
 
-// newPoolDefinition returns a RuntimeDefinition that selects every Workspace
-// and places its Pod on a node pool.
+// newPoolDefinition returns an accepted RuntimeDefinition that selects every
+// Workspace and places its Pod on a node pool.
 func newPoolDefinition(name, pool string, policy configsv1alpha1.RuntimeDefinitionUpdatePolicy) *configsv1alpha1.RuntimeDefinition {
-	return &configsv1alpha1.RuntimeDefinition{
+	return k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
 		Name:       name,
 		Generation: 1,
 		Spec: configsv1alpha1.RuntimeDefinitionSpec{
@@ -50,7 +51,7 @@ func newPoolDefinition(name, pool string, policy configsv1alpha1.RuntimeDefiniti
 				NodeSelector: map[string]string{testPoolKey: pool},
 			},
 		},
-	}
+	})
 }
 
 // drainEvents returns the Events recorded so far as "Type Reason Note".
@@ -284,7 +285,10 @@ func TestRuntimeDecision(t *testing.T) {
 		t.Parallel()
 
 		fixture, recorder := start(t)
-		invalid := newPoolDefinition("invalid", "a", configsv1alpha1.RuntimeDefinitionUpdatePolicyPin)
+		invalid := k8stest.RejectRuntimeDefinition(
+			newPoolDefinition("invalid", "a", configsv1alpha1.RuntimeDefinitionUpdatePolicyPin),
+			"spec.match.when: Invalid value: \"this is not valid CEL !!!\"",
+		)
 		invalid.Spec.Match.When = "this is not valid CEL !!!"
 		require.NoError(t, fixture.client.Create(fixture.ctx, invalid))
 

@@ -42,6 +42,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/datad/grpc/clients/devicesv1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -266,7 +267,7 @@ func (r *DeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&configsv1alpha1.RuntimeDefinition{},
 			reconcilex.NewWatchHandler(runtimeDefinitionMapper(mgr.GetClient())),
-			builder.WithPredicates(runtimeDefinitionChanged),
+			builder.WithPredicates(runtimedefinitionctrl.ResolverInputChanged()),
 		).
 		Watches(
 			&devicesv1alpha1.DeviceDefinition{},

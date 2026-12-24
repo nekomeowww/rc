@@ -22,13 +22,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/protobuf/types/known/timestamppb"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
@@ -169,52 +166,4 @@ func TestRuntimeDefinitionMapper(t *testing.T) {
 		reqs := runtimeDefinitionMapper(newReader(t, devs()...))(t.Context(), sampleRuntimeDefinition("none"))
 		assert.Len(t, reqs, len(devs()))
 	})
-}
-
-func TestRuntimeDefinitionChanged(t *testing.T) {
-	t.Parallel()
-
-	accepted := func(generation int64, status metav1.ConditionStatus) *configsv1alpha1.RuntimeDefinition {
-		def := sampleRuntimeDefinition("rdef")
-		def.Generation = generation
-		def.Status.Conditions = []metav1.Condition{
-			{
-				Type:   configsv1alpha1.RuntimeDefinitionConditionAccepted,
-				Status: status,
-			},
-		}
-
-		return def
-	}
-
-	for _, tc := range []struct {
-		name     string
-		old, new *configsv1alpha1.RuntimeDefinition
-		want     bool
-	}{
-		{
-			name: "fires on a spec change",
-			old:  accepted(1, metav1.ConditionTrue),
-			new:  accepted(2, metav1.ConditionTrue),
-			want: true,
-		},
-		{
-			name: "fires on an Accepted change",
-			old:  accepted(1, metav1.ConditionUnknown),
-			new:  accepted(1, metav1.ConditionTrue),
-			want: true,
-		},
-		{
-			name: "ignores a resync",
-			old:  accepted(1, metav1.ConditionTrue),
-			new:  accepted(1, metav1.ConditionTrue),
-			want: false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tc.want, runtimeDefinitionChanged.Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.new}))
-		})
-	}
 }

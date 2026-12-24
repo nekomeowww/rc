@@ -25,6 +25,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -554,4 +555,47 @@ func TestWorktreeCloneLargerThanSourceWithoutExpansionRequestsTheFullSize(t *tes
 func quantityPointer(value string) *resource.Quantity {
 	quantity := resource.MustParse(value)
 	return &quantity
+}
+
+// ROOT CAUSE:
+//
+// A Worktree whose clone could never be planned, for example one smaller
+// than its source, acquired the clone reservation, failed the plan, and
+// released the reservation on every pass. The Lease change started the next
+// pass, so the unchanged spec wrote the access Lease in a loop.
+//
+// The plan is now checked against the cached source before the reservation
+// is acquired, and confirmed against the live source after admission.
+func TestWorktreeClonePlanFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not write the access Lease for a clone smaller than its source", func(t *testing.T) {
+		t.Parallel()
+
+		base, _, _, worktree := cloneStorageFixture(t)
+		worktree.Spec.Storage = &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantityPointer("50Gi")}
+		require.NoError(t, base.Update(t.Context(), worktree))
+
+		counter := k8stest.NewCallCounter()
+		c := counter.Wrap(base)
+		reconciler := newReconciler(t, c, c)
+		key := client.ObjectKeyFromObject(worktree)
+
+		for range 3 {
+			_, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+
+		require.NoError(t, base.Get(t.Context(), key, worktree))
+		assert.Equal(t, worktrees.SizeTooSmall, meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady).Reason)
+
+		counter.Reset()
+
+		for range 2 {
+			_, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+
+		assert.Zero(t, counter.Snapshot().ObjectWrites(), "an unchanged invalid spec writes nothing")
+	})
 }

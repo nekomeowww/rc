@@ -206,6 +206,16 @@ func expand(req *pass, claim *corev1.PersistentVolumeClaim) (bool, reconcilex.Ob
 	return false, reconcilex.Observation{}, nil
 }
 
+// planFailure reports a clone that cannot be planned. A retryable failure
+// waits for the source volume's events.
+func planFailure(planErr *worktrees.PlanError) reconcilex.Observation {
+	if planErr.Retryable() {
+		return reconcilex.Unknown(planErr.Reason, "%s", planErr.Message)
+	}
+
+	return reconcilex.Unhealthy(planErr.Reason, "%s", planErr.Message)
+}
+
 // createClone admits the clone against the Repository, plans the child
 // volume from the actual source volume, and creates it. Repository state is
 // an input to creation only: an existing child recovers even when its
@@ -236,6 +246,25 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 		}
 
 		return reconcilex.Unhealthy(repositoryaccess.FailedReason, "%s", message), nil
+	}
+
+	// A clone the cached source already rejects is reported without the
+	// reservation: acquiring and releasing it for an unchanged spec would
+	// change the Lease, and that change would start the same pass again. A
+	// change of the source, the Repository, or the Worktree wakes this pass.
+	cachedSource, err := req.Get[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: repository.Status.VolumeClaimName})
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	_, cachedPlanErr := worktrees.PlanClone(cachedSource, repository, worktree.Spec.Storage)
+	if cachedPlanErr != nil {
+		err := releaseClone(req.Pass)
+		if err != nil {
+			return reconcilex.Observation{}, err
+		}
+
+		return planFailure(cachedPlanErr), nil
 	}
 
 	holder := repoobj.CloneHolder(worktree)
@@ -270,12 +299,7 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 			return reconcilex.Observation{}, fmt.Errorf("release Worktree clone reservation: %w", err)
 		}
 
-		if planErr.Retryable() {
-			// The source volume's events wake this pass.
-			return reconcilex.Unknown(planErr.Reason, "%s", planErr.Message), nil
-		}
-
-		return reconcilex.Unhealthy(planErr.Reason, "%s", planErr.Message), nil
+		return planFailure(planErr), nil
 	}
 
 	expandable, err := allowsVolumeExpansion(req.Pass, plan.StorageClassName)

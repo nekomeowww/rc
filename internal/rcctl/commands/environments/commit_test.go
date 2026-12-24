@@ -27,11 +27,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -550,5 +552,47 @@ func TestCommitEnvironment(t *testing.T) {
 		err := commitEnvironment(cmd, c.kube, proposer, fakeCommitTerminal{}, client.ObjectKey{Name: "py", Namespace: testNamespace}, commitOptions{yes: true})
 
 		require.ErrorContains(t, err, "session file is invalid")
+	})
+}
+
+func TestWaitCommitted(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// waitCommitted stopped on a hard-coded list of Committed reasons that
+	// lacked EnvSpecConflict. When another object owns the default
+	// <environment>-envspec ConfigMap, the controller refuses the commit with
+	// that reason, and the CLI polled until it was cancelled.
+	//
+	// waitCommitted now asks workspacesv1alpha1.IsEnvironmentCommitRejection,
+	// the list the controller's reasons are defined with.
+	t.Run("stops on an EnvSpec ownership conflict", func(t *testing.T) {
+		t.Parallel()
+
+		environment := &workspacesv1alpha1.WorkspaceEnvironment{
+			Name:       "py",
+			Namespace:  testNamespace,
+			Generation: 2,
+			Spec:       workspacesv1alpha1.WorkspaceEnvironmentSpec{Commit: 1},
+			Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{
+				Conditions: []metav1.Condition{{
+					Type:               workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted,
+					Status:             metav1.ConditionFalse,
+					Reason:             workspacesv1alpha1.EnvironmentReasonEnvSpecConflict,
+					Message:            "ConfigMap py-envspec belongs to something else",
+					ObservedGeneration: 2,
+				}},
+			},
+		}
+		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		_, err := waitCommitted(ctx, kube, client.ObjectKeyFromObject(environment), 1)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+		assert.Contains(t, err.Error(), "environment commit rejected: ConfigMap py-envspec belongs to something else")
 	})
 }

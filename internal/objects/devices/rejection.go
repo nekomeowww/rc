@@ -25,6 +25,10 @@ type Rejection struct { //nolint:errname // mirrors runtimedefinition.Rejection;
 	Reason string
 	// Message explains the rejection to the user.
 	Message string
+	// Candidates names the accepted RuntimeDefinitions that select the
+	// Device, as runtimedefinition.Decision.Candidates, when the rejection
+	// happened after RuntimeDefinition resolution.
+	Candidates []string
 }
 
 func (r *Rejection) Error() string {

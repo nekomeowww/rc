@@ -550,11 +550,8 @@ func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey
 		}
 
 		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
-		if condition != nil && condition.ObservedGeneration == current.Generation {
-			switch condition.Reason {
-			case "NoDraft", "ActiveProcesses", "DraftMissing", "InvalidPendingCommit", "UnsupportedRuntime", "UnsupportedEnvSpecFields", "OverlaysNeedPrefix", "CaptureFailed":
-				return false, fmt.Errorf("environment commit rejected: %s", condition.Message)
-			}
+		if condition != nil && condition.ObservedGeneration == current.Generation && workspacesv1alpha1.IsEnvironmentCommitRejection(condition.Reason) {
+			return false, fmt.Errorf("environment commit rejected: %s", condition.Message)
 		}
 
 		return false, nil

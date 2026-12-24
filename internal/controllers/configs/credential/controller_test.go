@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -99,7 +100,7 @@ func newFixture(t *testing.T, objs ...client.Object) *fixture {
 		cached.Wrap(base),
 		reconcilex.WithLiveReader(live.Wrap(base)),
 		reconcilex.WithScheme(base.Scheme()),
-	))
+	), reconcilex.WithClock(clocktesting.NewFakePassiveClock(time.Now())))
 	require.NoError(t, err)
 
 	return &fixture{

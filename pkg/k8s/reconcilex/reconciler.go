@@ -200,6 +200,16 @@ func (r *Reconciler[T]) reconcileLive(pass *Pass[T]) (ctrl.Result, error) {
 
 	conds := r.conditionsOf(pass.obj)
 	ready := r.conditions.DeriveReady(*conds, pass.generation, passErr == nil, passErr)
+
+	// A phase that changed spec through PatchObject moved the object past
+	// the generation the pass observed. Ready keeps describing the observed
+	// generation, and is not True for it on an object that is already newer.
+	if current := pass.obj.GetGeneration(); current != pass.generation && ready.Status == metav1.ConditionTrue {
+		ready.Status = metav1.ConditionUnknown
+		ready.Reason = ReasonNotObserved
+		ready.Message = fmt.Sprintf("Generation %d has not been observed", current)
+	}
+
 	setCondition(conds, ready, pass.now)
 
 	if passErr == nil && r.observedGenerationOf != nil {
@@ -283,7 +293,14 @@ func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error
 		return ctrl.Result{}, nil
 	}
 
-	return ctrl.Result{RequeueAfter: pass.requeueAt.Sub(pass.now)}, nil
+	// Measure from the end of the pass, not from Pass.Now: the time the
+	// phases took after setting the deadline would otherwise push the next
+	// pass past it.
+	//
+	// Source: https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/internal/controller/controller.go#L498
+	// NOTICE: controller-runtime requeues only for a positive RequeueAfter,
+	// so a deadline the pass outlasted becomes the smallest positive one.
+	return ctrl.Result{RequeueAfter: max(pass.requeueAt.Sub(r.clock.Now()), time.Nanosecond)}, nil
 }
 
 // runTable builds the pass state and runs the phases in order.
@@ -309,10 +326,15 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 			setCondition(conds, set.build(phase.Owns, o, pass.generation), pass.now)
 		}
 	}
-	reportFailure := func(err error) {
-		if phaseErr, ok := errors.AsType[*PhaseError](err); ok {
+	// reportFailure reports a Fail on the owned condition and says whether
+	// err was one.
+	reportFailure := func(err error) bool {
+		phaseErr, ok := errors.AsType[*PhaseError](err)
+		if ok {
 			report(Unhealthy(phaseErr.Reason, "%s", phaseErr.Err.Error()))
 		}
+
+		return ok
 	}
 
 	var observed Observation
@@ -356,8 +378,12 @@ func runPhase[T client.Object, S any](pass *Pass[T], set ConditionSet, conds *[]
 		}
 
 		if err != nil {
-			report(observed)
-			reportFailure(err)
+			// A Fail replaces the observation. Reporting both would flip the
+			// condition twice and move LastTransitionTime on every retry of
+			// the same failure.
+			if !reportFailure(err) {
+				report(observed)
+			}
 
 			return err
 		}

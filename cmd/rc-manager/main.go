@@ -52,6 +52,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
 	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
 	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
@@ -362,6 +363,10 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Client: mgr.GetClient(),
 				Scheme: mgr.GetScheme(),
 			}).SetupWithManager,
+		},
+		{
+			Name:  runtimedefinitionctrl.Name,
+			Setup: runtimedefinitionctrl.SetupWithManager,
 		},
 		{
 			Name: "repositories-repository",

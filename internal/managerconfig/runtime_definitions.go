@@ -17,6 +17,10 @@ limitations under the License.
 package managerconfig
 
 import (
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation/field"
+
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 )
 
@@ -54,4 +58,28 @@ func CompileStaticRuntimeMatch(match *configsv1alpha1.RuntimeDefinitionMatch) Ru
 // Matches reports whether the match selects the workload described by ctx.
 func (m RuntimeMatcher) Matches(ctx EvalContext) bool {
 	return m.rule.matches(ctx)
+}
+
+// ValidateRuntimeMatch checks match under fldPath: its namespace and
+// RuntimeClass glob patterns, and its when expression against the manager's
+// CEL environment. A when expression that compiles is cached, so a later
+// CompileRuntimeMatch of the same expression does not compile it again.
+func ValidateRuntimeMatch(match *configsv1alpha1.RuntimeDefinitionMatch, fldPath *field.Path) field.ErrorList {
+	if match == nil {
+		return nil
+	}
+
+	var errs field.ErrorList
+
+	errs = append(errs, validateGlobPatterns(match.Namespaces, fldPath.Child("namespaces"))...)
+	errs = append(errs, validateGlobPatterns(match.RuntimeClasses, fldPath.Child("runtimeClasses"))...)
+
+	if strings.TrimSpace(match.When) != "" {
+		_, err := compileWhenExpression(match.When)
+		if err != nil {
+			errs = append(errs, field.Invalid(fldPath.Child("when"), match.When, err.Error()))
+		}
+	}
+
+	return errs
 }

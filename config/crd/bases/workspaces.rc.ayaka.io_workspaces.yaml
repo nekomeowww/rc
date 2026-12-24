@@ -3231,7 +3231,7 @@ spec:
                         mode:
                           description: |-
                             mode is the Capability mode the Feature runs in, for example
-                            "unprivileged" for docker.
+                            "Unprivileged" for docker.
                           type: string
                         name:
                           description: name is the Feature.

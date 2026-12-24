@@ -52,7 +52,7 @@ type mountBlockRunner struct {
 // Design:
 //   - Runs as a Kubernetes Native Sidecar (`restartPolicy: Always`) in Linux
 //     Pods that attach any raw Block PVC (such as virtio-blk under Kata).
-//   - Delegates ext4 format/mount/resize/chown to internal/runtime/blockdev,
+//   - Delegates ext4 format/mount/resize/chown to pkg/blockdev,
 //     writes --ready-file so the Pod's startupProbe unblocks sibling
 //     containers, and cleanly syncs + unmounts on SIGTERM/SIGINT.
 func newMountBlockCommand() *cobra.Command {

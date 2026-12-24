@@ -263,7 +263,7 @@ type AssetProvenance struct {
 }
 
 // NOTICE: reservedInternalLifecyclePort matches
-// internal/datad/sandbox/device.DefaultInternalLifecyclePort; pkg/ packages
+// internal/common/podmanifest.DefaultInternalLifecyclePort; pkg/ packages
 // cannot import internal/.
 const reservedInternalLifecyclePort int32 = 44774
 

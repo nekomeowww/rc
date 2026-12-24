@@ -837,6 +837,56 @@ func TestRetentionDeletionFence(t *testing.T) {
 			persisted, _ = reconcileLifecycle(t, kubeClient, now)
 			assert.False(t, persisted.DeletionTimestamp.IsZero(), "the retried pass deletes behind the same fence")
 		})
+
+		t.Run("a failed fence write issues no delete", func(t *testing.T) {
+			t.Parallel()
+
+			workspace := lifecycleWorkspace(now)
+			workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
+			scheme := newTestScheme(t)
+			failStatus := true
+			deletes := 0
+			isWorkspace := func(obj client.Object) bool {
+				_, ok := obj.(*workspacesv1alpha1.Workspace)
+				return ok
+			}
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if isWorkspace(obj) && failStatus {
+						return errors.New("injected status write failure")
+					}
+
+					return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if isWorkspace(obj) && failStatus {
+						return errors.New("injected status write failure")
+					}
+
+					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if isWorkspace(obj) {
+						deletes++
+					}
+
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).Build()
+			_, err := (withRetentionDefaults(t, &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Clock: clocktesting.NewFakeClock(now)})).Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+			require.ErrorContains(t, err, "injected status write failure")
+			assert.Zero(t, deletes, "no delete without a persisted fence")
+
+			persisted := new(workspacesv1alpha1.Workspace)
+			require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), persisted))
+			assert.False(t, persisted.Status.ExecutionAdmissionClosed)
+			assert.True(t, persisted.DeletionTimestamp.IsZero())
+
+			failStatus = false
+			persisted, _ = reconcileLifecycle(t, kubeClient, now)
+			assert.False(t, persisted.DeletionTimestamp.IsZero(), "the retried pass writes the fence and deletes")
+			assert.Equal(t, 1, deletes)
+		})
 	})
 }
 

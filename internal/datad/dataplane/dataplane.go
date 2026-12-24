@@ -14,7 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+// Package dataplane wires the Pod-side Data Plane servers (OpenSandbox
+// execd, E2B envd, and SSH) to the rc-kube Supervisor: their flags, their
+// SPIFFE mTLS source, and their registration with rc-kube serve.
+package dataplane
 
 import (
 	"context"
@@ -33,10 +36,10 @@ import (
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-// dataPlaneOptions configures the in-Pod mTLS Data Plane listeners
+// Options configures the in-Pod mTLS Data Plane listeners
 // (OpenSandbox execd, E2B envd, and SSH) and SPIFFE Workload API or
 // SPIFFE Filesystem Delivery auth.
-type dataPlaneOptions struct {
+type Options struct {
 	execdListen         string
 	dataPlaneListen     string
 	sshListen           string
@@ -46,7 +49,8 @@ type dataPlaneOptions struct {
 	insecure            bool
 }
 
-func (o *dataPlaneOptions) addFlags(fs *pflag.FlagSet) {
+// AddFlags binds the Data Plane flags of rc-kube serve to o.
+func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.execdListen, "execd-listen", "",
 		"Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")
 	fs.StringVar(&o.dataPlaneListen, "data-plane-listen", "",
@@ -63,11 +67,10 @@ func (o *dataPlaneOptions) addFlags(fs *pflag.FlagSet) {
 		"Serve the Workspace Data Plane without mTLS (for local testing or exec bridges only)")
 }
 
-func (o *dataPlaneOptions) enabled() bool {
-	return o.execdListen != "" || o.dataPlaneListen != "" || o.sshListen != ""
-}
-
-func (o *dataPlaneOptions) register(
+// Register adds one server per configured listener through addServer and
+// returns the cleanup that closes the SPIFFE source. It does nothing when no
+// listener is configured.
+func (o *Options) Register(
 	ctx context.Context,
 	supervisor *rcsupervisor.Supervisor,
 	native podlayout.Runtime,
@@ -160,4 +163,8 @@ func (o *dataPlaneOptions) register(
 	}
 
 	return cleanup, nil
+}
+
+func (o *Options) enabled() bool {
+	return o.execdListen != "" || o.dataPlaneListen != "" || o.sshListen != ""
 }

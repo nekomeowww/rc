@@ -18,7 +18,7 @@ internal/objects/*             Domain object logic & lifecycle helpers scoped by
   workspaces/needy             needy Actor daemon, bridge, and runner specs and daemon demand
 internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
 internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
-internal/datad/*               Data plane: gateway (manager-side Data Plane Gateway); sandbox, envdserver, execdserver, sshserver, deviceserver (Pod-side servers in rc-kube)
+internal/datad/*               Data plane: gateway (manager-side Data Plane Gateway); sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane (Pod-side servers in rc-kube and their wiring)
 internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle, process)
 internal/rckube/*              In-Pod rc-kube daemon (supervisor, actions, dockerlazy, editsession, install, osprocess, shell)
 internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers

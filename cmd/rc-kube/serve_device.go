@@ -19,13 +19,10 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -38,7 +35,6 @@ import (
 const (
 	defaultInternalTokenFile = "/run/rc-internal/token"
 	defaultHardwareListen    = "0.0.0.0:44775"
-	deviceShutdownTimeout    = 5 * time.Second
 )
 
 type fidelityFlag x86sim.Fidelity
@@ -180,12 +176,12 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 		return err
 	}
 
-	assetLinks, err := parseAssetLinks(opts.assetLinksRaw)
+	assetLinks, err := deviceserver.ParseAssetLinks(opts.assetLinksRaw)
 	if err != nil {
 		return err
 	}
 
-	internalToken, err := readTokenFile(opts.internalTokenFile, opts.allowUnauthenticated)
+	internalToken, err := deviceserver.ReadTokenFile(opts.internalTokenFile, opts.allowUnauthenticated)
 	if err != nil {
 		return fmt.Errorf("read internal token file: %w", err)
 	}
@@ -198,7 +194,7 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "rc-kube serve-device: hardware listener disabled because --token-file / RC_DEVICE_TOKEN_FILE is not set\n")
 			hardwareListen = ""
 		} else {
-			hardwareToken, err = readTokenFile(opts.hardwareTokenFile, opts.allowUnauthenticated)
+			hardwareToken, err = deviceserver.ReadTokenFile(opts.hardwareTokenFile, opts.allowUnauthenticated)
 			if err != nil {
 				return fmt.Errorf("read hardware token file: %w", err)
 			}
@@ -222,7 +218,7 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 
 	drv := deviceserver.NewX86SimDriver(drvCfg)
 
-	lifecycleOpts := buildDeviceServerOptions(internalToken, opts.allowUnauthenticated, tracker)
+	lifecycleOpts := deviceserver.BuildServerOptions(internalToken, opts.allowUnauthenticated, tracker)
 	lifecycleSrv, err := deviceserver.NewLifecycleServer(drv, lifecycleOpts...)
 	if err != nil {
 		return fmt.Errorf("create lifecycle gRPC server: %w", err)
@@ -234,7 +230,7 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 	)
 
 	if hardwareListen != "" {
-		hwOpts := buildDeviceServerOptions(hardwareToken, opts.allowUnauthenticated, tracker)
+		hwOpts := deviceserver.BuildServerOptions(hardwareToken, opts.allowUnauthenticated, tracker)
 
 		srv, srvErr := deviceserver.NewHardwareServer(drv, hwOpts...)
 		if srvErr != nil {
@@ -288,131 +284,19 @@ func runServeDevice(cmd *cobra.Command, opts *serveDeviceOptions) error {
 	defer cancelAuto()
 
 	if opts.autoStart {
-		go runDeviceAutoStart(autoCtx, drv, opts.pauseWhenReady, cmd.ErrOrStderr())
+		go deviceserver.RunAutoStart(autoCtx, drv, opts.pauseWhenReady, cmd.ErrOrStderr())
 	}
 
 	select {
 	case <-ctx.Done():
 		cancelAuto()
-		shutdownDeviceServer(drv, lifecycleSrv, hardwareSrv)
+		deviceserver.Shutdown(drv, lifecycleSrv, hardwareSrv)
 
 		return nil
 	case serveErr := <-errCh:
 		cancelAuto()
-		shutdownDeviceServer(drv, lifecycleSrv, hardwareSrv)
+		deviceserver.Shutdown(drv, lifecycleSrv, hardwareSrv)
 
 		return serveErr
-	}
-}
-
-func buildDeviceServerOptions(token string, allowUnauthenticated bool, tracker *deviceserver.ActivityTracker) []deviceserver.ServerOption {
-	opts := []deviceserver.ServerOption{
-		deviceserver.WithActivityTracker(tracker),
-	}
-	if token != "" {
-		opts = append(opts, deviceserver.WithBearerToken(token))
-	} else if allowUnauthenticated {
-		opts = append(opts, deviceserver.WithAllowUnauthenticated())
-	}
-
-	return opts
-}
-
-func readTokenFile(path string, allowUnauthenticated bool) (string, error) {
-	trimmedPath := strings.TrimSpace(path)
-	if trimmedPath == "" {
-		if allowUnauthenticated {
-			return "", nil
-		}
-
-		return "", errors.New("token file path is required unless --allow-unauthenticated is set")
-	}
-
-	data, err := os.ReadFile(trimmedPath) //nolint:gosec // operator-configured token path
-	if err != nil {
-		if os.IsNotExist(err) && allowUnauthenticated {
-			return "", nil
-		}
-
-		return "", fmt.Errorf("read %s: %w", trimmedPath, err)
-	}
-
-	token := strings.TrimSpace(string(data))
-	if token == "" && !allowUnauthenticated {
-		return "", fmt.Errorf("token file %s is empty", trimmedPath)
-	}
-
-	return token, nil
-}
-
-func runDeviceAutoStart(ctx context.Context, drv *deviceserver.X86SimDriver, pauseWhenReady bool, errOut io.Writer) {
-	_, startErr := drv.Start(ctx)
-	if startErr != nil {
-		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: auto-start failed: %v\n", startErr)
-
-		return
-	}
-
-	if !pauseWhenReady {
-		return
-	}
-
-	waitErr := drv.WaitReady(ctx, x86sim.DefaultWaitHomeTimeout)
-	if waitErr != nil {
-		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: wait home before pause failed: %v\n", waitErr)
-
-		return
-	}
-
-	_, pauseErr := drv.PauseIfUnclaimed(ctx)
-	if pauseErr != nil {
-		_, _ = fmt.Fprintf(errOut, "rc-kube serve-device: pause-when-ready failed: %v\n", pauseErr)
-	}
-}
-
-func parseAssetLinks(rawLinks []string) ([]x86sim.AssetLink, error) {
-	links := make([]x86sim.AssetLink, 0, len(rawLinks))
-	for _, raw := range rawLinks {
-		link, err := x86sim.ParseAssetLink(raw)
-		if err != nil {
-			return nil, err
-		}
-
-		links = append(links, link)
-	}
-
-	return links, nil
-}
-
-func shutdownDeviceServer(drv *deviceserver.X86SimDriver, lifecycleSrv, hardwareSrv *grpc.Server) {
-	// Stop gRPC servers first so no concurrent Start/hardware RPCs can race with guest teardown.
-	stopGRPCServer(hardwareSrv)
-	stopGRPCServer(lifecycleSrv)
-
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), deviceShutdownTimeout)
-	defer stopCancel()
-
-	_, _ = drv.Stop(stopCtx)
-}
-
-func stopGRPCServer(srv *grpc.Server) {
-	if srv == nil {
-		return
-	}
-
-	done := make(chan struct{})
-	go func() {
-		srv.GracefulStop()
-		close(done)
-	}()
-
-	timer := time.NewTimer(deviceShutdownTimeout)
-	defer timer.Stop()
-
-	select {
-	case <-done:
-	case <-timer.C:
-		srv.Stop()
-		<-done
 	}
 }

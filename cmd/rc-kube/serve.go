@@ -30,6 +30,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/datad/dataplane"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
 	"github.com/nekomeowww/rc/internal/rckube/editsession"
 	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
@@ -44,7 +45,7 @@ import (
 type serveOptions struct {
 	supervisor supervisorOptions
 	runtime    runtimeOptions
-	dataPlane  dataPlaneOptions
+	dataPlane  dataplane.Options
 }
 
 func newServeCommand() *cobra.Command {
@@ -61,7 +62,7 @@ func newServeCommand() *cobra.Command {
 	flags := command.Flags()
 	opts.supervisor.addFlags(flags)
 	opts.runtime.addFlags(flags)
-	opts.dataPlane.addFlags(flags)
+	opts.dataPlane.AddFlags(flags)
 
 	return command
 }
@@ -196,7 +197,7 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 		})
 	}
 
-	cleanupDataPlane, err := opts.dataPlane.register(command.Context(), supervisor, native, addServer)
+	cleanupDataPlane, err := opts.dataPlane.Register(command.Context(), supervisor, native, addServer)
 	if err != nil {
 		return err
 	}

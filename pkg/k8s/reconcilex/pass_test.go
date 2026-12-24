@@ -82,6 +82,23 @@ func (c *staleCache) thaw() {
 	c.frozen = false
 }
 
+// catchUpGets lets Get read the API server while List stays frozen.
+func (c *staleCache) catchUpGets() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.getsCaughtUp = true
+}
+
+// show puts pod into the frozen snapshot, the way an informer that saw its
+// create but no later write does.
+func (c *staleCache) show(pod *corev1.Pod) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.pods[client.ObjectKeyFromObject(pod)] = pod.DeepCopy()
+}
+
 func (c *staleCache) funcs() interceptor.Funcs {
 	return interceptor.Funcs{
 		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -251,9 +268,8 @@ func TestPassList(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, created)
 
-		cache.mu.Lock()
-		cache.getsCaughtUp = true
-		cache.mu.Unlock()
+		// The informer catches up between the List and the Get of one pass.
+		cache.catchUpGets()
 
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)
@@ -778,9 +794,7 @@ func TestPassExpectationRaces(t *testing.T) {
 		require.NoError(t, <-bDone)
 
 		// The cache now shows the create of x, but not yet its delete.
-		cache.mu.Lock()
-		cache.pods[childKey] = createdChild.DeepCopy()
-		cache.mu.Unlock()
+		cache.show(&createdChild)
 
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)

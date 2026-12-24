@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,15 +38,6 @@ import (
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
-
-func condition(t *testing.T, actor *workspacesv1alpha1.Actor, condType string) metav1.Condition {
-	t.Helper()
-
-	c := meta.FindStatusCondition(actor.Status.Conditions, condType)
-	require.NotNil(t, c, "condition %s", condType)
-
-	return *c
-}
 
 func TestActorPhaseTable(t *testing.T) {
 	t.Parallel()

@@ -258,24 +258,3 @@ func TestReviewSecrets(t *testing.T) {
 		assert.True(t, review.IsReady())
 	})
 }
-
-func TestLabelForCache(t *testing.T) {
-	t.Parallel()
-
-	t.Run("adds the consumer label without dropping other labels", func(t *testing.T) {
-		t.Parallel()
-
-		secret := &corev1.Secret{
-			Name:   plainName,
-			Labels: map[string]string{appLabel: demoValue},
-		}
-
-		labeled := configobj.LabelForCache(secret)
-
-		assert.Equal(t, map[string]string{
-			appLabel:                     demoValue,
-			metadata.LabelSecretConsumer: configobj.SecretConsumerCredentials,
-		}, labeled.Labels)
-		assert.Equal(t, map[string]string{appLabel: demoValue}, secret.Labels, "leave the input unchanged")
-	})
-}

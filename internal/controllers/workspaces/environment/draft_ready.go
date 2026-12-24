@@ -18,7 +18,6 @@ package environmentctrl
 
 import (
 	"cmp"
-	stderrors "errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -141,10 +140,7 @@ func actDraftReady(pass *environmentPass) (reconcilex.Observation, error) {
 		return waiting, err
 	}
 
-	// TODO: workspaceaccess.Upsert still takes the deprecated
-	// reconcilex.Session. Pass it a client when the model helpers move off
-	// Session (T10 of the reconcile redesign).
-	err = workspaceaccess.Upsert(reconcilex.NewSession(pass, pass.Kube()), env.Namespace)
+	err = workspaceaccess.Upsert(pass, pass.Kube().Client(), env.Namespace)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -253,10 +249,8 @@ func createDraft(pass *environmentPass, name string) (reconcilex.Observation, er
 		}
 	}
 
-	// With a fetched source, ValidateCloneSource returns only permanent
-	// rejections, so its retry delay is unused.
-	mode, err := environmentclaims.ValidateCloneSource(env, source, sourceClaim, 0)
-	if rejection, ok := stderrors.AsType[*reconcilex.ConditionError](err); ok {
+	mode, err := environmentclaims.ValidateCloneSource(env, source, sourceClaim)
+	if rejection, ok := conditions.AsBlockedError(err); ok {
 		return reconcilex.Unhealthy(rejection.Reason, "%s", rejection.Message), nil
 	}
 

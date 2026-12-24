@@ -35,13 +35,7 @@ func resizeStorage(pass *environmentPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	// TODO: SyncPVCSize patches the PVC through the deprecated
-	// reconcilex.Session. Split it into a pure expansion plan and a write
-	// in this phase when the Workspace controller moves off it (T3/T10 of
-	// the reconcile redesign).
-	session := reconcilex.NewSession(pass, pass.Kube())
-
-	capacity, condition, err := workspaceobj.SyncPVCSize(session, current, env.Spec.Storage.Size)
+	capacity, condition, err := workspaceobj.SyncPVCSize(pass, pass.Kube().Client(), current, env.Spec.Storage.Size)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -57,7 +51,7 @@ func resizeStorage(pass *environmentPass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	_, _, err = workspaceobj.SyncPVCSize(session, draft, env.Spec.Storage.Size)
+	_, _, err = workspaceobj.SyncPVCSize(pass, pass.Kube().Client(), draft, env.Spec.Storage.Size)
 
 	return reconcilex.Observation{}, err
 }

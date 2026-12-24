@@ -20,6 +20,8 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -29,15 +31,14 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/cfval"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-func requireConditionError(t *testing.T, err error) *reconcilex.ConditionError {
+func requireBlocked(t *testing.T, err error) *conditions.BlockedError {
 	t.Helper()
 
-	condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
-	require.True(t, ok, "expected *reconcilex.ConditionError, got %T (%v)", err, err)
+	condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
+	require.True(t, ok, "expected *conditions.BlockedError, got %T (%v)", err, err)
 
 	return condErr
 }
@@ -82,7 +83,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			HomeVolume:  homeVolumeInput{Existing: cfval.Of(corev1.PersistentVolumeBlock, cfval.SourceObserved)},
 		})
 		assert.Nil(t, plan)
-		rej := requireConditionError(t, err)
+		rej := requireBlocked(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "volumeMode=Block")
 	})
@@ -121,7 +122,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			HomeVolume:         homeVolumeInput{Requested: cfval.Of(corev1.PersistentVolumeFilesystem, cfval.SourceExplicit)},
 			RuntimeDefinitions: k8stest.AcceptRuntimeDefinitions(blockOnlyDef),
 		})
-		rej := requireConditionError(t, err)
+		rej := requireBlocked(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "volumeMode=Filesystem")
 		assert.Contains(t, rej.Message, "use Block")
@@ -144,7 +145,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			Docker:      new(DockerConfig),
 			GPU:         gpu,
 		})
-		rej := requireConditionError(t, err)
+		rej := requireBlocked(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 
 		plan, err := PlanRuntimeDefinition(runtimeDefinitionInput{
@@ -172,7 +173,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			EvalContext: managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass, HasGPU: true},
 			GPU:         gpu,
 		})
-		rej := requireConditionError(t, err)
+		rej := requireBlocked(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Contains(t, rej.Message, "VFIO")
 	})
@@ -184,7 +185,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			OS:     corev1.Linux,
 			Docker: new(DockerConfig),
 		})
-		rej := requireConditionError(t, err)
+		rej := requireBlocked(t, err)
 		assert.Equal(t, runtimedefinition.ReasonFeatureGateRefused, rej.Reason)
 		assert.Contains(t, rej.Message, "docker.allowUnsafeDefaultRuntime")
 
@@ -270,7 +271,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 			EvalContext:      managerconfig.EvalContext{RuntimeClass: testKataRuntimeClass},
 			DataPlaneEnabled: true,
 		})
-		rej := requireConditionError(t, err)
+		rej := requireBlocked(t, err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 		assert.Equal(t, `spec.dataPlane: dataPlane needs mode CSI, but RuntimeClass "kata-clh-runtime-rs" provides PodCertificate`, rej.Message)
 	})
@@ -334,16 +335,16 @@ func TestPlanHomeVolume(t *testing.T) {
 	_, err = planHomeVolume(homeVolumeInput{
 		RestoreFrom: cfval.Inherited(corev1.PersistentVolumeFilesystem),
 	}, blockOnlyClass, def)
-	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, requireConditionError(t, err).Reason)
+	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, requireBlocked(t, err).Reason)
 
 	_, err = planHomeVolume(homeVolumeInput{
 		Requested:   cfval.Explicit(corev1.PersistentVolumeFilesystem),
 		RestoreFrom: cfval.Inherited(corev1.PersistentVolumeBlock),
 	}, blockOnlyClass, def)
-	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, requireConditionError(t, err).Reason)
+	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, requireBlocked(t, err).Reason)
 
 	volume.Modes = nil
 	_, err = planHomeVolume(homeVolumeInput{}, "no-volumes", def)
-	rejection := requireConditionError(t, err)
+	rejection := requireBlocked(t, err)
 	assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rejection.Reason)
 }

@@ -20,7 +20,8 @@ import (
 	"context"
 	stderrors "errors"
 	"testing"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -54,17 +54,6 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func newSession(scheme *runtime.Scheme, cl client.Client, live client.Reader) reconcilex.Session {
-	return reconcilex.NewSession(
-		context.Background(),
-		reconcilex.NewKube(
-			cl,
-			reconcilex.WithLiveReader(live),
-			reconcilex.WithScheme(scheme),
-		),
-	)
-}
-
 func TestFindOneLive(t *testing.T) {
 	t.Parallel()
 
@@ -73,13 +62,12 @@ func TestFindOneLive(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := newSession(scheme, cl, cl)
 
-		claim, err := environmentclaims.FindOneLive(s, testNamespace, "missing")
+		claim, err := environmentclaims.FindOneLive(context.Background(), cl, testNamespace, "missing")
 		require.NoError(t, err)
 		assert.Nil(t, claim)
 
-		claim, err = environmentclaims.FindOneLive(s, testNamespace, "")
+		claim, err = environmentclaims.FindOneLive(context.Background(), cl, testNamespace, "")
 		require.NoError(t, err)
 		assert.Nil(t, claim)
 	})
@@ -93,11 +81,9 @@ func TestFindOneLive(t *testing.T) {
 			Namespace: testNamespace,
 			Status:    corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		}
-		cached := fake.NewClientBuilder().WithScheme(scheme).Build()
 		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
-		s := newSession(scheme, cached, live)
 
-		claim, err := environmentclaims.FindOneLive(s, testNamespace, testSourceClaim)
+		claim, err := environmentclaims.FindOneLive(context.Background(), live, testNamespace, testSourceClaim)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
 		assert.True(t, environmentclaims.IsBound(claim))
@@ -125,9 +111,8 @@ func TestFindOnePrefixLiveOf(t *testing.T) {
 			Annotations:     map[string]string{workspacesv1alpha1.WorkspaceRevisionAnnotation: "4"},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
-		s := newSession(scheme, cl, cl)
 
-		name, claim, err := environmentclaims.FindOnePrefixLiveOf(s, ws, "tools", claimName)
+		name, claim, err := environmentclaims.FindOnePrefixLiveOf(context.Background(), cl, ws, "tools", claimName)
 		require.NoError(t, err)
 		assert.Equal(t, claimName, name)
 		require.NotNil(t, claim)
@@ -156,21 +141,19 @@ func TestValidateCloneSource(t *testing.T) {
 	t.Run("rejects empty source name permanently", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := environmentclaims.ValidateCloneSource(env, "", nil, 2*time.Second)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		_, err := environmentclaims.ValidateCloneSource(env, "", nil)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, condErr.Reason)
-		assert.Zero(t, condErr.RequeueAfter)
 	})
 
 	t.Run("requeues when source claim does not exist yet", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, nil, 2*time.Second)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, nil)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, "EnvironmentNotReady", condErr.Reason)
-		assert.Equal(t, 2*time.Second, condErr.RequeueAfter)
 	})
 
 	t.Run("rejects claim not owned by environment", func(t *testing.T) {
@@ -180,8 +163,8 @@ func TestValidateCloneSource(t *testing.T) {
 			Name:      testSourceClaim,
 			Namespace: testNamespace,
 		}
-		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, foreign, 2*time.Second)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, foreign)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, condErr.Reason)
 	})
@@ -195,8 +178,8 @@ func TestValidateCloneSource(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{ownerRef},
 			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimLost},
 		}
-		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, lost, 2*time.Second)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, lost)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, condErr.Reason)
 	})
@@ -213,8 +196,8 @@ func TestValidateCloneSource(t *testing.T) {
 			Namespace:       testNamespace,
 			OwnerReferences: []metav1.OwnerReference{ownerRef},
 		}
-		_, err := environmentclaims.ValidateCloneSource(strictEnv, testSourceClaim, fsClaim, 2*time.Second)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		_, err := environmentclaims.ValidateCloneSource(strictEnv, testSourceClaim, fsClaim)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, condErr.Reason)
 	})
@@ -229,7 +212,7 @@ func TestValidateCloneSource(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{ownerRef},
 			Spec:            corev1.PersistentVolumeClaimSpec{VolumeMode: &block},
 		}
-		mode, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, blockClaim, 2*time.Second)
+		mode, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, blockClaim)
 		require.NoError(t, err)
 		assert.Equal(t, corev1.PersistentVolumeBlock, mode)
 	})
@@ -260,7 +243,6 @@ func TestBuildersAndCreate(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := newSession(scheme, cl, cl)
 
 		claim := environmentclaims.New(env, environmentclaims.Inputs{
 			Name:             "environment-dev-draft-2",
@@ -270,7 +252,7 @@ func TestBuildersAndCreate(t *testing.T) {
 			Annotations:      map[string]string{"example.io/digest": "abc"},
 		})
 
-		require.NoError(t, environmentclaims.Create(s, env, claim))
+		require.NoError(t, environmentclaims.Create(context.Background(), cl, env, claim))
 
 		stored := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(claim), stored))
@@ -288,7 +270,7 @@ func TestBuildersAndCreate(t *testing.T) {
 			VolumeMode:       corev1.PersistentVolumeBlock,
 			StorageClassName: "topolvm",
 		})
-		err := environmentclaims.Create(s, env, duplicate)
+		err := environmentclaims.Create(context.Background(), cl, env, duplicate)
 		require.Error(t, err)
 		assert.True(t, apierrors.IsAlreadyExists(err))
 	})

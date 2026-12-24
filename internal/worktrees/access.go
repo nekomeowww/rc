@@ -2,9 +2,7 @@ package worktrees
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,10 +18,6 @@ const (
 	// HoldersAnnotation stores the Worktree hold set: every admitted Workspace
 	// mount and writer, plus the irreversible storage/deletion fence.
 	HoldersAnnotation = metadata.AnnotationWorktreeHolders
-	// Annotations written before the hold set. They are still read, and are
-	// removed by the first hold set write, for one release.
-	legacyMountHoldersAnnotation = metadata.AnnotationWorktreeLegacyMountHolders
-	legacyMountsClosedAnnotation = metadata.AnnotationWorktreeLegacyMountsClosed
 )
 
 // Worktree holder modes. Readers coexist with everything; a writer excludes
@@ -61,39 +55,9 @@ func WorkspaceHolder(workspace *workspacesv1alpha1.Workspace, mode holdset.Mode)
 	return holdset.HolderFor(KindWorkspace, workspace, mode)
 }
 
-// Decode reads the Worktree hold set, merging the legacy mount-holders and
-// mounts-closed annotations. Legacy mount holders were Workspaces of any
-// mode; their write access was a separate Lease, imported by the controller.
+// Decode reads the Worktree hold set.
 func Decode(worktree *repositoriesv1alpha1.Worktree) (holdset.State, error) {
-	state, err := holdset.Decode(worktree, HoldersAnnotation)
-	if err != nil {
-		return holdset.State{}, err
-	}
-
-	if worktree.Annotations[legacyMountsClosedAnnotation] != "" {
-		state.Closed = true
-	}
-
-	if data := worktree.Annotations[legacyMountHoldersAnnotation]; data != "" {
-		tokens := make(map[string]bool)
-
-		err := json.Unmarshal([]byte(data), &tokens)
-		if err != nil {
-			return holdset.State{}, fmt.Errorf("decode legacy Worktree mount holders: %w", err)
-		}
-
-		for token, held := range tokens {
-			uid, name, _ := strings.Cut(token, "/")
-
-			holder := holdset.Holder{Kind: KindWorkspace, Name: name, UID: types.UID(uid), Mode: Read, Since: worktree.CreationTimestamp}
-
-			if _, exists := state.Find(holder.Key()); held && uid != "" && !exists {
-				state.Put(holder)
-			}
-		}
-	}
-
-	return state, nil
+	return holdset.Decode(worktree, HoldersAnnotation)
 }
 
 // MountsClosed reports an irreversible storage/deletion fence. A Worktree whose
@@ -125,9 +89,7 @@ type MountAccess struct {
 func (g MountAccess) Store(key client.ObjectKey, uid types.UID) holdset.AnnotationStore {
 	return holdset.AnnotationStore{
 		Client: g.Client, Reader: g.Reader, Key: key, UID: uid, Annotation: HoldersAnnotation,
-		New:    func() client.Object { return new(repositoriesv1alpha1.Worktree) },
-		Decode: func(obj client.Object) (holdset.State, error) { return Decode(obj.(*repositoriesv1alpha1.Worktree)) },
-		Legacy: []string{legacyMountHoldersAnnotation, legacyMountsClosedAnnotation},
+		New: func() client.Object { return new(repositoriesv1alpha1.Worktree) },
 	}
 }
 

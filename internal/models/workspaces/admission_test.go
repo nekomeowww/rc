@@ -31,15 +31,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-func newSession(cl client.Client) reconcilex.Session {
-	return reconcilex.NewSession(
-		context.Background(),
-		reconcilex.NewKube(cl, reconcilex.WithLiveReader(cl)),
-	)
-}
 
 func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Workspace, *workspacesv1alpha1.WorkspaceExec) {
 	t.Helper()
@@ -78,13 +70,13 @@ func TestAdmission(t *testing.T) {
 			SubResourceUpdate: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, opts ...client.SubResourceUpdateOption) error {
 				current := new(workspacesv1alpha1.Workspace)
 				require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current))
-				require.NoError(t, workspacesmodel.CloseAdmission(reconcilex.NewSession(ctx, reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient))), current))
+				require.NoError(t, workspacesmodel.CloseAdmission(ctx, kubeClient, kubeClient, current))
 
 				return kubeClient.SubResource(subResource).Update(ctx, object, opts...)
 			},
 		}).Build()
 
-		err := workspacesmodel.AdmitExecution(newSession(kubeClient), workspace, process)
+		err := workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process)
 		require.True(t, apierrors.IsConflict(err), "%v", err)
 
 		current := new(workspacesv1alpha1.Workspace)
@@ -99,13 +91,12 @@ func TestAdmission(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace, process).Build()
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
 
-		session := newSession(kubeClient)
-		require.NoError(t, workspacesmodel.CloseAdmission(session, workspace))
+		require.NoError(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace))
 
 		preparedDelete := client.Preconditions{UID: &workspace.UID, ResourceVersion: &workspace.ResourceVersion}
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(session, workspace, process), workspacesmodel.ErrAdmissionClosed)
-		require.NoError(t, workspacesmodel.ReopenAdmission(session, workspace))
-		require.NoError(t, workspacesmodel.AdmitExecution(session, workspace, process))
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process), workspacesmodel.ErrAdmissionClosed)
+		require.NoError(t, workspacesmodel.ReopenAdmission(context.Background(), kubeClient, kubeClient, workspace))
+		require.NoError(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process))
 		require.True(t, apierrors.IsConflict(kubeClient.Delete(context.Background(), workspace, preparedDelete)))
 	})
 
@@ -116,9 +107,8 @@ func TestAdmission(t *testing.T) {
 		replacement := workspace.DeepCopy()
 		replacement.UID = "replacement-uid"
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(replacement, process).Build()
-		session := newSession(kubeClient)
 
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(session, workspace, process), workspacesmodel.ErrAdmissionOwnerChanged)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, workspace, process), workspacesmodel.ErrAdmissionOwnerChanged)
 
 		controller := true
 		process.OwnerReferences = []metav1.OwnerReference{{
@@ -128,7 +118,7 @@ func TestAdmission(t *testing.T) {
 			UID:        workspace.UID,
 			Controller: &controller,
 		}}
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(session, replacement, process), workspacesmodel.ErrAdmissionOwnerChanged)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, kubeClient, replacement, process), workspacesmodel.ErrAdmissionOwnerChanged)
 	})
 
 	t.Run("close fails when server does not persist fence", func(t *testing.T) {
@@ -144,6 +134,6 @@ func TestAdmission(t *testing.T) {
 			},
 		}).Build()
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
-		require.Error(t, workspacesmodel.CloseAdmission(newSession(kubeClient), workspace), "pruned fences must never authorize automatic deletion")
+		require.Error(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace), "pruned fences must never authorize automatic deletion")
 	})
 }

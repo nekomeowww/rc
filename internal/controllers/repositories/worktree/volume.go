@@ -1,0 +1,316 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package worktreectrl
+
+import (
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	"github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
+)
+
+// Reasons of the VolumeReady condition. A storage failure also withdraws
+// Ready through it: deferred Workspaces mount on VolumeReady alone and must
+// not mount a lost or foreign claim.
+const (
+	reasonPending                = "Pending"
+	reasonVolumeReady            = "VolumeReady"
+	reasonProvisioning           = "Provisioning"
+	reasonExpanding              = "Expanding"
+	reasonRepositoryNotFound     = "RepositoryNotFound"
+	reasonRepositoryNotReady     = "RepositoryNotReady"
+	reasonVolumeClaimSpecChanged = "VolumeClaimSpecChanged"
+	reasonVolumeDeleting         = "VolumeDeleting"
+	reasonVolumeDeletionFenced   = "VolumeDeletionFenced"
+	reasonVolumeDeleted          = "VolumeDeleted"
+)
+
+// observeVolume reports the recorded VolumeReady. Act re-derives it; an Act
+// that waits for an event keeps this.
+func observeVolume(req *pass) (reconcilex.Observation, error) {
+	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionVolumeReady), nil
+}
+
+// recorded returns the condition recorded on worktree as an observation.
+func recorded(worktree *repositoriesv1alpha1.Worktree, conditionType string) reconcilex.Observation {
+	condition := meta.FindStatusCondition(worktree.Status.Conditions, conditionType)
+
+	switch {
+	case condition == nil:
+		return reconcilex.Unknown(reasonPending, "Condition %s has not been reconciled", conditionType)
+	case condition.Status == metav1.ConditionTrue:
+		return reconcilex.Healthy(condition.Reason, "%s", condition.Message)
+	case condition.Status == metav1.ConditionFalse:
+		return reconcilex.Unhealthy(condition.Reason, "%s", condition.Message)
+	default:
+		return reconcilex.Unknown(condition.Reason, "%s", condition.Message)
+	}
+}
+
+// reconcileVolume converges the child volume: it clones the Repository once,
+// then protects, and expands the clone. A Worktree whose storage was deleted
+// never clones again.
+func reconcileVolume(req *pass) (reconcilex.Observation, error) {
+	worktree := req.Object()
+
+	claimName, claim, err := volumeclaim.Resolve(req, req.cachedReader(), worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
+
+	// Reading the resolved name through the pass also retires this
+	// controller's create expectation once the cache shows the claim, so a
+	// claim deleted later is not taken for one it just created.
+	expected, getErr := req.Get[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: claimName})
+	if getErr != nil {
+		return reconcilex.Observation{}, getErr
+	}
+
+	if claim == nil && err == nil {
+		// The cache may not show a claim this controller just created.
+		claim = expected
+	}
+
+	// The storage is deleting or gone once the fence is closed, once a
+	// recorded child is missing, or once the owned child is terminating.
+	// Its loss must not silently authorize a new clone from today's
+	// Repository under the same Worktree.
+	if worktrees.MountsClosed(worktree) ||
+		(claim == nil && err == nil && worktree.Status.VolumeClaimName != "") ||
+		(claim != nil && metav1.IsControlledBy(claim, worktree) && !claim.DeletionTimestamp.IsZero()) {
+		return reconcileStorageDeletion(req, claimName)
+	}
+
+	if volumeclaim.IsConflict(err) {
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, "%s", err.Error()), nil
+	}
+
+	if err != nil {
+		return reconcilex.Observation{}, fmt.Errorf("resolve Worktree PersistentVolumeClaim: %w", err)
+	}
+
+	if claim == nil {
+		return createClone(req, claimName)
+	}
+
+	// Existing child storage records its creation-time defaults; parent
+	// expansion and default changes cannot alter a clone. Status is a
+	// repairable projection of this owned child's immutable source.
+	sourceClaimName, sourceErr := worktrees.CloneSourceName(claim)
+	if sourceErr != nil {
+		recordVolume(worktree, claim.Name, "")
+		return reconcilex.Unhealthy(reasonVolumeClaimSpecChanged, "%s", sourceErr.Error()), nil
+	}
+
+	recordVolume(worktree, claim.Name, sourceClaimName)
+
+	err = worktrees.EnsureVolumeProtection(req, req.Kube().Client(), claim)
+	if apierrors.IsConflict(err) {
+		// The claim changed; its update event starts the next pass.
+		return reconcilex.Observation{}, nil
+	}
+
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if !repoobj.WorktreeClaimMatches(claim, worktree.Spec.Storage) {
+		return reconcilex.Unhealthy(reasonVolumeClaimSpecChanged, "Changing the Worktree child volume specification is not supported"), nil
+	}
+
+	if claim.Status.Phase != corev1.ClaimBound {
+		return reconcilex.Unhealthy(reasonProvisioning, "Child volume is provisioning"), nil
+	}
+
+	// A Bound CSI clone is an independent volume. Pending claims retain
+	// admission through source capture.
+	// See https://kubernetes.io/docs/concepts/storage/volume-pvc-datasource/
+	err = releaseClone(req.Pass)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	expanding, observation, err := expand(req, claim)
+	if err != nil || expanding {
+		return observation, err
+	}
+
+	req.claim = claim
+
+	return reconcilex.Healthy(reasonVolumeReady, "Child volume is bound and ready to mount"), nil
+}
+
+// recordVolume records the child volume and its source in status. The
+// checkout path stays as recorded: a checkout started by an older
+// controller may use the legacy nested path.
+func recordVolume(worktree *repositoriesv1alpha1.Worktree, claimName, sourceClaimName string) {
+	worktree.Status.VolumeClaimName = claimName
+	worktree.Status.SourceVolumeClaimName = sourceClaimName
+	worktree.Status.WorktreePath = repoobj.WorktreePath(worktree)
+}
+
+// expand grows a bound clone to the size recorded at creation. It reports
+// whether the expansion is still in progress.
+func expand(req *pass, claim *corev1.PersistentVolumeClaim) (bool, reconcilex.Observation, error) {
+	target, ok := repoobj.WorktreeClaimExpandTarget(claim)
+	if !ok {
+		return false, reconcilex.Observation{}, nil
+	}
+
+	current := claim.Spec.Resources.Requests[corev1.ResourceStorage]
+	if current.Cmp(target) < 0 {
+		next := claim.DeepCopy()
+		next.Spec.Resources.Requests[corev1.ResourceStorage] = target
+
+		err := req.Kube().Client().Patch(req, next, client.MergeFromWithOptions(claim, client.MergeFromWithOptimisticLock{}))
+		if apierrors.IsConflict(err) {
+			// The claim changed; its update event starts the next pass.
+			return true, reconcilex.Observation{}, nil
+		}
+
+		if err != nil {
+			return true, reconcilex.Observation{}, fmt.Errorf("expand Worktree PersistentVolumeClaim: %w", err)
+		}
+
+		logf.FromContext(req).Info("Expanded Worktree PersistentVolumeClaim", "name", claim.Name, "from", current.String(), "to", target.String())
+
+		claim = next
+	}
+
+	if message, expanding := repoobj.WorktreeClaimExpanding(claim, target); expanding {
+		return true, reconcilex.Unhealthy(reasonExpanding, "%s", message), nil
+	}
+
+	return false, reconcilex.Observation{}, nil
+}
+
+// createClone admits the clone against the Repository, plans the child
+// volume from the actual source volume, and creates it. Repository state is
+// an input to creation only: an existing child recovers even when its
+// Repository was replaced or removed.
+func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
+	worktree := req.Object()
+	worktree.Status.WorktreePath = repoobj.WorktreePath(worktree)
+
+	repository, err := req.Get[repositoriesv1alpha1.Repository](client.ObjectKey{Namespace: worktree.Namespace, Name: worktree.Spec.RepositoryRef.Name})
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if repository == nil {
+		worktree.Status.SourceVolumeClaimName = ""
+		return reconcilex.Unhealthy(reasonRepositoryNotFound, "Referenced Repository does not exist"), nil
+	}
+
+	worktree.Status.SourceVolumeClaimName = repository.Status.VolumeClaimName
+
+	// A failed parent needs a user action. Report it instead of waiting, and
+	// drop any reservation so it cannot block the RepositorySync that fixes
+	// it. The Repository watch resumes creation once the parent recovers.
+	if message, failed := repositoryaccess.Failure(repository); failed {
+		err := releaseClone(req.Pass)
+		if err != nil {
+			return reconcilex.Observation{}, err
+		}
+
+		return reconcilex.Unhealthy(repositoryaccess.FailedReason, "%s", message), nil
+	}
+
+	holder := repoobj.CloneHolder(worktree)
+	gate := cloneGate(req.Pass)
+
+	admission, err := gate.Acquire(req, repository, holder, true)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if admission != repositoryaccess.Admitted {
+		// The Repository or its access Lease changes when the parent is
+		// ready and free, which wakes this pass.
+		return reconcilex.Unknown(reasonRepositoryNotReady, "Repository is busy or not ready for cloning"), nil
+	}
+
+	// NOTICE: admission stabilizes rc-managed Repository mutations, and the
+	// clone copies whatever the source holds now, so the actual source is
+	// read outside the cache, after admission.
+	source, err := req.GetLive[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: repository.Status.VolumeClaimName})
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	plan, planErr := worktrees.PlanClone(source, repository, worktree.Spec.Storage)
+	if planErr != nil {
+		// No child was created: a rejected plan must not keep a reservation
+		// that would stop a Repository sync or expansion. The reservation
+		// was taken in this pass, so the cache may not show it yet.
+		err := gate.Release(req, repository, holder.Key())
+		if err != nil {
+			return reconcilex.Observation{}, fmt.Errorf("release Worktree clone reservation: %w", err)
+		}
+
+		if planErr.Retryable() {
+			// The source volume's events wake this pass.
+			return reconcilex.Unknown(planErr.Reason, "%s", planErr.Message), nil
+		}
+
+		return reconcilex.Unhealthy(planErr.Reason, "%s", planErr.Message), nil
+	}
+
+	expandable, err := allowsVolumeExpansion(req.Pass, plan.StorageClassName)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	// NOTICE: a recorded child is the only evidence that this Worktree
+	// already cloned. A cached Worktree from before an earlier creation must
+	// not create a second clone after the first one was lost, so the record
+	// and the child's absence are confirmed outside the cache.
+	live, err := req.GetLive[repositoriesv1alpha1.Worktree](client.ObjectKeyFromObject(worktree))
+	if err != nil || live == nil || live.UID != worktree.UID || live.Status.VolumeClaimName != "" {
+		// A newer Worktree wakes the next pass.
+		return reconcilex.Observation{}, err
+	}
+
+	existing, err := req.GetLive[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: claimName})
+	if err != nil || existing != nil {
+		// The claim's create event wakes the next pass.
+		return reconcilex.Observation{}, err
+	}
+
+	claim := repoobj.WorktreeVolumeClaim(worktree, claimName, source.Name, plan, expandable)
+
+	err = req.Create(claim)
+	if err != nil {
+		return reconcilex.Observation{}, fmt.Errorf("create Worktree PersistentVolumeClaim: %w", err)
+	}
+
+	logf.FromContext(req).Info("Created Worktree PersistentVolumeClaim", "name", claim.Name, "repository", repository.Name)
+
+	// The created claim, not this status write, commits the clone identity:
+	// a lost status write is recovered from the claim's source reference.
+	recordVolume(worktree, claim.Name, source.Name)
+
+	return reconcilex.Unhealthy(reasonProvisioning, "Child volume is provisioning"), nil
+}

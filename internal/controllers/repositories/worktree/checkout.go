@@ -1,0 +1,258 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package worktreectrl
+
+import (
+	"fmt"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+)
+
+// Reasons of the CheckoutReady condition.
+const (
+	reasonCheckoutReady        = "CheckoutReady"
+	reasonInitializing         = "Initializing"
+	reasonBootstrapFailed      = "BootstrapFailed"
+	reasonBootstrapJobConflict = "BootstrapJobConflict"
+	reasonWaitingForWorkspace  = "WaitingForWorkspace"
+)
+
+// NOTICE: a finished bootstrap Job is kept for three days for inspection,
+// then Kubernetes deletes it. CheckoutReady stays True without it.
+const bootstrapJobTTLSeconds = int32(3 * 24 * 60 * 60)
+
+// observeCheckout reports the recorded CheckoutReady.
+func observeCheckout(req *pass) (reconcilex.Observation, error) {
+	worktree := req.Object()
+	if req.recordedCheckout == nil && checkedOut(worktree) {
+		return reconcilex.Healthy(reasonCheckoutReady, "Child volume and isolated Git checkout are ready"), nil
+	}
+
+	return recorded(worktree, repositoriesv1alpha1.WorktreeConditionCheckoutReady), nil
+}
+
+// checkedOut reports a recorded checkout. The checkout runs once per
+// Worktree, so the result stays after the bootstrap Job is deleted. A
+// Worktree that lost the record runs the Job again, which skips a volume it
+// already checked out (see repoobj.WorktreeBootstrapScript).
+func checkedOut(worktree *repositoriesv1alpha1.Worktree) bool {
+	return meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+}
+
+// reconcileCheckout runs the bootstrap Job once and records its result. A
+// Worktree of a Temporary Workspace is checked out by the Workspace runtime
+// instead, and this reads the result from its Pods.
+func reconcileCheckout(req *pass) (reconcilex.Observation, error) {
+	worktree := req.Object()
+	deferred := worktrees.Deferred(worktree)
+
+	worktree.Status.JobName = ""
+	if !deferred {
+		worktree.Status.JobName = repoobj.WorktreeBootstrapJobName(worktree)
+	}
+
+	job, err := req.Get[batchv1.Job](client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)})
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if checkedOut(worktree) {
+		return reconcilex.Observation{}, nil
+	}
+
+	if job == nil {
+		if deferred {
+			return observeWorkspaceCheckout(req)
+		}
+
+		return startBootstrap(req)
+	}
+
+	if !metav1.IsControlledBy(job, worktree) {
+		return reconcilex.Unhealthy(reasonBootstrapJobConflict, "A bootstrap Job with the expected name is not owned by this Worktree"), nil
+	}
+
+	if path := job.Annotations[repoobj.WorktreePathAnnotation]; path != "" {
+		worktree.Status.WorktreePath = path
+	}
+
+	if failed := repoobj.JobCondition(job, batchv1.JobFailed); failed != nil && failed.Status == corev1.ConditionTrue {
+		message := failed.Message
+		if message == "" {
+			message = "Worktree bootstrap Job failed"
+		}
+
+		return reconcilex.Unhealthy(reasonBootstrapFailed, "%s", message), nil
+	}
+
+	if complete := repoobj.JobCondition(job, batchv1.JobComplete); complete != nil && complete.Status == corev1.ConditionTrue {
+		return reconcilex.Healthy(reasonCheckoutReady, "Child volume and isolated Git checkout are ready"), nil
+	}
+
+	return reconcilex.Unhealthy(reasonInitializing, "Worktree bootstrap Job is running"), nil
+}
+
+// startBootstrap creates the bootstrap Job. A new Job always checks out in
+// the cloned Repository root, so it records that path, even for a Worktree
+// whose status still names the legacy nested path.
+func startBootstrap(req *pass) (reconcilex.Observation, error) {
+	worktree := req.Object()
+
+	job := repoobj.BuildWorktreeBootstrapJob(worktree, req.claim.Name, req.runnerImage)
+
+	err := oneshot.CreateJob(req.Pass, job)
+	if err != nil {
+		return reconcilex.Observation{}, fmt.Errorf("create Worktree bootstrap Job: %w", err)
+	}
+
+	worktree.Status.WorktreePath = repoobj.WorkerMountPath
+
+	return reconcilex.Unhealthy(reasonInitializing, "Worktree bootstrap Job is running"), nil
+}
+
+// expireBootstrapJob sets the TTL of a finished bootstrap Job once its
+// result is recorded.
+func expireBootstrapJob(req *pass) (reconcilex.Observation, error) {
+	// The Job is the only evidence of the checkout result until status
+	// records it; a TTL that deleted it first would let a restart run the
+	// checkout again on an existing branch.
+	if !resultRecorded(req.recordedCheckout) {
+		return reconcilex.Observation{}, nil
+	}
+
+	worktree := req.Object()
+
+	job, err := req.Get[batchv1.Job](client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)})
+	if err != nil || job == nil || !metav1.IsControlledBy(job, worktree) || !repoobj.JobFinished(job) {
+		return reconcilex.Observation{}, err
+	}
+
+	if job.Spec.TTLSecondsAfterFinished != nil || !job.DeletionTimestamp.IsZero() {
+		return reconcilex.Observation{}, nil
+	}
+
+	next := job.DeepCopy()
+	next.Spec.TTLSecondsAfterFinished = new(bootstrapJobTTLSeconds)
+
+	err = req.Kube().Client().Patch(req, next, client.MergeFromWithOptions(job, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		// A changed Job's event starts the next pass.
+		return reconcilex.Observation{}, nil
+	}
+
+	if err != nil {
+		// NOTICE: the TTL only cleans up. A pass error would turn Ready
+		// Unknown and block every Workspace that mounts this Worktree, so
+		// the failure is logged and the next pass tries again.
+		logf.FromContext(req).Error(err, "Could not set Worktree bootstrap Job TTL", "job", job.Name)
+	}
+
+	return reconcilex.Observation{}, nil
+}
+
+// resultRecorded reports a CheckoutReady condition, as read at the start of
+// the pass, that holds the bootstrap Job's final result.
+func resultRecorded(condition *metav1.Condition) bool {
+	return condition != nil && (condition.Status == metav1.ConditionTrue || condition.Reason == reasonBootstrapFailed)
+}
+
+// observeWorkspaceCheckout reads the checkout result of a Temporary
+// Workspace Worktree from the Pods that mount its child volume.
+func observeWorkspaceCheckout(req *pass) (reconcilex.Observation, error) {
+	worktree := req.Object()
+
+	pods, err := req.List[corev1.PodList](client.InNamespace(worktree.Namespace))
+	if err != nil {
+		return reconcilex.Observation{}, fmt.Errorf("list Pods while observing Workspace Worktree initialization: %w", err)
+	}
+
+	containerName := worktrees.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
+	generatedWorkspace := worktree.Labels[worktrees.GeneratedForLabel]
+	initializing := false
+	failedMessage := ""
+
+	for index := range pods.Items {
+		pod := &pods.Items[index]
+		if !repoobj.PodUsesPersistentVolumeClaim(pod, req.claim.Name) {
+			continue
+		}
+
+		if generatedWorkspace != "" && pod.Spec.OS != nil && pod.Spec.OS.Name == corev1.Windows && pod.Labels[metadata.LabelWorkspace] == generatedWorkspace {
+			// Windows runs lifecycle initialization before starting rc-kube in
+			// its main container, not in Kubernetes init containers. Its health
+			// probe can succeed only after every initializer has completed.
+			if pod.Status.Phase == corev1.PodRunning && podReady(pod) {
+				return reconcilex.Healthy(reasonCheckoutReady, "Windows Workspace initialized the isolated Git checkout"), nil
+			}
+
+			initializing = true
+		}
+
+		for _, status := range pod.Status.InitContainerStatuses {
+			if status.Name != containerName {
+				continue
+			}
+
+			terminated := status.State.Terminated
+			if terminated == nil && status.State.Waiting != nil {
+				terminated = status.LastTerminationState.Terminated
+			}
+
+			switch {
+			case terminated == nil:
+				initializing = true
+			case terminated.ExitCode == 0:
+				return reconcilex.Healthy(reasonCheckoutReady, "Workspace runtime initialized the isolated Git checkout"), nil
+			default:
+				failedMessage = fmt.Sprintf("Workspace bootstrap init container exited with code %d", terminated.ExitCode)
+			}
+		}
+	}
+
+	switch {
+	case failedMessage != "":
+		return reconcilex.Unhealthy(reasonBootstrapFailed, "%s", failedMessage), nil
+	case initializing:
+		return reconcilex.Unhealthy(reasonInitializing, "Workspace bootstrap init container is running"), nil
+	default:
+		return reconcilex.Unhealthy(reasonWaitingForWorkspace, "Child volume is waiting for a Workspace runtime to initialize its Git branch"), nil
+	}
+}
+
+// podReady reports a Pod whose Ready condition is True.
+func podReady(pod *corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+
+	return false
+}

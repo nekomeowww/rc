@@ -17,11 +17,17 @@ limitations under the License.
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -37,7 +43,6 @@ import (
 	"github.com/nekomeowww/rc/internal/models/environmentclaims"
 	"github.com/nekomeowww/rc/internal/models/homeclaims"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -53,7 +58,7 @@ const (
 // Home environment (or legacy/blank fallback), and pins every Prefix
 // environment along with its materialization mode and clone volumeMode.
 // It performs only read queries and in-memory validation (zero writes).
-func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
+func (ws *Workspace) ResolveEnvironments(ctx context.Context, kube client.Client) error {
 	if !ws.UsesHomePVC() {
 		return nil
 	}
@@ -65,7 +70,7 @@ func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
 		key := types.NamespacedName{Name: entry.Name, Namespace: raw.Namespace}
 
 		environment, err := requireCached[workspacesv1alpha1.WorkspaceEnvironment](
-			session, key, workspaceobj.ReasonEnvironmentNotFound, "Referenced WorkspaceEnvironment does not exist",
+			ctx, kube, key, workspaceobj.ReasonEnvironmentNotFound, "Referenced WorkspaceEnvironment does not exist",
 		)
 		if err != nil {
 			return err
@@ -75,26 +80,26 @@ func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
 	}
 
 	if reason, message := workspaceobj.ValidateEnvironments(raw, resolved.Runtime.OS(), environments); reason != "" {
-		return workspaceobj.Block(reason, message)
+		return conditions.Block(reason, message)
 	}
 
 	resolved.Environments = environments
 
-	err := ws.resolveHomeOrBlankEnvironment(session, environments)
+	err := ws.resolveHomeOrBlankEnvironment(ctx, kube, environments)
 	if err != nil {
 		return err
 	}
 	if resolved.Image == "" {
-		return workspaceobj.Block(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
+		return conditions.Block(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
 	}
 
 	if resolved.SourceClaimName != "" && resolved.SourceEnvironment != nil && !homeclaims.RecoverableFromArchive(raw) {
-		sourceClaim, findErr := getCachedClaim(session, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
+		sourceClaim, findErr := getCachedClaim(ctx, kube, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
 		if findErr != nil {
 			return fmt.Errorf("get source PVC %s: %w", resolved.SourceClaimName, findErr)
 		}
 
-		err = ws.pinCloneSourceNode(session, resolved.SourceEnvironment.Name, sourceClaim)
+		err = ws.pinCloneSourceNode(ctx, kube, resolved.SourceEnvironment.Name, sourceClaim)
 		if err != nil {
 			return err
 		}
@@ -106,7 +111,7 @@ func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
 			continue
 		}
 
-		prefix, err := ws.resolvePrefixEnvironment(session, environment)
+		prefix, err := ws.resolvePrefixEnvironment(ctx, kube, environment)
 		if err != nil {
 			return err
 		}
@@ -118,7 +123,7 @@ func (ws *Workspace) ResolveEnvironments(session reconcilex.Session) error {
 }
 
 func (ws *Workspace) resolvePrefixEnvironment(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 ) (*workspaceobj.PrefixEnvironment, error) {
 	raw, resolved := ws.Raw, ws.Plan
@@ -131,7 +136,7 @@ func (ws *Workspace) resolvePrefixEnvironment(
 		pinned = workspacesv1alpha1.PinnedEnvironment{Name: environment.Name, Revision: environment.Status.CurrentRevision}
 
 		// A volume created before the pin was recorded keeps the revision it came from.
-		claim, err := getCachedClaim(session, raw.Namespace, claimName)
+		claim, err := getCachedClaim(ctx, kube, raw.Namespace, claimName)
 		if err != nil {
 			return nil, fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 		}
@@ -141,22 +146,22 @@ func (ws *Workspace) resolvePrefixEnvironment(
 			}
 		}
 		if pinned.Revision == 0 {
-			return nil, workspaceobj.Block(workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s has no revision yet", environment.Name))
+			return nil, conditions.Block(workspaceobj.ReasonEnvironmentNotReady, fmt.Sprintf("WorkspaceEnvironment %s has no revision yet", environment.Name))
 		}
 	}
 
 	revision, found := workspaceobj.EnvironmentRevision(environment, pinned.Revision)
 	if !found {
-		return nil, workspaceobj.Block(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s is not in its status.revisions", pinned.Revision, environment.Name))
+		return nil, conditions.Block(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s is not in its status.revisions", pinned.Revision, environment.Name))
 	}
 
 	if reason, message := workspaceobj.ResolvePrefixMaterialization(&pinned, revision, resolved.Runtime.OS(), claimName); reason != "" {
-		return nil, workspaceobj.Block(reason, message)
+		return nil, conditions.Block(reason, message)
 	}
 
 	var spec *envspec.EnvSpec
 	if revision.EnvSpecRef != nil {
-		fetched, err := fetchEnvSpec(session, raw.Namespace, environment.Name, revision)
+		fetched, err := fetchEnvSpec(ctx, kube, raw.Namespace, environment.Name, revision)
 		if err != nil {
 			return nil, err
 		}
@@ -165,28 +170,28 @@ func (ws *Workspace) resolvePrefixEnvironment(
 		// Workspace mounts, and a replay must place them there too.
 		spec, err = workspaceobj.PlacePrefixEnvSpec(environment.Name, fetched)
 		if err != nil {
-			return nil, workspaceobj.Block(workspaceobj.ReasonEnvironmentMountPathConflict, fmt.Sprintf("WorkspaceEnvironment %s cannot be mounted: %v", environment.Name, err))
+			return nil, conditions.Block(workspaceobj.ReasonEnvironmentMountPathConflict, fmt.Sprintf("WorkspaceEnvironment %s cannot be mounted: %v", environment.Name, err))
 		}
 	}
 	if pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationReplay && spec == nil {
-		return nil, workspaceobj.Block(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s stores no EnvSpec to replay", revision.Revision, environment.Name))
+		return nil, conditions.Block(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Revision %d of WorkspaceEnvironment %s stores no EnvSpec to replay", revision.Revision, environment.Name))
 	}
 
 	storage := environment.Spec.Storage
 
 	switch pinned.Materialization {
 	case workspacesv1alpha1.EnvironmentMaterializationClone:
-		mode, err := ws.resolvePrefixCloneMode(session, environment, pinned, revision)
+		mode, err := ws.resolvePrefixCloneMode(ctx, kube, environment, pinned, revision)
 		if err != nil {
 			return nil, err
 		}
 
 		storage.VolumeMode = &mode
 	case workspacesv1alpha1.EnvironmentMaterializationReplay:
-		_, existing, err := findPrefixClaim(session, raw, environment.Name, pinned.VolumeClaimName)
+		_, existing, err := findPrefixClaim(ctx, kube, raw, environment.Name, pinned.VolumeClaimName)
 		if err != nil {
 			if volumeclaim.IsConflict(err) {
-				return nil, workspaceobj.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
+				return nil, conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 			}
 
 			return nil, err
@@ -208,15 +213,15 @@ func (ws *Workspace) resolvePrefixEnvironment(
 }
 
 func (ws *Workspace) resolvePrefixCloneMode(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	pinned workspacesv1alpha1.PinnedEnvironment,
 	revision workspacesv1alpha1.EnvironmentRevision,
 ) (corev1.PersistentVolumeMode, error) {
-	_, existing, err := findPrefixClaim(session, ws.Raw, environment.Name, pinned.VolumeClaimName)
+	_, existing, err := findPrefixClaim(ctx, kube, ws.Raw, environment.Name, pinned.VolumeClaimName)
 	if err != nil {
 		if volumeclaim.IsConflict(err) {
-			return "", workspaceobj.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
+			return "", conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 		}
 
 		return "", err
@@ -231,26 +236,26 @@ func (ws *Workspace) resolvePrefixCloneMode(
 	case existing != nil:
 		mode = environmentclaims.VolumeMode(existing)
 		if revision.VolumeClaimName != "" {
-			sourceClaim, err = getCachedClaim(session, environment.Namespace, revision.VolumeClaimName)
+			sourceClaim, err = getCachedClaim(ctx, kube, environment.Namespace, revision.VolumeClaimName)
 			if err != nil {
 				return "", fmt.Errorf("get source PVC %s: %w", revision.VolumeClaimName, err)
 			}
 		}
 	case revision.VolumeClaimName == "":
-		return "", workspaceobj.Block(workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf(missingPrefixClaimFormat, pinned.VolumeClaimName, pinned.Name))
+		return "", conditions.Block(workspacesv1alpha1.ReasonVolumeClaimLost, fmt.Sprintf(missingPrefixClaimFormat, pinned.VolumeClaimName, pinned.Name))
 	default:
-		sourceClaim, err = getCachedClaim(session, environment.Namespace, revision.VolumeClaimName)
+		sourceClaim, err = getCachedClaim(ctx, kube, environment.Namespace, revision.VolumeClaimName)
 		if err != nil {
 			return "", fmt.Errorf("get source PVC %s: %w", revision.VolumeClaimName, err)
 		}
 
-		mode, err = environmentclaims.ValidateCloneSource(environment, revision.VolumeClaimName, sourceClaim, 0)
+		mode, err = environmentclaims.ValidateCloneSource(environment, revision.VolumeClaimName, sourceClaim)
 		if err != nil {
 			return "", err
 		}
 	}
 
-	err = ws.pinCloneSourceNode(session, environment.Name, sourceClaim)
+	err = ws.pinCloneSourceNode(ctx, kube, environment.Name, sourceClaim)
 	if err != nil {
 		return "", err
 	}
@@ -261,7 +266,7 @@ func (ws *Workspace) resolvePrefixCloneMode(
 // SyncEnvironmentConfigMap renders the environments ConfigMap (runtime
 // activation and replay builder configs) and keeps it converged without
 // issuing writes when unchanged.
-func (ws *Workspace) SyncEnvironmentConfigMap(session reconcilex.Session) error {
+func (ws *Workspace) SyncEnvironmentConfigMap(ctx context.Context, kube client.Client) error {
 	raw, resolved := ws.Raw, ws.Plan
 	if len(raw.Spec.Environments) == 0 {
 		return nil
@@ -288,10 +293,10 @@ func (ws *Workspace) SyncEnvironmentConfigMap(session reconcilex.Session) error 
 	)
 	if err != nil {
 		if stderrors.Is(err, workspaceobj.ErrPinnedRevisionMissing) {
-			return workspaceobj.Block(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Could not render the environment activation: %v", err))
+			return conditions.Block(workspaceobj.ReasonEnvironmentRevisionMissing, fmt.Sprintf("Could not render the environment activation: %v", err))
 		}
 
-		return workspaceobj.Block(workspaceobj.ReasonInvalidEnvironmentActivation, fmt.Sprintf("Could not render the environment activation: %v", err))
+		return conditions.Block(workspaceobj.ReasonInvalidEnvironmentActivation, fmt.Sprintf("Could not render the environment activation: %v", err))
 	}
 
 	encoded, err := json.Marshal(activation)
@@ -306,11 +311,11 @@ func (ws *Workspace) SyncEnvironmentConfigMap(session reconcilex.Session) error 
 		Namespace: raw.Namespace,
 	}
 
-	_, err = session.Kube().EnsureOwned(session, raw, configMap, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, kube, configMap, func() error {
 		configMap.Labels = map[string]string{workspaceobj.WorkspaceManagedByLabel: raw.Name}
 		configMap.Data = data
 
-		return nil
+		return controllerutil.SetControllerReference(raw, configMap, kube.Scheme())
 	})
 	if err != nil {
 		return fmt.Errorf("render Workspace environments ConfigMap: %w", err)
@@ -322,9 +327,9 @@ func (ws *Workspace) SyncEnvironmentConfigMap(session reconcilex.Session) error 
 // CreateEnvironmentClaims creates the volumes of every cloned or replayed
 // Prefix environment unless they already exist, so they provision in parallel
 // with the home volume once pins are recorded.
-func (ws *Workspace) CreateEnvironmentClaims(session reconcilex.Session) error {
+func (ws *Workspace) CreateEnvironmentClaims(ctx context.Context, kube client.Client) error {
 	for _, prefix := range ws.Plan.VolumeBackedPrefixes() {
-		_, existing, err := findPrefixClaim(session, ws.Raw, prefix.Pinned.Name, prefix.Pinned.VolumeClaimName)
+		_, existing, err := findPrefixClaim(ctx, kube, ws.Raw, prefix.Pinned.Name, prefix.Pinned.VolumeClaimName)
 		if err != nil {
 			return fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 		}
@@ -332,7 +337,7 @@ func (ws *Workspace) CreateEnvironmentClaims(session reconcilex.Session) error {
 			continue
 		}
 
-		err = createPrefixClaim(session, ws.Raw, prefix)
+		err = createPrefixClaim(ctx, kube, ws.Raw, prefix)
 		if err != nil {
 			return err
 		}
@@ -347,36 +352,36 @@ func (ws *Workspace) CreateEnvironmentClaims(session reconcilex.Session) error {
 // a BlockedError for a lost, conflicting, or failing volume. recheckAt is when a
 // volume that is still Pending must be reported as stuck; the PVC watch
 // reports every other change.
-func (ws *Workspace) CheckEnvironmentClaims(session reconcilex.Session, now time.Time) (time.Time, error) {
+func (ws *Workspace) CheckEnvironmentClaims(ctx context.Context, kube client.Client, now time.Time) (time.Time, error) {
 	raw := ws.Raw
 
 	var recheckAt time.Time
 
 	for _, prefix := range ws.Plan.VolumeBackedPrefixes() {
-		claim, err := getCachedClaim(session, raw.Namespace, prefix.Pinned.VolumeClaimName)
+		claim, err := getCachedClaim(ctx, kube, raw.Namespace, prefix.Pinned.VolumeClaimName)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 		}
 
 		if claim == nil {
 			if prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone && prefix.SourceClaimName == "" {
-				return time.Time{}, workspaceobj.Block(
+				return time.Time{}, conditions.Block(
 					workspacesv1alpha1.ReasonVolumeClaimLost,
 					fmt.Sprintf(missingPrefixClaimFormat, prefix.Pinned.VolumeClaimName, prefix.Pinned.Name),
 				)
 			}
 
-			_, existing, err := findPrefixClaim(session, raw, prefix.Pinned.Name, prefix.Pinned.VolumeClaimName)
+			_, existing, err := findPrefixClaim(ctx, kube, raw, prefix.Pinned.Name, prefix.Pinned.VolumeClaimName)
 			if err != nil {
 				if volumeclaim.IsConflict(err) {
-					return time.Time{}, workspaceobj.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
+					return time.Time{}, conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, err.Error())
 				}
 
 				return time.Time{}, fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 			}
 
 			if existing == nil {
-				err = createPrefixClaim(session, raw, prefix)
+				err = createPrefixClaim(ctx, kube, raw, prefix)
 				if err != nil {
 					return time.Time{}, err
 				}
@@ -389,12 +394,12 @@ func (ws *Workspace) CheckEnvironmentClaims(session reconcilex.Session, now time
 			continue
 		}
 
-		reason, message, err := volumeclaim.FailureReason(session, session.Kube().Client(), claim)
+		reason, message, err := volumeclaim.FailureReason(ctx, kube, claim)
 		if err != nil {
 			return time.Time{}, err
 		}
 		if reason != "" {
-			return time.Time{}, workspaceobj.Block(reason, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s: %s", claim.Name, prefix.Pinned.Name, message))
+			return time.Time{}, conditions.Block(reason, fmt.Sprintf("Volume %s of WorkspaceEnvironment %s: %s", claim.Name, prefix.Pinned.Name, message))
 		}
 
 		if claim.CreationTimestamp.IsZero() {
@@ -403,7 +408,7 @@ func (ws *Workspace) CheckEnvironmentClaims(session reconcilex.Session, now time
 
 		stuckAt := claim.CreationTimestamp.Add(environmentClaimPendingTimeout)
 		if !now.Before(stuckAt) {
-			return time.Time{}, workspaceobj.Block(
+			return time.Time{}, conditions.Block(
 				workspaceobj.ReasonEnvironmentVolumePending,
 				fmt.Sprintf("Volume %s of WorkspaceEnvironment %s has been Pending for more than %s; check its StorageClass and events", claim.Name, prefix.Pinned.Name, environmentClaimPendingTimeout),
 			)
@@ -417,7 +422,7 @@ func (ws *Workspace) CheckEnvironmentClaims(session reconcilex.Session, now time
 	return recheckAt, nil
 }
 
-func (ws *Workspace) resolveHomeOrBlankEnvironment(session reconcilex.Session, environments []workspacesv1alpha1.WorkspaceEnvironment) error {
+func (ws *Workspace) resolveHomeOrBlankEnvironment(ctx context.Context, kube client.Client, environments []workspacesv1alpha1.WorkspaceEnvironment) error {
 	raw, resolved := ws.Raw, ws.Plan
 
 	homeEnv, ok := lo.Find(environments, func(e workspacesv1alpha1.WorkspaceEnvironment) bool {
@@ -442,7 +447,7 @@ func (ws *Workspace) resolveHomeOrBlankEnvironment(session reconcilex.Session, e
 	}
 
 	if reason, message := workspaceobj.ResolveHomeEnvironment(raw, resolved, &homeEnv); reason != "" {
-		return workspaceobj.Block(reason, message)
+		return conditions.Block(reason, message)
 	}
 
 	// REVIEW: the environments design replays system on every start instead.
@@ -459,7 +464,7 @@ func (ws *Workspace) resolveHomeOrBlankEnvironment(session reconcilex.Session, e
 
 	switch {
 	case revision.EnvSpecRef != nil:
-		spec, err := fetchEnvSpec(session, raw.Namespace, homeEnv.Name, revision)
+		spec, err := fetchEnvSpec(ctx, kube, raw.Namespace, homeEnv.Name, revision)
 		if err != nil {
 			return err
 		}
@@ -470,7 +475,7 @@ func (ws *Workspace) resolveHomeOrBlankEnvironment(session reconcilex.Session, e
 	}
 
 	if changesSystem {
-		return workspaceobj.Block(
+		return conditions.Block(
 			workspaceobj.ReasonSystemReplayUnavailable,
 			fmt.Sprintf("Revision %d of WorkspaceEnvironment %s changes the system, but has no captured image, and the Workspace runtime cannot replay system changes as a non-root user; set spec.distribution.image on the Environment so a captured image carries them", revision.Revision, homeEnv.Name),
 		)
@@ -479,7 +484,7 @@ func (ws *Workspace) resolveHomeOrBlankEnvironment(session reconcilex.Session, e
 	return nil
 }
 
-func createPrefixClaim(session reconcilex.Session, raw *workspacesv1alpha1.Workspace, prefix workspaceobj.PrefixEnvironment) error {
+func createPrefixClaim(ctx context.Context, kube client.Client, raw *workspacesv1alpha1.Workspace, prefix workspaceobj.PrefixEnvironment) error {
 	claim := environmentclaims.NewPrefix(raw, environmentclaims.PrefixInputs{
 		Name:            prefix.Pinned.VolumeClaimName,
 		Revision:        prefix.Pinned.Revision,
@@ -488,7 +493,7 @@ func createPrefixClaim(session reconcilex.Session, raw *workspacesv1alpha1.Works
 		Storage:         prefix.Storage,
 	})
 
-	err := environmentclaims.Create(session, raw, claim)
+	err := environmentclaims.Create(ctx, kube, raw, claim)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
@@ -496,11 +501,11 @@ func createPrefixClaim(session reconcilex.Session, raw *workspacesv1alpha1.Works
 	return nil
 }
 
-func fetchEnvSpec(session reconcilex.Session, namespace, environment string, revision workspacesv1alpha1.EnvironmentRevision) (*envspec.EnvSpec, error) {
+func fetchEnvSpec(ctx context.Context, kube client.Client, namespace, environment string, revision workspacesv1alpha1.EnvironmentRevision) (*envspec.EnvSpec, error) {
 	key := types.NamespacedName{Name: revision.EnvSpecRef.Name, Namespace: namespace}
 
 	configMap, err := requireCached[corev1.ConfigMap](
-		session, key, workspaceobj.ReasonEnvironmentRevisionMissing,
+		ctx, kube, key, workspaceobj.ReasonEnvironmentRevisionMissing,
 		fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is missing", revision.Revision, environment),
 	)
 	if err != nil {
@@ -509,7 +514,7 @@ func fetchEnvSpec(session reconcilex.Session, namespace, environment string, rev
 
 	spec, err := envspec.ParseYAML([]byte(configMap.Data[workspacesv1alpha1.EnvironmentEnvSpecKey]))
 	if err != nil {
-		return nil, workspaceobj.Block(
+		return nil, conditions.Block(
 			workspaceobj.ReasonInvalidEnvironmentSpec,
 			fmt.Sprintf("The EnvSpec of revision %d of WorkspaceEnvironment %s is invalid: %v", revision.Revision, environment, err),
 		)
@@ -519,7 +524,7 @@ func fetchEnvSpec(session reconcilex.Session, namespace, environment string, rev
 }
 
 func (ws *Workspace) pinCloneSourceNode(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	envName string,
 	sourceClaim *corev1.PersistentVolumeClaim,
 ) error {
@@ -537,7 +542,7 @@ func (ws *Workspace) pinCloneSourceNode(
 		return nil
 	}
 
-	class, err := getCached[storagev1.StorageClass](session, types.NamespacedName{Name: storageClassName})
+	class, err := getCached[storagev1.StorageClass](ctx, kube, types.NamespacedName{Name: storageClassName})
 	if err != nil {
 		return fmt.Errorf("get StorageClass %s for clone source PVC %s: %w", storageClassName, sourceClaim.Name, err)
 	}
@@ -547,7 +552,7 @@ func (ws *Workspace) pinCloneSourceNode(
 	}
 
 	if ws.Plan.PinnedCloneNode != "" && ws.Plan.PinnedCloneNode != selectedNode {
-		return workspaceobj.Block(
+		return conditions.Block(
 			workspaceobj.ReasonEnvironmentNodeConflict,
 			fmt.Sprintf(
 				"Cloned WorkspaceEnvironments %s (node %s) and %s (node %s) use node-local storage on different nodes and cannot be scheduled onto the same node",
@@ -571,10 +576,10 @@ func (ws *Workspace) pinCloneSourceNode(
 // informer cache. It returns a *volumeclaim.ConflictError when the claim is
 // not controlled by the Workspace or is terminating.
 func findPrefixClaim(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	raw *workspacesv1alpha1.Workspace,
 	envName string,
 	recordedName string,
 ) (string, *corev1.PersistentVolumeClaim, error) {
-	return volumeclaim.ResolveWorkspaceEnvironment(session, session.Kube().Client(), raw, raw.Name, envName, recordedName)
+	return volumeclaim.ResolveWorkspaceEnvironment(ctx, kube, raw, raw.Name, envName, recordedName)
 }

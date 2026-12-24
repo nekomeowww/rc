@@ -270,13 +270,13 @@ func TestReactiveClient(t *testing.T) {
 
 		var builds atomic.Int32
 
-		rc := NewReactiveClient(WithClientFactory(func(_ context.Context, cfg Config) (Client, error) {
+		rc := NewReactiveClient(func(_ context.Context, cfg Config) (Client, error) {
 			if cfg.AccessRoleARN == "" {
 				return nil, nil
 			}
 
 			return &stubClient{id: int(builds.Add(1))}, nil
-		}))
+		})
 
 		cfgA := Config{
 			DefaultRegion: testRegion,
@@ -319,10 +319,10 @@ func TestReactiveClient(t *testing.T) {
 		var builds atomic.Int32
 
 		rc := NewReactiveClient(
-			WithInitialClient(cfg, initial),
-			WithClientFactory(func(_ context.Context, _ Config) (Client, error) {
+			func(_ context.Context, _ Config) (Client, error) {
 				return &stubClient{id: int(builds.Add(1))}, nil
-			}),
+			},
+			WithInitialClient(cfg, initial),
 		)
 
 		var wg sync.WaitGroup

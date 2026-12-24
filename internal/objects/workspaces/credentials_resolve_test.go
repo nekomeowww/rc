@@ -20,6 +20,8 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -29,15 +31,12 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-func newCredentialTestSession(t *testing.T, objs ...client.Object) reconcilex.Session {
+func newCredentialTestClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
 
-	fakeClient := k8stest.NewFakeClient(t, objs...)
-
-	return reconcilex.NewSession(t.Context(), reconcilex.NewKube(fakeClient))
+	return k8stest.NewFakeClient(t, objs...)
 }
 
 func TestValidateSecretKey(t *testing.T) {
@@ -61,7 +60,7 @@ func TestValidateSecretKey(t *testing.T) {
 		}
 
 		err := ValidateSecretKey(
-			newCredentialTestSession(t, secret),
+			t.Context(), newCredentialTestClient(t, secret),
 			ns,
 			configsv1alpha1.SecretKeyReference{Name: authSecretName, Key: tokenKey},
 			"Credential auth",
@@ -73,15 +72,14 @@ func TestValidateSecretKey(t *testing.T) {
 		t.Parallel()
 
 		err := ValidateSecretKey(
-			newCredentialTestSession(t),
+			t.Context(), newCredentialTestClient(t),
 			ns,
 			configsv1alpha1.SecretKeyReference{Name: "missing", Key: tokenKey},
 			"Credential auth",
 		)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, ReasonSecretNotFound, condErr.Reason)
-		assert.Equal(t, DefaultDependencyRequeue, condErr.RequeueAfter)
 		assert.Equal(t, "Referenced Credential auth Secret missing does not exist", condErr.Message)
 	})
 
@@ -97,15 +95,14 @@ func TestValidateSecretKey(t *testing.T) {
 		}
 
 		err := ValidateSecretKey(
-			newCredentialTestSession(t, secret),
+			t.Context(), newCredentialTestClient(t, secret),
 			ns,
 			configsv1alpha1.SecretKeyReference{Name: authSecretName, Key: tokenKey},
 			"Credential auth",
 		)
-		condErr, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, ReasonSecretKeyNotFound, condErr.Reason)
-		assert.Equal(t, DefaultDependencyRequeue, condErr.RequeueAfter)
 		assert.Equal(t, "Referenced Credential auth Secret auth-secret has no key token", condErr.Message)
 	})
 }
@@ -212,7 +209,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		}
 
 		creds, resolveErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t, objs...),
+			t.Context(), newCredentialTestClient(t, objs...),
 			ns,
 			[]workspacesv1alpha1.LocalReference{
 				{Name: "codex-primary"},
@@ -240,28 +237,26 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		t.Parallel()
 
 		_, agentErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t),
+			t.Context(), newCredentialTestClient(t),
 			ns,
 			[]workspacesv1alpha1.LocalReference{{Name: "missing-agent"}},
 			nil,
 			linuxRuntime,
 		)
-		agentCond, ok := stderrors.AsType[*reconcilex.ConditionError](agentErr)
+		agentCond, ok := stderrors.AsType[*conditions.BlockedError](agentErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonAgentCredentialNotFound, agentCond.Reason)
-		assert.Equal(t, DefaultDependencyRequeue, agentCond.RequeueAfter)
 
 		_, credErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t),
+			t.Context(), newCredentialTestClient(t),
 			ns,
 			nil,
 			[]workspacesv1alpha1.LocalReference{{Name: "missing-cred"}},
 			linuxRuntime,
 		)
-		credCond, ok := stderrors.AsType[*reconcilex.ConditionError](credErr)
+		credCond, ok := stderrors.AsType[*conditions.BlockedError](credErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonCredentialNotFound, credCond.Reason)
-		assert.Equal(t, DefaultDependencyRequeue, credCond.RequeueAfter)
 	})
 
 	t.Run("rejects malformed Process and SSHPrivateKey credentials permanently", func(t *testing.T) {
@@ -279,28 +274,26 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		}
 
 		_, procErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t, badProcess),
+			t.Context(), newCredentialTestClient(t, badProcess),
 			ns,
 			nil,
 			[]workspacesv1alpha1.LocalReference{{Name: "bad-proc"}},
 			linuxRuntime,
 		)
-		procCond, ok := stderrors.AsType[*reconcilex.ConditionError](procErr)
+		procCond, ok := stderrors.AsType[*conditions.BlockedError](procErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonInvalidCredential, procCond.Reason)
-		assert.Zero(t, procCond.RequeueAfter)
 
 		_, sshErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t, badSSH),
+			t.Context(), newCredentialTestClient(t, badSSH),
 			ns,
 			nil,
 			[]workspacesv1alpha1.LocalReference{{Name: "bad-ssh"}},
 			linuxRuntime,
 		)
-		sshCond, ok := stderrors.AsType[*reconcilex.ConditionError](sshErr)
+		sshCond, ok := stderrors.AsType[*conditions.BlockedError](sshErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonInvalidCredential, sshCond.Reason)
-		assert.Zero(t, sshCond.RequeueAfter)
 	})
 
 	t.Run("rejects conflicting file paths and conflicting env values permanently", func(t *testing.T) {
@@ -340,7 +333,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		}
 
 		_, pathErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t, sharedSecret, pathA, pathB),
+			t.Context(), newCredentialTestClient(t, sharedSecret, pathA, pathB),
 			ns,
 			nil,
 			[]workspacesv1alpha1.LocalReference{
@@ -349,10 +342,9 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			},
 			linuxRuntime,
 		)
-		pathCond, ok := stderrors.AsType[*reconcilex.ConditionError](pathErr)
+		pathCond, ok := stderrors.AsType[*conditions.BlockedError](pathErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonCredentialConflict, pathCond.Reason)
-		assert.Zero(t, pathCond.RequeueAfter)
 
 		envA := &configsv1alpha1.Credential{
 			Name:      envCredPrimary,
@@ -393,7 +385,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 
 		// Matching duplicate env values are deduplicated rather than rejected.
 		deduped, dedupErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t, envA, envDupSame),
+			t.Context(), newCredentialTestClient(t, envA, envDupSame),
 			ns,
 			nil,
 			[]workspacesv1alpha1.LocalReference{
@@ -406,7 +398,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		assert.Equal(t, []corev1.EnvVar{{Name: toolEnv, Value: toolValueOne}}, deduped.Environment)
 
 		_, envErr := ResolveWorkspaceCredentials(
-			newCredentialTestSession(t, envA, envB),
+			t.Context(), newCredentialTestClient(t, envA, envB),
 			ns,
 			nil,
 			[]workspacesv1alpha1.LocalReference{
@@ -415,9 +407,8 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			},
 			linuxRuntime,
 		)
-		envCond, ok := stderrors.AsType[*reconcilex.ConditionError](envErr)
+		envCond, ok := stderrors.AsType[*conditions.BlockedError](envErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonCredentialConflict, envCond.Reason)
-		assert.Zero(t, envCond.RequeueAfter)
 	})
 }

@@ -1130,6 +1130,13 @@ spec:
                   is collected. It only moves forward.
                 format: date-time
                 type: string
+              lastHistoryPruneTime:
+                description: |-
+                  lastHistoryPruneTime is when the controller last applied
+                  spec.executionRetention to the running editor's process history. An
+                  editor created after it is pruned at once.
+                format: date-time
+                type: string
               observedGeneration:
                 description: observedGeneration is the latest generation reflected
                   by status.

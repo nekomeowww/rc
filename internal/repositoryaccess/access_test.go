@@ -10,9 +10,9 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -189,36 +189,21 @@ func TestHeldByMatchesAnyKindForUID(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestLegacyReservationBlocksWritersUntilReleasedByKind(t *testing.T) {
+func TestLeaseCacheSelector(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, coordinationv1.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+	t.Run("selects the access Lease the Gate creates", func(t *testing.T) {
+		t.Parallel()
 
-	repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: testSourceName, Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
-	workspace := &repositoriesv1alpha1.Worktree{Name: "consumer", UID: "consumer-uid"}
-	// An older controller encoded holders as role/uid/name tokens with one set mode.
-	lease := &coordinationv1.Lease{Name: leaseKey(repository).Name, Namespace: repository.Namespace, Annotations: map[string]string{
-		StateAnnotation: `{"mode":"mount","holders":{"workspace/consumer-uid/consumer":true}}`,
-	}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, lease).Build()
-	gate := Gate{Client: c, Reader: c}
-	held, err := HeldBy(lease, workspace.UID)
-	require.NoError(t, err)
-	require.True(t, held)
-	admission, err := gate.Acquire(t.Context(), repository, holder("sync", Write), false)
-	require.NoError(t, err)
-	require.Equal(t, NotReserved, admission, "an upgraded controller honors reservations it did not write")
-	require.NoError(t, gate.Release(t.Context(), repository, Holder(KindWorkspace, workspace, Mount).Key()))
-	admission, err = gate.Acquire(t.Context(), repository, holder("sync", Write), false)
-	require.NoError(t, err)
-	require.Equal(t, Admitted, admission)
+		repository := &repositoriesv1alpha1.Repository{Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID}
+		lease := &coordinationv1.Lease{Labels: Gate{}.Store(repository).Labels}
 
-	current := new(coordinationv1.Lease)
-	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(lease), current))
-	state, err := holdset.Decode(current, StateAnnotation)
-	require.NoError(t, err, "the first write migrates the encoding")
-	require.Len(t, state.Holders, 1)
+		require.True(t, LeaseCacheSelector().Matches(labels.Set(lease.Labels)))
+	})
+
+	t.Run("skips other Leases", func(t *testing.T) {
+		t.Parallel()
+
+		require.False(t, LeaseCacheSelector().Matches(labels.Set{"app": "leader-election"}))
+	})
 }

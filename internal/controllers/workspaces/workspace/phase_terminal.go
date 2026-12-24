@@ -20,6 +20,9 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -54,7 +57,7 @@ func recoverTerminalRuntime(state *workspaceState) (reconcilex.Observation, erro
 	// helper have disappeared. Failed helpers require their existing node
 	// cleanup Pods. Removing the mounts loses no diagnosis, so it starts in
 	// the first pass.
-	removed, err := state.r.hotMounter.RemoveAll(state.session, state.raw(), state.cfg.HotMountImage)
+	removed, err := state.r.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -92,7 +95,7 @@ func claimWarmPod(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	claim, err := state.ws.TryClaimWarmPoolPod(state.session)
+	claim, err := state.ws.TryClaimWarmPoolPod(state, warmPoolAccess{state.workspacePass})
 	if err != nil || claim == nil {
 		return reconcilex.Observation{}, err
 	}
@@ -109,4 +112,31 @@ func claimWarmPod(state *workspaceState) (reconcilex.Observation, error) {
 	}
 
 	return reconcilex.Observation{}, nil
+}
+
+// warmPoolAccess backs a warm pool claim with the pass, so Pods and PVCs the
+// claim adopted are listed and read before the cache shows them.
+type warmPoolAccess struct {
+	pass *workspacePass
+}
+
+func (a warmPoolAccess) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
+	list, err := a.pass.List[corev1.PodList](opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return list.Items, nil
+}
+
+func (a warmPoolAccess) GetClaimLive(key client.ObjectKey) (*corev1.PersistentVolumeClaim, error) {
+	return a.pass.GetLive[corev1.PersistentVolumeClaim](key)
+}
+
+func (a warmPoolAccess) AdoptPod(pod *corev1.Pod, mutate func(*corev1.Pod)) error {
+	return a.pass.Adopt(pod, mutate)
+}
+
+func (a warmPoolAccess) AdoptClaim(claim *corev1.PersistentVolumeClaim, mutate func(*corev1.PersistentVolumeClaim)) error {
+	return a.pass.Adopt(claim, mutate)
 }

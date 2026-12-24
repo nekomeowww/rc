@@ -44,7 +44,10 @@ set and its phase table. Then they read one function per phase to know how.
      message. The runner turns that into a condition status by polarity.
    - `Act` runs only when every condition in `Needs` is healthy. It makes the
      writes. It may return a newer observation (for example "Created Pod
-     demo"), or the zero `Observation` to keep the observed one.
+     demo"), or the zero `Observation` to keep the observed one. When `Act`
+     sets its owned condition itself, as it does to write that condition
+     ahead with `WriteAhead`, the zero `Observation` keeps the condition
+     `Act` set, also when `Act` then fails.
    - When a need is not healthy, `Act` does not run. A healthy observation
      stays healthy, so a running Pod is not reported as pending while another
      phase waits. An unhealthy observation becomes `ReasonBlocked` with the
@@ -87,7 +90,9 @@ See [`example_test.go`](example_test.go) for the whole controller.
    that this controller already wrote past, the pass ends at once. The watch
    event of that write starts the next pass.
 2. While the object is being deleted, runs `Finalize` instead of the phases,
-   and removes the finalizer once `Finalize` reports done.
+   and removes the finalizer once `Finalize` reports done. A kind that holds
+   no finalizer, but is kept by others (for example by foreground garbage
+   collection), can set `ObserveDeletion` to report why it still exists.
 3. Adds the finalizer, builds the pass state, and runs the phases in order.
 4. Derives `Ready`. It is True only when every counted condition is healthy,
    every counted condition observed the current generation, and every phase
@@ -116,17 +121,22 @@ A Ready object with nothing to do makes no writes and no requeue.
 | Write a record before the end | `pass.WriteAhead("adopted Pod")`, only when the fact cannot be found again from the cluster and a crash would lose it. Add a `NOTICE:` that names the crash. |
 
 A status write conflict ends the pass without an error and without a second
-patch. The watch event of the competing write starts the next pass.
+patch. The watch event of the competing write starts the next pass. A conflict
+of `PatchObject` or `WriteAhead` ends the pass the same way, in the phases and
+in `Finalize`.
 
-## Migrating from Runner
+## Domain helpers
 
-`NewRunner`, `Scope`, `Context`, `ReconcilerFunc`, the control errors
-(`Stop`, `NextLoop`, `RequeueAfter`, `ConditionError`, and the rejections),
-`Session`, `PatchStatusOnConflict`, and the `Kube` read and ensure helpers are
-deprecated. Each one names its replacement in its `Deprecated:` comment.
-Controllers move to `New` later in the reconcile redesign, and
-a final cleanup deletes the old model. Until then, `.golangci.yml` silences staticcheck
-SA1019 for this package only.
+Domain and model packages never import `reconcilex` for its pass and never
+receive the `Pass`. A phase calls them with plain values and, when they read or
+write, with the controller-runtime clients from `pass.Kube()`: `Client()` for
+cached reads and writes, `LiveReader()` only right before an irreversible act.
+A helper that blocks on something reports it with a
+`*conditions.BlockedError` (`pkg/k8s/conditions`), and the phase maps it to an
+`Unhealthy` observation. Writes through these clients bypass the expectations
+of the Reconciler, so a helper that must read its own adoption back takes a
+small interface that the phase implements with the pass (for example the
+Workspace warm pool claim).
 
-Other parts of the package stay: `Kube`, `FieldIndex`, `NewWatchHandler`,
-`Registration`, the admission helpers, and the clock helpers.
+The package also holds `FieldIndex`, `NewWatchHandler`, `Registration`, the
+admission helpers, and the clock helpers.

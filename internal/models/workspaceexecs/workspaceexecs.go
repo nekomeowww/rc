@@ -28,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -114,8 +113,8 @@ func ReadTarget(ctx context.Context, reader client.Reader, process *workspacesv1
 
 // SummarizeForWorkspace summarizes WorkspaceExec activity for workspace using
 // the informer-backed cache.
-func SummarizeForWorkspace(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
-	processes, err := FindManyInWorkspace(session, workspace)
+func SummarizeForWorkspace(ctx context.Context, kube client.Client, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+	processes, err := FindManyInWorkspace(ctx, kube, workspace)
 	if err != nil {
 		return ProcessSummary{}, err
 	}
@@ -125,8 +124,8 @@ func SummarizeForWorkspace(session reconcilex.Session, workspace *workspacesv1al
 
 // SummarizeLiveForWorkspace summarizes WorkspaceExec activity for workspace
 // directly from the live APIReader.
-func SummarizeLiveForWorkspace(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
-	processes, err := FindManyLiveInWorkspace(session, workspace)
+func SummarizeLiveForWorkspace(ctx context.Context, live client.Reader, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+	processes, err := FindManyLiveInWorkspace(ctx, live, workspace)
 	if err != nil {
 		return ProcessSummary{}, err
 	}
@@ -157,12 +156,11 @@ func summarizeProcesses(workspace *workspacesv1alpha1.Workspace, processes []wor
 }
 
 // FindManyInWorkspace lists WorkspaceExecs targeting ws from the informer cache.
-func FindManyInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
-	list, err := s.Kube().ListCachedMany[*workspacesv1alpha1.WorkspaceExecList](
-		s,
-		client.InNamespace(ws.Namespace),
-		client.MatchingFields{TargetIndex: ws.Name},
-	)
+func FindManyInWorkspace(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
+	list := new(workspacesv1alpha1.WorkspaceExecList)
+	err := kube.List(
+		ctx, list, client.InNamespace(ws.Namespace),
+		client.MatchingFields{TargetIndex: ws.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list cached WorkspaceExecs for Workspace %s: %w", ws.Name, err)
 	}
@@ -172,12 +170,11 @@ func FindManyInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace)
 
 // FindManyLiveInWorkspace lists WorkspaceExecs targeting ws directly from the
 // live APIReader (used for pod-loss fencing and deletion boundaries).
-func FindManyLiveInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
-	list, err := s.Kube().ListMany[*workspacesv1alpha1.WorkspaceExecList](
-		s,
-		client.InNamespace(ws.Namespace),
-		client.MatchingFields{TargetIndex: ws.Name},
-	)
+func FindManyLiveInWorkspace(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
+	list := new(workspacesv1alpha1.WorkspaceExecList)
+	err := live.List(
+		ctx, list, client.InNamespace(ws.Namespace),
+		client.MatchingFields{TargetIndex: ws.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list WorkspaceExecs for Workspace %s: %w", ws.Name, err)
 	}
@@ -187,12 +184,11 @@ func FindManyLiveInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Worksp
 
 // FindManyInEnvironment lists WorkspaceExecs targeting the named
 // WorkspaceEnvironment from the informer cache.
-func FindManyInEnvironment(s reconcilex.Session, namespace, name string) ([]workspacesv1alpha1.WorkspaceExec, error) {
-	list, err := s.Kube().ListCachedMany[*workspacesv1alpha1.WorkspaceExecList](
-		s,
-		client.InNamespace(namespace),
-		client.MatchingFields{TargetIndex: name},
-	)
+func FindManyInEnvironment(ctx context.Context, kube client.Client, namespace, name string) ([]workspacesv1alpha1.WorkspaceExec, error) {
+	list := new(workspacesv1alpha1.WorkspaceExecList)
+	err := kube.List(
+		ctx, list, client.InNamespace(namespace),
+		client.MatchingFields{TargetIndex: name})
 	if err != nil {
 		return nil, fmt.Errorf("list cached WorkspaceExecs for WorkspaceEnvironment %s: %w", name, err)
 	}

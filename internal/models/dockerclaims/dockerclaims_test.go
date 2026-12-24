@@ -27,13 +27,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
-	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const testNamespace = "default"
@@ -46,17 +43,6 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(s))
 
 	return s
-}
-
-func newSession(scheme *runtime.Scheme, cl client.Client, live client.Reader) reconcilex.Session {
-	return reconcilex.NewSession(
-		context.Background(),
-		reconcilex.NewKube(
-			cl,
-			reconcilex.WithLiveReader(live),
-			reconcilex.WithScheme(scheme),
-		),
-	)
 }
 
 func TestNamesAndBuilders(t *testing.T) {
@@ -128,55 +114,26 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		persistent.OwnerReferences = []metav1.OwnerReference{ownerRef}
 
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, adopted, regular, persistent).Build()
-		s := newSession(scheme, cl, cl)
 
-		found, err := dockerclaims.FindAdoptedWarmLiveOf(s, ws)
+		found, err := dockerclaims.FindAdoptedWarmLiveOf(context.Background(), cl, ws)
 		require.NoError(t, err)
 		require.NotNil(t, found)
 		assert.Equal(t, "warm-pod-1-docker", found.Name)
 		assert.True(t, dockerclaims.IsBlockVolume(found))
 
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(s, ws))
+		require.NoError(t, dockerclaims.DeleteEphemeralOf(context.Background(), cl, ws))
 
-		gotAdopted, err := dockerclaims.FindOneLive(s, testNamespace, adopted.Name)
+		gotAdopted, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, adopted.Name)
 		require.NoError(t, err)
 		assert.Nil(t, gotAdopted)
 
-		gotRegular, err := dockerclaims.FindOneLive(s, testNamespace, regular.Name)
+		gotRegular, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, regular.Name)
 		require.NoError(t, err)
 		assert.Nil(t, gotRegular)
 
-		gotPersistent, err := dockerclaims.FindOneLive(s, testNamespace, persistent.Name)
+		gotPersistent, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, persistent.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotPersistent, "persistent Docker PVC must not be deleted by DeleteEphemeralOf")
-	})
-
-	// ROOT CAUSE:
-	//
-	// DeleteEphemeralOf listed and fetched the ephemeral Docker PVCs live. It
-	// runs in every suspended pass, so each suspend cost a live PVC list and
-	// a live PVC GET per pass, also for a Workspace without Docker.
-	//
-	// It now reads the PVC cache. A PVC the cache has not seen yet triggers
-	// a new pass through the Owns watch when it arrives.
-	t.Run("reads nothing live", func(t *testing.T) {
-		t.Parallel()
-
-		ws := ws.DeepCopy()
-		scheme := newTestScheme(t)
-		regular := dockerclaims.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
-		regular.OwnerReferences = []metav1.OwnerReference{ownerRef}
-
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, regular).Build()
-		live := k8stest.NewCallCounter()
-		s := newSession(scheme, cl, live.Wrap(cl))
-
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(s, ws))
-		assert.Zero(t, live.Snapshot().Reads())
-
-		gotRegular, err := dockerclaims.FindOneLive(s, testNamespace, regular.Name)
-		require.NoError(t, err)
-		assert.Nil(t, gotRegular)
 	})
 
 	t.Run("creates PVC with controller reference and reads live", func(t *testing.T) {
@@ -185,12 +142,11 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		ws := ws.DeepCopy()
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-		s := newSession(scheme, cl, cl)
 
 		claim := dockerclaims.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
-		require.NoError(t, dockerclaims.Create(s, ws, claim))
+		require.NoError(t, dockerclaims.Create(context.Background(), cl, ws, claim))
 
-		stored, err := dockerclaims.FindOneLive(s, testNamespace, claim.Name)
+		stored, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, claim.Name)
 		require.NoError(t, err)
 		require.NotNil(t, stored)
 		assert.True(t, dockerclaims.IsOwnedBy(stored, ws))

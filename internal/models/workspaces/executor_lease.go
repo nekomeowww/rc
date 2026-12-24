@@ -34,7 +34,6 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -84,7 +83,7 @@ func CanWakeExecutor(workspace *workspacesv1alpha1.Workspace) bool {
 // run limit. The returned false means owner policy or deletion refused
 // admission.
 func AcquireExecutorLease(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	workspace *workspacesv1alpha1.Workspace,
 	actor *workspacesv1alpha1.Actor,
 	now time.Time,
@@ -100,14 +99,12 @@ func AcquireExecutorLease(
 		return false, errors.New("executor lease duration must be positive")
 	}
 
-	kube := session.Kube().Client()
-	reader := session.Kube().LiveReader()
 	admitted := false
 
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var current workspacesv1alpha1.Workspace
 
-		err := reader.Get(session, client.ObjectKeyFromObject(workspace), &current)
+		err := live.Get(ctx, client.ObjectKeyFromObject(workspace), &current)
 		if err != nil {
 			return fmt.Errorf("read executor Workspace: %w", err)
 		}
@@ -168,7 +165,7 @@ func AcquireExecutorLease(
 
 		current.Annotations[key] = string(encoded)
 
-		err = kube.Patch(session, &current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		err = kube.Patch(ctx, &current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
 			return fmt.Errorf("acquire executor lease: %w", err)
 		}
@@ -206,14 +203,11 @@ func ExecutorLeaseRenewAt(workspace *workspacesv1alpha1.Workspace, actorUID type
 // ReleaseExecutorLease removes only this Actor's lease, preserving concurrent
 // users. A replacement Workspace never inherits or releases another
 // incarnation's lease.
-func ReleaseExecutorLease(session reconcilex.Session, key client.ObjectKey, actorUID types.UID) error {
-	kube := session.Kube().Client()
-	reader := session.Kube().LiveReader()
-
+func ReleaseExecutorLease(ctx context.Context, kube client.Client, live client.Reader, key client.ObjectKey, actorUID types.UID) error {
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var workspace workspacesv1alpha1.Workspace
 
-		err := reader.Get(session, key, &workspace)
+		err := live.Get(ctx, key, &workspace)
 		if err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -226,7 +220,7 @@ func ReleaseExecutorLease(session reconcilex.Session, key client.ObjectKey, acto
 		before := workspace.DeepCopy()
 		delete(workspace.Annotations, annotation)
 
-		return kube.Patch(session, &workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		return kube.Patch(ctx, &workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	})
 
 	return err
@@ -237,8 +231,8 @@ func ReleaseExecutorLease(session reconcilex.Session, key client.ObjectKey, acto
 // leases and fail the lifecycle pass closed. The caller uses the same Workspace
 // version when applying idle policy, so a concurrent acquisition conflicts with
 // suspension.
-func SweepExecutorLeases(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Time, error) {
-	expired, next, err := FindExpiredExecutorLeases(session, session.Kube().LiveReader(), workspace, now)
+func SweepExecutorLeases(ctx context.Context, kube client.Client, live client.Reader, workspace *workspacesv1alpha1.Workspace, now time.Time) (time.Time, error) {
+	expired, next, err := FindExpiredExecutorLeases(ctx, live, workspace, now)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -250,7 +244,7 @@ func SweepExecutorLeases(session reconcilex.Session, workspace *workspacesv1alph
 	before := workspace.DeepCopy()
 	RemoveExecutorLeases(workspace, expired)
 
-	err = session.Kube().Client().Patch(session, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	err = kube.Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		return time.Time{}, fmt.Errorf("sweep executor leases: %w", err)
 	}

@@ -22,6 +22,8 @@ import (
 	"slices"
 	"testing"
 
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -151,7 +153,7 @@ func tryClaimWarmPool(
 ) (bool, error) {
 	t.Helper()
 
-	claim, err := (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(newTestSession(ctx, r))
+	claim, err := (&workspace.Workspace{Raw: ws, Plan: resolved}).TryClaimWarmPoolPod(ctx, clientWarmPoolAccess{ctx: ctx, r: r, owner: ws})
 	if err != nil || claim == nil {
 		return false, err
 	}
@@ -172,6 +174,57 @@ func tryClaimWarmPool(
 	}
 
 	return true, nil
+}
+
+// clientWarmPoolAccess backs a direct claim call with the reconciler's
+// clients. It adopts like reconcilex.Pass.Adopt, without the expectation.
+type clientWarmPoolAccess struct {
+	ctx   context.Context
+	r     *WorkspaceReconciler
+	owner *workspacesv1alpha1.Workspace
+}
+
+func (a clientWarmPoolAccess) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+
+	err := a.r.List(a.ctx, list, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return list.Items, nil
+}
+
+func (a clientWarmPoolAccess) GetClaimLive(key client.ObjectKey) (*corev1.PersistentVolumeClaim, error) {
+	claim := new(corev1.PersistentVolumeClaim)
+
+	err := a.r.APIReader.Get(a.ctx, key, claim)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+
+	return claim, err
+}
+
+func (a clientWarmPoolAccess) AdoptPod(pod *corev1.Pod, mutate func(*corev1.Pod)) error {
+	return a.adopt(pod, func() { mutate(pod) })
+}
+
+func (a clientWarmPoolAccess) AdoptClaim(claim *corev1.PersistentVolumeClaim, mutate func(*corev1.PersistentVolumeClaim)) error {
+	return a.adopt(claim, func() { mutate(claim) })
+}
+
+func (a clientWarmPoolAccess) adopt(child client.Object, mutate func()) error {
+	child.SetOwnerReferences(nil)
+
+	err := controllerutil.SetControllerReference(a.owner, child, a.r.Scheme)
+	if err != nil {
+		return err
+	}
+
+	mutate()
+
+	return a.r.Update(a.ctx, child)
 }
 
 func TestWarmPoolClaim(t *testing.T) {

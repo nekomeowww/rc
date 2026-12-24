@@ -1,0 +1,703 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package repositorysyncctrl_test
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-openapi/testify/v2/assert"
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
+	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+)
+
+const (
+	testBackoffLimitMessage = "Job has reached the specified backoff limit"
+	syncTestRunnerImage     = "sync-runner:test"
+	testSyncPodName         = "sync-pod"
+)
+
+func syncFixture(t *testing.T) (client.Client, *repositoriesv1alpha1.Repository, *repositoriesv1alpha1.RepositorySync) {
+	t.Helper()
+
+	repository := &repositoriesv1alpha1.Repository{Name: "source", Namespace: "default", UID: "repository", Generation: 1, Spec: repositoriesv1alpha1.RepositorySpec{
+		Remote: repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://example.com/project.git"},
+		Ref:    "refs/heads/main", Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: "csi", Size: resource.MustParse("1Gi")},
+	}, Status: repositoriesv1alpha1.RepositoryStatus{ObservedGeneration: 1, VolumeClaimName: "source", Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.RepositoryConditionStorageReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	request := &repositoriesv1alpha1.RepositorySync{Name: "source-sync", Namespace: "default", UID: "sync", Generation: 1, Spec: repositoriesv1alpha1.RepositorySyncSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}}}
+	c := repotest.FakeBuilder(t, repository, request).Build()
+
+	return c, repository, request
+}
+
+func reconcileSync(t *testing.T, c client.Client, request *repositoriesv1alpha1.RepositorySync) {
+	t.Helper()
+
+	r, err := repositorysyncctrl.New(repotest.Kube(c), syncTestRunnerImage)
+	require.NoError(t, err)
+	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+	require.NoError(t, err)
+}
+
+// reconcileUntilGone runs the passes an expiry takes: one deletes the request,
+// the next releases its finalizer. The request's own update event drives the
+// second pass in a manager.
+func reconcileUntilGone(t *testing.T, c client.Client, request *repositoriesv1alpha1.RepositorySync) {
+	t.Helper()
+
+	for range 3 {
+		err := c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))
+		if apierrors.IsNotFound(err) {
+			return
+		}
+
+		require.NoError(t, err)
+		reconcileSync(t, c, request)
+	}
+}
+
+func TestSyncRetainsResultAndBlocksExecAndClones(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	require.Nil(t, job.Spec.TTLSecondsAfterFinished, "an unrecorded result must survive long controller outages")
+	require.Contains(t, job.Spec.Template.Spec.Containers[0].Args, "refs/heads/main")
+
+	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	admitted, err := gate.Acquire(t.Context(), repository, holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: repositoryaccess.Clone}, true)
+	require.NoError(t, err)
+	require.Equal(t, repositoryaccess.NotReserved, admitted)
+
+	exec := &repositoriesv1alpha1.RepositoryExec{Name: "other-command", Namespace: repository.Namespace, UID: "other-command", Spec: repositoriesv1alpha1.RepositoryExecSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Command: []string{"git", "status"}}}
+	require.NoError(t, c.Create(t.Context(), exec))
+	executor, err := repositoryexecctrl.New(repotest.Kube(c), syncTestRunnerImage)
+	require.NoError(t, err)
+	_, err = executor.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exec)})
+	require.NoError(t, err)
+
+	jobs := new(batchv1.JobList)
+	require.NoError(t, c.List(t.Context(), jobs))
+	require.Len(t, jobs.Items, 1)
+
+	commit := strings.Repeat("a", 40)
+	completed := metav1.Now()
+	pod := &corev1.Pod{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: commit + "\n"}}}}}}
+	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
+	require.NoError(t, c.Create(t.Context(), pod))
+
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	job.Status.CompletionTime = &completed
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	reconcileSync(t, c, request)
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.Equal(t, commit, request.Status.Commit)
+	require.True(t, meta.IsStatusConditionTrue(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	require.True(t, meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
+	require.NotNil(t, repository.Status.LastUpdatedAt)
+	admitted, err = gate.Acquire(t.Context(), repository, holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "new-clone", UID: "new-clone-uid", Mode: repositoryaccess.Clone}, true)
+	require.NoError(t, err)
+	require.Equal(t, repositoryaccess.Admitted, admitted)
+	require.NoError(t, c.Delete(t.Context(), job))
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.Equal(t, commit, request.Status.Commit)
+	require.True(t, meta.IsStatusConditionTrue(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded))
+}
+
+func TestSyncKeepsParentReadyAndReportsFailedSubmodules(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	repository.Spec.Submodules = &repositoriesv1alpha1.RepositorySubmodulesSpec{FailurePolicy: repositoriesv1alpha1.RepositorySubmoduleFailurePolicyContinue}
+	require.NoError(t, c.Update(t.Context(), repository))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	repository.Status.ObservedGeneration = repository.Generation
+	repository.Status.Conditions[0].ObservedGeneration = repository.Generation
+	require.NoError(t, c.Status().Update(t.Context(), repository))
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+
+	commit := strings.Repeat("b", 40)
+	message := commit + "\n" + repoobj.RepositorySubmoduleFailurePrefix + "c545def000000000000000000000000000000000 example-submodule\n"
+	pod := &corev1.Pod{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: message}}}}}}
+	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
+	require.NoError(t, c.Create(t.Context(), pod))
+
+	completed := metav1.Now()
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	job.Status.CompletionTime = &completed
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	reconcileSync(t, c, request)
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.Equal(t, commit, request.Status.Commit, "parse the commit before submodule results")
+	succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+	require.NotNil(t, succeeded)
+	require.Equal(t, metav1.ConditionTrue, succeeded.Status)
+	require.Contains(t, succeeded.Message, "example-submodule at c545def", "warn the sync caller")
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	require.True(t, meta.IsStatusConditionTrue(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady), "keep the parent usable")
+	submodules := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady)
+	require.NotNil(t, submodules)
+	require.Equal(t, metav1.ConditionFalse, submodules.Status)
+	require.Equal(t, "SubmoduleUpdateFailed", submodules.Reason)
+	require.Contains(t, submodules.Message, "example-submodule at c545def")
+}
+
+func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	repository.Spec.Submodules = &repositoriesv1alpha1.RepositorySubmodulesSpec{}
+	require.NoError(t, c.Update(t.Context(), repository))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	repository.Status.ObservedGeneration = repository.Generation
+	repository.Status.Conditions[0].ObservedGeneration = repository.Generation
+	require.NoError(t, c.Status().Update(t.Context(), repository))
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+
+	message := strings.Repeat("b", 40) + "\n" + repoobj.RepositorySubmoduleFailurePrefix + "c545def000000000000000000000000000000000 example-submodule\n"
+	pod := &corev1.Pod{Name: testSyncPodName, Namespace: repository.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 65, Message: message}}}}}}
+	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
+	require.NoError(t, c.Create(t.Context(), pod))
+
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: testBackoffLimitMessage}}
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	reconcileSync(t, c, request)
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+	require.NotNil(t, ready)
+	require.Equal(t, metav1.ConditionFalse, ready.Status, "keep the ADR 0002 default")
+	require.Equal(t, repositorysyncctrl.ReasonSyncFailed, ready.Reason)
+	require.Contains(t, ready.Message, "example-submodule at c545def", "replace the generic Job message")
+	require.Contains(t, ready.Message, "failurePolicy to Continue")
+	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady))
+}
+
+func TestSyncWaitsForAdmittedCloneAndRetryUsesNewRequest(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	clone := holdset.Holder{Kind: repositoryaccess.KindWorktree, Name: "pending-clone", UID: "pending-clone-uid", Mode: repositoryaccess.Clone}
+	acquired, err := gate.Acquire(t.Context(), repository, clone, true)
+	require.NoError(t, err)
+	require.Equal(t, repositoryaccess.Admitted, acquired)
+	reconcileSync(t, c, request)
+
+	jobs := new(batchv1.JobList)
+	require.NoError(t, c.List(t.Context(), jobs))
+	require.Empty(t, jobs.Items)
+	require.NoError(t, gate.Release(t.Context(), repository, clone.Key()))
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: "remote unavailable"}}
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	reconcileSync(t, c, request)
+	reconcileSync(t, c, request)
+	retryRequest := &repositoriesv1alpha1.RepositorySync{Name: "retry-sync", Namespace: repository.Namespace, UID: "retry", Generation: 1, Spec: request.Spec}
+	require.NoError(t, c.Create(t.Context(), retryRequest))
+	reconcileSync(t, c, retryRequest)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(retryRequest), new(batchv1.Job)))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.True(t, meta.IsStatusConditionFalse(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded))
+}
+
+func TestSyncUsesOnlyConfiguredCredential(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	repository.Spec.Remote.CredentialRef = &repositoriesv1alpha1.RepositoryCredentialReference{Name: "private-source"}
+	require.NoError(t, c.Update(t.Context(), repository))
+	credential := &configsv1alpha1.Credential{Name: "private-source", Namespace: repository.Namespace, Spec: configsv1alpha1.CredentialSpec{Type: configsv1alpha1.CredentialTypeSSHPrivateKey, SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: "source-key", Key: "private-key"}, KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: "source-hosts", Key: "known-hosts"}}}}
+	require.NoError(t, c.Create(t.Context(), credential))
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	require.Len(t, job.Spec.Template.Spec.Volumes, 3)
+	require.Equal(t, "source-key", job.Spec.Template.Spec.Volumes[1].Secret.SecretName)
+	require.Equal(t, "source-hosts", job.Spec.Template.Spec.Volumes[2].Secret.SecretName)
+	require.Contains(t, job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: repoobj.RepositoryGitSSHCommand, Value: "ssh -i /run/rc/credentials/ssh-private-key -o UserKnownHostsFile=/run/rc/credentials/ssh-known-hosts -o IdentitiesOnly=yes"})
+}
+
+// delayedJobCache reproduces the interval between Create and informer delivery.
+type delayedJobCache struct{ client.Client }
+
+func (c delayedJobCache) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	if _, ok := object.(*batchv1.Job); ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, key.Name)
+	}
+
+	return c.Client.Get(ctx, key, object, options...)
+}
+
+func TestSyncDoesNotTreatInformerDelayAsJobLoss(t *testing.T) {
+	t.Parallel()
+	c, _, request := syncFixture(t)
+	reconcileSync(t, c, request)
+	// A cached NotFound previously made the request fail while its real Job ran.
+	r, err := repositorysyncctrl.New(repotest.SplitKube(delayedJobCache{Client: c}, c), syncTestRunnerImage)
+	require.NoError(t, err)
+	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	condition := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+	require.NotNil(t, condition)
+	require.Equal(t, metav1.ConditionUnknown, condition.Status)
+}
+
+func TestDeletingSyncWaitsForItsPods(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	pod := &corev1.Pod{Name: "running-sync", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	require.NoError(t, c.Create(t.Context(), pod))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.NoError(t, c.Delete(t.Context(), request))
+	reconcileSync(t, c, request)
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.Contains(t, request.Finalizers, repositorysyncctrl.Finalizer)
+
+	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	busy, err := gate.Busy(t.Context(), repository, "another-writer")
+	require.NoError(t, err)
+	require.True(t, busy)
+
+	pod.Status.Phase = corev1.PodFailed
+	require.NoError(t, c.Status().Update(t.Context(), pod))
+	reconcileSync(t, c, request)
+	busy, err = gate.Busy(t.Context(), repository, "another-writer")
+	require.NoError(t, err)
+	require.False(t, busy)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
+	require.Equal(t, repositorysyncctrl.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+}
+
+func TestDeletingSyncCleansUpAfterRepositoryDeletion(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Delete(t.Context(), repository))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.NoError(t, c.Delete(t.Context(), request))
+	reconcileSync(t, c, request)
+	reconcileSync(t, c, request)
+	err := c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))
+	require.True(t, apierrors.IsNotFound(err), "a missing parent must not strand the request finalizer")
+}
+
+func TestSyncMountsRecordedRepositoryClaim(t *testing.T) {
+	t.Parallel()
+	kube, repository, request := syncFixture(t)
+	repository.Status.VolumeClaimName = "recorded-parent-volume"
+	require.NoError(t, kube.Status().Update(t.Context(), repository))
+	reconcileSync(t, kube, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	require.Equal(t, repository.Status.VolumeClaimName, job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+}
+
+// ROOT CAUSE:
+//
+// Existing bootstrap failures can still contain raw output after an
+// upgrade. A new sync request must not copy that text into its status.
+func TestSyncFailsFastWhenRepositoryFailed(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	repository.Status.Conditions = []metav1.Condition{{
+		Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: repository.Generation,
+		Reason:             "BootstrapFailed",
+		Message:            "fatal: early EOF private-marker",
+	}}
+	require.NoError(t, c.Status().Update(t.Context(), repository))
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+	require.NotNil(t, succeeded)
+	require.Equal(t, metav1.ConditionFalse, succeeded.Status, "a failed Repository cannot become ready by waiting")
+	require.Equal(t, "RepositoryFailed", succeeded.Reason)
+	require.Contains(t, succeeded.Message, "BootstrapFailed")
+	require.Contains(t, succeeded.Message, "fatal: early EOF")
+	require.NotContains(t, succeeded.Message, "private-marker")
+	require.NotNil(t, request.Status.CompletedAt, "a terminal request starts its retention clock")
+
+	jobs := new(batchv1.JobList)
+	require.NoError(t, c.List(t.Context(), jobs))
+	require.Empty(t, jobs.Items)
+}
+
+// ROOT CAUSE:
+//
+// Log fallback exported Git stderr to Pod status before the controller
+// could filter it. The container must report only its explicit result.
+func TestCheckoutJobRetriesTransientFailures(t *testing.T) {
+	t.Parallel()
+	_, repository, _ := syncFixture(t)
+	job := repoobj.BuildCheckoutJob(repository, "checkout", syncTestRunnerImage, nil)
+	require.Equal(t, new(repoobj.RepositoryCheckoutBackoffLimit), job.Spec.BackoffLimit)
+	require.Positive(t, repoobj.RepositoryCheckoutBackoffLimit)
+	require.NotNil(t, job.Spec.PodFailurePolicy, "configuration and submodule policy failures must not be retried")
+	rule := job.Spec.PodFailurePolicy.Rules[0]
+	require.Equal(t, batchv1.PodFailurePolicyActionFailJob, rule.Action)
+	require.Equal(t, new(repoobj.RepositoryCheckoutContainer), rule.OnExitCodes.ContainerName)
+	require.Equal(t, []int32{repoobj.RepositoryCheckoutExitUsage, repoobj.RepositoryCheckoutExitSubmodules}, rule.OnExitCodes.Values)
+
+	container := job.Spec.Template.Spec.Containers[0]
+	require.Equal(t, corev1.TerminationMessageReadFile, container.TerminationMessagePolicy)
+	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repoobj.RepositoryCheckoutExitUsage)))
+	require.Contains(t, container.Args[1], "exit "+strconv.Itoa(int(repoobj.RepositoryCheckoutExitSubmodules)))
+}
+
+func checkoutAttemptPod(t *testing.T, c client.Client, job *batchv1.Job, name string, finished time.Time, message string) {
+	t.Helper()
+
+	pod := &corev1.Pod{
+		Name: name, Namespace: job.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: repoobj.RepositoryCheckoutContainer,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode:   128,
+					FinishedAt: metav1.NewTime(finished),
+					Message:    message,
+				}},
+			}},
+		},
+	}
+	require.NoError(t, controllerutil.SetControllerReference(job, pod, c.Scheme()))
+	require.NoError(t, c.Create(t.Context(), pod))
+}
+
+// ROOT CAUSE:
+//
+// The sync controller copied the last Pod log tail into both the request
+// and parent conditions. Keep the diagnostic category without the raw output.
+func TestSyncFailureDiagnostics(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	reconcileSync(t, c, request)
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+
+	now := time.Now()
+	checkoutAttemptPod(t, c, job, "attempt-2", now, "fatal: unable to access remote: Could not resolve host private-marker\n")
+	checkoutAttemptPod(t, c, job, "attempt-1", now.Add(-time.Minute), "error: RPC failed; curl 56 recv error\nfatal: early EOF\n")
+	job.Status.Failed = 2
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: testBackoffLimitMessage}}
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	reconcileSync(t, c, request)
+
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+	require.NotNil(t, succeeded)
+	require.Equal(t, metav1.ConditionFalse, succeeded.Status)
+	require.Contains(t, succeeded.Message, "2 attempt(s)")
+	require.Contains(t, succeeded.Message, "Could not resolve host", "report the latest attempt")
+	require.NotContains(t, succeeded.Message, "early EOF")
+	require.NotContains(t, succeeded.Message, "private-marker")
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+	require.Contains(t, ready.Message, "Could not resolve host")
+	require.NotContains(t, ready.Message, "private-marker")
+}
+
+// ROOT CAUSE:
+//
+// Both legacy Git log tails and Job failure messages reached status. A log
+// can even resemble a valid commit and submodule report. Ordinary failures
+// have no structured result and may report only the attempt count or label.
+func TestSyncUnstructuredFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		message string
+	}{
+		{name: "no result file"},
+		{name: "legacy log mimics a submodule report", message: strings.Repeat("a", 40) + "\nsubmodule-failed " + strings.Repeat("b", 40) + " private-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, repository, request := syncFixture(t)
+			reconcileSync(t, c, request)
+
+			job := new(batchv1.Job)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+			checkoutAttemptPod(t, c, job, "attempt", time.Now(), tc.message)
+			job.Status.Failed = 1
+			job.Status.Conditions = []batchv1.JobCondition{{
+				Type:    batchv1.JobFailed,
+				Status:  corev1.ConditionTrue,
+				Message: "private-marker",
+			}}
+			require.NoError(t, c.Status().Update(t.Context(), job))
+			reconcileSync(t, c, request)
+
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+
+			succeeded := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+			ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+
+			require.NotNil(t, succeeded)
+			require.NotNil(t, ready)
+			require.Equal(t, "Checkout failed after 1 attempt(s)", succeeded.Message)
+			require.Equal(t, succeeded.Message, ready.Message)
+		})
+	}
+}
+
+func TestSyncExpiresSuccessfulAndFailedResults(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			c, repository, request := syncFixture(t)
+			completed := metav1.NewTime(time.Now().Add(-4 * 24 * time.Hour))
+			request.Status.CompletedAt = &completed
+			request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: status, LastTransitionTime: completed}}
+			require.NoError(t, c.Status().Update(t.Context(), request))
+			reconcileUntilGone(t, c, request)
+			require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+		})
+	}
+}
+
+func TestSyncCustomRetentionSurvivesControllerRestart(t *testing.T) {
+	t.Parallel()
+	c, _, request := syncFixture(t)
+	request.Spec.TTLSecondsAfterFinished = new(int32(7 * 24 * 60 * 60))
+	require.NoError(t, c.Update(t.Context(), request))
+
+	completed := metav1.NewTime(time.Now().Add(-4 * 24 * time.Hour))
+	request.Status.CompletedAt = &completed
+	request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionTrue, LastTransitionTime: completed}}
+	require.NoError(t, c.Status().Update(t.Context(), request))
+	// A fresh reconciler must schedule the remaining time from persisted completion,
+	// rather than delete at the default TTL or restart the full seven-day period.
+	r, err := repositorysyncctrl.New(repotest.Kube(c), syncTestRunnerImage)
+	require.NoError(t, err)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+	require.NoError(t, err)
+	require.InDelta(t, (3 * 24 * time.Hour).Seconds(), result.RequeueAfter.Seconds(), 5)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+}
+
+func TestSyncFailureWithoutJobGetsCompletionTime(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	require.NoError(t, c.Delete(t.Context(), repository))
+
+	before := time.Now().Add(-time.Second)
+
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.True(t, meta.IsStatusConditionFalse(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded))
+	require.Empty(t, request.Status.JobName)
+	require.NotNil(t, request.Status.CompletedAt)
+	require.True(t, request.Status.CompletedAt.After(before))
+
+	r, err := repositorysyncctrl.New(repotest.Kube(c), syncTestRunnerImage)
+	require.NoError(t, err)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+	require.NoError(t, err)
+	require.InDelta(t, (3 * 24 * time.Hour).Seconds(), result.RequeueAfter.Seconds(), 5)
+}
+
+func TestSyncRetentionWaitsForRunningConsumer(t *testing.T) {
+	t.Parallel()
+	c, repository, request := syncFixture(t)
+	request.Spec.TTLSecondsAfterFinished = new(int32(0))
+	require.NoError(t, c.Update(t.Context(), request))
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.True(t, request.DeletionTimestamp.IsZero(), "zero TTL does not delete an unfinished request")
+
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), job))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, c.Status().Update(t.Context(), job))
+	pod := &corev1.Pod{Name: "retention-consumer", Namespace: request.Namespace, Labels: map[string]string{batchv1.JobNameLabel: job.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	require.NoError(t, c.Create(t.Context(), pod))
+
+	completed := metav1.NewTime(time.Now().Add(-time.Hour))
+	request.Status.CompletedAt = &completed
+	request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionTrue, LastTransitionTime: completed}}
+	require.NoError(t, c.Status().Update(t.Context(), request))
+	reconcileSync(t, c, request)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+	require.Contains(t, request.Finalizers, repositorysyncctrl.Finalizer)
+
+	gate := repositoryaccess.Gate{Client: c, Reader: c}
+	busy, err := gate.Busy(t.Context(), repository, "next-writer")
+	require.NoError(t, err)
+	require.True(t, busy)
+
+	pod.Status.Phase = corev1.PodSucceeded
+	require.NoError(t, c.Status().Update(t.Context(), pod))
+	reconcileUntilGone(t, c, request)
+	require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))))
+	busy, err = gate.Busy(t.Context(), repository, "next-writer")
+	require.NoError(t, err)
+	require.False(t, busy)
+}
+
+func TestSyncRetentionUsesRecordedTransitionForEarlierFailures(t *testing.T) {
+	t.Parallel()
+	c, _, request := syncFixture(t)
+	request.Status.Conditions = []metav1.Condition{{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(time.Now().Add(-4 * 24 * time.Hour))}}
+	require.NoError(t, c.Status().Update(t.Context(), request))
+	reconcileUntilGone(t, c, request)
+	require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(request), new(repositoriesv1alpha1.RepositorySync))))
+}
+
+func TestCallBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a finished sync in retention costs zero writes and zero uncached reads", func(t *testing.T) {
+		t.Parallel()
+
+		c, repository, request := syncFixture(t)
+		completed := metav1.NewTime(time.Now().Add(-time.Hour))
+		request.Finalizers = []string{repositorysyncctrl.Finalizer}
+		require.NoError(t, c.Update(t.Context(), request))
+
+		request.Status = repositoriesv1alpha1.RepositorySyncStatus{
+			JobName:              request.Name,
+			RepositoryGeneration: repository.Generation,
+			RepositoryUID:        string(repository.UID),
+			Commit:               strings.Repeat("a", 40),
+			CompletedAt:          &completed,
+			Conditions: []metav1.Condition{
+				{Type: repositoriesv1alpha1.RepositorySyncConditionSucceeded, Status: metav1.ConditionTrue, Reason: "SyncSucceeded", ObservedGeneration: 1, LastTransitionTime: completed},
+				{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Succeeded", ObservedGeneration: 1, LastTransitionTime: completed},
+			},
+		}
+		require.NoError(t, c.Status().Update(t.Context(), request))
+
+		base, ok := c.(client.WithWatch)
+		require.True(t, ok)
+
+		cached, live := k8stest.NewCallCounter(), k8stest.NewCallCounter()
+		r, err := repositorysyncctrl.New(repotest.SplitKube(cached.Wrap(base), live.Wrap(base)), syncTestRunnerImage)
+		require.NoError(t, err)
+
+		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+		require.NoError(t, err)
+
+		assert.InDelta(t, (71 * time.Hour).Seconds(), result.RequeueAfter.Seconds(), 5, "only the retention deadline wakes the sync")
+		assert.Zero(t, cached.Snapshot().ObjectWrites())
+		assert.Zero(t, cached.Snapshot().StatusWrites())
+		assert.Zero(t, live.Snapshot().Reads(), "a finished sync reads only the cache")
+	})
+}
+
+func TestWriteAhead(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a crash before the Job exists ends the sync as lost and fails the parent", func(t *testing.T) {
+		t.Parallel()
+
+		_, repository, request := syncFixture(t)
+		crashed := errors.New("manager stopped")
+		c := repotest.FakeBuilder(t, repository, request).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*batchv1.Job); ok {
+						return crashed
+					}
+
+					return c.Create(ctx, obj, opts...)
+				},
+			}).
+			Build()
+
+		r, err := repositorysyncctrl.New(repotest.Kube(c), syncTestRunnerImage)
+		require.NoError(t, err)
+
+		_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+		require.ErrorIs(t, err, crashed)
+
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+		assert.Equal(t, request.Name, request.Status.JobName, "the Job name is recorded before the Job is created")
+		condition := meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+		require.NotNil(t, condition)
+		assert.Equal(t, "JobScheduled", condition.Reason)
+
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+		assert.Equal(t, "SyncRunning", meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+
+		_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(request)})
+		require.NoError(t, err)
+
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(request), request))
+		condition = meta.FindStatusCondition(request.Status.Conditions, repositoriesv1alpha1.RepositorySyncConditionSucceeded)
+		require.NotNil(t, condition)
+		assert.Equal(t, metav1.ConditionFalse, condition.Status)
+		assert.Equal(t, "JobLost", condition.Reason)
+
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
+		assert.Equal(t, repositorysyncctrl.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+	})
+}

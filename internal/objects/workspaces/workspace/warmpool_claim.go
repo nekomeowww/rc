@@ -17,6 +17,7 @@ limitations under the License.
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -31,13 +32,29 @@ import (
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // WarmClaim names the warm pool Pod and Home PVC a Workspace adopted.
 type WarmClaim struct {
 	PodName       string
 	HomeClaimName string
+}
+
+// WarmPoolAccess is the Kubernetes access a warm pool claim needs. Reads
+// must show the claimer's own adoptions before the informer cache does, so a
+// claim never adopts a second Pod while the cache lags; the Workspace
+// controller's reconcilex.Pass does.
+type WarmPoolAccess interface {
+	// ListPods lists Pods, including the Pods this claimer adopted.
+	ListPods(opts ...client.ListOption) ([]corev1.Pod, error)
+	// GetClaimLive reads a PVC from the API server, or returns nil when it
+	// does not exist.
+	GetClaimLive(key client.ObjectKey) (*corev1.PersistentVolumeClaim, error)
+	// AdoptPod makes the Workspace the controller of pod with one update
+	// locked on its resourceVersion, after mutate.
+	AdoptPod(pod *corev1.Pod, mutate func(*corev1.Pod)) error
+	// AdoptClaim makes the Workspace the controller of claim like AdoptPod.
+	AdoptClaim(claim *corev1.PersistentVolumeClaim, mutate func(*corev1.PersistentVolumeClaim)) error
 }
 
 // TryClaimWarmPoolPod adopts a Ready, compatible Pod (and its Home and
@@ -49,7 +66,7 @@ type WarmClaim struct {
 // Workspace as its controller and the claimed state label, so a pass that
 // crashed after adopting the Pod but before adopting its PVCs finds the Pod
 // again and finishes.
-func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim, error) {
+func (ws *Workspace) TryClaimWarmPoolPod(ctx context.Context, access WarmPoolAccess) (*WarmClaim, error) {
 	raw, resolved := ws.Raw, ws.Plan
 	mgrCfg := resolved.ManagerConfig
 
@@ -59,16 +76,19 @@ func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim
 	}
 
 	// Idempotency: finish binding an already-adopted warm Pod rather than
-	// claiming a second one.
-	// NOTICE: this is a live read because adopting a second Pod cannot be
-	// undone, and the cache may not show the adoption of the last pass yet.
-	existing, err := warmpods.FindOneClaimedLiveOf(session, raw)
+	// claiming a second one. access lists the Pods this controller adopted
+	// even before the cache shows them.
+	claimed, err := access.ListPods(warmpods.ClaimedBy(raw)...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list claimed warm Pods for Workspace %s: %w", raw.Name, err)
 	}
-	if existing != nil {
-		return ws.finalizeWarmPodClaim(session, existing, nil)
+
+	for index := range claimed {
+		if claimed[index].DeletionTimestamp.IsZero() && metav1.IsControlledBy(&claimed[index], raw) {
+			return ws.finalizeWarmPodClaim(ctx, access, &claimed[index], nil)
+		}
 	}
+
 	if resolved.RuntimeDef == nil {
 		return nil, nil
 	}
@@ -80,7 +100,9 @@ func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim
 
 	desiredResources := workspaceobj.ResolveResources(raw.Spec, resolved.GPUResources)
 
-	candidates, err := warmpods.FindManyAvailableByName(session, raw.Namespace, poolName)
+	// A Pod the cache still shows as available may already be claimed;
+	// adopting it then fails its compare-and-swap.
+	candidates, err := access.ListPods(warmpods.AvailableIn(raw.Namespace, poolName)...)
 	if err != nil {
 		return nil, fmt.Errorf("list warm pool Pods for claim: %w", err)
 	}
@@ -101,7 +123,7 @@ func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim
 			continue
 		}
 
-		home, err := ws.findMatchingWarmHome(session, &candidate)
+		home, err := ws.findMatchingWarmHome(access, &candidate)
 		if err != nil {
 			return nil, err
 		}
@@ -109,7 +131,7 @@ func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim
 			continue
 		}
 
-		err = session.Kube().AdoptInto(session, raw, &candidate, func(pod *corev1.Pod) error {
+		err = access.AdoptPod(&candidate, func(pod *corev1.Pod) {
 			if pod.Labels == nil {
 				pod.Labels = map[string]string{}
 			}
@@ -120,8 +142,6 @@ func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim
 			pod.Labels[workspaceobj.WorkspaceManagedByLabel] = raw.Name
 			pod.Labels[workspaceobj.WarmPoolStateLabel] = warmpods.StateClaimed
 			pod.Annotations[WarmPoolAdoptedTopologyPendingAnnotation] = WarmPoolTopologyPendingValue
-
-			return nil
 		})
 		if err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
@@ -131,23 +151,25 @@ func (ws *Workspace) TryClaimWarmPoolPod(session reconcilex.Session) (*WarmClaim
 			return nil, fmt.Errorf("adopt warm Pod %s: %w", candidate.Name, err)
 		}
 
-		return ws.finalizeWarmPodClaim(session, &candidate, home)
+		return ws.finalizeWarmPodClaim(ctx, access, &candidate, home)
 	}
 
 	return nil, nil
 }
 
 // findMatchingWarmHome checks the provisioned Home PVC before transferring Pod ownership.
-func (ws *Workspace) findMatchingWarmHome(session reconcilex.Session, pod *corev1.Pod) (*corev1.PersistentVolumeClaim, error) {
+func (ws *Workspace) findMatchingWarmHome(access WarmPoolAccess, pod *corev1.Pod) (*corev1.PersistentVolumeClaim, error) {
 	key := client.ObjectKey{Namespace: pod.Namespace, Name: workspaceobj.PodHomeClaimName(pod)}
 
-	home, err := session.Kube().GetOne[*corev1.PersistentVolumeClaim](session, key)
+	// NOTICE: uncached read right before the irreversible Pod adoption; the
+	// Home must still belong to the Pod's pool when the Workspace takes both.
+	home, err := access.GetClaimLive(key)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-
 		return nil, fmt.Errorf("check storage class of warm Home PVC %s: %w", key.Name, err)
+	}
+
+	if home == nil {
+		return nil, nil
 	}
 
 	owner := metav1.GetControllerOf(pod)
@@ -166,7 +188,8 @@ func (ws *Workspace) findMatchingWarmHome(session reconcilex.Session, pod *corev
 }
 
 func (ws *Workspace) finalizeWarmPodClaim(
-	session reconcilex.Session,
+	ctx context.Context,
+	access WarmPoolAccess,
 	candidate *corev1.Pod,
 	home *corev1.PersistentVolumeClaim,
 ) (*WarmClaim, error) {
@@ -188,14 +211,19 @@ func (ws *Workspace) finalizeWarmPodClaim(
 		if pvc == nil || pvc.Name != pvcName {
 			var err error
 
-			pvc, err = session.Kube().GetOne[*corev1.PersistentVolumeClaim](session, types.NamespacedName{Namespace: raw.Namespace, Name: pvcName})
+			// NOTICE: uncached read right before the irreversible PVC adoption.
+			pvc, err = access.GetClaimLive(types.NamespacedName{Namespace: raw.Namespace, Name: pvcName})
 			if err != nil {
 				return nil, fmt.Errorf("get warm PVC %s during claim: %w", pvcName, err)
+			}
+
+			if pvc == nil {
+				return nil, fmt.Errorf("warm PVC %s of adopted Pod %s does not exist", pvcName, candidate.Name)
 			}
 		}
 
 		if !metav1.IsControlledBy(pvc, raw) {
-			err := session.Kube().AdoptInto(session, raw, pvc, func(claim *corev1.PersistentVolumeClaim) error {
+			err := access.AdoptClaim(pvc, func(claim *corev1.PersistentVolumeClaim) {
 				if claim.Labels == nil {
 					claim.Labels = map[string]string{}
 				}
@@ -205,8 +233,6 @@ func (ws *Workspace) finalizeWarmPodClaim(
 				if pvcName == dockerPVCName {
 					claim.Labels[workspaceobj.WorkspaceVolumeRoleLabel] = workspaceobj.WorkspaceVolumeRoleEphemeralDocker
 				}
-
-				return nil
 			})
 			if err != nil {
 				return nil, fmt.Errorf("transfer ownership of warm PVC %s: %w", pvcName, err)
@@ -214,7 +240,7 @@ func (ws *Workspace) finalizeWarmPodClaim(
 		}
 	}
 
-	logf.FromContext(session).Info(
+	logf.FromContext(ctx).Info(
 		"Claimed warm pool Pod for Workspace",
 		"workspace", raw.Name,
 		"pool", candidate.Labels[workspaceobj.WarmPoolNameLabel],

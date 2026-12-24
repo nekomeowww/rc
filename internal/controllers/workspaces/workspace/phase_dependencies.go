@@ -48,7 +48,7 @@ func observeDependencies(state *workspaceState) (reconcilex.Observation, error) 
 		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
 	}
 
-	err := state.ws.ResolveDependencies(state.session)
+	err := state.ws.ResolveDependencies(state, state.Kube().Client())
 	if err != nil {
 		return state.blocked(err)
 	}

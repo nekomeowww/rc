@@ -1,0 +1,146 @@
+package worktreectrl
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+)
+
+const (
+	foreignFinalizer  = "example.com/hold"
+	statusExecName    = "status-exec"
+	statusParentName  = "status-parent"
+	statusVolumeName  = "status-data"
+	statusNoopCommand = "noop"
+)
+
+func deletionBlocked(t *testing.T, kube client.Client, object client.Object) *metav1.Condition {
+	t.Helper()
+	require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(object), object))
+
+	switch typed := object.(type) {
+	case *repositoriesv1alpha1.Worktree:
+		return meta.FindStatusCondition(typed.Status.Conditions, repositoriesv1alpha1.WorktreeConditionDeletionBlocked)
+	case *repositoriesv1alpha1.Repository:
+		return meta.FindStatusCondition(typed.Status.Conditions, repositoriesv1alpha1.RepositoryConditionDeletionBlocked)
+	}
+
+	t.Fatalf("unexpected object %T", object)
+
+	return nil
+}
+
+func TestWorktreeDeletionBlockedNamesBlockers(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	scheme := ownershipScheme(t)
+	repository, worktree, claim := ownershipStorage(t)
+	worktree.Finalizers = append(worktree.Finalizers, foreignFinalizer)
+	workspace := &workspacesv1alpha1.Workspace{
+		Name: ownershipWorkspaceName, Namespace: ownershipNamespace, UID: ownershipWorkspaceUID,
+		Spec: workspacesv1alpha1.WorkspaceSpec{Mounts: []workspacesv1alpha1.WorkspaceMount{{Name: ownershipWorktreeName, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: ownershipWorktreeName}}}},
+	}
+	writer := holdset.Holder{Kind: worktrees.KindWorktreeExec, Name: "busy-exec", UID: "busy-exec-uid", Mode: worktrees.Write}
+	exec := &repositoriesv1alpha1.WorktreeExec{Name: writer.Name, Namespace: ownershipNamespace, UID: writer.UID}
+	require.NoError(t, holdset.Encode(worktree, worktrees.HoldersAnnotation, holdset.State{Holders: []holdset.Holder{writer}}))
+
+	pod := &corev1.Pod{
+		Name: "reader", Namespace: ownershipNamespace,
+		Spec:   corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	kube := indexedFake(scheme).
+		WithStatusSubresource(worktree, claim, pod).
+		WithObjects(repository, worktree, claim, workspace, exec, pod).Build()
+	r := newReconciler(t, kube, kube)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+
+	// A live Worktree never publishes DeletionBlocked.
+	_, err := r.Reconcile(ctx, request)
+	require.NoError(t, err)
+	assert.Nil(t, deletionBlocked(t, kube, worktree))
+
+	require.NoError(t, kube.Delete(ctx, worktree))
+
+	steps := []struct {
+		reason  string
+		message string
+		unblock func()
+	}{
+		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForWriter, "WorktreeExec/busy-exec", func() {
+			require.NoError(t, (worktrees.MountAccess{Client: kube, Reader: kube}).Release(ctx, request.NamespacedName, worktree.UID, writer.Key()))
+		}},
+		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForMounts, ownershipWorkspaceName, func() { require.NoError(t, kube.Delete(ctx, workspace)) }},
+		{repositoriesv1alpha1.DeletionBlockedReasonWaitingForPods, pod.Name, func() { require.NoError(t, kube.Delete(ctx, pod)) }},
+	}
+	for _, step := range steps {
+		result, err := r.Reconcile(ctx, request)
+		require.NoError(t, err)
+		// Each wait ends with a watch event on what it waits for.
+		assert.Zero(t, result.RequeueAfter)
+		condition := deletionBlocked(t, kube, worktree)
+		require.NotNil(t, condition, step.reason)
+		assert.Equal(t, metav1.ConditionTrue, condition.Status)
+		assert.Equal(t, step.reason, condition.Reason)
+		assert.Contains(t, condition.Message, step.message)
+		step.unblock()
+	}
+
+	// Cleanup completes: our finalizer is gone and no stale blocker remains,
+	// even though a foreign finalizer keeps the object.
+	for range 3 {
+		_, err = r.Reconcile(ctx, request)
+		require.NoError(t, err)
+	}
+
+	assert.Nil(t, deletionBlocked(t, kube, worktree))
+	assert.NotContains(t, worktree.Finalizers, worktrees.DeletionFinalizer)
+}
+
+func TestWorktreeDeletionBlockedWaitsForPendingVolume(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	scheme := ownershipScheme(t)
+	repository, worktree, claim := ownershipStorage(t)
+	claim.Status.Phase = corev1.ClaimPending
+	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(repository, worktree, claim).Build()
+	r := newReconciler(t, kube, kube)
+	require.NoError(t, kube.Delete(ctx, worktree))
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
+	require.NoError(t, err)
+	condition := deletionBlocked(t, kube, worktree)
+	require.NotNil(t, condition)
+	assert.Equal(t, repositoriesv1alpha1.DeletionBlockedReasonWaitingForVolume, condition.Reason)
+	assert.Contains(t, condition.Message, claim.Name)
+}
+
+func TestDirectPVCDeletionDoesNotPublishDeletionBlocked(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	scheme := ownershipScheme(t)
+	_, worktree, claim := ownershipStorage(t)
+	pod := &corev1.Pod{Name: "reader", Namespace: ownershipNamespace, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: statusVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name}}}}}
+	kube := indexedFake(scheme).WithStatusSubresource(worktree, claim).WithObjects(worktree, claim, pod).Build()
+	require.NoError(t, kube.Delete(ctx, claim))
+	r := newReconciler(t, kube, kube)
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(worktree)})
+	require.NoError(t, err)
+	assert.Nil(t, deletionBlocked(t, kube, worktree), "storage deletion of a live Worktree is not Worktree deletion")
+	assert.True(t, worktrees.MountsClosed(worktree))
+}

@@ -18,9 +18,10 @@ package workspacectrl
 
 import (
 	"context"
-	stderrors "errors"
 	"testing"
 	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -38,7 +39,6 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -50,11 +50,10 @@ const (
 	testRunnerImage          = workspacetest.DefaultRunnerImage
 	testWorkspaceReadyReason = workspaceobj.ReasonWorkspaceReady
 
-	workspaceDependencyRequeue = workspaceobj.DefaultDependencyRequeue
-	repositoryRootMountPath    = "/repository"
-	reasonNotReady             = workspaceobj.ReasonNotReady
-	reasonProvisioning         = workspaceobj.ReasonProvisioning
-	warmPoolStateClaimed       = warmpods.StateClaimed
+	repositoryRootMountPath = "/repository"
+	reasonNotReady          = workspaceobj.ReasonNotReady
+	reasonProvisioning      = workspaceobj.ReasonProvisioning
+	warmPoolStateClaimed    = warmpods.StateClaimed
 
 	reasonDockerVolumeProvisioning     = "DockerVolumeProvisioning"
 	reasonSystemReplayUnavailable      = workspaceobj.ReasonSystemReplayUnavailable
@@ -126,10 +125,6 @@ func withClients(r *WorkspaceReconciler, cached client.Client, live client.Reade
 		History:              r.History,
 		Activity:             r.Activity,
 	}
-}
-
-func newTestSession(ctx context.Context, r *WorkspaceReconciler) reconcilex.Session {
-	return reconcilex.NewSession(ctx, r.kube())
 }
 
 // newTestDomainWorkspace wraps ws for a direct domain call, with its current
@@ -217,16 +212,7 @@ func worktreeHolderNames(obj client.Object) []string {
 	return workspace.WorktreeHolderIndexValues(worktree)
 }
 
-// asRejection returns the condition a domain call blocked on, whether it
-// returned a workspace BlockedError or a ConditionError of a shared model.
-func asRejection(err error) (*reconcilex.ConditionError, bool) {
-	if blocker, ok := workspaceobj.AsBlockedError(err); ok {
-		return &reconcilex.ConditionError{
-			Reason:       blocker.Reason,
-			Message:      blocker.Message,
-			RequeueAfter: blocker.RetryAfter,
-		}, true
-	}
-
-	return stderrors.AsType[*reconcilex.ConditionError](err)
+// asRejection returns the condition a domain call blocked on.
+func asRejection(err error) (*conditions.BlockedError, bool) {
+	return conditions.AsBlockedError(err)
 }

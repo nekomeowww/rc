@@ -33,7 +33,9 @@ import (
 //     condition even while another phase waits.
 //   - Act runs only when every condition in Needs is healthy. It makes the
 //     writes. It may return a newer Observation, which replaces the observed
-//     one, or the zero Observation to keep it.
+//     one, or the zero Observation to keep it. When Act sets its owned
+//     condition itself, as it does to write that condition ahead, the zero
+//     Observation keeps the condition Act set, also when Act fails.
 //
 // When a need is not healthy, Act does not run. If the observation is not
 // healthy either, the condition reports ReasonBlocked and names the need, or
@@ -92,6 +94,12 @@ type Controller[T client.Object, S any] struct {
 	// deleted. It returns done once cleanup has finished; until then the
 	// pass waits for a watch event or a deadline set with RequeueAt.
 	Finalize func(*Pass[T]) (done bool, err error)
+	// ObserveDeletion runs instead of the phases while the object is being
+	// deleted and this controller holds no finalizer on it, for kinds that
+	// others keep, for example foreground garbage collection. It reports why
+	// the object still exists by changing status in memory; the runner
+	// writes it once. It must not write. Leave it nil to skip such objects.
+	ObserveDeletion func(*Pass[T]) error
 }
 
 // Validate checks the phase table against the condition set: every declared

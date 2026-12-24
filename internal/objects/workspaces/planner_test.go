@@ -20,6 +20,8 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,7 +29,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -84,10 +85,9 @@ func TestPlanHomeEnvironmentMatch(t *testing.T) {
 		}
 
 		err := PlanHomeEnvironmentMatch(home, resolved)
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, ReasonHomeEnvironmentChanged, rej.Reason)
-		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	t.Run("allows matching home environment annotation", func(t *testing.T) {
@@ -121,10 +121,9 @@ func TestPlanMountConstraints(t *testing.T) {
 		}
 
 		err := PlanMountConstraints(mounts, corev1.Linux, "/var/lib/lxcfs")
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, "ReservedMountName", rej.Reason)
-		assert.Zero(t, rej.RequeueAfter)
 	})
 
 	t.Run("rejects overlapping hot mount paths on linux", func(t *testing.T) {
@@ -144,10 +143,9 @@ func TestPlanMountConstraints(t *testing.T) {
 		}
 
 		err := PlanMountConstraints(mounts, corev1.Linux, "")
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, "OverlappingMountPaths", rej.Reason)
-		assert.Zero(t, rej.RequeueAfter)
 	})
 }
 
@@ -169,10 +167,9 @@ func TestPlanWorkspaceMountPath(t *testing.T) {
 				Name: "bad",
 				Path: bad,
 			})
-			rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+			rej, ok := stderrors.AsType[*conditions.BlockedError](err)
 			require.True(t, ok)
 			assert.Equal(t, "InvalidMountPath", rej.Reason)
-			assert.Zero(t, rej.RequeueAfter)
 		})
 	}
 }

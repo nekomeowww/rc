@@ -17,11 +17,14 @@ limitations under the License.
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -37,20 +40,19 @@ import (
 	"github.com/nekomeowww/rc/internal/repositoryaccess"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-func worktreeMountAccess(session reconcilex.Session) worktrees.MountAccess {
+func worktreeMountAccess(kube client.Client, live client.Reader) worktrees.MountAccess {
 	return worktrees.MountAccess{
-		Client: session.Kube().Client(),
-		Reader: session.Kube().LiveReader(),
+		Client: kube,
+		Reader: live,
 	}
 }
 
-func repositoryGate(session reconcilex.Session) repositoryaccess.Gate {
+func repositoryGate(kube client.Client, live client.Reader) repositoryaccess.Gate {
 	return repositoryaccess.Gate{
-		Client: session.Kube().Client(),
-		Reader: session.Kube().LiveReader(),
+		Client: kube,
+		Reader: live,
 	}
 }
 
@@ -58,7 +60,7 @@ func repositoryGate(session reconcilex.Session) repositoryaccess.Gate {
 // before runtime or hot-mount creation, in name order. A refusal is returned
 // as a *workspaces.BlockedError.
 func AdmitWorktreeMounts(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	targets []*repositoriesv1alpha1.Worktree,
 	modes map[string]holdset.Mode,
@@ -68,7 +70,7 @@ func AdmitWorktreeMounts(
 		return strings.Compare(left.Name, right.Name)
 	})
 
-	access := worktreeMountAccess(session)
+	access := worktreeMountAccess(kube, live)
 
 	for _, worktree := range ordered {
 		mode := modes[worktree.Name]
@@ -81,13 +83,13 @@ func AdmitWorktreeMounts(
 			continue
 		}
 
-		result, err := access.Admit(session, worktree, ws, holder)
+		result, err := access.Admit(ctx, worktree, ws, holder)
 		if err != nil {
 			return err
 		}
 		if !result.Admitted {
 			reason, message := worktreeRefusal(worktree, result)
-			return workspaceobj.Block(reason, message)
+			return conditions.Block(reason, message)
 		}
 	}
 
@@ -97,15 +99,15 @@ func AdmitWorktreeMounts(
 // AdmitAllMountClaims acquires both Worktree and Repository mount reservations
 // before creating a runtime Pod, releasing any partial holders on conflict so
 // an uncreated Workspace never blocks other writers or Repository maintenance.
-func (ws *Workspace) AdmitAllMountClaims(session reconcilex.Session) error {
+func (ws *Workspace) AdmitAllMountClaims(ctx context.Context, kube client.Client, live client.Reader) error {
 	raw := ws.Raw
 
-	err := AdmitWorktreeMounts(session, raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
+	err := AdmitWorktreeMounts(ctx, kube, live, raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
-		blocker, ok := workspaceobj.AsBlockedError(err)
+		blocker, ok := conditions.AsBlockedError(err)
 		if ok && blocker.Reason == workspaceobj.ReasonWorktreeInUse {
 			// A writer conflict must not keep partial holders that block others.
-			releaseErr := ReleaseWorktreeMounts(session, raw, nil)
+			releaseErr := ReleaseWorktreeMounts(ctx, kube, live, raw, nil)
 			if releaseErr != nil {
 				return releaseErr
 			}
@@ -114,7 +116,7 @@ func (ws *Workspace) AdmitAllMountClaims(session reconcilex.Session) error {
 		return err
 	}
 
-	gate := repositoryGate(session)
+	gate := repositoryGate(kube, live)
 	holder := repositoryaccess.Holder(repositoryaccess.KindWorkspace, raw, repositoryaccess.Mount)
 
 	for _, mount := range raw.Spec.Mounts {
@@ -124,28 +126,29 @@ func (ws *Workspace) AdmitAllMountClaims(session reconcilex.Session) error {
 
 		key := client.ObjectKey{Namespace: raw.Namespace, Name: mount.RepositoryRef.Name}
 
-		repository, err := session.Kube().GetCachedOne[*repositoriesv1alpha1.Repository](session, key)
+		repository := new(repositoriesv1alpha1.Repository)
+		err := kube.Get(ctx, key, repository)
 		if err != nil {
 			return fmt.Errorf("get: %w", err)
 		}
 
-		admission, err := gate.Acquire(session, repository, holder, true)
+		admission, err := gate.Acquire(ctx, repository, holder, true)
 		if err != nil {
 			return err
 		}
 
 		if admission != repositoryaccess.Admitted {
-			releaseErr := ReleaseWorktreeMounts(session, raw, nil)
+			releaseErr := ReleaseWorktreeMounts(ctx, kube, live, raw, nil)
 			if releaseErr != nil {
 				return releaseErr
 			}
 
-			releaseErr = ReleaseRepositoryMounts(session, raw)
+			releaseErr = ReleaseRepositoryMounts(ctx, kube, live, raw)
 			if releaseErr != nil {
 				return releaseErr
 			}
 
-			return workspaceobj.Block(workspaceobj.ReasonRepositoryNotReady, "Repository is busy or not ready for mounting")
+			return conditions.Block(workspaceobj.ReasonRepositoryNotReady, "Repository is busy or not ready for mounting")
 		}
 	}
 
@@ -156,7 +159,7 @@ func (ws *Workspace) AdmitAllMountClaims(session reconcilex.Session) error {
 // evicts the runtime Pod (after stopping Linux hot-mount helpers) if a
 // Worktree already mounted by this Workspace lost its write holder.
 func (ws *Workspace) EnforceRunningWriteClaims(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	expectedTopology string,
 	hotMounts *HotMounter,
 ) error {
@@ -177,10 +180,10 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 	})
 	slices.Sort(names)
 
-	access := worktreeMountAccess(session)
+	access := worktreeMountAccess(kube, live)
 
 	for _, name := range slices.Compact(names) {
-		worktree, err := getCached[repositoriesv1alpha1.Worktree](session, client.ObjectKey{Namespace: raw.Namespace, Name: name})
+		worktree, err := getCached[repositoriesv1alpha1.Worktree](ctx, kube, client.ObjectKey{Namespace: raw.Namespace, Name: name})
 		if err != nil {
 			return fmt.Errorf("get: %w", err)
 		}
@@ -193,7 +196,7 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 			continue
 		}
 
-		result, err := access.Admit(session, worktree, raw, holder)
+		result, err := access.Admit(ctx, worktree, raw, holder)
 		if err != nil {
 			return err
 		}
@@ -203,34 +206,34 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 
 		reason, message := worktreeRefusal(worktree, result)
 
-		inUse, err := workspaceUsesClaim(session, raw, pod, worktree.Status.VolumeClaimName)
+		inUse, err := workspaceUsesClaim(ctx, live, raw, pod, worktree.Status.VolumeClaimName)
 		if err != nil {
 			return err
 		}
 		if !inUse {
 			// A newly requested writable mount conflicts; the runtime keeps running.
-			return workspaceobj.Block(reason, message)
+			return conditions.Block(reason, message)
 		}
 
 		// A Worktree this runtime already writes is held by someone else: stop writing first.
 		if ws.IsLinux() {
-			removed, err := hotMounts.RemoveAll(session, raw, ws.RunnerImage())
+			removed, err := hotMounts.RemoveAll(ctx, kube, live, raw, ws.RunnerImage())
 			if err != nil {
 				return err
 			}
 			if !removed {
-				return workspaceobj.Block(reason, message)
+				return conditions.Block(reason, message)
 			}
 		}
 
 		if pod.DeletionTimestamp == nil {
-			err = runtimepods.Delete(session, pod)
+			err = runtimepods.Delete(ctx, kube, pod)
 			if err != nil {
 				return fmt.Errorf("stop Workspace runtime after losing its Worktree writer: %w", err)
 			}
 		}
 
-		return workspaceobj.Block(reason, message)
+		return conditions.Block(reason, message)
 	}
 
 	return nil
@@ -238,13 +241,13 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 
 // HasHotMountPods reports from the cache whether any hot-mount helper or
 // cleanup Pod of ws exists.
-func HasHotMountPods(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers, err := hotmountpods.FindManyHelpersOf(session, ws)
+func HasHotMountPods(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) (bool, error) {
+	helpers, err := hotmountpods.FindManyHelpersOf(ctx, kube, ws)
 	if err != nil {
 		return false, fmt.Errorf("list hot Worktree mount Pods: %w", err)
 	}
 
-	cleanups, err := hotmountpods.FindManyCleanupsOf(session, ws)
+	cleanups, err := hotmountpods.FindManyCleanupsOf(ctx, kube, ws)
 	if err != nil {
 		return false, fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
 	}
@@ -277,10 +280,10 @@ func WorktreeHolderIndexValues(object client.Object) []string {
 
 // FindHeldWorktrees lists, from the cache, the Worktrees whose hold set
 // names ws.
-func FindHeldWorktrees(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]repositoriesv1alpha1.Worktree, error) {
+func FindHeldWorktrees(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]repositoriesv1alpha1.Worktree, error) {
 	held := new(repositoriesv1alpha1.WorktreeList)
 
-	err := session.Kube().Client().List(session, held, client.InNamespace(ws.Namespace), client.MatchingFields{WorktreeHolderIndex: string(ws.UID)})
+	err := kube.List(ctx, held, client.InNamespace(ws.Namespace), client.MatchingFields{WorktreeHolderIndex: string(ws.UID)})
 	if err != nil {
 		return nil, fmt.Errorf("list Worktrees held by Workspace %s: %w", ws.Name, err)
 	}
@@ -294,38 +297,38 @@ func FindHeldWorktrees(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 // live Worktree. A hold the cache does not show yet is released on the pass
 // its Worktree event starts.
 func ReleaseWorktreeMounts(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	keep map[string]holdset.Mode,
 ) error {
-	candidates, err := FindHeldWorktrees(session, ws)
+	candidates, err := FindHeldWorktrees(ctx, kube, ws)
 	if err != nil {
 		return err
 	}
 
-	return worktreeMountAccess(session).Retain(session, ws, candidates, keep)
+	return worktreeMountAccess(kube, live).Retain(ctx, ws, candidates, keep)
 }
 
 // SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
 // helper Pods (cached), and releases stale Worktree holders once mounted.
-func (ws *Workspace) SyncLinuxHotMounts(session reconcilex.Session, hotMounts *HotMounter, active bool) error {
-	err := AdmitWorktreeMounts(session, ws.Raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
+func (ws *Workspace) SyncLinuxHotMounts(ctx context.Context, kube client.Client, live client.Reader, hotMounts *HotMounter, active bool) error {
+	err := AdmitWorktreeMounts(ctx, kube, live, ws.Raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		return err
 	}
 
-	err = hotMounts.Sync(session, ws.Raw, ws.Pod, ws.Plan.HotMounts, active, ws.RunnerImage())
+	err = hotMounts.Sync(ctx, kube, live, ws.Raw, ws.Pod, ws.Plan.HotMounts, active, ws.RunnerImage())
 	if err != nil {
 		return err
 	}
 
-	return ws.ReleaseOldWorktreeMounts(session)
+	return ws.ReleaseOldWorktreeMounts(ctx, kube, live)
 }
 
 // ReleaseOldWorktreeMounts releases unmounted Worktrees and downgrades writers
 // that became read-only, checkpointing the reconciled mount generation on
 // ws.Pod so steady-state Ready passes skip live Worktree scans.
-func (ws *Workspace) ReleaseOldWorktreeMounts(session reconcilex.Session) error {
+func (ws *Workspace) ReleaseOldWorktreeMounts(ctx context.Context, kube client.Client, live client.Reader) error {
 	const annotation = metadata.AnnotationWorkspaceWorktreeMountGeneration
 
 	generation := strconv.FormatInt(ws.Raw.Generation, 10)
@@ -333,7 +336,7 @@ func (ws *Workspace) ReleaseOldWorktreeMounts(session reconcilex.Session) error 
 		return nil
 	}
 
-	err := ReleaseWorktreeMounts(session, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
+	err := ReleaseWorktreeMounts(ctx, kube, live, ws.Raw, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		return err
 	}
@@ -345,7 +348,7 @@ func (ws *Workspace) ReleaseOldWorktreeMounts(session reconcilex.Session) error 
 
 	ws.Pod.Annotations[annotation] = generation
 
-	err = runtimepods.PatchWithOptimisticLock(session, before, ws.Pod)
+	err = runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
 	if err != nil {
 		return fmt.Errorf("patch: %w", err)
 	}
@@ -355,17 +358,18 @@ func (ws *Workspace) ReleaseOldWorktreeMounts(session reconcilex.Session) error 
 
 // ReleaseRepositoryMounts drops ws's mount reservations from every Repository
 // in its namespace. Call only after the runtime and hot-mount helpers are gone.
-func ReleaseRepositoryMounts(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) error {
-	repositories, err := session.Kube().ListMany[*repositoriesv1alpha1.RepositoryList](session, client.InNamespace(ws.Namespace))
+func ReleaseRepositoryMounts(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace) error {
+	repositories := new(repositoriesv1alpha1.RepositoryList)
+	err := live.List(ctx, repositories, client.InNamespace(ws.Namespace))
 	if err != nil {
 		return fmt.Errorf("list Repositories to release Workspace mounts: %w", err)
 	}
 
-	gate := repositoryGate(session)
+	gate := repositoryGate(kube, live)
 	key := repositoryaccess.Holder(repositoryaccess.KindWorkspace, ws, repositoryaccess.Mount).Key()
 
 	for index := range repositories.Items {
-		err = gate.Release(session, &repositories.Items[index], key)
+		err = gate.Release(ctx, &repositories.Items[index], key)
 		if err != nil {
 			return err
 		}
@@ -379,12 +383,12 @@ func ReleaseRepositoryMounts(session reconcilex.Session, ws *workspacesv1alpha1.
 // verified live because a release lets another writer mount. It returns
 // false, releasing nothing, while any of them remains.
 func ReleaseAllClaims(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	hotMounts *HotMounter,
 	runnerImage string,
 ) (bool, error) {
-	pod, err := runtimepods.FindOneLiveOf(session, ws)
+	pod, err := runtimepods.FindOneLiveOf(ctx, live, ws)
 	if err != nil {
 		return false, fmt.Errorf("get: %w", err)
 	}
@@ -395,17 +399,17 @@ func ReleaseAllClaims(
 
 	// RemoveAll verifies helper and cleanup Pod absence through the live
 	// APIReader; cached absence must not release another writer into an old mount.
-	removed, err := hotMounts.RemoveAll(session, ws, runnerImage)
+	removed, err := hotMounts.RemoveAll(ctx, kube, live, ws, runnerImage)
 	if err != nil || !removed {
 		return false, err
 	}
 
-	err = ReleaseWorktreeMounts(session, ws, nil)
+	err = ReleaseWorktreeMounts(ctx, kube, live, ws, nil)
 	if err != nil {
 		return false, err
 	}
 
-	err = ReleaseRepositoryMounts(session, ws)
+	err = ReleaseRepositoryMounts(ctx, kube, live, ws)
 	if err != nil {
 		return false, err
 	}
@@ -448,12 +452,12 @@ func worktreeRefusal(worktree *repositoriesv1alpha1.Worktree, result holdset.Res
 	)
 }
 
-func workspaceUsesClaim(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod, claimName string) (bool, error) {
+func workspaceUsesClaim(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod, claimName string) (bool, error) {
 	if claimName == "" {
 		return false, nil
 	}
 
-	helpers, err := hotmountpods.FindManyHelpersLiveOf(session, ws)
+	helpers, err := hotmountpods.FindManyHelpersLiveOf(ctx, live, ws)
 	if err != nil {
 		return false, fmt.Errorf("list: %w", err)
 	}

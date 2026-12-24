@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
@@ -30,7 +32,6 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/storagearchive"
 	"github.com/nekomeowww/rc/internal/worktrees"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestHotMount(t *testing.T) {
@@ -249,7 +250,7 @@ func TestHotMount(t *testing.T) {
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		reconciler.ensureCollaborators()
 
-		err := reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err := reconciler.hotMounter.Sync(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountCleanup", rej.Reason)
@@ -266,7 +267,7 @@ func TestHotMount(t *testing.T) {
 
 		cleaner.Status.Phase = corev1.PodSucceeded
 		require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-		err = reconciler.hotMounter.Sync(newTestSession(ctx, reconciler), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err = reconciler.hotMounter.Sync(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		rej, ok = asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountFailed", rej.Reason)
@@ -295,13 +296,13 @@ func TestHotMount(t *testing.T) {
 		reconcileMounts := func() (bool, string, string) {
 			t.Helper()
 			// Active processes must not block restoring a mount that is already gone.
-			err := fixture.reconciler.hotMounter.Sync(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, testRunnerImage)
+			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, testRunnerImage)
 			if err == nil {
 				return true, "", ""
 			}
 
 			rej, ok := asRejection(err)
-			require.True(t, ok, "expected ConditionError, got %v", err)
+			require.True(t, ok, "expected BlockedError, got %v", err)
 
 			return false, rej.Reason, rej.Message
 		}
@@ -381,16 +382,16 @@ func TestHotMount(t *testing.T) {
 			require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
 		}
 
-		syncHotMounts := func() (bool, *reconcilex.ConditionError) {
+		syncHotMounts := func() (bool, *conditions.BlockedError) {
 			t.Helper()
 
-			err := fixture.reconciler.hotMounter.Sync(newTestSession(fixture.ctx, fixture.reconciler), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 			if err == nil {
 				return true, nil
 			}
 
 			rej, ok := asRejection(err)
-			require.True(t, ok, "expected ConditionError, got %v", err)
+			require.True(t, ok, "expected BlockedError, got %v", err)
 
 			return false, rej
 		}
@@ -419,7 +420,7 @@ func TestHotMount(t *testing.T) {
 
 		_, rej = syncHotMounts()
 		require.Equal(t, "Mounting", rej.Reason)
-		require.Zero(t, rej.RequeueAfter, "the helper Pod watch starts the next pass")
+		require.Zero(t, rej.RetryAfter, "the helper Pod watch starts the next pass")
 
 		// Fail a second consecutive time without becoming Ready -> enters backoff.
 		failHelperOnce()
@@ -428,15 +429,15 @@ func TestHotMount(t *testing.T) {
 		assert.False(t, ready)
 		assert.Equal(t, "HotMountFailed", rej.Reason)
 		assert.Contains(t, rej.Message, "backing off")
-		assert.Positive(t, rej.RequeueAfter)
+		assert.Positive(t, rej.RetryAfter)
 		require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "no replacement helper is created during backoff")
 
 		// Advance clock past backoff -> replacement helper is created, becomes Ready, and clears backoff.
-		fixture.clock.Step(rej.RequeueAfter)
+		fixture.clock.Step(rej.RetryAfter)
 
 		_, rej = syncHotMounts()
 		require.Equal(t, "Mounting", rej.Reason)
-		require.Zero(t, rej.RequeueAfter, "the helper Pod watch starts the next pass")
+		require.Zero(t, rej.RetryAfter, "the helper Pod watch starts the next pass")
 
 		setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
 

@@ -111,10 +111,7 @@ func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Obser
 // makes the Workspace the controller owner of the WorkspaceExec. A closed
 // fence ends the execution and returns its observation.
 func (r *WorkspaceExecReconciler) admitExecution(pass *execPass, workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (reconcilex.Observation, error) {
-	// TODO: AdmitExecution still takes the deprecated reconcilex.Session.
-	// Move it to a plain client when internal/models/workspaces leaves the
-	// old model (T3 or T10 of the reconcile redesign).
-	err := workspacesmodel.AdmitExecution(reconcilex.NewSession(pass, pass.Kube()), workspace, current)
+	err := workspacesmodel.AdmitExecution(pass, pass.Kube().Client(), pass.Kube().LiveReader(), workspace, current)
 	if err != nil {
 		if errors.Is(err, workspacesmodel.ErrAdmissionClosed) || errors.Is(err, workspacesmodel.ErrAdmissionOwnerChanged) || apierrors.IsNotFound(err) {
 			return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseFailed, "WorkspaceAdmissionRejected", err.Error()), nil

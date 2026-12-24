@@ -29,8 +29,16 @@ const (
 	// runtime initializes their Git branch.
 	WorktreeConditionVolumeReady = "VolumeReady"
 
+	// WorktreeConditionCheckoutReady reports whether the isolated Git checkout
+	// in the child volume is initialized, by the bootstrap Job or by the
+	// Workspace runtime of a Temporary Workspace Worktree. Once True it stays
+	// True: the checkout is never redone.
+	WorktreeConditionCheckoutReady = "CheckoutReady"
+
 	// WorktreeConditionReady reports whether the child volume and its isolated
-	// Git checkout are ready for a workload to mount.
+	// Git checkout are ready for a workload to mount. It is derived from
+	// VolumeReady and CheckoutReady, and copies the reason of the first one
+	// that is not True.
 	WorktreeConditionReady = "Ready"
 
 	// WorktreeConditionDeletionBlocked is True only while the Worktree has a

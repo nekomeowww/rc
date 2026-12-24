@@ -49,16 +49,15 @@ func TestAcquireExecutorLease(t *testing.T) {
 	actor := &workspacesv1alpha1.Actor{Name: "actor", Namespace: workspace.Namespace, UID: "actor-uid"}
 	second := &workspacesv1alpha1.Actor{Name: "second", Namespace: workspace.Namespace, UID: "second-uid"}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, actor, second).Build()
-	session := newSession(kube)
 	until := now.Add(2 * workspacesmodel.LeaseDuration)
 
-	admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, until)
+	admitted, err := workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, workspace, actor, now, until)
 	require.NoError(t, err)
 	require.True(t, admitted)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 
 	version := workspace.ResourceVersion
-	admitted, err = workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, until)
+	admitted, err = workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, workspace, actor, now, until)
 	require.NoError(t, err)
 	require.True(t, admitted)
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
@@ -70,7 +69,7 @@ func TestAcquireExecutorLease(t *testing.T) {
 
 	for _, owner := range []*workspacesv1alpha1.Actor{actor, second} {
 		group.Go(func() {
-			_, acquireErr := workspacesmodel.AcquireExecutorLease(session, workspace, owner, now.Add(workspacesmodel.LeaseDuration/2+time.Second), until)
+			_, acquireErr := workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, workspace, owner, now.Add(workspacesmodel.LeaseDuration/2+time.Second), until)
 			results <- acquireErr
 		})
 	}
@@ -85,15 +84,15 @@ func TestAcquireExecutorLease(t *testing.T) {
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 	assert.Len(t, workspace.Annotations, 2)
 
-	next, err := workspacesmodel.SweepExecutorLeases(session, workspace, now.Add(workspacesmodel.LeaseDuration))
+	next, err := workspacesmodel.SweepExecutorLeases(context.Background(), kube, kube, workspace, now.Add(workspacesmodel.LeaseDuration))
 	require.NoError(t, err)
 	assert.True(t, next.After(now.Add(workspacesmodel.LeaseDuration)), "both leases survive renewal across the initial expiry")
 
-	admitted, err = workspacesmodel.AcquireExecutorLease(session, workspace, actor, until, until.Add(time.Hour))
+	admitted, err = workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, workspace, actor, until, until.Add(time.Hour))
 	require.NoError(t, err)
 	assert.False(t, admitted, "a renewal cannot move the original hard deadline")
 
-	next, err = workspacesmodel.SweepExecutorLeases(session, workspace, until)
+	next, err = workspacesmodel.SweepExecutorLeases(context.Background(), kube, kube, workspace, until)
 	require.NoError(t, err)
 	assert.True(t, next.IsZero())
 	assert.Empty(t, workspace.Annotations)
@@ -112,16 +111,15 @@ func TestAcquireExecutorLeaseIncarnation(t *testing.T) {
 	replacement := workspace.DeepCopy()
 	replacement.UID = "replacement-uid"
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(replacement).Build()
-	session := newSession(kube)
 
-	admitted, err := workspacesmodel.AcquireExecutorLease(session, workspace, actor, now, now.Add(time.Hour))
+	admitted, err := workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, workspace, actor, now, now.Add(time.Hour))
 	require.NoError(t, err)
 	assert.False(t, admitted, "a delete/recreate race cannot lease the replacement")
 
 	replacement.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
 	require.NoError(t, kube.Update(ctx, replacement))
 
-	admitted, err = workspacesmodel.AcquireExecutorLease(session, replacement, actor, now, now.Add(time.Hour))
+	admitted, err = workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, replacement, actor, now, now.Add(time.Hour))
 	require.NoError(t, err)
 	assert.False(t, admitted, "manual suspension is authoritative")
 
@@ -130,7 +128,7 @@ func TestAcquireExecutorLeaseIncarnation(t *testing.T) {
 	replacement.Spec.MaxRunDuration = &metav1.Duration{Duration: time.Minute}
 	require.NoError(t, kube.Update(ctx, replacement))
 
-	admitted, err = workspacesmodel.AcquireExecutorLease(session, replacement, actor, now, now.Add(time.Hour))
+	admitted, err = workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, replacement, actor, now, now.Add(time.Hour))
 	require.NoError(t, err)
 	assert.False(t, admitted, "maximum run cannot be extended by an Actor")
 }
@@ -157,7 +155,7 @@ func TestExecutorLeaseRenewAt(t *testing.T) {
 		t.Parallel()
 
 		leased := workspace.DeepCopy()
-		admitted, err := workspacesmodel.AcquireExecutorLease(newSession(kube), leased, actor, now, now.Add(time.Hour))
+		admitted, err := workspacesmodel.AcquireExecutorLease(context.Background(), kube, kube, leased, actor, now, now.Add(time.Hour))
 		require.NoError(t, err)
 		require.True(t, admitted)
 		require.NoError(t, kube.Get(context.Background(), client.ObjectKeyFromObject(leased), leased))

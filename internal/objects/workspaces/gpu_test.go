@@ -4,6 +4,8 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -13,7 +15,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWorkspaceResourcesRoundsGPUMemoryUpToMebibytes(t *testing.T) {
@@ -141,7 +142,7 @@ func TestPlanWorkspaceGPU(t *testing.T) {
 		}
 
 		_, err := PlanGPU(ws, managerconfig.GPUConfig{Mode: managerconfig.GPUModeDRA})
-		rej, ok := stderrors.AsType[*reconcilex.ConditionError](err)
+		rej, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, ReasonDRAPlanInvalid, rej.Reason)
 	})

@@ -20,6 +20,7 @@ limitations under the License.
 package hotmountpods
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,7 +30,6 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -44,15 +44,14 @@ const (
 // FindManyHelpersOf lists hot-mount helper Pods labeled for ws from the
 // informer cache (for steady-state running reconciliation where Owns(Pod) keeps
 // the cache current).
-func FindManyHelpersOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
-	list, err := session.Kube().ListCachedMany[*corev1.PodList](
-		session,
-		client.InNamespace(ws.Namespace),
+func FindManyHelpersOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+	err := kube.List(
+		ctx, list, client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			HelperLabel: LabelValue,
-		},
-	)
+		})
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount helper Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -62,15 +61,14 @@ func FindManyHelpersOf(session reconcilex.Session, ws *workspacesv1alpha1.Worksp
 
 // FindManyHelpersLiveOf lists all hot-mount helper Pods labeled for ws directly
 // from the live APIReader (required before releasing Worktree write holders).
-func FindManyHelpersLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
-	list, err := session.Kube().ListMany[*corev1.PodList](
-		session,
-		client.InNamespace(ws.Namespace),
+func FindManyHelpersLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+	err := live.List(
+		ctx, list, client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			HelperLabel: LabelValue,
-		},
-	)
+		})
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount helper Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -80,15 +78,14 @@ func FindManyHelpersLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Wo
 
 // FindManyCleanupsOf lists hot-mount cleanup Pods labeled for ws from the
 // informer cache.
-func FindManyCleanupsOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
-	list, err := session.Kube().ListCachedMany[*corev1.PodList](
-		session,
-		client.InNamespace(ws.Namespace),
+func FindManyCleanupsOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+	err := kube.List(
+		ctx, list, client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			CleanupLabel: LabelValue,
-		},
-	)
+		})
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount cleanup Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -98,15 +95,14 @@ func FindManyCleanupsOf(session reconcilex.Session, ws *workspacesv1alpha1.Works
 
 // FindManyCleanupsLiveOf lists all hot-mount cleanup Pods labeled for ws
 // directly from the live APIReader.
-func FindManyCleanupsLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
-	list, err := session.Kube().ListMany[*corev1.PodList](
-		session,
-		client.InNamespace(ws.Namespace),
+func FindManyCleanupsLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+	err := live.List(
+		ctx, list, client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			CleanupLabel: LabelValue,
-		},
-	)
+		})
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount cleanup Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -116,11 +112,12 @@ func FindManyCleanupsLiveOf(session reconcilex.Session, ws *workspacesv1alpha1.W
 
 // FindOneCleanupLive reads a specific hot-mount cleanup Pod directly from the
 // live APIReader. It returns (nil, nil) when absent.
-func FindOneCleanupLive(session reconcilex.Session, namespace, name string) (*corev1.Pod, error) {
-	pod, err := session.Kube().GetOne[*corev1.Pod](session, client.ObjectKey{
+func FindOneCleanupLive(ctx context.Context, live client.Reader, namespace, name string) (*corev1.Pod, error) {
+	pod := new(corev1.Pod)
+	err := live.Get(ctx, client.ObjectKey{
 		Namespace: namespace,
 		Name:      name,
-	})
+	}, pod)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -135,13 +132,13 @@ func FindOneCleanupLive(session reconcilex.Session, namespace, name string) (*co
 // Create sets ws as the controller owner of pod and creates it. The raw Create
 // error is returned verbatim so callers can classify API admission rejections
 // without wrapping noise.
-func Create(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
-	err := controllerutil.SetControllerReference(ws, pod, session.Kube().Scheme())
+func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
+	err := controllerutil.SetControllerReference(ws, pod, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set Workspace owner on hot-mount Pod %s: %w", pod.Name, err)
 	}
 
-	err = session.Kube().Client().Create(session, pod)
+	err = kube.Create(ctx, pod)
 	if err != nil {
 		return err //nolint:wrapcheck // Callers classify and report API admission rejections verbatim.
 	}
@@ -151,12 +148,12 @@ func Create(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, pod *c
 
 // Delete deletes a hot-mount helper or cleanup Pod with a UID precondition.
 // NotFound errors are ignored.
-func Delete(session reconcilex.Session, pod *corev1.Pod) error {
+func Delete(ctx context.Context, kube client.Client, pod *corev1.Pod) error {
 	if pod == nil {
 		return nil
 	}
 
-	_, err := session.Kube().DeleteOne(session, pod, client.Preconditions{UID: &pod.UID})
+	err := client.IgnoreNotFound(kube.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
 	if err != nil {
 		return fmt.Errorf("delete hot-mount Pod %s: %w", pod.Name, err)
 	}

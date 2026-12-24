@@ -18,7 +18,6 @@ package storagearchive
 
 import (
 	"cmp"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,7 +38,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/version"
-	pkgaws "github.com/nekomeowww/rc/pkg/aws"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 )
 
@@ -388,39 +386,6 @@ func (c Config) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) Config
 	return out
 }
 
-// NewClient builds the configured archive Client, or returns (nil, nil) when no
-// archive credential source is configured.
-func (c Config) NewClient(ctx context.Context) (Client, error) {
-	hasRole := c.AccessRoleARN != ""
-	hasStatic := c.StaticAccessKeyID != "" && c.StaticSecretAccessKey != ""
-
-	if !hasRole && !hasStatic {
-		return nil, nil
-	}
-
-	if hasRole && hasStatic {
-		return nil, errors.New("configure either RC_ARCHIVE_ACCESS_ROLE_ARN or static S3 credentials, not both")
-	}
-
-	opts := []pkgaws.S3ArchiveClientOption{
-		pkgaws.WithRegion(c.DefaultRegion),
-	}
-	if c.Endpoint != "" {
-		opts = append(opts, pkgaws.WithEndpoint(c.Endpoint))
-	}
-
-	if hasRole {
-		opts = append(opts, pkgaws.WithAccessRoleARN(c.AccessRoleARN))
-		if c.SessionDuration > 0 {
-			opts = append(opts, pkgaws.WithSessionDuration(c.SessionDuration))
-		}
-	} else {
-		opts = append(opts, pkgaws.WithStaticCredentials(c.StaticAccessKeyID, c.StaticSecretAccessKey))
-	}
-
-	return NewAWSClient(ctx, opts...)
-}
-
 // NormalizedEndpoint strips any scheme and trailing slash from Endpoint and
 // returns whether TLS should be disabled.
 func (t Target) NormalizedEndpoint() (string, bool) {
@@ -568,7 +533,7 @@ func (c Config) SessionDurationOrDefault() time.Duration {
 		return c.SessionDuration
 	}
 
-	return pkgaws.DefaultArchiveSessionDuration
+	return managerconfig.DefaultArchiveSessionDuration
 }
 
 // KopiaImageOrDefault returns the configured Kopia image or the built-in default.

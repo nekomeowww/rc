@@ -45,7 +45,6 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -1111,8 +1110,7 @@ func TestWorkspaceExecRetention(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace))
 
-		session := reconcilex.NewSession(ctx, reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
-		summary, err := workspaceexecs.SummarizeForWorkspace(session, workspace)
+		summary, err := workspaceexecs.SummarizeForWorkspace(ctx, kubeClient, workspace)
 		require.NoError(t, err)
 		require.Zero(t, summary.Active)
 		require.True(t, summary.Any, "history GC must not turn a previously active target into a never-used target")

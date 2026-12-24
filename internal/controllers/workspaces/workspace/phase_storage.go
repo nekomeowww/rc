@@ -184,7 +184,7 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 			return reconcilex.Observation{}, nil
 		}
 
-		finalized, err := state.r.archiver().FinalizeSucceededPushWithMissingHome(state.session, ws)
+		finalized, err := state.r.archiver().FinalizeSucceededPushWithMissingHome(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 		state.publishArchive()
 		if err != nil || !finalized {
 			return state.blockedOrKeep(err)
@@ -193,7 +193,7 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Healthy(reasonHomeArchived, "%s", ws.ArchivedHomeStatusMessage()), nil
 
 	case homeFailed:
-		handled, err := state.r.archiver().TryVolumeSnapshotFallback(state.session, ws)
+		handled, err := state.r.archiver().TryVolumeSnapshotFallback(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 		if !handled {
 			return reconcilex.Observation{}, err
 		}
@@ -207,14 +207,14 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 			logf.FromContext(state).V(1).Info("Waiting for VolumeSnapshot home PVC to bind or fail", "name", ws.Home.Name)
 		}
 
-		err := ws.CreateEnvironmentClaims(state.session)
+		err := ws.CreateEnvironmentClaims(state, state.Kube().Client())
 
 		return state.blockedOrKeep(err)
 
 	case homeBound:
 		state.r.archiver().ClearSnapshotFallback(raw.UID)
 
-		err := ws.SyncHomeSize(state.session)
+		err := ws.SyncHomeSize(state, state.Kube().Client())
 
 		return state.blockedOrKeep(err)
 
@@ -305,7 +305,7 @@ func (s *workspaceState) createHome() (reconcilex.Observation, error) {
 	ws.Plan.HomeClaimName = claim.Name
 	ws.Home = claim
 
-	err = ws.CreateEnvironmentClaims(s.session)
+	err = ws.CreateEnvironmentClaims(s, s.Kube().Client())
 	if err != nil {
 		return s.blocked(err)
 	}

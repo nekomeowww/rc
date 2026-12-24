@@ -29,7 +29,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWarmPods(t *testing.T) {
@@ -84,17 +83,21 @@ func TestWarmPods(t *testing.T) {
 	}
 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(available, claimed).Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
 
 	assert.Equal(t, "pool-a-1-home", warmpods.HomeClaimName(available))
 	assert.Equal(t, "pool-a-1-docker", warmpods.DockerClaimName(available))
 
-	gotClaimed, err := warmpods.FindOneClaimedLiveOf(session, ws)
+	gotClaimed, err := warmpods.FindManyClaimedLiveOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
-	require.NotNil(t, gotClaimed)
-	assert.Equal(t, claimed.Name, gotClaimed.Name)
+	require.Len(t, gotClaimed, 1)
+	assert.Equal(t, claimed.Name, gotClaimed[0].Name)
 
-	noneClaimed, err := warmpods.FindOneClaimedLiveOf(session, &workspacesv1alpha1.Workspace{Name: "other", Namespace: testNamespace})
+	noneClaimed, err := warmpods.FindManyClaimedLiveOf(t.Context(), kubeClient, &workspacesv1alpha1.Workspace{Name: "other", Namespace: testNamespace})
 	require.NoError(t, err)
-	assert.Nil(t, noneClaimed)
+	assert.Empty(t, noneClaimed)
+
+	pods := new(corev1.PodList)
+	require.NoError(t, kubeClient.List(t.Context(), pods, warmpods.AvailableIn(testNamespace, pool.Name)...))
+	require.Len(t, pods.Items, 1)
+	assert.Equal(t, available.Name, pods.Items[0].Name)
 }

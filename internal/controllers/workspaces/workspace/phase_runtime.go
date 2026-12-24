@@ -282,15 +282,15 @@ func (s *workspaceState) recordedRuntimeObservation() reconcilex.Observation {
 func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 	ws := s.ws
 
-	expectedTopology, err := workspaceobj.ComputeTopologyHash(ws.Raw, ws.Plan)
+	fingerprint, err := workspaceobj.ComputePlanFingerprint(ws.Raw, ws.Plan)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
 	for _, step := range []func() error{
-		func() error { return ws.StampAdoptedTopology(s, s.Kube().Client(), expectedTopology) },
+		func() error { return ws.AdoptPlanFingerprint(s, s.Kube().Client(), fingerprint) },
 		func() error {
-			return ws.EnforceRunningWriteClaims(s, s.Kube().Client(), s.Kube().LiveReader(), expectedTopology, s.r.hotMounter)
+			return ws.EnforceRunningWriteClaims(s, s.Kube().Client(), s.Kube().LiveReader(), fingerprint, s.r.hotMounter)
 		},
 		func() error { return ws.SyncPodMetadata(s, s.Kube().Client()) },
 	} {
@@ -300,7 +300,7 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 		}
 	}
 
-	replaced, obs, err := s.replaceOutdatedPod(expectedTopology)
+	replaced, obs, err := s.replaceOutdatedPod(fingerprint)
 	if err != nil || replaced {
 		return obs, err
 	}
@@ -355,8 +355,9 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 }
 
 // replaceOutdatedPod acts on the runtime decision and replaces a running Pod
-// whose resources, topology, or devices mount no longer match the plan.
-func (s *workspaceState) replaceOutdatedPod(expectedTopology string) (bool, reconcilex.Observation, error) {
+// whose resources, plan fingerprint, or devices mount no longer match the
+// plan.
+func (s *workspaceState) replaceOutdatedPod(fingerprint string) (bool, reconcilex.Observation, error) {
 	ws := s.ws
 	decision := s.decision()
 	outdated := decision != nil && decision.Outdated()
@@ -373,17 +374,17 @@ func (s *workspaceState) replaceOutdatedPod(expectedTopology string) (bool, reco
 		}
 	}
 
-	topologyChanged, resourcesChanged := ws.PodNeedsRebuild(expectedTopology, ws.Plan.GPUPlan.Resources)
+	planChanged, resourcesChanged := ws.PodNeedsRebuild(fingerprint, ws.Plan.GPUPlan.Resources)
 	if resourcesChanged {
 		return s.replaceRunningPod("resources")
 	}
 
-	// NOTICE: the topology hash covers fields the RuntimeDefinition sets, such
-	// as hostUsers and the Docker mode. While the decision is Outdated, a
-	// topology difference may come from the definition alone, so its update
-	// policy decides when the Pod is replaced, and a spec change waits with it.
-	if topologyChanged && !outdated {
-		return s.replaceRunningPod("topology")
+	// NOTICE: the plan fingerprint covers fields the RuntimeDefinition sets,
+	// such as hostUsers and the Docker mode. While the decision is Outdated, a
+	// difference may come from the definition alone, so its update policy
+	// decides when the Pod is replaced, and a spec change waits with it.
+	if planChanged && !outdated {
+		return s.replaceRunningPod("plan")
 	}
 
 	devicesMountNeeded, err := ws.PodNeedsDevicesMount(s, s.Kube().Client())

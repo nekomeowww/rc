@@ -149,7 +149,7 @@ var _ = Describe("Workspace lifecycle API", func() {
 		}
 		Expect(k8sClient.Create(ctx, darwin)).NotTo(Succeed(), "Darwin runtimes do not support services")
 	})
-	It("serializes unchanged status admission with closure and rejects a reopened DELETE snapshot", func() {
+	It("orders a read-only admission with closure and rejects a reopened DELETE snapshot", func() {
 		namespace := &corev1.Namespace{GenerateName: "admission-"}
 		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
@@ -169,9 +169,9 @@ var _ = Describe("Workspace lifecycle API", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
-		Expect(workspacesmodel.AdmitExecution(ctx, k8sClient, k8sClient, workspace, process)).To(Succeed())
-		// A successful no-op admission need not change resourceVersion. Closing
-		// must still find the committed execution in its authoritative scan.
+		Expect(workspacesmodel.AdmitExecution(ctx, k8sClient, workspace, process)).To(Succeed())
+		// Admission writes nothing. Closing must still find the committed
+		// execution in its authoritative scan.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 
@@ -180,28 +180,17 @@ var _ = Describe("Workspace lifecycle API", func() {
 		Expect(summary.Active).To(BeNumerically(">", 0))
 		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 
-		watchedClient, clientErr := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-		Expect(clientErr).NotTo(HaveOccurred())
-
-		intercepted := interceptor.NewClient(watchedClient, interceptor.Funcs{
-			SubResourceUpdate: func(ctx context.Context, kubeClient client.Client, subResource string, object client.Object, opts ...client.SubResourceUpdateOption) error {
-				current := new(workspacesv1alpha1.Workspace)
-				Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)).To(Succeed())
-				Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, current)).To(Succeed())
-
-				return kubeClient.SubResource(subResource).Update(ctx, object, opts...)
-			},
-		})
-		// A no-op status write must still enforce the supplied resourceVersion.
-		err := workspacesmodel.AdmitExecution(ctx, intercepted, intercepted, workspace, process)
-		Expect(apierrors.IsConflict(err)).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
+		// A live read after the closure rejects the execution.
+		Expect(workspacesmodel.AdmitExecution(ctx, k8sClient, workspace, process)).To(MatchError(workspacesmodel.ErrAdmissionClosed))
 		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
 		closedSnapshot := workspace.DeepCopy()
 		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, closedSnapshot)).To(Succeed())
 		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
 
-		err = k8sClient.Delete(ctx, closedSnapshot, client.Preconditions{UID: &closedSnapshot.UID, ResourceVersion: &closedSnapshot.ResourceVersion})
+		err := k8sClient.Delete(ctx, closedSnapshot, client.Preconditions{UID: &closedSnapshot.UID, ResourceVersion: &closedSnapshot.ResourceVersion})
 		Expect(apierrors.IsConflict(err)).To(BeTrue())
 	})
 	// ROOT CAUSE:
@@ -371,7 +360,7 @@ var _ = Describe("Workspace runtime Pod metadata API", func() {
 		}
 
 		workspace.Spec.PodMetadata.Labels = nil
-		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceobj.WorkspaceTopologyAnnotation: testForgedValue}
+		workspace.Spec.PodMetadata.Annotations = map[string]string{workspaceobj.WorkspacePlanFingerprintAnnotation: testForgedValue}
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, workspace))).To(BeTrue())
 		workspace.Spec.PodMetadata.Annotations = map[string]string{"notrc.ayaka.io/tenant": testTenantA}
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())

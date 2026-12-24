@@ -68,13 +68,13 @@ func TestRuntimePods(t *testing.T) {
 			Name:        adoptedPod,
 			Namespace:   "default",
 			UID:         "uid-1",
-			Annotations: map[string]string{workspacesv1alpha1.WorkspaceTopologyAnnotation: "cached-topo"},
+			Annotations: map[string]string{workspacesv1alpha1.WorkspacePlanFingerprintAnnotation: "cached-topo"},
 		}
 		livePod := &corev1.Pod{
 			Name:        adoptedPod,
 			Namespace:   "default",
 			UID:         "uid-1",
-			Annotations: map[string]string{workspacesv1alpha1.WorkspaceTopologyAnnotation: "live-topo"},
+			Annotations: map[string]string{workspacesv1alpha1.WorkspacePlanFingerprintAnnotation: "live-topo"},
 			OwnerReferences: []metav1.OwnerReference{
 				{
 					APIVersion: workspacesv1alpha1.GroupVersion.String(),
@@ -94,13 +94,13 @@ func TestRuntimePods(t *testing.T) {
 		gotCached, err := runtimepods.FindOneOf(t.Context(), cachedClient, ws)
 		require.NoError(t, err)
 		require.NotNil(t, gotCached)
-		assert.Equal(t, "cached-topo", runtimepods.Topology(gotCached))
+		assert.Equal(t, "cached-topo", runtimepods.PlanFingerprint(gotCached))
 		assert.False(t, runtimepods.IsOwnedBy(gotCached, ws))
 
 		gotLive, err := runtimepods.FindOneLiveOf(t.Context(), liveClient, ws)
 		require.NoError(t, err)
 		require.NotNil(t, gotLive)
-		assert.Equal(t, "live-topo", runtimepods.Topology(gotLive))
+		assert.Equal(t, "live-topo", runtimepods.PlanFingerprint(gotLive))
 		assert.True(t, runtimepods.IsOwnedBy(gotLive, ws))
 
 		missingWS := &workspacesv1alpha1.Workspace{Name: "missing", Namespace: testNamespace}
@@ -176,7 +176,7 @@ func TestRuntimePods(t *testing.T) {
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), stored))
 
 		before := stored.DeepCopy()
-		stored.Annotations = map[string]string{workspacesv1alpha1.WorkspaceTopologyAnnotation: "topo-1"}
+		stored.Annotations = map[string]string{workspacesv1alpha1.WorkspacePlanFingerprintAnnotation: "topo-1"}
 		require.NoError(t, runtimepods.Patch(t.Context(), kubeClient, before, stored))
 
 		beforeMeta := stored.DeepCopy()
@@ -185,7 +185,7 @@ func TestRuntimePods(t *testing.T) {
 
 		reloaded := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), reloaded))
-		assert.Equal(t, "topo-1", runtimepods.Topology(reloaded))
+		assert.Equal(t, "topo-1", runtimepods.PlanFingerprint(reloaded))
 		assert.Equal(t, "workspace", reloaded.Labels["app"])
 	})
 }

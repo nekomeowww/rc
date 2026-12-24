@@ -159,13 +159,13 @@ func (ws *Workspace) AdmitAllMountClaims(ctx context.Context, kube client.Client
 // Worktree already mounted by this Workspace lost its write holder.
 func (ws *Workspace) EnforceRunningWriteClaims(
 	ctx context.Context, kube client.Client, live client.Reader,
-	expectedTopology string,
+	fingerprint string,
 	hotMounts *HotMounter,
 ) error {
 	raw, resolved, pod := ws.Raw, ws.Plan, ws.Pod
 
 	currentClaims := resolved.WriteClaims
-	if pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation] != expectedTopology {
+	if runtimepods.PlanFingerprint(pod) != fingerprint {
 		var err error
 
 		currentClaims, err = podWriteClaims(pod)

@@ -49,14 +49,22 @@ func CheckAdmission(workspace *workspacesv1alpha1.Workspace) error {
 	return nil
 }
 
-// AdmitExecution is the command's linearization point. The execution has
-// already been persisted, so a deletion that closes the gate after this CAS
-// will see the nonterminal execution in its subsequent uncached list. If
-// closure wins first, this update conflicts or CheckAdmission rejects it.
-// Retry through normal reconciliation. No caller may start the runtime when
-// admission returns an error.
+// AdmitExecution is the command's linearization point: an uncached read of
+// the Workspace that rejects a deleting, fenced, or replaced owner. It writes
+// nothing, so the Workspace controller stays the only writer of Workspace
+// status (ADR 0017). No caller may start the runtime when admission returns
+// an error.
+//
+// NOTICE: a read is enough. process is persisted and not terminal before
+// this read, and retention persists the closed fence before its uncached scan
+// of active executions. If the fence closes before this read, the read
+// rejects the execution; if it closes after, the scan sees the execution and
+// the Workspace is not deleted. An uncached Get without a resourceVersion is
+// served as a consistent read.
+// Reference: https://kubernetes.io/docs/reference/using-api/api-concepts/#semantics-for-get-and-list
+// (retrieved 2026-12-24; the page has no versioned permalink).
 func AdmitExecution(
-	ctx context.Context, kube client.Client, live client.Reader,
+	ctx context.Context, live client.Reader,
 	expected *workspacesv1alpha1.Workspace,
 	process *workspacesv1alpha1.WorkspaceExec,
 ) error {
@@ -76,20 +84,7 @@ func AdmitExecution(
 		return ErrAdmissionOwnerChanged
 	}
 
-	err = CheckAdmission(current)
-	if err != nil {
-		return err
-	}
-	// Keep this conditional Update even though status is unchanged: its
-	// resourceVersion check orders admission against fence closure. Successful
-	// no-op updates need not increment resourceVersion; the already persisted
-	// execution protects the runtime in the post-closure active scan.
-	err = kube.Status().Update(ctx, current)
-	if err != nil {
-		return fmt.Errorf("admit Workspace execution: %w", err)
-	}
-
-	return nil
+	return CheckAdmission(current)
 }
 
 // CloseAdmission prevents further admission before the final active-execution

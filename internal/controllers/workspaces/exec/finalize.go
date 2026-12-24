@@ -17,7 +17,6 @@ limitations under the License.
 package execctrl
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -34,7 +33,7 @@ import (
 )
 
 // finalize stops a running command before its WorkspaceExec goes away, and
-// keeps the completion time on the target as its idle clock.
+// waits until the target records the completion time as its idle clock.
 func (r *WorkspaceExecReconciler) finalize(pass *reconcilex.Pass[*workspacesv1alpha1.WorkspaceExec]) (bool, error) {
 	process := pass.Object()
 
@@ -53,9 +52,13 @@ func (r *WorkspaceExecReconciler) finalize(pass *reconcilex.Pass[*workspacesv1al
 		}
 	}
 
-	err = syncTargetIdleClock(pass, pass.Kube().Client(), owner, process.Status.CompletedAt)
-	if err != nil {
-		return false, err
+	// NOTICE: the target controller records the completion as its idle
+	// clock (status.lastExecutionCompletedAt) from the executions it
+	// observes, deleting ones included, so this WorkspaceExec stays until
+	// the clock covers it. Its status write wakes this pass through the
+	// target watch. This controller never writes the target's status.
+	if owner != nil && owner.GetDeletionTimestamp().IsZero() && !workspaceexecs.CompletionRecorded(recordedIdleClock(owner), process.Status.CompletedAt) {
+		return false, nil
 	}
 
 	return true, nil
@@ -106,45 +109,15 @@ func (r *WorkspaceExecReconciler) stopDeletingProcess(pass *reconcilex.Pass[*wor
 	return finish(phase, state.ExitCode)
 }
 
-// syncTargetIdleClock monotonically advances target's LastExecutionCompletedAt
-// so removing expired WorkspaceExec history does not reset target idleness.
-//
-// NOTICE: this writes the status of another object, the Workspace or
-// WorkspaceEnvironment, because the WorkspaceExec that knows the completion
-// time is about to disappear. The patch carries an optimistic lock, so a
-// concurrent status write of the owning controller wins and this pass
-// retries.
-func syncTargetIdleClock(ctx context.Context, kube client.Client, target client.Object, completedAt *metav1.Time) error {
-	if completedAt == nil || target == nil || !target.GetDeletionTimestamp().IsZero() {
-		return nil
-	}
-
-	before, ok := target.DeepCopyObject().(client.Object)
-	if !ok {
-		return fmt.Errorf("deep copy %T for idle clock", target)
-	}
-
-	var last **metav1.Time
-
+// recordedIdleClock returns the idle clock target recorded, or nil for a
+// target kind without one.
+func recordedIdleClock(target client.Object) *metav1.Time {
 	switch typed := target.(type) {
 	case *workspacesv1alpha1.Workspace:
-		last = &typed.Status.LastExecutionCompletedAt
+		return typed.Status.LastExecutionCompletedAt
 	case *workspacesv1alpha1.WorkspaceEnvironment:
-		last = &typed.Status.LastExecutionCompletedAt
+		return typed.Status.LastExecutionCompletedAt
 	default:
 		return nil
 	}
-
-	if *last != nil && !completedAt.After((*last).Time) {
-		return nil
-	}
-
-	*last = completedAt.DeepCopy()
-
-	err := kube.Status().Patch(ctx, target, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil {
-		return fmt.Errorf("update target idle clock: %w", err)
-	}
-
-	return nil
 }

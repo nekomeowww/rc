@@ -167,6 +167,10 @@ const (
 	// AnnotationHotMountSignature: Records the mount specification signature on a
 	// hot-mount helper Pod.
 	AnnotationHotMountSignature = "workspaces.rc.ayaka.io/hot-mount-signature"
+	// AnnotationWorkspacePlanFingerprint: Records the fingerprint of the Workspace
+	// inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod
+	// without it adopts the current plan.
+	AnnotationWorkspacePlanFingerprint = "workspaces.rc.ayaka.io/plan-fingerprint"
 	// AnnotationWorkspacePodMetadataKeys: Records the JSON list of user-supplied
 	// spec.podMetadata label and annotation keys applied to a Workspace runtime
 	// Pod so removed keys can be pruned safely.
@@ -178,32 +182,19 @@ const (
 	// decisions active when a Workspace or WorkspaceWarmPool Pod was created,
 	// serialized as JSON for A/B attribution.
 	AnnotationWorkspaceRollouts = "workspaces.rc.ayaka.io/rollouts"
-	// AnnotationWorkspaceRuntimeConfigHash: Records the manager runtime
-	// configuration hash active when a Workspace Pod was created to detect
-	// outdated Pods across hot reloads.
-	AnnotationWorkspaceRuntimeConfigHash = "workspaces.rc.ayaka.io/runtime-config-hash"
 	// AnnotationWorkspaceRuntimeImage: Records the pinned runtime container image
 	// on a Workspace home PersistentVolumeClaim.
 	AnnotationWorkspaceRuntimeImage = "workspaces.rc.ayaka.io/runtime-image"
-	// AnnotationWorkspaceRuntimePolicy: Records the runtime Pod contract policy
-	// version used to construct a Workspace Pod.
-	AnnotationWorkspaceRuntimePolicy = "workspaces.rc.ayaka.io/runtime-policy"
 	// AnnotationWorkspaceSourceEnvironment: Records the source Home
 	// WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim.
 	AnnotationWorkspaceSourceEnvironment = "workspaces.rc.ayaka.io/source-environment"
 	// AnnotationWorkspaceSourceRevision: Records the source WorkspaceEnvironment
 	// revision number on a Workspace home or prefix PersistentVolumeClaim.
 	AnnotationWorkspaceSourceRevision = "workspaces.rc.ayaka.io/source-revision"
-	// AnnotationWorkspaceTopology: Records the desired runtime topology hash on a
-	// Workspace runtime Pod.
-	AnnotationWorkspaceTopology = "workspaces.rc.ayaka.io/topology"
 	// AnnotationWarmPoolTemplateHash: Records the warm pool template digest on a
 	// WorkspaceWarmPool Pod to detect template drift and match adoption
 	// candidates.
 	AnnotationWarmPoolTemplateHash = "workspaces.rc.ayaka.io/warm-pool-template-hash"
-	// AnnotationWarmPoolTopologyPending: Marks a warm-pool Pod whose topology
-	// stamp is pending finalization after Workspace adoption.
-	AnnotationWarmPoolTopologyPending = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
 	// AnnotationWorkspaceWriteWorktrees: Records the JSON list of Worktree names
 	// mounted read-write by a Workspace runtime Pod.
 	AnnotationWorkspaceWriteWorktrees = "workspaces.rc.ayaka.io/write-worktrees"
@@ -644,6 +635,15 @@ var allAnnotations = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
+		Description:  "Records the fingerprint of the Workspace inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod without it adopts the current plan.",
+		Group:        "workspaces",
+		InternalOnly: true,
+		Kind:         KindAnnotation,
+		Name:         AnnotationWorkspacePlanFingerprint,
+		Resources:    []string{"Pod"},
+		Stage:        StageAlpha,
+	},
+	{
 		Description:  "Records the JSON list of user-supplied spec.podMetadata label and annotation keys applied to a Workspace runtime Pod so removed keys can be pruned safely.",
 		Group:        "workspaces",
 		InternalOnly: true,
@@ -670,31 +670,12 @@ var allAnnotations = []Instance{
 		Stage:       StageAlpha,
 	},
 	{
-		Description:  "Records the manager runtime configuration hash active when a Workspace Pod was created to detect outdated Pods across hot reloads.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceRuntimeConfigHash,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-	},
-	{
 		Description: "Records the pinned runtime container image on a Workspace home PersistentVolumeClaim.",
 		Group:       "workspaces",
 		Kind:        KindAnnotation,
 		Name:        AnnotationWorkspaceRuntimeImage,
 		Resources:   []string{"PersistentVolumeClaim"},
 		Stage:       StageAlpha,
-	},
-	{
-		Description:  "Records the runtime Pod contract policy version used to construct a Workspace Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceRuntimePolicy,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-		Values:       []string{"platform-v3"},
 	},
 	{
 		Description: "Records the source Home WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim.",
@@ -713,15 +694,6 @@ var allAnnotations = []Instance{
 		Stage:       StageAlpha,
 	},
 	{
-		Description:  "Records the desired runtime topology hash on a Workspace runtime Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceTopology,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-	},
-	{
 		Description:  "Records the warm pool template digest on a WorkspaceWarmPool Pod to detect template drift and match adoption candidates.",
 		Group:        "workspaces",
 		InternalOnly: true,
@@ -729,16 +701,6 @@ var allAnnotations = []Instance{
 		Name:         AnnotationWarmPoolTemplateHash,
 		Resources:    []string{"Pod"},
 		Stage:        StageAlpha,
-	},
-	{
-		Description:  "Marks a warm-pool Pod whose topology stamp is pending finalization after Workspace adoption.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWarmPoolTopologyPending,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-		Values:       []string{"pending"},
 	},
 	{
 		Description:  "Records the JSON list of Worktree names mounted read-write by a Workspace runtime Pod.",

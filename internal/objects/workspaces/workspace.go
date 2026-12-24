@@ -37,6 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processruntime "github.com/nekomeowww/rc/internal/execution"
 	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/podvolume"
 	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
@@ -48,10 +49,12 @@ import (
 
 const (
 	DefaultWorkspaceServiceAccount = workspacesv1alpha1.DefaultWorkspaceServiceAccount
-	WorkspaceTopologyAnnotation    = workspacesv1alpha1.WorkspaceTopologyAnnotation
-	WorkspaceManagedByLabel        = workspacesv1alpha1.WorkspaceManagedByLabel
-	WorkspaceImageAnnotation       = workspacesv1alpha1.WorkspaceImageAnnotation
-	WorkspaceRevisionAnnotation    = workspacesv1alpha1.WorkspaceRevisionAnnotation
+	// WorkspacePlanFingerprintAnnotation records the plan fingerprint of a
+	// runtime Pod; see ComputePlanFingerprint.
+	WorkspacePlanFingerprintAnnotation = workspacesv1alpha1.WorkspacePlanFingerprintAnnotation
+	WorkspaceManagedByLabel            = workspacesv1alpha1.WorkspaceManagedByLabel
+	WorkspaceImageAnnotation           = workspacesv1alpha1.WorkspaceImageAnnotation
+	WorkspaceRevisionAnnotation        = workspacesv1alpha1.WorkspaceRevisionAnnotation
 	// workspaceEnvironmentAnnotation records, on a home, the Home
 	// environment it was created from.
 	workspaceEnvironmentAnnotation = workspacesv1alpha1.WorkspaceEnvironmentAnnotation
@@ -60,8 +63,6 @@ const (
 	ReasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
 	// WorkspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod writes.
 	WorkspaceWriteWorktreesAnnotation = metadata.AnnotationWorkspaceWriteWorktrees
-	WorkspaceRuntimePolicyAnnotation  = metadata.AnnotationWorkspaceRuntimePolicy
-	WorkspaceRuntimePolicyVersion     = "platform-v3"
 	RuntimeContainerName              = "rc-kube"
 	PersistentVolumeClaimKind         = "PersistentVolumeClaim"
 	ReasonStarting                    = "Starting"
@@ -73,7 +74,7 @@ type ResolvedWorkspace struct {
 	Runtime rcplatform.Runtime
 	// Image is the image of the current or next runtime Pod. It is
 	// status.runtimeImage once that is recorded, so an image change does not
-	// change the topology hash of a running Pod.
+	// change the plan fingerprint of a running Pod.
 	Image string
 	// DesiredImage is the image that a blank Workspace asks for now: its
 	// spec.image or the controller's base image. A Workspace moves to it only
@@ -118,7 +119,6 @@ type ResolvedWorkspace struct {
 	HotMounts             []HotWorktreeMount
 	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	Outdated              bool
-	ManagerConfigOutdated bool
 	ServiceAccount        string
 	AutomountSAToken      bool
 	WriteClaims           []WorkspaceWriteClaim
@@ -296,7 +296,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		}
 	}
 
-	topology, err := ComputeTopologyHash(workspace, resolved)
+	fingerprint, err := ComputePlanFingerprint(workspace, resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -329,12 +329,8 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	}
 
 	podAnnotations := map[string]string{
-		WorkspaceTopologyAnnotation:       topology,
-		WorkspaceWriteWorktreesAnnotation: string(writeClaims),
-		WorkspaceRuntimePolicyAnnotation:  WorkspaceRuntimePolicyVersion,
-	}
-	if resolved.ManagerConfig.RuntimeConfigHash != "" {
-		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.ManagerConfig.RuntimeConfigHash
+		WorkspacePlanFingerprintAnnotation: fingerprint,
+		WorkspaceWriteWorktreesAnnotation:  string(writeClaims),
 	}
 
 	resolved.ManagerConfig.AnnotateRollouts(podAnnotations)
@@ -393,8 +389,22 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	return pod, nil
 }
 
-//nolint:tagliatelle // topology hash preserves existing Go field names
-func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (string, error) {
+// ComputePlanFingerprint returns the fingerprint of the Workspace inputs of
+// the Workspace Plan: the spec fields that shape the runtime Pod and what
+// they resolve to. BuildRuntimePod records it on the Pod. A running Pod whose
+// record differs is replaced when no process is active; a Pod without the
+// record adopts the current fingerprint (ADR 0016). The Resolved Runtime part
+// of the plan has its own fingerprint in status.runtime and its update
+// policy. Image is the image the Pod runs: ADR 0011 moves it only when a new
+// Pod is created, so an image change never changes the fingerprint.
+//
+// NOTICE: the fingerprint covers the plan, not the rendered Pod. A change in
+// how rc renders a Pod reaches running Pods only through
+// runtimedefinition.RendererVersion. A new field must be omitted when empty,
+// or every running Pod gets a new fingerprint and is replaced.
+//
+//nolint:tagliatelle // the fingerprint keeps its Go field names
+func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (string, error) {
 	mounts := workspace.Spec.Mounts
 	if resolved.Runtime.OS() == corev1.Linux {
 		mounts = append(
@@ -422,9 +432,8 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		resources = ResolveResources(workspace.Spec, resolved.GPUResources)
 	}
 
-	// Exclude Lazy from topology hashing: toggling docker.lazy (including via
-	// progressive rollouts) is tracked via RuntimeConfigHash / Outdated=True
-	// and must apply only on the next start without replacing running Pods.
+	// Lazy is excluded: toggling docker.lazy (including through progressive
+	// rollouts) applies at the next start without replacing running Pods.
 	var dockerTopology *rcplatform.WorkspaceDockerPodConfig
 
 	if resolved.Docker != nil {
@@ -437,12 +446,12 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 	// immutably from workspace.Name; omitting it avoids replacing existing
 	// running Pods on upgrade. WorkspaceReconciler replaces an older or
 	// warm-adopted Pod once idle when a Device attaches to it.
-	topology := struct {
-		RuntimePolicy string
-		OS            corev1.OSName
-		Image         string
+	inputs := struct {
+		RendererVersion int
+		OS              corev1.OSName
+		Image           string
 		// ImagePullPolicy and ImagePullSecrets are omitted when empty so
-		// existing runtime Pods keep their hash and are not replaced.
+		// existing runtime Pods keep their fingerprint and are not replaced.
 		ImagePullPolicy  corev1.PullPolicy             `json:",omitempty"`
 		ImagePullSecrets []corev1.LocalObjectReference `json:",omitempty"`
 		Mounts           []workspacesv1alpha1.WorkspaceMount
@@ -468,38 +477,33 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		Lifecycle        *workspacesv1alpha1.WorkspaceLifecycle
 		HomeHostPath     string
 		// PriorityClassName is omitted when empty so that adding the field
-		// keeps the hash of existing runtime Pods and does not replace them.
+		// keeps the fingerprint of existing runtime Pods and does not replace them.
 		PriorityClassName string `json:",omitempty"`
-		// Omitted when empty, so Workspaces without services keep their hash.
+		// Omitted when empty, so Workspaces without services keep their fingerprint.
 		Services           []processruntime.Service `json:",omitempty"`
 		ServiceEnvironment []corev1.EnvVar          `json:",omitempty"`
 		// LXCFSDir is omitted when empty, so a controller without LXCFS keeps
-		// the hash of existing runtime Pods and does not replace them.
+		// the fingerprint of existing runtime Pods and does not replace them.
 		LXCFSDir string `json:",omitempty"`
-		// PodLevelResources is omitted when false, keeping existing Pod hashes unchanged.
+		// PodLevelResources is omitted when false, keeping existing Pod fingerprints unchanged.
 		PodLevelResources bool `json:",omitempty"`
-		// HostUsers and PodClaimsHash are omitted when unset, keeping existing Pod hashes unchanged.
+		// HostUsers and PodClaimsHash are omitted when unset, keeping existing Pod fingerprints unchanged.
 		HostUsers     *bool  `json:",omitempty"`
 		PodClaimsHash string `json:",omitempty"`
-		// RCKube is where a Linux runtime runs rc-kube from. It is not the
-		// rc-kube image: a controller upgrade does not replace running Pods.
-		// Adding the field replaced each idle Linux runtime once, so Pods
-		// that run the rc-kube of their image move to the injected one.
-		RCKube string `json:",omitempty"`
-		// DataPlane is omitted when disabled, keeping existing Pod hashes unchanged.
+		// DataPlane is omitted when disabled, keeping existing Pod fingerprints unchanged.
 		DataPlane *rcplatform.WorkspaceDataPlanePodConfig `json:",omitempty"`
-		// Docker is omitted when disabled, keeping existing Pod hashes unchanged.
+		// Docker is omitted when disabled, keeping existing Pod fingerprints unchanged.
 		Docker *rcplatform.WorkspaceDockerPodConfig `json:",omitempty"`
 		// Environments and PrefixEnvironments are omitted when empty, so
-		// Workspaces without environments keep their hash.
+		// Workspaces without environments keep their fingerprint.
 		Environments       []workspacesv1alpha1.WorkspaceEnvironmentReference `json:",omitempty"`
 		PrefixEnvironments []workspacesv1alpha1.PinnedEnvironment             `json:",omitempty"`
 		// CredentialMounts and CredentialEnvironment are omitted when empty,
-		// so Workspaces without projected credentials keep their hash.
+		// so Workspaces without projected credentials keep their fingerprint.
 		CredentialMounts      []corev1.VolumeMount `json:",omitempty"`
 		CredentialEnvironment []corev1.EnvVar      `json:",omitempty"`
 	}{
-		RuntimePolicy: WorkspaceRuntimePolicyVersion, OS: resolved.Runtime.OS(),
+		RendererVersion: runtimedefinition.RendererVersion, OS: resolved.Runtime.OS(),
 		Image: resolved.Image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
 		ImagePullSecrets: workspace.Spec.ImagePullSecrets,
 		Mounts:           mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
@@ -524,13 +528,9 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		CredentialMounts:      resolved.CredentialMounts,
 		CredentialEnvironment: resolved.CredentialEnvironment,
 	}
-	if resolved.Runtime.OS() == corev1.Linux {
-		topology.RCKube = rcplatform.RCKubeDirectory
-	}
-
-	data, err := json.Marshal(topology) //nolint:musttag // topology hash preserves existing Go field names
+	data, err := json.Marshal(inputs) //nolint:musttag // the fingerprint keeps its Go field names
 	if err != nil {
-		return "", fmt.Errorf("marshal Workspace topology: %w", err)
+		return "", fmt.Errorf("marshal Workspace plan inputs: %w", err)
 	}
 
 	sum := sha256.Sum256(data)

@@ -51,19 +51,19 @@ func TestHotMount(t *testing.T) {
 			},
 		}
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
-		baseHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+		baseHash, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, "00a91221ed6ed3c1fa84ea61df8776d479c0b230f8c903495aed55a13bc0c386", baseHash, "controller upgrade changes the runtime topology")
 
 		ws.Spec.Mounts = append(ws.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{
 			Name: secondMount, Path: secondMount, WorktreeRef: &workspacesv1alpha1.LocalReference{Name: secondMount},
 		})
-		afterMountHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+		afterMountHash, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 		require.NoError(t, err)
 		assert.Equal(t, baseHash, afterMountHash)
 
 		resolved.StaticWorktreeMounts = []workspacesv1alpha1.WorkspaceMount{ws.Spec.Mounts[1]}
-		deferredHash, err := workspaceobj.ComputeTopologyHash(ws, resolved)
+		deferredHash, err := workspaceobj.ComputePlanFingerprint(ws, resolved)
 		require.NoError(t, err)
 		assert.NotEqual(t, baseHash, deferredHash)
 	})
@@ -86,7 +86,7 @@ func TestHotMount(t *testing.T) {
 			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 		}
 		oldPod := &corev1.Pod{
-			Name: ws.Name, Namespace: ws.Namespace, Annotations: map[string]string{workspaceobj.WorkspaceTopologyAnnotation: "platform-v2"},
+			Name: ws.Name, Namespace: ws.Namespace, Annotations: map[string]string{workspaceobj.WorkspacePlanFingerprintAnnotation: "platform-v2"},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: workspacesv1alpha1.GroupVersion.String(), Kind: testArchiveKind, Name: ws.Name, UID: ws.UID, Controller: new(true)}},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
@@ -102,7 +102,7 @@ func TestHotMount(t *testing.T) {
 
 		newPod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, newPod))
-		assert.Equal(t, workspaceobj.WorkspaceRuntimePolicyVersion, newPod.Annotations[workspaceobj.WorkspaceRuntimePolicyAnnotation])
+		assert.NotEmpty(t, newPod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
 		assert.NotEmpty(t, newPod.Spec.Volumes[1].HostPath, "new Linux runtime supports hot Worktree mounts")
 	})
 

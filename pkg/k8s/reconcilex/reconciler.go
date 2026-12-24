@@ -260,6 +260,8 @@ func endOnConflict(passErr error) (bool, error) {
 
 // finish writes status, emits Events, and maps the pass to a result.
 func (r *Reconciler[T]) finish(pass *Pass[T], passErr error) (ctrl.Result, error) {
+	r.conditions.removeUndeclared(r.conditionsOf(pass.obj))
+
 	writeErr := pass.writeStatus()
 
 	switch {

@@ -33,8 +33,8 @@ import (
 
 // resourceQoSClass returns the QoS class implied by a container's resources,
 // or empty for BestEffort so Workspaces without resources keep their existing
-// topology hash. Kubernetes forbids in-place resizes that change a Pod's QoS
-// class, so the topology hash includes this class to trigger Pod replacement
+// plan fingerprint. Kubernetes forbids in-place resizes that change a Pod's QoS
+// class, so the plan fingerprint includes this class to trigger Pod replacement
 // when a spec change crosses QoS boundaries.
 func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass {
 	class := podresize.ComputeContainerQoS(resources)

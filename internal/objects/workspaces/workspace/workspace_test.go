@@ -178,15 +178,15 @@ func TestHotMounterReadConsistencySeparation(t *testing.T) {
 
 // ROOT CAUSE:
 //
-// Workspace.StampAdoptedTopology used runtimepods.Patch (non-optimistic merge
+// Workspace.StampAdoptedTopology (now AdoptPlanFingerprint) used runtimepods.Patch (non-optimistic merge
 // patch) against a cached ws.Pod snapshot. When another writer advanced the
 // live Pod's resourceVersion concurrently, StampAdoptedTopology blindly applied
 // its merge patch and overwrote newer annotations instead of returning Conflict.
 //
-// Switching StampAdoptedTopology to runtimepods.PatchWithOptimisticLock causes
+// Switching it to runtimepods.PatchWithOptimisticLock causes
 // stale snapshots to fail with a Conflict error so the controller requeues with
 // a fresh Pod state, matching SyncPodMetadata.
-func TestStampAdoptedTopology(t *testing.T) {
+func TestAdoptPlanFingerprint(t *testing.T) {
 	t.Parallel()
 
 	t.Run("returns conflict when live Pod resourceVersion advanced past cached snapshot", func(t *testing.T) {
@@ -201,9 +201,6 @@ func TestStampAdoptedTopology(t *testing.T) {
 		pod := &corev1.Pod{
 			Name:      "warm-pod-1",
 			Namespace: testObjNamespace,
-			Annotations: map[string]string{
-				WarmPoolAdoptedTopologyPendingAnnotation: WarmPoolTopologyPendingValue,
-			},
 		}
 
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(raw, pod).Build()
@@ -214,24 +211,25 @@ func TestStampAdoptedTopology(t *testing.T) {
 
 		// Advance the live Pod's ResourceVersion via a concurrent annotation update.
 		concurrent := staleSnapshot.DeepCopy()
-		concurrent.Annotations["example.com/concurrent"] = "v2"
-		concurrent.Annotations[workspaceobj.WorkspaceTopologyAnnotation] = "newer-topo"
+		concurrent.Annotations = map[string]string{
+			"example.com/concurrent": "v2",
+		}
 		require.NoError(t, kubeClient.Update(t.Context(), concurrent))
 
 		ws := New(raw)
 		ws.Pod = staleSnapshot
 
-		err := ws.StampAdoptedTopology(t.Context(), kubeClient, "stale-topo")
-		require.Error(t, err, "StampAdoptedTopology must reject a stale cached Pod snapshot")
+		err := ws.AdoptPlanFingerprint(t.Context(), kubeClient, "stale-fingerprint")
+		require.Error(t, err, "AdoptPlanFingerprint must reject a stale cached Pod snapshot")
 		assert.True(t, apierrors.IsConflict(err), "expected Conflict error, got: %v", err)
 
 		live := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), live))
-		assert.Equal(t, "newer-topo", live.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
+		assert.Empty(t, live.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
 		assert.Equal(t, "v2", live.Annotations["example.com/concurrent"])
 	})
 
-	t.Run("stamps topology and clears pending annotation when resourceVersion matches", func(t *testing.T) {
+	t.Run("records the fingerprint on a Pod without one", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := workspacetest.NewScheme(t)
@@ -243,9 +241,6 @@ func TestStampAdoptedTopology(t *testing.T) {
 		pod := &corev1.Pod{
 			Name:      "warm-pod-2",
 			Namespace: testObjNamespace,
-			Annotations: map[string]string{
-				WarmPoolAdoptedTopologyPendingAnnotation: WarmPoolTopologyPendingValue,
-			},
 		}
 
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(raw, pod).Build()
@@ -256,13 +251,17 @@ func TestStampAdoptedTopology(t *testing.T) {
 		ws := New(raw)
 		ws.Pod = current
 
-		require.NoError(t, ws.StampAdoptedTopology(t.Context(), kubeClient, "expected-topo"))
+		require.NoError(t, ws.AdoptPlanFingerprint(t.Context(), kubeClient, "expected-fingerprint"))
 
 		live := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), live))
-		assert.Equal(t, "expected-topo", live.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
-		_, stillPending := live.Annotations[WarmPoolAdoptedTopologyPendingAnnotation]
-		assert.False(t, stillPending)
+		assert.Equal(t, "expected-fingerprint", live.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
+
+		// A recorded fingerprint is never overwritten: a difference is drift.
+		ws.Pod = live
+		require.NoError(t, ws.AdoptPlanFingerprint(t.Context(), kubeClient, "other-fingerprint"))
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(pod), live))
+		assert.Equal(t, "expected-fingerprint", live.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
 	})
 }
 

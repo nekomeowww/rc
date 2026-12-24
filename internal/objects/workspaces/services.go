@@ -71,7 +71,7 @@ func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1a
 // ConfigMap stays a reference: it becomes a runtime container variable that
 // Kubernetes resolves at container start, so no secret value enters the Pod
 // spec. The result is deterministic, because it is part of the runtime
-// topology hash.
+// plan fingerprint.
 func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]processruntime.Service, []corev1.EnvVar, string, string) {
 	specified := workspace.Spec.Services
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {

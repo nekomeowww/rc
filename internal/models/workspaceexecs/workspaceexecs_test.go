@@ -421,3 +421,32 @@ func TestSummarizeForWorkspace(t *testing.T) {
 	require.NotNil(t, historySummary.LastCompletion)
 	assert.True(t, historySummary.LastCompletion.Equal(&t0))
 }
+
+func TestIdleClock(t *testing.T) {
+	t.Parallel()
+
+	earlier := metav1.NewTime(time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+	later := metav1.NewTime(earlier.Add(time.Hour))
+	completedAt := func(at metav1.Time) workspacesv1alpha1.WorkspaceExec {
+		return workspacesv1alpha1.WorkspaceExec{Status: workspacesv1alpha1.WorkspaceExecStatus{CompletedAt: &at}}
+	}
+
+	t.Run("never moves the recorded clock back", func(t *testing.T) {
+		t.Parallel()
+
+		older := metav1.NewTime(earlier.Add(-time.Minute))
+		assert.True(t, workspaceexecs.LatestCompletion(&earlier, []workspacesv1alpha1.WorkspaceExec{completedAt(older)}).Equal(&earlier))
+		assert.True(t, workspaceexecs.LatestCompletion(&earlier, []workspacesv1alpha1.WorkspaceExec{completedAt(later), {}}).Equal(&later))
+		assert.Nil(t, workspaceexecs.LatestCompletion(nil, nil))
+	})
+
+	t.Run("compares a completion at the precision status stores", func(t *testing.T) {
+		t.Parallel()
+
+		inMemory := metav1.NewTime(earlier.Add(300 * time.Millisecond))
+		assert.True(t, workspaceexecs.CompletionRecorded(&earlier, &inMemory))
+		assert.False(t, workspaceexecs.CompletionRecorded(&earlier, &later))
+		assert.False(t, workspaceexecs.CompletionRecorded(nil, &earlier))
+		assert.True(t, workspaceexecs.CompletionRecorded(nil, nil), "an execution that never completed needs no record")
+	})
+}

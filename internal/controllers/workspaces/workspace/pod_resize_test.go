@@ -54,7 +54,7 @@ const (
 func TestWorkspacePodResize(t *testing.T) {
 	t.Parallel()
 
-	t.Run("keeps in-place resources out of the topology hash", func(t *testing.T) {
+	t.Run("keeps in-place resources out of the plan fingerprint", func(t *testing.T) {
 		t.Parallel()
 
 		runtimePlatform, err := rcplatform.Resolve(rcplatform.Target{OS: corev1.Linux})
@@ -82,10 +82,10 @@ func TestWorkspacePodResize(t *testing.T) {
 			},
 		}
 
-		baseHash, err := workspaceobj.ComputeTopologyHash(base, resolved)
+		baseHash, err := workspaceobj.ComputePlanFingerprint(base, resolved)
 		require.NoError(t, err)
 
-		t.Run("keeps topology hash unchanged when cpu and memory scale within Burstable QoS", func(t *testing.T) {
+		t.Run("keeps plan fingerprint unchanged when cpu and memory scale within Burstable QoS", func(t *testing.T) {
 			t.Parallel()
 
 			scaled := base.DeepCopy()
@@ -94,12 +94,12 @@ func TestWorkspacePodResize(t *testing.T) {
 			scaled.Spec.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("4")
 			scaled.Spec.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("8Gi")
 
-			scaledHash, err := workspaceobj.ComputeTopologyHash(scaled, resolved)
+			scaledHash, err := workspaceobj.ComputePlanFingerprint(scaled, resolved)
 			require.NoError(t, err)
 			assert.Equal(t, baseHash, scaledHash)
 		})
 
-		t.Run("changes topology hash when QoS class changes from Burstable to Guaranteed", func(t *testing.T) {
+		t.Run("changes plan fingerprint when QoS class changes from Burstable to Guaranteed", func(t *testing.T) {
 			t.Parallel()
 
 			guaranteed := base.DeepCopy()
@@ -108,12 +108,12 @@ func TestWorkspacePodResize(t *testing.T) {
 			guaranteed.Spec.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("2")
 			guaranteed.Spec.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("4Gi")
 
-			guaranteedHash, err := workspaceobj.ComputeTopologyHash(guaranteed, resolved)
+			guaranteedHash, err := workspaceobj.ComputePlanFingerprint(guaranteed, resolved)
 			require.NoError(t, err)
 			assert.NotEqual(t, baseHash, guaranteedHash)
 		})
 
-		t.Run("changes topology hash when resizePolicy changes", func(t *testing.T) {
+		t.Run("changes plan fingerprint when resizePolicy changes", func(t *testing.T) {
 			t.Parallel()
 
 			withPolicy := base.DeepCopy()
@@ -124,7 +124,7 @@ func TestWorkspacePodResize(t *testing.T) {
 				},
 			}
 
-			policyHash, err := workspaceobj.ComputeTopologyHash(withPolicy, resolved)
+			policyHash, err := workspaceobj.ComputePlanFingerprint(withPolicy, resolved)
 			require.NoError(t, err)
 			assert.NotEqual(t, baseHash, policyHash)
 		})
@@ -198,7 +198,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			AutomountSAToken: true,
 			RCKubeImage:      testRCKubeImage,
 		}
-		topology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		topology, err := workspaceobj.ComputePlanFingerprint(workspace, resolved)
 		require.NoError(t, err)
 
 		pod := &corev1.Pod{
@@ -206,8 +206,7 @@ func TestWorkspacePodResize(t *testing.T) {
 			Namespace: testNamespace,
 			UID:       types.UID("pod-uid"),
 			Annotations: map[string]string{
-				workspaceobj.WorkspaceTopologyAnnotation:      topology,
-				workspaceobj.WorkspaceRuntimePolicyAnnotation: workspaceobj.WorkspaceRuntimePolicyVersion,
+				workspaceobj.WorkspacePlanFingerprintAnnotation: topology,
 			},
 			Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
@@ -480,7 +479,7 @@ func TestWorkspacePodResize(t *testing.T) {
 				AutomountSAToken: true,
 				RCKubeImage:      testRCKubeImage,
 			}
-			topology, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+			topology, err := workspaceobj.ComputePlanFingerprint(workspace, resolved)
 			require.NoError(t, err)
 
 			podRuntime, podDocker := rcplatform.SplitDockerResources(podResources)
@@ -491,8 +490,7 @@ func TestWorkspacePodResize(t *testing.T) {
 				Namespace: testNamespace,
 				UID:       types.UID("kata-pod-uid"),
 				Annotations: map[string]string{
-					workspaceobj.WorkspaceTopologyAnnotation:      topology,
-					workspaceobj.WorkspaceRuntimePolicyAnnotation: workspaceobj.WorkspaceRuntimePolicyVersion,
+					workspaceobj.WorkspacePlanFingerprintAnnotation: topology,
 				},
 				Spec: corev1.PodSpec{
 					RuntimeClassName: &kataClass,

@@ -173,18 +173,18 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 	ws := serviceWorkspace()
 	ws.Spec.Services = nil
 	plain := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testLinuxImage}
-	withoutServices, err := workspaceobj.ComputeTopologyHash(ws, plain)
+	withoutServices, err := workspaceobj.ComputePlanFingerprint(ws, plain)
 	require.NoError(t, err)
 
 	ws.Spec.Env = append(ws.Spec.Env, corev1.EnvVar{Name: "EXTRA", Value: "1"})
-	changedEnv, err := workspaceobj.ComputeTopologyHash(ws, plain)
+	changedEnv, err := workspaceobj.ComputePlanFingerprint(ws, plain)
 	require.NoError(t, err)
 	assert.Equal(t, withoutServices, changedEnv, "without services, env is read per execution and needs no new runtime")
 
 	ws = serviceWorkspace()
 	services, environment, _, _ := workspaceobj.CompileWorkspaceServices(ws)
 	withServices := &workspaceobj.ResolvedWorkspace{Runtime: platform, Image: testLinuxImage, Services: services, ServiceEnvironment: environment}
-	first, err := workspaceobj.ComputeTopologyHash(ws, withServices)
+	first, err := workspaceobj.ComputePlanFingerprint(ws, withServices)
 	require.NoError(t, err)
 	assert.NotEqual(t, withoutServices, first, "adding a service takes a new runtime")
 
@@ -197,13 +197,13 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 		ServiceEnvironment: environment,
 		RCKubeImage:        testRCKubeImage,
 	}
-	second, err := workspaceobj.ComputeTopologyHash(ws, withServices)
+	second, err := workspaceobj.ComputePlanFingerprint(ws, withServices)
 	require.NoError(t, err)
 	assert.NotEqual(t, first, second, "a service sees the Workspace env, so a change takes a new runtime")
 
 	pod, err := workspaceobj.BuildRuntimePod(ws, withServices)
 	require.NoError(t, err)
-	assert.Equal(t, second, pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation])
+	assert.Equal(t, second, pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
 	assert.Contains(t, pod.Spec.Containers[0].Args, "--services")
 	assert.Equal(t, environment, pod.Spec.Containers[0].Env)
 }

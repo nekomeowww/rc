@@ -80,16 +80,16 @@ func TestWorkspaceGPU(t *testing.T) {
 		assert.NotContains(t, resources.Limits, corev1.ResourceName("nvidia.com/gpu"), "use only the configured names")
 	})
 
-	t.Run("keeps the topology hash without a GPU", func(t *testing.T) {
+	t.Run("keeps the plan fingerprint without a GPU", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{Spec: workspacesv1alpha1.WorkspaceSpec{Resources: corev1.ResourceRequirements{
 			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
 		}}}
-		before, err := workspaceobj.ComputeTopologyHash(ws, &workspaceobj.ResolvedWorkspace{})
+		before, err := workspaceobj.ComputePlanFingerprint(ws, &workspaceobj.ResolvedWorkspace{})
 		require.NoError(t, err)
 
-		after, err := workspaceobj.ComputeTopologyHash(ws, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
+		after, err := workspaceobj.ComputePlanFingerprint(ws, &workspaceobj.ResolvedWorkspace{GPUResources: testGPUResources})
 		require.NoError(t, err)
 
 		assert.Equal(t, before, after, "configuring GPU resource names does not replace Pods without spec.gpu")

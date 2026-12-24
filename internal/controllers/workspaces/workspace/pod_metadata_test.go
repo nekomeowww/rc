@@ -77,7 +77,7 @@ func TestValidateWorkspacePodMetadata(t *testing.T) {
 		{
 			name: "annotation managed by rc",
 			metadata: &workspacesv1alpha1.WorkspacePodMetadata{
-				Annotations: map[string]string{workspaceobj.WorkspaceTopologyAnnotation: testForgedValue},
+				Annotations: map[string]string{workspaceobj.WorkspacePlanFingerprintAnnotation: testForgedValue},
 			},
 			reason: workspaceobj.ReasonReservedPodMetadataKey,
 		},
@@ -123,8 +123,8 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 				workspaceobj.WorkspaceManagedByLabel: testWorkspaceName,
 			},
 			Annotations: map[string]string{
-				workspaceobj.WorkspaceTopologyAnnotation: "topology",
-				testForeignAnnotation:                    "keep",
+				workspaceobj.WorkspacePlanFingerprintAnnotation: "topology",
+				testForeignAnnotation:                           "keep",
 			}}
 
 		changed := workspaceobj.ApplyWorkspacePodMetadata(pod, &workspacesv1alpha1.WorkspacePodMetadata{
@@ -133,14 +133,14 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 				workspaceobj.WorkspaceManagedByLabel: testForgedValue,
 			},
 			Annotations: map[string]string{
-				testDoNotDisrupt:                         testTrueValue,
-				workspaceobj.WorkspaceTopologyAnnotation: testForgedValue,
+				testDoNotDisrupt: testTrueValue,
+				workspaceobj.WorkspacePlanFingerprintAnnotation: testForgedValue,
 			},
 		})
 
 		assertions.True(changed, "apply new keys")
 		assertions.Equal(testWorkspaceName, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "rc label wins over a reserved user key")
-		assertions.Equal("topology", pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "rc annotation wins over a reserved user key")
+		assertions.Equal("topology", pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "rc annotation wins over a reserved user key")
 		assertions.Equal(testTenantA, pod.Labels[testTenantLabel])
 		assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt])
 		assertions.JSONEq(`{"labels":["example.com/tenant"],"annotations":["karpenter.sh/do-not-disrupt"]}`, pod.Annotations[workspaceobj.WorkspacePodMetadataAnnotation], "record only the applied user keys")
@@ -170,27 +170,27 @@ func TestApplyWorkspacePodMetadata(t *testing.T) {
 func TestWorkspacePodMetadata(t *testing.T) {
 	t.Parallel()
 
-	t.Run("keeps the existing topology hash with priority class support", func(t *testing.T) {
+	t.Run("keeps the plan fingerprint with priority class support", func(t *testing.T) {
 		t.Parallel()
 
 		workspace := &workspacesv1alpha1.Workspace{}
 		resolved := &workspaceobj.ResolvedWorkspace{Runtime: testRCPlatform(t), Image: testRunnerImage}
 
-		baseHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		baseHash, err := workspaceobj.ComputePlanFingerprint(workspace, resolved)
 		require.NoError(t, err)
 		// Adding priorityClassName kept the hash of existing Pods, so that
 		// upgrade did not replace them. Injecting rc-kube changed it once.
-		assert.Equal(t, testLinuxTopologyHash, baseHash)
+		assert.Equal(t, testLinuxPlanFingerprint, baseHash)
 
 		workspace.Spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{Labels: map[string]string{testTenantLabel: testTenantA}}
-		metadataHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		metadataHash, err := workspaceobj.ComputePlanFingerprint(workspace, resolved)
 		require.NoError(t, err)
-		assert.Equal(t, baseHash, metadataHash, "metadata is updated in place and is not part of the topology")
+		assert.Equal(t, baseHash, metadataHash, "metadata is updated in place and is not part of the plan")
 
 		workspace.Spec.PriorityClassName = testPriorityClass
-		priorityHash, err := workspaceobj.ComputeTopologyHash(workspace, resolved)
+		priorityHash, err := workspaceobj.ComputePlanFingerprint(workspace, resolved)
 		require.NoError(t, err)
-		assert.NotEqual(t, baseHash, priorityHash, "priority is immutable on a Pod and changes the topology")
+		assert.NotEqual(t, baseHash, priorityHash, "priority is immutable on a Pod and changes the plan")
 	})
 
 	t.Run("patches the runtime in place", func(t *testing.T) {
@@ -212,8 +212,8 @@ func TestWorkspacePodMetadata(t *testing.T) {
 		assertions.Equal(testTenantA, pod.Labels[testTenantLabel], "apply user labels at creation")
 		assertions.Equal(testTrueValue, pod.Annotations[testDoNotDisrupt], "apply user annotations at creation")
 		assertions.Equal(fixture.workspace.Name, pod.Labels[workspaceobj.WorkspaceManagedByLabel], "keep the rc label")
-		topology := pod.Annotations[workspaceobj.WorkspaceTopologyAnnotation]
-		requirements.NotEmpty(topology)
+		fingerprint := pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation]
+		requirements.NotEmpty(fingerprint)
 
 		pod.Annotations[testForeignAnnotation] = "keep"
 		requirements.NoError(fixture.client.Update(ctx, pod), "simulate another controller annotating the Pod")
@@ -229,7 +229,7 @@ func TestWorkspacePodMetadata(t *testing.T) {
 		updated := new(corev1.Pod)
 		requirements.NoError(fixture.client.Get(ctx, fixture.key, updated), "keep the runtime Pod")
 		assertions.Zero(fixture.podDeletes.Load(), "a metadata change never deletes the runtime Pod")
-		assertions.Equal(topology, updated.Annotations[workspaceobj.WorkspaceTopologyAnnotation], "a metadata change keeps the topology")
+		assertions.Equal(fingerprint, updated.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "a metadata change keeps the plan fingerprint")
 		assertions.Equal("team-b", updated.Labels[testTenantLabel], "update a label in place")
 		assertions.Equal("42", updated.Annotations[testCostCenter], "add an annotation in place")
 		assertions.NotContains(updated.Annotations, testDoNotDisrupt, "remove an annotation dropped from the spec")
@@ -297,7 +297,7 @@ func TestWorkspacePodMetadata(t *testing.T) {
 		t.Parallel()
 		fixture := newPodMetadataFixture(t, workspacesv1alpha1.WorkspaceSpec{
 			PodMetadata: &workspacesv1alpha1.WorkspacePodMetadata{
-				Annotations: map[string]string{workspaceobj.WorkspaceRuntimePolicyAnnotation: testForgedValue},
+				Annotations: map[string]string{workspaceobj.WorkspaceWriteWorktreesAnnotation: testForgedValue},
 			},
 		})
 

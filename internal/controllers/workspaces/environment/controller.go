@@ -71,11 +71,11 @@ const (
 // environmentConditions is the condition vocabulary of a WorkspaceEnvironment. Ready is
 // derived: it is True when the current revision can be cloned.
 //
-// NOTICE: StorageResizing and ResourcesResizing are not in the set. Their
-// True means a resize is in progress and their False means it was refused,
-// so neither status is healthy, and they are present only during a resize.
-// The housekeeping phases ResizeStorage and ResizeEditor report them as
-// status fields.
+// NOTICE: StorageResizing and ResourcesResizing are retained, not declared.
+// Their True means a resize is in progress and their False means it was
+// refused, so neither status is healthy, and they are present only during a
+// resize. The housekeeping phases ResizeStorage and ResizeEditor report them
+// as status fields.
 var environmentConditions = reconcilex.ConditionSet{
 	Ready:       condReady,
 	ReadyReason: reasonEnvironmentReady,
@@ -89,10 +89,17 @@ var environmentConditions = reconcilex.ConditionSet{
 		{Name: condSystemChangesNeedImage, Polarity: reconcilex.FalseIsHealthy},
 		{Name: condDraftReady},
 	},
+	Retained: []string{
+		workspacesv1alpha1.WorkspaceEnvironmentConditionStorageResizing,
+		workspacesv1alpha1.WorkspaceEnvironmentConditionResourcesResizing,
+	},
 }
 
 // phases is the pass of a WorkspaceEnvironment, top to bottom.
 var phases = []reconcilex.Phase[*environmentPass]{
+	// execution_clock.go: the idle clock, status.lastExecutionCompletedAt.
+	// It runs first so a pass that fails later still records it.
+	{Name: "ExecutionClock", Act: recordExecutionClock},
 	// runtime_resolved.go: OS, placement, and image.
 	{Owns: condRuntimeResolved, Observe: observeRuntimeResolved},
 	// built.go: replays spec.envSpec in the build Pod and promotes the

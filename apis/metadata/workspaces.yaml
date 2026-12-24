@@ -203,6 +203,17 @@ annotations:
     description: >-
       Records the mount specification signature on a hot-mount helper Pod.
 
+  - name: workspaces.rc.ayaka.io/plan-fingerprint
+    const: AnnotationWorkspacePlanFingerprint
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the fingerprint of the Workspace inputs of the Workspace Plan a
+      Workspace runtime Pod was created from. A Pod without it adopts the
+      current plan.
+
   - name: workspaces.rc.ayaka.io/pod-metadata-keys
     const: AnnotationWorkspacePodMetadataKeys
     resources:
@@ -235,16 +246,6 @@ annotations:
       or WorkspaceWarmPool Pod was created, serialized as JSON for A/B
       attribution.
 
-  - name: workspaces.rc.ayaka.io/runtime-config-hash
-    const: AnnotationWorkspaceRuntimeConfigHash
-    resources:
-      - Pod
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Records the manager runtime configuration hash active when a Workspace
-      Pod was created to detect outdated Pods across hot reloads.
-
   - name: workspaces.rc.ayaka.io/runtime-image
     const: AnnotationWorkspaceRuntimeImage
     resources:
@@ -254,18 +255,6 @@ annotations:
     description: >-
       Records the pinned runtime container image on a Workspace home
       PersistentVolumeClaim.
-
-  - name: workspaces.rc.ayaka.io/runtime-policy
-    const: AnnotationWorkspaceRuntimePolicy
-    resources:
-      - Pod
-    values:
-      - platform-v3
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Records the runtime Pod contract policy version used to construct a
-      Workspace Pod.
 
   - name: workspaces.rc.ayaka.io/source-environment
     const: AnnotationWorkspaceSourceEnvironment
@@ -287,15 +276,6 @@ annotations:
       Records the source WorkspaceEnvironment revision number on a Workspace
       home or prefix PersistentVolumeClaim.
 
-  - name: workspaces.rc.ayaka.io/topology
-    const: AnnotationWorkspaceTopology
-    resources:
-      - Pod
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Records the desired runtime topology hash on a Workspace runtime Pod.
-
   - name: workspaces.rc.ayaka.io/warm-pool-template-hash
     const: AnnotationWarmPoolTemplateHash
     resources:
@@ -306,17 +286,6 @@ annotations:
       Records the warm pool template digest on a WorkspaceWarmPool Pod to
       detect template drift and match adoption candidates.
 
-  - name: workspaces.rc.ayaka.io/warm-pool-topology-pending
-    const: AnnotationWarmPoolTopologyPending
-    resources:
-      - Pod
-    values:
-      - pending
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Marks a warm-pool Pod whose topology stamp is pending finalization after
-      Workspace adoption.
 
   - name: workspaces.rc.ayaka.io/write-worktrees
     const: AnnotationWorkspaceWriteWorktrees

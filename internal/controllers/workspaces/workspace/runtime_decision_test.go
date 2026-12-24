@@ -228,6 +228,40 @@ func TestRuntimeDecision(t *testing.T) {
 		assert.Equal(t, recorded, fixture.workspace.Status.Runtime, "Hold keeps the recorded runtime")
 	})
 
+	// ROOT CAUSE:
+	//
+	// On Hold, RuntimeResolved left state.planned false, and the StorageReady
+	// and MountsReady observe steps returned Unknown "Waiting for the
+	// Workspace plan" without looking at the bound Home PVC or the hot
+	// mounts. Both count toward Ready, so a held Workspace with a healthy
+	// running Pod became unready, against ADR 0016 Hold.
+	//
+	// The fix observes the Home PVC and the mounts from the Workspace that
+	// RuntimeResolved loaded, so only RuntimeResolved reports the failure.
+	t.Run("keeps a held Pod Ready", func(t *testing.T) {
+		t.Parallel()
+
+		fixture, _ := start(t)
+		require.NoError(t, fixture.client.Create(fixture.ctx, newPoolDefinition("left", "a", configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle)))
+		require.NoError(t, fixture.client.Create(fixture.ctx, newPoolDefinition("right", "b", configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle)))
+
+		for range 2 {
+			fixture.reconcile(t)
+		}
+
+		require.Equal(t, metav1.ConditionFalse, condition(t, fixture, workspacesv1alpha1.WorkspaceConditionRuntimeResolved).Status)
+
+		for _, condType := range []string{
+			workspacesv1alpha1.WorkspaceConditionStorageReady,
+			workspacesv1alpha1.WorkspaceConditionRuntimeReady,
+			workspacesv1alpha1.WorkspaceConditionMountsReady,
+			workspacesv1alpha1.WorkspaceConditionReady,
+		} {
+			cond := condition(t, fixture, condType)
+			assert.Equal(t, metav1.ConditionTrue, cond.Status, "%s: %s %s", condType, cond.Reason, cond.Message)
+		}
+	})
+
 	t.Run("blocks a Workspace without a Pod when resolution fails", func(t *testing.T) {
 		t.Parallel()
 

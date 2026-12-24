@@ -73,6 +73,8 @@ func observeRuntimeResolved(state *workspaceState) (reconcilex.Observation, erro
 		return state.planFailed(conditions.Block(workspacesv1alpha1.ReasonVolumeClaimConflict, state.homeErr.Error()))
 	}
 
+	state.homeObserved = true
+
 	err = state.ws.ResolveEnvironments(state, state.Kube().Client())
 	if err != nil {
 		return state.planFailed(err)

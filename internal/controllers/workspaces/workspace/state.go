@@ -55,6 +55,10 @@ type workspaceState struct {
 	// that need the plan check planned instead.
 	planErr error
 	planned bool
+	// homeObserved reports that RuntimeResolved planned the platform and
+	// loaded the Home PVC, even when it failed later (for example on Hold),
+	// so StorageReady and MountsReady report what they observed.
+	homeObserved bool
 	// homeErr is the conflict found while resolving the Home PVC.
 	homeErr error
 	// warmClaim is the warm pool Pod adopted by this pass. Phases after the

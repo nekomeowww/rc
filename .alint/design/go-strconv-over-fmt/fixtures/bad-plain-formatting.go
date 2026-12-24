@@ -8,21 +8,29 @@ type ref struct {
 }
 
 func objectKey(namespace, name string) string {
-	return fmt.Sprintf("%s/%s", namespace, name) // alint-expect: only string concatenation; use namespace + "/" + name
+	return fmt.Sprintf("%s/%s", namespace, name) // alint-expect: two plain %s of strings; use namespace + "/" + name
 }
 
-func podName(prefix string, ordinal int) string {
-	return fmt.Sprintf("%s-%d", prefix, ordinal) // alint-expect: string plus integer; use prefix + "-" + strconv.Itoa(ordinal)
+func replicaLabel(replicas int) string {
+	return fmt.Sprintf("%d", replicas) // alint-expect: bare %d conversion; use strconv.Itoa(replicas)
 }
 
 func unknownMode(mode string) error {
-	return fmt.Errorf("unknown mode %s", mode) // alint-expect: no %w; use errors.New("unknown mode " + mode)
+	return fmt.Errorf("unknown mode %s", mode) // alint-expect: one %s of a string and no %w; use errors.New("unknown mode " + mode)
 }
 
-func quotedRef(r ref) string {
-	return fmt.Sprintf("ref %q", r.Name) // alint-expect: %q of a string field; use "ref " + strconv.Quote(r.Name)
+func waitingMessage(r ref) string {
+	return fmt.Sprintf("Waiting for PersistentVolumeClaim %s to be deleted", r.Name) // alint-expect: one %s of a string field; use "Waiting for PersistentVolumeClaim " + r.Name + " to be deleted"
 }
 
-func emptyName() error {
-	return fmt.Errorf("name must not be empty") // alint-expect: no verbs at all; use errors.New
+func displayName(r ref) string {
+	return fmt.Sprint(r.Name) // alint-expect: fmt.Sprint of a string; use r.Name
+}
+
+type overlay struct {
+	Name string
+}
+
+func notBuilt(o overlay) error {
+	return fmt.Errorf("overlay %s was not built", o.Name) // alint-expect: one %s of a string field and no %w; use errors.New("overlay " + o.Name + " was not built")
 }

@@ -213,9 +213,10 @@ linters:
           arguments:
             - make
     # No fmt for plain conversion. perfsprint reports single-verb calls
-    # (fmt.Sprintf("%d", n), fmt.Errorf("msg"), fmt.Sprintf("x-%s", s)). Format
-    # strings with several plain verbs are reviewed by alint
-    # design/go-strconv-over-fmt.
+    # (fmt.Sprintf("%d", n), fmt.Errorf("msg"), fmt.Sprintf("x-%s", s)). alint
+    # design/go-strconv-over-fmt reviews the rest of the owner's limit: a
+    # Sprintf of one or two plain %s strings, or an Errorf with one plain %s,
+    # becomes concatenation; anything with more verbs or %w/%q/%v stays fmt.
     perfsprint:
       integer-format: true
       error-format: true

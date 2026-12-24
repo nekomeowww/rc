@@ -2,19 +2,23 @@ name = "go-strconv-over-fmt"
 builtInAgent = "basic-structured"
 instruction = """
 Principle:
-`fmt` parses its format string at run time and boxes every argument. When the only formatting is putting strings together or printing an integer, Go code says that directly: `+` for concatenation, `strconv.Itoa`, `strconv.FormatInt`, `strconv.FormatUint`, `strconv.FormatBool`, and `strconv.Quote` for conversion, and `errors.New(...)` for an error with no wrapped cause.
+`fmt` parses its format string at run time and boxes every argument. When a call only converts one value or glues a few strings together, Go code says that directly: `+` for concatenation, `strconv.Itoa`, `strconv.FormatInt`, `strconv.FormatUint`, and `strconv.FormatBool` for a bare conversion, and `errors.New(...)` for an error with no wrapped cause. A real format (several verbs, quoting, wrapping, widths, or values that are not strings) stays in `fmt`, where it reads better.
 
-Report a finding when a call to `fmt.Sprintf`, `fmt.Sprint`, or `fmt.Errorf` in the reviewed file has a constant format string whose verbs are all one of these, and the file shows each argument's type:
-- `%s` with an argument the file shows is a `string` (a string literal, a `string` variable, parameter, or field, or a `string(...)` conversion).
-- `%d` with an argument the file shows is an integer type.
-- `%q` with an argument the file shows is a `string`.
-- `%t` with an argument the file shows is a `bool`.
-A constant `fmt.Errorf` or `fmt.Sprintf` message with no verbs at all is also a finding. This includes format strings with several such verbs mixed with literal text, such as `fmt.Sprintf("%s/%s", ns, name)` or `fmt.Errorf("unknown mode %s", mode)` where `mode` is a `string`. Anchor the finding on the call. Write the replacement expression, for example `ns + "/" + name`, `"pod-" + strconv.Itoa(i)`, or `errors.New("unknown mode " + mode)`.
+Before anything else, count the `%` verbs in the format string one by one (`"%s/%s:%s"` has 3, `"%s %s already exists"` has 2). Three or more verbs is never a finding, even when every verb is a plain `%s` of a string; leave such calls alone. A `fmt.Errorf` is a finding only with exactly 1 verb.
 
-Do not report:
-- A `fmt.Errorf` that contains `%w` anywhere, even when its other verbs are plain `%s` or `%d`, or any call that uses `%v`, `%+v`, `%#v`, `%T`, `%x`, `%X`, `%o`, `%b`, `%e`, `%f`, `%g`, `%p`, `%c`, `%U`, or a width, precision, padding, or flag (`%5d`, `%-10s`, `%.2f`, `%08x`, `%+d`).
-- A `%s` or `%q` argument whose type the file does not show as `string`: a named type, an error, a `fmt.Stringer`, a byte slice, or the result of a call defined elsewhere. Do not guess types.
-- A format string that is not a constant, or that is reused as a named constant (a message template).
+Report a finding only for a call to `fmt.Sprintf`, `fmt.Sprint`, or `fmt.Errorf` in the reviewed file whose format is a constant string literal and that matches one of these shapes:
+1. A bare conversion: the whole format is one verb with no other text, and the file shows the argument's type. `fmt.Sprintf("%d", n)` with an integer `n` becomes `strconv.Itoa(n)`; `fmt.Sprintf("%s", s)` or `fmt.Sprint(s)` with a `string` `s` becomes `s`; `fmt.Sprintf("%t", b)` with a `bool` becomes `strconv.FormatBool(b)`.
+2. Plain string concatenation with `fmt.Sprintf`: the format has one or two verbs, every verb is plain `%s`, and every argument is a value the file shows is a `string` (a string literal, a `string` variable, parameter, or field, or a `string(...)` conversion). Example: `fmt.Sprintf("%s/%s", ns, name)` becomes `ns + "/" + name`.
+3. A `fmt.Errorf` with exactly one verb, a plain `%s` of a value the file shows is a `string`, and no `%w`. Example: `fmt.Errorf("unknown mode %s", mode)` becomes `errors.New("unknown mode " + mode)`. Two string verbs in an error stay in `fmt`: `fmt.Errorf("%s %s already exists", kind, name)` is not a finding.
+Check every `fmt` call in the file and report each matching call as its own finding; one file often has several. Anchor each finding on the call, start the message with the verb count you counted (for example "1 verb:" or "2 verbs:"), and write the replacement expression. If the count does not fit the shape (a `fmt.Errorf` with 2 or more, any call with 3 or more), drop the finding.
+
+Do not report (these stay in `fmt`):
+- Any format with three or more verbs (`fmt.Sprintf("Credentials %s and %s project to the same path %s", a, b, p)`), and any `fmt.Errorf` with two or more verbs.
+- Any format that contains `%w`, `%q`, `%v`, `%+v`, `%#v`, `%T`, `%x`, `%X`, `%o`, `%b`, `%e`, `%f`, `%g`, `%p`, `%c`, `%U`, or a width, precision, padding, or flag (`%5d`, `%-10s`, `%.2f`, `%08x`, `%+d`). One such verb keeps the whole call in `fmt`.
+- A `%d` mixed with other text or other verbs (`fmt.Sprintf("pod-%d", i)`, `fmt.Sprintf("%s-%d", p, i)`): only a bare `"%d"` is a finding.
+- A `%s` argument whose type the file does not show as `string`: a named string type, an error, a `fmt.Stringer`, a byte slice, or the result of a call defined elsewhere. Do not guess types.
+- A format string that is not a literal, or that is a named constant (a message template).
+- A constant message with no verbs at all, such as `fmt.Errorf("name must not be empty")`; perfsprint reports those.
 - `fmt.Fprintf`, `fmt.Printf`, `fmt.Fprintln`, and other writer or print functions; logging calls; `t.Errorf` and other test helpers.
 - Generated code and tests.
 Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "no finding applies", no explanations of why a call is allowed.

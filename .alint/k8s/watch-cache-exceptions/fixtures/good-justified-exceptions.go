@@ -95,3 +95,35 @@ func startGoodPod(s *goodPass) (GoodObservation, error) {
 
 	return GoodObservation{Reason: "Starting"}, s.Create(&GoodPod{Name: s.Object().Name})
 }
+
+// closeAdmission closes the admission fence on the object's annotations.
+// The optimistic lock makes the patch a compare-and-swap.
+func closeAdmission(s *goodPass, patchAnnotations func(s *goodPass, key, value string) error) error {
+	return patchAnnotations(s, "example.com/admission", "closed")
+}
+
+// pollAgent waits for the in-Pod agent. lifecyclePollInterval is declared
+// next to the other controller constants.
+func pollAgent(s *goodPass, reachable bool) GoodObservation {
+	if !reachable {
+		// NOTICE: the in-Pod agent is an RPC server that cannot be watched.
+		s.RequeueAt(s.Now().Add(lifecyclePollInterval))
+
+		return GoodObservation{Reason: "AgentStarting"}
+	}
+
+	return GoodObservation{Reason: "AgentReady"}
+}
+
+// buildOutcome reads the result of a succeeded build Pod from its log, which
+// has no cached form.
+func buildOutcome(s *goodPass, readLog func(pod *GoodPod) (string, error)) (string, error) {
+	sandbox := s.Object()
+
+	pod, err := s.GetPod(GoodKey{Namespace: sandbox.Namespace, Name: sandbox.Name + "-build"})
+	if err != nil || pod == nil {
+		return "", err
+	}
+
+	return readLog(pod)
+}

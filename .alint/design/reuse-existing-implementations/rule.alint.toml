@@ -7,6 +7,7 @@ Before writing code for something that is already well specified or already solv
 Report a finding when the reviewed file:
 - Hand-writes an implementation for a well-specified format, protocol, algorithm, or platform mechanism, or re-declares values that an imported or shared package already exports with the same meaning, without an explanatory comment.
 - Re-implements low-level Kubernetes or domain mechanics (such as affinity, volume claims, Job/Pod lifecycle boilerplate, env maps, or archive helpers) that already exist in a shared `pkg/` package or are duplicated across sibling `internal/` packages.
+- Keeps a private copy of a helper that a sibling package also has (same name or same purpose), where the copies have diverged in behavior: one handles an edge case, escape, or bound that the other misses, so a fix reached only one copy. This is the most urgent duplicate; report it even when the duplication alone would be minor, and name the edge case.
 
 Use the repository: inspect only the target file, the module's dependency manifest, relevant shared `pkg/` packages, and up to 3-4 sibling files needed to confirm an existing helper or cross-package duplication. Report only when you can name a concrete existing implementation or sibling duplicate and explain what it handles or consolidates. Report as soon as you can.
 

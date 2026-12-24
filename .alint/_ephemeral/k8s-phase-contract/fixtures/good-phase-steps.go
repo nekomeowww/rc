@@ -37,8 +37,10 @@ type goodPass struct {
 	pod    *GoodPod   // the cached Pod, read once per pass
 }
 
-func (p *goodPass) Object() *GoodWidget    { return p.widget }
-func (p *goodPass) Create(child any) error { return nil }
+func (p *goodPass) Object() *GoodWidget                   { return p.widget }
+func (p *goodPass) Create(child any) error                { return nil }
+func (p *goodPass) Delete(child any) error                { return nil }
+func (p *goodPass) GetLive(name string) (*GoodPod, error) { return nil, nil }
 
 func resolveGoodImage(ref string) (*GoodImage, error) { return &GoodImage{Ref: ref}, nil }
 
@@ -50,6 +52,7 @@ func renderPod(name string, image *GoodImage) *GoodPod {
 var goodPhases = []GoodPhase[*goodPass]{
 	{Owns: "ImageResolved", Observe: observeGoodImage},
 	{Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observeGoodPod, Act: startGoodPod},
+	{Name: "PruneHistory", Act: pruneHistory},
 }
 
 func observeGoodImage(s *goodPass) (GoodObservation, error) {
@@ -68,6 +71,8 @@ func observeGoodPod(s *goodPass) (GoodObservation, error) {
 		return GoodObservation{Reason: "PodMissing"}, nil
 	}
 
+	s.Object().Status.PodName = s.pod.Name
+
 	return GoodObservation{Reason: "Running"}, nil
 }
 
@@ -76,12 +81,36 @@ func startGoodPod(s *goodPass) (GoodObservation, error) {
 	widget := s.Object()
 	desired := renderPod(widget.Name, s.image)
 
-	err := s.Create(desired)
+	err := createPod(s, desired)
 	if err != nil {
 		return GoodObservation{}, err
 	}
 
-	widget.Status.PodName = desired.Name
-
 	return GoodObservation{Reason: "Starting"}, nil
+}
+
+// createPod is part of the PodReady act step.
+func createPod(s *goodPass, desired *GoodPod) error {
+	existing, err := s.GetLive(desired.Name)
+	if err != nil || existing != nil {
+		return err
+	}
+
+	err = s.Create(desired)
+	if err != nil {
+		return err
+	}
+
+	s.Object().Status.PodName = desired.Name
+
+	return nil
+}
+
+// pruneHistory is a housekeeping phase: it owns no condition.
+func pruneHistory(s *goodPass) (GoodObservation, error) {
+	if s.pod == nil {
+		return GoodObservation{}, nil
+	}
+
+	return GoodObservation{}, s.Delete(&GoodPod{Name: s.pod.Name + "-old"})
 }

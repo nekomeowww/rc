@@ -51,15 +51,6 @@ func resolveImage(ref string) (*Image, error) { return &Image{Ref: ref}, nil }
 
 func setCondition(conds *[]Condition, c Condition) { *conds = append(*conds, c) }
 
-// ensurePod is a helper of a domain package.
-func ensurePod(s *pass, desired *Pod, record func(name string) error) error {
-	if err := s.Create(desired); err != nil {
-		return err
-	}
-
-	return record(desired.Name)
-}
-
 var phases = []Phase[*pass]{
 	{Owns: "ImageResolved", Observe: observeImage},
 	{Owns: "PodReady", Observe: observePod, Act: startPod},
@@ -93,20 +84,17 @@ func observePod(s *pass) (Observation, error) {
 func startPod(s *pass) (Observation, error) {
 	widget := s.Object()
 
-	// alint-expect: PodReady's Act uses s.image from the ImageResolved phase, but the table lists no Needs on ImageResolved
 	desired := &Pod{Name: widget.Name, Image: s.image.Digest}
 
 	// alint-expect: PodReady's Act sets the ImageResolved condition, which another phase owns
 	setCondition(&widget.Status.Conditions, Condition{Type: "ImageResolved", Status: "True", Reason: "Pinned"})
 
-	// alint-expect: passes the pass and a callback that writes status into a domain helper
-	err := ensurePod(s, desired, func(name string) error {
-		widget.Status.PodName = name
-		return s.WriteAhead("Pod name")
-	})
+	err := s.Create(desired)
 	if err != nil {
 		return Observation{}, err
 	}
+
+	widget.Status.PodName = desired.Name
 
 	return Observation{Reason: "Starting"}, nil
 }

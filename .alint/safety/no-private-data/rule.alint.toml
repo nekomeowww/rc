@@ -8,7 +8,8 @@ Report a finding for any value that plausibly identifies a real environment, per
 - Names of real clusters, nodes, hosts, SSH host aliases, internal registries, or private domains.
 - IP addresses outside the documentation ranges, except loopback, unspecified addresses, and generic, documented defaults or CIDR blocks.
 - Local absolute paths that name a real user, machine, or private workspace.
-- Email addresses, usernames, account or project IDs, internal ticket or task IDs, and token-like strings.
+- Email addresses, usernames, account or project IDs, and token-like strings.
+- Internal task, story, or ticket IDs in comments, docs, test names, or fixtures, such as `US-123`, `ticket T9`, or `TASK-123`. These name a private tracker even when the rest of the line is generic.
 - Measurements or validation logs presented as facts about a named, specific environment.
 
 Anchor the finding on the line. Suggest the placeholder that replaces the value.
@@ -16,7 +17,11 @@ Anchor the finding on the line. Suggest the placeholder that replaces the value.
 Do not report:
 - Reserved placeholders and loopback names.
 - Public upstream URLs, public package names, and well-known public images.
-- The project's own public identifiers, as the file shows them: its module or import path, published image names, and its API group domain, including keys, labels, and names derived from that domain.
+- The project's own public identifiers, as the file shows them: its Go module and import paths, the owner and repository name inside them, published image names, and its API group domain, including keys, labels, and names derived from that domain.
+- Go import paths that share the file's own module prefix. An import with `/internal/` in it can only come from the same module, so its `github.com/<owner>/<repo>` prefix, and every other import under that prefix, is the project's public module path. A public code-hosting owner or repository name is not private data.
+- License and copyright headers, including their years.
+- References to the project's own public records: ADR numbers, public issue or pull request numbers, and release versions.
+- Generic, reproducible names that the repository's own scripts or manifests create, such as a kind cluster name in a Makefile target, a default namespace like `<project>-system`, or `$PWD/bin/...` tool paths.
 - Users, paths, and directories that the product itself defines inside its own runtime images and Pods.
 - Generic role descriptions that name no specific environment, and hardware or software versions without a machine name.
 

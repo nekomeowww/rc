@@ -4,6 +4,8 @@ instruction = """
 Principle:
 A Kubernetes reconciler can run any number of times, concurrently with other writers, and crash or lose leadership between any two API calls. A pass reads current state, makes its side effects, and records status once at the end. Every fact the next pass needs must either be found again in the cluster (labels, owner references, deterministic names, a child's own status) or be written ahead, in an explicit step, before the side effect that would lose it.
 
+Know the framework before you report. In a phase-table runner (such as `reconcilex`), a status field set in memory is written at the end of the same pass, so it is lost only by a crash between two side effects. The pass's own reads (`Get`, `List`) return a child this controller just created as present and one it just deleted as terminating, so returning right after a create or delete is safe. `PatchObject` carries an optimistic lock, `Adopt` and `DeleteUnchanged` precondition on the resourceVersion, and `WriteAhead` or `Adopt` with a `NOTICE:` is a deliberate write-ahead record.
+
 Report a finding when the reviewed code breaks convergence through one of these failure modes:
 - Lost or repeated work after a crash: a side effect (creating a Job or Pod, starting a command, deleting proof of completion such as a succeeded Job, a build Pod, or a marker, or destructive external cleanup such as deleting remote storage) runs while the fact that makes it happen at most once, or that records its completion, exists only in memory until the end-of-pass status write and cannot be found again from the cluster.
 - Ignored termination: a delete helper reports whether the workload is gone (such as `removed, err := deleteJob(...)`), and the code ignores that result and continues into a mutually exclusive next step (a conflicting Pod, deleting remote storage) while the old workload may still run.
@@ -12,7 +14,7 @@ Report a finding when the reviewed code breaks convergence through one of these 
 - Unowned child: a child found by name is used or deleted without checking that this object controls it, or a created child is not tied to its owner's lifecycle.
 - Dropped error: an error is neither returned, reported on a condition, nor logged.
 
-Use the repository: inspect the reviewed file and, only when needed to prove a cross-file issue, up to 3 directly related files (the phase table, the watch setup, or a called helper). Report as soon as you can.
+Use the repository: inspect the reviewed file and, only when needed to prove a cross-file issue, up to 3 directly related files (the phase table, the watch setup, or a called helper). Make at most 10 tool calls in total, and report as soon as you can, also when you found nothing.
 
 Anchor the finding on the call or branch that breaks convergence. Name the failure mode, give the concrete crash, retry, or drift sequence, and state the shape of the fix (for example a write-ahead step before the side effect, or waiting until the delete is confirmed) without writing full code.
 
@@ -20,7 +22,8 @@ Do not report:
 - Pure rendering or planning functions that neither write to the cluster nor interpret an existing resource's immutable fields.
 - Cluster defaults applied while building a brand-new resource, or rejecting an explicit user value that conflicts with an existing resource.
 - Side effects whose result the next pass can find again from the cluster, or that are idempotent from desired spec (re-creating a deleted child, re-applying labels).
-- Cleanup on error or abort paths that records no completion, or finalizer teardown with no conflicting workload running.
-- The reconcile framework's own end-of-pass status write and expectation bookkeeping, and choices explained by a nearby `NOTICE:` comment.
+- Cleanup on error or abort paths that records no completion, or finalizer teardown with no conflicting workload running. Status set in memory while the object is being deleted.
+- A status field set in memory and written at the end of the pass, unless you can name a side effect after it in the same pass whose crash would lose a fact the cluster cannot give back.
+- When the reviewed file is a controller or helper: the framework's end-of-pass status write and expectation bookkeeping, which you judge only when you review the framework's own files. Choices explained by a nearby `NOTICE:` comment.
 - Generated code and tests.
 """

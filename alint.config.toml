@@ -52,9 +52,10 @@ k8s = "./.alint/k8s"
 "k8s/convergent-reconcile" = "warn"
 "k8s/watch-cache-exceptions" = "warn"
 
-# Phase tables and their steps live only in controller packages.
+# The phase-table runner itself: its status write, expectations, and stale-read
+# guard are what make every controller converge.
 [[config.group]]
-files = ["internal/controllers/**/*.go"]
+files = ["pkg/k8s/reconcilex/**/*.go"]
 ignores = [
   "**/*_test.go",
 ]
@@ -63,7 +64,7 @@ ignores = [
 k8s = "./.alint/k8s"
 
 [config.group.rules]
-"k8s/phase-contract" = "warn"
+"k8s/convergent-reconcile" = "warn"
 
 # Tests: tests that can fail, and private data.
 [[config.group]]

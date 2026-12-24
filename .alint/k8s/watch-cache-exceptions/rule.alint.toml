@@ -4,19 +4,21 @@ instruction = """
 Principle:
 A controller waits for objects through watches, reads from the informer cache, and writes status once at the end of a pass. Three exceptions cost API calls or wake-ups. Each is allowed only for a stated reason, written as a `NOTICE:` comment at the call, directly above it or its enclosing block, or on the constant or helper the call uses:
 - A timed requeue (such as `RequeueAt`, `RequeueAfter`, or a returned retry delay) only waits for a real deadline (an idle timeout, a TTL or retention expiry, a grace period, a credential expiry, a recorded backoff) or for a system that cannot be watched (an in-Pod service, an RPC endpoint, a kind the controller may only get). The comment says which.
-- An uncached read (such as `GetLive`, `ListLive`, or a call through an API reader or live reader) only sits on the path right before an irreversible act: a delete, releasing a hold or lease, removing a finalizer or fence, creating a workload that must not run twice, or recording a permanent result. The comment names the act.
+- An uncached read (a call named `...Live`, such as `GetLive` or `ListLive`, or a `Get` or `List` called directly on an API reader or live reader; the pass's plain `Get` and `List` read the cache) only sits on the path right before an irreversible act: a delete, releasing a hold or lease, removing a finalizer or fence, creating a workload that must not run twice, or recording a permanent result. The comment names the act.
 - A status write in the middle of a pass (a write-ahead record) only keeps a fact that the cluster cannot give back after a crash. The comment names the crash it prevents.
 
 Report a finding when the reviewed file:
 - Requeues on a timer to check again for something a watch can report (a child's status, another object's readiness, a Pod phase), or has a timed requeue with no `NOTICE:` that names its deadline or unwatchable system.
-- Reads uncached with no irreversible act following it on that path, or with no comment that names the act it protects.
-- Writes status in the middle of a pass with no `NOTICE:` that names the crash.
+- Makes a direct uncached read call with no irreversible act following it on that path, or with no comment that names the act it protects. A live reader passed as an argument to a helper is not a read in the reviewed file.
+- Writes status in the middle of a pass with no `NOTICE:` that names the crash. Report this only when the reviewed file shows that the call writes status (a write-ahead call, or an update or patch of the status subresource).
 
-Anchor the finding on the call. Say which exception it is and what is missing: the reason in a `NOTICE:`, or a watch that replaces the timer (name it).
+Report only a concrete call that breaks one of these; never advice about code that might be added later. Anchor the finding on the call. Say which exception it is and what is missing: the reason in a `NOTICE:`, or a watch that replaces the timer (name it).
 
 Do not report:
-- Calls whose `NOTICE:` names a deadline, an unwatchable system, an irreversible act, or a crash, even briefly, including a `NOTICE:` on the constant, the helper, or a sibling call it refers to ("see ...").
-- A helper that builds a gate or client around a live reader for a later irreversible act, when its doc comment says so.
+- Calls whose `NOTICE:` names a deadline, an unwatchable system, an irreversible act, or a crash, even briefly; do not ask a `NOTICE:` that names its reason for more detail. This includes a `NOTICE:` that refers to another one ("see ..."). A `NOTICE:` only on a constant declared elsewhere does not count: each call carries its own.
+- Passing a live reader as an argument to a helper, or a helper that builds a gate or client around one: the helper owns the read and its act. Report only direct uncached read calls in the reviewed file.
+- Reads that have no cached form, such as Pod logs or other subresources.
+- Patches of the reconciled object's metadata or spec (annotations, finalizers, holder sets), and calls to helpers defined in another file whose kind of write you cannot see.
 - Returning an error so that the framework retries with backoff.
 - The reconcile framework's own implementation of these primitives, generated code, and tests.
 """

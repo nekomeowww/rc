@@ -2,13 +2,13 @@ name = "idiomatic-go-taste"
 builtInAgent = "basic-structured"
 instruction = """
 Principle:
-Idiomatic Go keeps data flow, configuration, ownership, and error paths direct and self-evident within a single file. Avoid mechanical ceremony that obscures intent: rebuilding stateless wrappers on every call, inventing private structs just to shuttle locals, returning zero-value structs on error or classifying errors without an error guard, leaking test seams or trivial pass-throughs, smuggling business state through `context.Context`, performing I/O inside option closures, or scattering trivial micro-helpers.
+Idiomatic Go keeps data flow, configuration, ownership, and error paths direct and self-evident within a single file. Avoid mechanical ceremony that obscures intent: rebuilding stateless wrappers on every call, inventing private structs just to shuttle locals, returning zero-value structs on error, leaking test seams or trivial pass-throughs, smuggling business state through `context.Context`, performing I/O inside option closures, or scattering trivial micro-helpers.
 
 Report a finding when the reviewed file contains one of these defects:
 - Per-call wrapper reconstruction: a method whose body is visible in the reviewed file allocates and returns a fresh helper, client, or service wrapper purely from fields already stored on the receiver on every call, instead of initializing it once or invoking the behavior directly. Never speculate about a helper defined in another file.
 - Throwaway partial reconciler instantiation: constructing a partial sibling reconciler literal (such as `&OtherReconciler{Client: r.Client}`) solely to call a method on it, instead of extracting a shared function or store taking `client.Reader`/`client.Client`.
 - Ad-hoc parameter-bag struct: an unexported struct with no methods and no struct tags, created solely to bundle local variables and pass them across private methods on the same receiver, instead of using explicit parameters or a real domain type.
-- Value-struct-on-error or unguarded error classification: a fallible helper returns a non-trivial multi-field struct by value (`return SomeStruct{}, err`) instead of a pointer (`return nil, err`); or code inspects `err` with `errors.Is`, `errors.As`, or an `Is*` predicate before guarding with `if err != nil`.
+- Value-struct-on-error: a fallible helper returns a non-trivial multi-field struct by value (`return SomeStruct{}, err`) instead of a pointer (`return nil, err`).
 - Test-only exported hooks or trivial forwarding wrappers: an exported function-typed field (such as a clock or callback hook) paired with a nil-fallback helper solely for test injection; an exported function whose entire body is a single direct forwarding call to another package; or a trivial 1-3 line forwarding wrapper method that adds no validation, error context, or domain invariant.
 - Premature micro-helper fragmentation or dead boolean flags: scattering trivial 2-6 line single-use private helpers (such as tiny literal builders or thin single-step shims) that force readers to jump around a file without naming a non-obvious domain invariant or removing duplication; or unexported helpers taking constant/dead positional boolean flags.
 - Context business smuggling: storing business configuration, domain objects, resolved snapshots, mutable state, or service/client handles in `context.Context` via `context.WithValue`, or reading them via `ctx.Value(...)`, instead of passing explicit typed parameters or struct fields.
@@ -19,6 +19,7 @@ Anchor the finding on the offending declaration, call, or branch. State which pa
 
 Do not report:
 - Constructors (`New*`), per-call builders incorporating call-specific arguments, or immutable `With*` options/clone methods that only record plain data in memory.
+- Error classification without a preceding `if err != nil` guard: `errors.Is`, `errors.As`, `errors.AsType`, gRPC `status.Code`, and Kubernetes `apierrors.Is*` predicates are all nil-safe.
 - Small scalar or conventional value structs (timestamps, durations, 1-2 field result/key structs), or signatures mandated by an external interface or framework.
 - Structs with serialization tags (JSON/YAML/etc.), plain exported config/option structs, or structs that own methods representing a domain concept.
 - Exported wrappers carrying a `// Deprecated:` notice, interface-adaptation methods, exported domain naming/key/label builders that encapsulate package-owned suffix, prefix, or format constants, or helpers that wrap errors with context, enforce a domain invariant, or are reused across callers.

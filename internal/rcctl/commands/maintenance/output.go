@@ -12,13 +12,24 @@ import (
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
-const resourceColumn = "RESOURCE"
+const (
+	resourceColumn = "RESOURCE"
+	unknownValue   = "unknown"
+)
 
-func objectName(ref audit.ObjectRef) string { return ref.Kind + "/" + ref.Namespace + "/" + ref.Name }
+// objectName renders Kind/namespace/name, or Kind/name for a cluster-scoped
+// object.
+func objectName(ref audit.ObjectRef) string {
+	if ref.Namespace == "" {
+		return ref.Kind + "/" + ref.Name
+	}
+
+	return ref.Kind + "/" + ref.Namespace + "/" + ref.Name
+}
 
 func capacity(bytes *int64) string {
 	if bytes == nil {
-		return "unknown"
+		return unknownValue
 	}
 
 	return resource.NewQuantity(*bytes, resource.BinarySI).String()
@@ -69,7 +80,7 @@ func reportTable(report audit.Report) clioutput.Table {
 
 	for _, observation := range report.Inventory.Coverage {
 		if !observation.Complete {
-			table.Rows = append(table.Rows, []any{observation.Kind, "unknown", "-", observation.Error, "VisibilityUnknown"})
+			table.Rows = append(table.Rows, []any{observation.Kind, unknownValue, "-", observation.Error, "VisibilityUnknown"})
 		}
 	}
 
@@ -90,7 +101,35 @@ func reportTable(report audit.Report) clioutput.Table {
 		table.Rows = append(table.Rows, []any{objectName(r.ObjectRef), r.Phase, requested, evidence(r), strings.Join(messages, "\n")})
 	}
 
+	if report.Runtime != nil {
+		table.Rows = append(table.Rows, runtimeRows(*report.Runtime)...)
+	}
+
 	return table
+}
+
+// runtimeRows renders the RuntimeDefinition checks: one row per list that
+// could not be read and one row per finding, with the definitions it names
+// as evidence.
+func runtimeRows(report audit.RuntimeReport) [][]any {
+	rows := [][]any{}
+
+	for _, observation := range report.Coverage {
+		if !observation.Complete {
+			rows = append(rows, []any{observation.Kind, unknownValue, "-", observation.Error, "VisibilityUnknown"})
+		}
+	}
+
+	for _, finding := range report.Findings {
+		related := make([]string, 0, len(finding.Related))
+		for _, ref := range finding.Related {
+			related = append(related, objectName(ref))
+		}
+
+		rows = append(rows, []any{objectName(finding.Resource), finding.Severity, "-", clioutput.ValueOrDash(strings.Join(related, "\n")), finding.Code + ": " + finding.Message})
+	}
+
+	return rows
 }
 
 // timestamp renders a published deadline; an empty deadline means no

@@ -14,7 +14,7 @@
 | `rcctl run` / `rcctl exec` | Run commands in a new (`run`) or existing (`exec`) Workspace |
 | `rcctl ps` / `attach` / `logs` / `stop` / `inspect` / `rm` | List and manage supervised processes |
 | `rcctl cp` | Copy files and directories to and from a running Workspace |
-| `rcctl doctor` | Read-only audit of storage, runtime failures, references, and deletion blockers |
+| `rcctl doctor` | Read-only audit of storage, runtime failures, references, deletion blockers, and RuntimeDefinitions (ties, conflicts, stacking) before an upgrade |
 
 List commands render compact, width-aware tables. Pass `-o wide` for secondary columns, or `-o json` / `-o yaml` for complete resources. `inspect`, `workspace get`, `env get`, `repo get`, and `worktree get` show untruncated detail views.
 

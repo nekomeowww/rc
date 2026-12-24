@@ -143,7 +143,7 @@ func age(since metav1.Time, now time.Time) string {
 }
 
 // dependencyFindings reports storage and runtime failures that the controller
-// published in StorageReady/VolumeReady and Ready. It keeps one direct
+// published in StorageReady/VolumeReady and RuntimeReady. It keeps one direct
 // existence check of the PVC and Pod named in status: a stale Ready condition
 // from a controller that is down cannot establish that they exist.
 func dependencyFindings(res Resource, graph graph, inventory Inventory) []Finding {
@@ -173,14 +173,13 @@ func dependencyFindings(res Resource, graph graph, inventory Inventory) []Findin
 		}
 	}
 
-	if ready := meta.FindStatusCondition(res.Conditions, readyCondition); res.Kind == workspaceKind && ready != nil && ready.Status != metav1.ConditionTrue {
-		switch ready.Reason {
+	if runtime := meta.FindStatusCondition(res.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeReady); res.Kind == workspaceKind && runtime != nil && runtime.Status != metav1.ConditionTrue {
+		switch runtime.Reason {
 		case workspacesv1alpha1.WorkspaceReasonRuntimeMissing:
-			add(missingRuntimeCode, runtimeRelation, "Ready="+ready.Reason+": "+ready.Message)
+			add(missingRuntimeCode, runtimeRelation, runtime.Type+"="+runtime.Reason+": "+runtime.Message)
 		case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
-			// The RuntimeReady message tells whether the runtime completed or
-			// failed, and why; Ready copies it.
-			add("TerminalRuntimePod", runtimeRelation, "Ready="+ready.Reason+": "+ready.Message)
+			// The message tells whether the runtime completed or failed, and why.
+			add("TerminalRuntimePod", runtimeRelation, runtime.Type+"="+runtime.Reason+": "+runtime.Message)
 		}
 	}
 

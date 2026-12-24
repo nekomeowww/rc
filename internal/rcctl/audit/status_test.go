@@ -92,15 +92,19 @@ func TestStorageNameIsNeverGuessedFromObjectName(t *testing.T) {
 	}
 }
 
+// The Workspace controller publishes runtime failures on RuntimeReady; Ready
+// copies the first unhealthy condition, which may be another one.
 func TestPublishedStorageAndRuntimeReasonsBecomeFindings(t *testing.T) {
 	t.Parallel()
 
 	lost := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("lost"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "lost-home", PodName: "lost-runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, "home PVC is missing", time.Minute),
-		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, "replacing runtime Pod", time.Minute),
+		condition(workspacesv1alpha1.WorkspaceConditionRuntimeReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeMissing, "replacing runtime Pod", time.Minute),
+		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.ReasonVolumeClaimLost, "home PVC is missing", time.Minute),
 	}}}
 	terminal := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta("terminal"), Status: workspacesv1alpha1.WorkspaceStatus{HomeVolumeClaimName: "terminal-home", PodName: "terminal-runtime", Conditions: []metav1.Condition{
 		condition(workspacesv1alpha1.ConditionStorageReady, metav1.ConditionTrue, workspacesv1alpha1.ReasonVolumeClaimBound, "", time.Hour),
+		condition(workspacesv1alpha1.WorkspaceConditionRuntimeReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "Pod terminal-runtime phase=Failed: Evicted", time.Minute),
 		condition(workspacesv1alpha1.WorkspaceConditionReady, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "Pod terminal-runtime phase=Failed: Evicted", time.Minute),
 	}}}
 	environment := &workspacesv1alpha1.WorkspaceEnvironment{ObjectMeta: fixtureMeta("env"), Status: workspacesv1alpha1.WorkspaceEnvironmentStatus{CurrentVolumeClaimName: "env-current", Conditions: []metav1.Condition{

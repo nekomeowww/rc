@@ -116,6 +116,8 @@ func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
 	}
 
 	if blocker.RetryAfter > 0 {
+		// NOTICE: the blocker names its own deadline (for example a snapshot
+		// or archive backoff) because what it waits on is not watched here.
 		state.RequeueAt(state.Now().Add(blocker.RetryAfter))
 	}
 

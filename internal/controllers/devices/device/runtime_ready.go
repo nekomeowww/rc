@@ -451,11 +451,11 @@ func (s *pass) pollGuest() (reconcilex.Observation, error) {
 	dev := s.Object()
 	logger := log.FromContext(s)
 
-	lc, err := s.lifecycle(s.pod)
+	lifecycleClient, err := s.lifecycle(s.pod)
 
 	var resp *devicev1alpha1.GetStatusResponse
 	if err == nil {
-		resp, err = lc.GetStatus(s, new(devicev1alpha1.GetStatusRequest))
+		resp, err = lifecycleClient.GetStatus(s, new(devicev1alpha1.GetStatusRequest))
 	}
 
 	if err != nil {
@@ -464,6 +464,8 @@ func (s *pass) pollGuest() (reconcilex.Observation, error) {
 		}
 
 		logger.Info("Could not query Device activity; will retry", "error", err.Error())
+		// NOTICE: the in-guest lifecycle service is reached over RPC and has
+		// no Kubernetes object to watch, so poll it at the boot interval.
 		s.RequeueAt(s.Now().Add(bootPollInterval))
 
 		return reconcilex.Observation{}, nil
@@ -471,7 +473,7 @@ func (s *pass) pollGuest() (reconcilex.Observation, error) {
 
 	switch resp.GetState() {
 	case devicev1alpha1.GuestState_GUEST_STATE_STOPPED:
-		started, err := lc.Start(s, new(devicev1alpha1.StartRequest))
+		started, err := lifecycleClient.Start(s, new(devicev1alpha1.StartRequest))
 
 		switch {
 		case err != nil && isTransientStartError(err):

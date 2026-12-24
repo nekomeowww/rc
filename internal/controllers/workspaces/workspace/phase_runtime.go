@@ -195,6 +195,8 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 
 	retryKey := reconcilex.FormatAdmissionRetryKey(raw.UID, raw.Generation, admissionSubjectRuntime)
 	if retryAfter, pending := s.r.admissionRetries.Pending(retryKey); pending {
+		// NOTICE: an admission rejection leaves no object to watch, so the
+		// backoff deadline is the only signal to try the Pod create again.
 		s.RequeueAt(s.Now().Add(retryAfter))
 
 		return s.recordedRuntimeObservation(), nil
@@ -238,6 +240,8 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 			return reconcilex.Observation{}, err
 		}
 
+		// NOTICE: the rejected create produced no object to watch, so retry at
+		// the admission backoff deadline.
 		s.RequeueAt(s.Now().Add(s.r.admissionRetries.Record(retryKey)))
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "%s", message), nil

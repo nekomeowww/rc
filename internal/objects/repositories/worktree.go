@@ -331,19 +331,17 @@ for arg in "$@"; do
 done
 if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
   [ "$(git -C "$PWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$create_branch" ]; then
-  born=""
-  if ! git -C "$PWD" rev-parse --verify --quiet "refs/heads/$create_branch" >/dev/null; then
-    born="unborn"
-  else
-    case "$(git -C "$PWD" reflog show --format=%gs "refs/heads/$create_branch" -- 2>/dev/null | tail -n 1)" in
-    "branch: Created from "* | "commit (initial): "*) born="here" ;;
-    esac
+  first_entry="unborn"
+  if git -C "$PWD" rev-parse --verify --quiet "refs/heads/$create_branch" >/dev/null; then
+    first_entry="$(git -C "$PWD" reflog show --format=%gs "refs/heads/$create_branch" -- 2>/dev/null | tail -n 1)"
   fi
-  if [ -n "$born" ]; then
+  case "$first_entry" in
+  unborn | "branch: Created from "* | "commit (initial): "*)
     echo "Worktree $worktree_uid found branch $create_branch already checked out"
     printf '%s' "$worktree_uid" > "$record"
     exit 0
-  fi
+    ;;
+  esac
 fi
 git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
 if [ "$no_checkout" = "true" ]; then

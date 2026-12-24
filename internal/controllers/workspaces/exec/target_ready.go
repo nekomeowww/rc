@@ -197,7 +197,12 @@ func observeWorkspaceTarget(ctx context.Context, reader client.Reader, process *
 		return notReady(ReasonTargetNotReady, "Target Workspace runtime Pod does not exist"), err
 	}
 
-	if conditions.IsPodTerminal(pod) || !pod.DeletionTimestamp.IsZero() {
+	switch {
+	case !metav1.IsControlledBy(pod, workspace):
+		// The name in status may already belong to a Pod that replaced the
+		// Workspace's own before status caught up.
+		return notReady(ReasonTargetNotReady, "Target Workspace runtime Pod is not owned by the Workspace"), nil
+	case conditions.IsPodTerminal(pod) || !pod.DeletionTimestamp.IsZero():
 		return notReady(ReasonTargetNotReady, "Target Workspace runtime Pod has stopped"), nil
 	}
 

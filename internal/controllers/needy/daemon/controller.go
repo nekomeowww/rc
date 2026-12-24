@@ -43,6 +43,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/needypod"
 	"github.com/nekomeowww/rc/pkg/needy"
+	"github.com/nekomeowww/rc/pkg/utils/digest"
 )
 
 // secretConsumerNeedy marks the Secrets this controller creates, so the
@@ -247,14 +248,18 @@ func (r *Reconciler) ensureExecutorCredential(ctx context.Context, workspace *wo
 		Name:      needypod.ExecutorSecretName(workspace.Name),
 	}
 
-	err := r.apply(ctx, secret, func() error {
+	desiredLabels := map[string]string{
+		workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentExecutor.String(),
+		workspacesv1alpha1.NeedyWorkspaceLabel: workspace.Name,
+		metadata.LabelSecretConsumer:           secretConsumerNeedy,
+	}
+
+	err := r.apply(ctx, secret, desiredLabels, func() error {
 		if secret.Labels == nil {
 			secret.Labels = make(map[string]string)
 		}
 
-		secret.Labels[workspacesv1alpha1.NeedyComponentLabel] = needypod.ComponentExecutor.String()
-		secret.Labels[workspacesv1alpha1.NeedyWorkspaceLabel] = workspace.Name
-		secret.Labels[metadata.LabelSecretConsumer] = secretConsumerNeedy
+		maps.Copy(secret.Labels, desiredLabels)
 		// A credential from before plain secrets is replaced, which also
 		// moves the runner to the new form.
 		if !needy.IsSecret(string(secret.Data[needypod.CredentialKey])) {
@@ -291,11 +296,13 @@ func (r *Reconciler) ensureControllerClient(ctx context.Context, namespace strin
 		Name:      needypod.ClientSecretName,
 	}
 
-	err := r.apply(ctx, secret, func() error {
-		secret.Labels = map[string]string{
-			workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentClient.String(),
-			metadata.LabelSecretConsumer:           secretConsumerNeedy,
-		}
+	desiredLabels := map[string]string{
+		workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentClient.String(),
+		metadata.LabelSecretConsumer:           secretConsumerNeedy,
+	}
+
+	err := r.apply(ctx, secret, desiredLabels, func() error {
+		secret.Labels = maps.Clone(desiredLabels)
 
 		if !needy.IsSecret(string(secret.Data[needypod.ClientTokenKey])) {
 			token, err := needy.NewSecret()
@@ -337,15 +344,20 @@ func (r *Reconciler) ensureFilesSecret(ctx context.Context, namespace string, ru
 		Name:      needypod.FilesSecretName,
 	}
 
-	err = r.apply(ctx, secret, func() error {
-		secret.Labels = map[string]string{
+	desired := &corev1.Secret{
+		Labels: map[string]string{
 			workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String(),
 			metadata.LabelSecretConsumer:           secretConsumerNeedy,
-		}
-		secret.Data = map[string][]byte{
+		},
+		Data: map[string][]byte{
 			needypod.RunnersFileKey: runnersFile,
 			needypod.ClientsFileKey: clientsFile,
-		}
+		},
+	}
+
+	err = r.apply(ctx, secret, desired, func() error {
+		secret.Labels = desired.Labels
+		secret.Data = desired.Data
 
 		return nil
 	})
@@ -384,13 +396,17 @@ func (r *Reconciler) ensureDaemon(ctx context.Context, namespace string, cfg nee
 		Name:      needypod.DaemonName,
 	}
 
-	err := r.apply(ctx, deployment, func() error {
-		desired := needypod.DaemonDeploymentSpec(cfg, replicas)
-		deployment.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()}
-		deployment.Spec.Replicas = desired.Replicas
-		deployment.Spec.Strategy = desired.Strategy
-		deployment.Spec.Selector = desired.Selector
-		deployment.Spec.Template = desired.Template
+	desired := &appsv1.Deployment{
+		Labels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()},
+		Spec:   needypod.DaemonDeploymentSpec(cfg, replicas),
+	}
+
+	err := r.apply(ctx, deployment, desired, func() error {
+		deployment.Labels = desired.Labels
+		deployment.Spec.Replicas = desired.Spec.Replicas
+		deployment.Spec.Strategy = desired.Spec.Strategy
+		deployment.Spec.Selector = desired.Spec.Selector
+		deployment.Spec.Template = desired.Spec.Template
 
 		return nil
 	})
@@ -407,11 +423,15 @@ func (r *Reconciler) ensureService(ctx context.Context, namespace string) error 
 		Name:      needypod.DaemonName,
 	}
 
-	err := r.apply(ctx, service, func() error {
-		desired := needypod.DaemonServiceSpec()
-		service.Labels = map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()}
-		service.Spec.Selector = desired.Selector
-		service.Spec.Ports = desired.Ports
+	desired := &corev1.Service{
+		Labels: map[string]string{workspacesv1alpha1.NeedyComponentLabel: needypod.ComponentDaemon.String()},
+		Spec:   needypod.DaemonServiceSpec(),
+	}
+
+	err := r.apply(ctx, service, desired, func() error {
+		service.Labels = desired.Labels
+		service.Spec.Selector = desired.Spec.Selector
+		service.Spec.Ports = desired.Spec.Ports
 
 		return nil
 	})
@@ -429,7 +449,7 @@ func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string
 			Name:      desired.Name,
 		}
 
-		err := r.apply(ctx, policy, func() error {
+		err := r.apply(ctx, policy, desired, func() error {
 			policy.Labels = desired.Labels
 			policy.Spec = desired.Spec
 
@@ -444,21 +464,30 @@ func (r *Reconciler) ensureNetworkPolicies(ctx context.Context, namespace string
 }
 
 // apply reads obj from the cache and creates it, or patches it, so that it
-// holds what mutate sets. It writes nothing when every field mutate sets
-// already holds that value.
+// holds what mutate sets. desired is the state mutate sets; its digest is
+// recorded on obj. apply writes nothing when the recorded digest matches and
+// every field mutate sets already holds that value.
 //
-// NOTICE: the comparison is equality.Semantic.DeepDerivative, which ignores
-// fields that mutate leaves at their zero value. Fields the API server
-// defaults (for example in a Pod template) therefore do not cause a patch
-// on every pass. A field rc sets to its zero value over a non-zero one is
-// not seen; mutate never does that today.
-func (r *Reconciler) apply(ctx context.Context, obj client.Object, mutate func() error) error {
-	err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+// NOTICE: the field comparison is equality.Semantic.DeepDerivative, which
+// ignores fields that mutate leaves at their zero value. Fields the API
+// server defaults (for example in a Pod template) therefore do not cause a
+// patch on every pass. DeepDerivative also treats an empty or shorter value
+// (a removed map key, a shorter []byte) as equal, so a field removed from the
+// desired state is caught by the digest instead.
+func (r *Reconciler) apply(ctx context.Context, obj client.Object, desired any, mutate func() error) error {
+	desiredHash, err := digest.SHA256JSONHex(desired)
+	if err != nil {
+		return fmt.Errorf("hash desired %T %s: %w", obj, client.ObjectKeyFromObject(obj), err)
+	}
+
+	err = r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
 	if apierrors.IsNotFound(err) {
 		err = mutate()
 		if err != nil {
 			return err
 		}
+
+		recordDesiredHash(obj, desiredHash)
 
 		err = r.Create(ctx, obj)
 		if err != nil {
@@ -482,7 +511,9 @@ func (r *Reconciler) apply(ctx context.Context, obj client.Object, mutate func()
 		return err
 	}
 
-	if equality.Semantic.DeepDerivative(obj, before) {
+	recordDesiredHash(obj, desiredHash)
+
+	if before.GetAnnotations()[metadata.AnnotationNeedyDesiredHash] == desiredHash && equality.Semantic.DeepDerivative(obj, before) {
 		return nil
 	}
 
@@ -492,6 +523,16 @@ func (r *Reconciler) apply(ctx context.Context, obj client.Object, mutate func()
 	}
 
 	return nil
+}
+
+func recordDesiredHash(obj client.Object, desiredHash string) {
+	annotations := obj.GetAnnotations()
+	if annotations == nil {
+		annotations = make(map[string]string, 1)
+	}
+
+	annotations[metadata.AnnotationNeedyDesiredHash] = desiredHash
+	obj.SetAnnotations(annotations)
 }
 
 func namespaceRequest(_ context.Context, object client.Object) []reconcile.Request {

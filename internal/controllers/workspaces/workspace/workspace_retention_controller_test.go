@@ -761,7 +761,7 @@ func TestRetentionDeletionFence(t *testing.T) {
 		workspace.Spec.RetentionPolicy = workspacesv1alpha1.WorkspaceRetentionPolicyDeleteAfterProcessesExit
 		workspace.Status.PodName = workspace.Name
 		workspace.Status.Conditions = []metav1.Condition{{Type: workspacesv1alpha1.WorkspaceConditionReady, Status: metav1.ConditionTrue}}
-		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid"}
+		pod := &corev1.Pod{Name: workspace.Name, Namespace: workspace.Namespace, UID: "runtime-uid", OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(workspace, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))}}
 		scheme := newTestScheme(t)
 
 		runtimeClient := &recordingProcessRuntime{startState: processruntime.State{Phase: string(workspacesv1alpha1.WorkspaceExecPhaseRunning)}}

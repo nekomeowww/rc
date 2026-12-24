@@ -175,8 +175,8 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, fmt.Errorf("get cached %T %s: %w", obj, key, err)
 	}
 
-	if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
-		return p.confirmCreate(expKey, key, obj)
+	if seq, unconfirmed := p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now); unconfirmed {
+		return p.confirmCreate(expKey, seq, key, obj)
 	}
 
 	seen, ok := p.exp.overlay(expKey, cached, p.now).(P)
@@ -189,20 +189,20 @@ func (p *Pass[T]) Get[U any, P Object[U]](key client.ObjectKey) (P, error) {
 
 // confirmCreate reads a created child the cache does not show from the API
 // server into obj, and records what it found.
-func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, key client.ObjectKey, obj P) (P, error) {
+func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, seq uint64, key client.ObjectKey, obj P) (P, error) {
 	var zero P
 
 	err := p.kube.live.Get(p, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			p.exp.confirmCreate(expKey, nil, p.serial)
+			p.exp.confirmCreate(expKey, seq, nil, p.serial)
 			return zero, nil
 		}
 
 		return zero, fmt.Errorf("confirm created %T %s: %w", obj, key, err)
 	}
 
-	p.exp.confirmCreate(expKey, obj, p.serial)
+	p.exp.confirmCreate(expKey, seq, obj, p.serial)
 
 	return obj, nil
 }
@@ -210,7 +210,7 @@ func (p *Pass[T]) confirmCreate[P client.Object](expKey expectationKey, key clie
 // confirmListedCreate reads a created child that neither the list nor the
 // cache shows from the API server, and records what it found. It returns nil
 // when the child is gone.
-func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, error) {
+func (p *Pass[T]) confirmListedCreate(expKey expectationKey, seq uint64) (client.Object, error) {
 	created, err := p.kube.scheme.New(expKey.gvk)
 	if err != nil {
 		return nil, fmt.Errorf("new %s: %w", expKey.gvk, err)
@@ -221,7 +221,7 @@ func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, err
 		return nil, fmt.Errorf("%s is not a client.Object", expKey.gvk)
 	}
 
-	confirmed, err := p.confirmCreate(expKey, expKey.key, obj)
+	confirmed, err := p.confirmCreate(expKey, seq, expKey.key, obj)
 	if err != nil || confirmed == nil {
 		return nil, err
 	}
@@ -230,7 +230,8 @@ func (p *Pass[T]) confirmListedCreate(expKey expectationKey) (client.Object, err
 }
 
 // GetLive reads key from the API server, uncached, and returns nil when it
-// does not exist. Use it only right before an irreversible act, such as
+// does not exist. A child this controller created or adopted stays expected
+// until the cache shows it, so a cached read after GetLive still finds it. Use it only right before an irreversible act, such as
 // confirming that no Pod exists before creating one that mounts a
 // ReadWriteOnce volume, and say so in a NOTICE: comment.
 func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
@@ -241,18 +242,21 @@ func (p *Pass[T]) GetLive[U any, P Object[U]](key client.ObjectKey) (P, error) {
 		return nil, err
 	}
 
+	seq := p.exp.current(expKey)
+
 	err = p.kube.live.Get(p, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			p.exp.forget(expKey)
+			p.exp.confirmCreate(expKey, seq, nil, p.serial)
 			return nil, nil
 		}
 
 		return nil, fmt.Errorf("get live %T %s: %w", obj, key, err)
 	}
 
-	// The API server is the truth, so whatever was expected is settled.
-	p.exp.forget(expKey)
+	// The API server holds the child, but the cache may still lag it, so a
+	// created or adopted child stays expected, now as the server holds it.
+	p.exp.confirmCreate(expKey, seq, obj, p.serial)
 
 	return obj, nil
 }
@@ -294,9 +298,7 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 	}
 
 	itemGVK := listGVK.GroupVersion().WithKind(strings.TrimSuffix(listGVK.Kind, "List"))
-
-	keys := p.exp.pending(itemGVK)
-	if len(keys) == 0 {
+	if !p.exp.hasPending(itemGVK) {
 		return nil
 	}
 
@@ -307,6 +309,31 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 
 	var listOpts client.ListOptions
 	listOpts.ApplyOptions(opts)
+
+	listed := make(map[client.ObjectKey]bool, len(items))
+	for _, item := range items {
+		if obj, ok := item.(client.Object); ok {
+			listed[client.ObjectKeyFromObject(obj)] = true
+		}
+	}
+
+	// Expectations are shared by every parent of this controller. Read only
+	// the ones this list can show, so a pass makes no read for the children
+	// of another parent.
+	keys := p.exp.pending(itemGVK, func(key client.ObjectKey, written client.Object) bool {
+		if listed[key] {
+			return true
+		}
+
+		if listOpts.Namespace != "" && key.Namespace != listOpts.Namespace {
+			return false
+		}
+
+		return written == nil || listMatches(&listOpts, written)
+	})
+	if len(keys) == 0 {
+		return nil
+	}
 
 	canAdd := listOpts.FieldSelector == nil || listOpts.FieldSelector.Empty()
 	changed := false
@@ -325,8 +352,8 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 		expKey := expectationKey{gvk: itemGVK, key: key}
 
 		var seen client.Object
-		if p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now) {
-			seen, err = p.confirmListedCreate(expKey)
+		if seq, unconfirmed := p.exp.unconfirmedCreate(expKey, cached, p.serial, p.now); unconfirmed {
+			seen, err = p.confirmListedCreate(expKey, seq)
 			if err != nil {
 				return err
 			}
@@ -334,7 +361,7 @@ func (p *Pass[T]) overlayList(list client.ObjectList, opts []client.ListOption) 
 			seen = p.exp.overlay(expKey, cached, p.now)
 		}
 
-		if seen == cached {
+		if seen == cached && index >= 0 {
 			// Unchanged, or marked as terminating in place.
 			continue
 		}
@@ -652,7 +679,13 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 		return patchErr
 	}
 
-	p.superseded = append(p.superseded, from)
+	// NOTICE: the API server answers a patch that changes nothing at the
+	// same resourceVersion. Recording that one would make the stale-read
+	// guard skip every pass over the current object.
+	if target.GetResourceVersion() != from {
+		p.superseded = append(p.superseded, from)
+	}
+
 	p.before = target
 
 	// Copy what the server set so the final status diff sees no metadata
@@ -713,7 +746,11 @@ func (p *Pass[T]) writeStatus() error {
 		return patchErr
 	}
 
-	p.superseded = append(p.superseded, from)
+	// NOTICE: see PatchObject; a status patch the API server normalizes to
+	// no change keeps the resourceVersion.
+	if p.obj.GetResourceVersion() != from {
+		p.superseded = append(p.superseded, from)
+	}
 
 	before, ok := p.obj.DeepCopyObject().(T)
 	if !ok {
@@ -750,9 +787,10 @@ func (p *Pass[T]) expectationKey(obj client.Object, key client.ObjectKey) (expec
 // isOnlyConflict reports whether err is a status or object conflict of this
 // pass with nothing else joined to it.
 func isOnlyConflict(err error) bool {
+	// Walk the single-error chain by hand: errors.As would also walk into
+	// joined errors and find a conflict next to an independent failure.
 	for err != nil {
-		statusConflictError := &statusConflictError{}
-		if errors.As(err, &statusConflictError) {
+		if _, conflict := err.(*statusConflictError); conflict { //nolint:errorlint // the loop unwraps by hand; see above
 			return true
 		}
 

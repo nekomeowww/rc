@@ -45,14 +45,17 @@ type execPass struct {
 	// different Pod than the claimed one, rather than from the claimed Pod
 	// itself.
 	targetMoved bool
+	// storedPhase is the phase as the pass read it, before any phase of this
+	// pass changed it in memory.
+	storedPhase workspacesv1alpha1.WorkspaceExecPhase
 }
 
 func (r *WorkspaceExecReconciler) newPass(p *reconcilex.Pass[*workspacesv1alpha1.WorkspaceExec]) (*execPass, error) {
-	pass := &execPass{
-		Pass: p,
-	}
-
 	process := p.Object()
+	pass := &execPass{
+		Pass:        p,
+		storedPhase: process.Status.Phase,
+	}
 	if !isClaimed(process) || process.Status.Phase.Terminal() {
 		return pass, nil
 	}

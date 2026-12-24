@@ -272,6 +272,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	daemonDeployment := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
 		return object.GetName() == needypod.DaemonName
 	}))
+	daemonClientSecret := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
+		return object.GetName() == needypod.ClientSecretName
+	}))
+	// DaemonReady needs the Deployment and the manager's client Secret; the
+	// namespace controller writes them separately, so either can come last.
+	needsDaemon := handler.EnqueueRequestsFromMapFunc(daemonDemand.EnqueueMapper(mgr.GetClient(), newList, func(client.Object) string { return needsDaemonValue }))
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.Actor{}).
@@ -280,11 +286,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&workspacesv1alpha1.Workspace{},
 			handler.EnqueueRequestsFromMapFunc(executorWorkspaces.EnqueueMapper(mgr.GetClient(), newList, nil)),
 		).
-		Watches(
-			&appsv1.Deployment{},
-			handler.EnqueueRequestsFromMapFunc(daemonDemand.EnqueueMapper(mgr.GetClient(), newList, func(client.Object) string { return needsDaemonValue })),
-			daemonDeployment,
-		).
+		Watches(&appsv1.Deployment{}, needsDaemon, daemonDeployment).
+		Watches(&corev1.Secret{}, needsDaemon, daemonClientSecret).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers}).
 		Named("workspaces-actor").
 		Complete(r)

@@ -222,7 +222,7 @@ func (r *WorkspaceExecReconciler) controller() reconcilex.Controller[*workspaces
 				Act:     r.driveProcess,
 			},
 			// env_secret.go: deletes the caller's environment Secret once
-			// rc-kube owns the process.
+			// a persisted phase shows rc-kube owns the process.
 			{
 				Name: "ReleaseEnvSecret",
 				Act:  releaseEnvSecret,

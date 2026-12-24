@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -51,6 +52,8 @@ var (
 	cancel    context.CancelFunc
 	testEnv   *envtest.Environment
 	k8sClient client.Client
+	// cfg reaches the envtest API server, for tests that run a manager.
+	cfg *rest.Config
 )
 
 func TestControllers(t *testing.T) { //nolint:paralleltest // serial test (env/cwd/global state)
@@ -70,8 +73,10 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 
-	env, cfg, err := repotest.StartEnvironment()
+	env, config, err := repotest.StartEnvironment()
 	Expect(err).NotTo(HaveOccurred())
+
+	cfg = config
 
 	testEnv = env
 

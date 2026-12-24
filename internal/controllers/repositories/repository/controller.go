@@ -138,7 +138,9 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&repositoriesv1alpha1.Repository{}).
-		Owns(&corev1.PersistentVolumeClaim{}).
+		// The parent volume, and the clones that read it: a pending clone
+		// keeps writers waiting and a stale reservation from being swept.
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForClaim(cache, repoindex.Repositories))).
 		Owns(&batchv1.Job{}).
 		// The Job of a RepositorySync keeps the sync's reservation until it
 		// stops; checkout Jobs name their Repository in a label.

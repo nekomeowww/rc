@@ -141,7 +141,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 					listed += fmt.Sprintf(" and %d more", more)
 				}
 
-				warnings = append(warnings, fmt.Sprintf("could not read %s, so what the session changed there is unknown", listed))
+				warnings = append(warnings, "could not read "+listed+", so what the session changed there is unknown")
 			}
 
 			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.EnvironmentProposal{

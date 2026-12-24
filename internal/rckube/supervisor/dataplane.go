@@ -32,6 +32,7 @@ import (
 	"time"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"golang.org/x/exp/collection/set"
 )
 
 const (
@@ -49,19 +50,19 @@ type dataPlaneSubscriber struct {
 
 func (process *supervisedProcess) subscribeDataPlaneLocked() (*dataPlaneSubscriber, func()) {
 	if process.dataPlaneSubs == nil {
-		process.dataPlaneSubs = make(map[*dataPlaneSubscriber]struct{})
+		process.dataPlaneSubs = make(set.Set[*dataPlaneSubscriber])
 	}
 
 	sub := &dataPlaneSubscriber{
 		chunks: make(chan *DataPlaneChunk, dataPlaneSubscriberBufferSize),
 		done:   make(chan struct{}),
 	}
-	process.dataPlaneSubs[sub] = struct{}{}
+	process.dataPlaneSubs.Insert(sub)
 
 	unsubscribe := func() {
 		sub.closeOnce.Do(func() {
 			process.mu.Lock()
-			delete(process.dataPlaneSubs, sub)
+			process.dataPlaneSubs.Delete(sub)
 			process.mu.Unlock()
 			close(sub.done)
 		})
@@ -346,7 +347,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("err: %w", err)
 	}
 
-	stateDirectory := fmt.Sprintf("%s/%s", supervisor.stateDir, request.ID)
+	stateDirectory := supervisor.stateDir + "/" + request.ID
 
 	err = os.MkdirAll(stateDirectory, 0o700)
 	if err != nil {
@@ -378,7 +379,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		isDataPlane:      true,
 		dataPlaneTag:     cfg.Tag,
 		dataPlaneConfig:  &cfgCopy,
-		dataPlaneSubs:    make(map[*dataPlaneSubscriber]struct{}),
+		dataPlaneSubs:    make(set.Set[*dataPlaneSubscriber]),
 	}
 	sub, unsubscribe := process.subscribeDataPlaneLocked()
 	chunks := sub.chunks

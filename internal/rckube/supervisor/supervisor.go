@@ -34,6 +34,7 @@ import (
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/rckube/osprocess"
+	"golang.org/x/exp/collection/set"
 )
 
 // ErrProcessConflict reports an attempt to reuse one rc ID for another UID.
@@ -127,7 +128,7 @@ type supervisedProcess struct {
 	isDataPlane      bool
 	dataPlaneTag     string
 	dataPlaneConfig  *DataPlaneProcessConfig
-	dataPlaneSubs    map[*dataPlaneSubscriber]struct{}
+	dataPlaneSubs    set.Set[*dataPlaneSubscriber]
 	dataPlaneLogFile *os.File
 	dataPlaneLogPath string
 	dataPlaneLogLen  int64

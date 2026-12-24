@@ -28,11 +28,12 @@ import (
 	"strings"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"golang.org/x/exp/collection/set"
 )
 
 type credentialAlias struct {
 	target string
-	owners map[string]struct{}
+	owners set.Set[string]
 }
 
 func (process *supervisedProcess) cleanupCredentials() {
@@ -133,13 +134,13 @@ func (supervisor *Supervisor) prepareCredentialAliases(processID string, process
 		return nil, fmt.Errorf("create generic credentials root: %w", err)
 	}
 
-	credentialNames := make(map[string]struct{})
+	credentialNames := make(set.Set[string])
 	links := make([]string, 0)
 
 	for name := range files {
 		parts := strings.Split(filepath.ToSlash(name), "/")
 		if len(parts) >= 2 && parts[0] == "credentials" {
-			credentialNames[parts[1]] = struct{}{}
+			credentialNames.Insert(parts[1])
 		}
 	}
 
@@ -291,14 +292,14 @@ func (supervisor *Supervisor) prepareAgentHome(processID string, processDirector
 
 func (supervisor *Supervisor) claimCredentialAliasLocked(processID string, link string, target string, prepare func() error) error {
 	if existing := supervisor.aliases[link]; existing != nil {
-		existing.owners[processID] = struct{}{}
+		existing.owners.Insert(processID)
 		return nil
 	}
 
 	info, err := os.Lstat(link)
 	if err == nil {
 		if info.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("credential projection target %s already exists and is not a symbolic link", link)
+			return errors.New("credential projection target " + link + " already exists and is not a symbolic link")
 		}
 
 		err := os.Remove(link)
@@ -324,7 +325,7 @@ func (supervisor *Supervisor) claimCredentialAliasLocked(processID string, link 
 		return fmt.Errorf("symlink: %w", err)
 	}
 
-	supervisor.aliases[link] = &credentialAlias{target: target, owners: map[string]struct{}{processID: {}}}
+	supervisor.aliases[link] = &credentialAlias{target: target, owners: set.Of[string](processID)}
 
 	return nil
 }
@@ -341,7 +342,7 @@ func (supervisor *Supervisor) releaseCredentialAliasesLocked(processID string, c
 			continue
 		}
 
-		delete(alias.owners, processID)
+		alias.owners.Delete(processID)
 
 		if len(alias.owners) != 0 {
 			continue

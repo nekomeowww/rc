@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,12 +60,7 @@ func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirector
 		return nil, fmt.Errorf("create managed SSH config fragment directory: %w", err)
 	}
 
-	names := make([]string, 0, len(fragments))
-	for name := range fragments {
-		names = append(names, name)
-	}
-
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(fragments))
 	links := make([]string, 0, len(names))
 
 	completed := false

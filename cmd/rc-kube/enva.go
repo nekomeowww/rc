@@ -265,7 +265,7 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 			active := rcshell.ActiveEnvironments(os.Environ())
 			if asJSON {
 				if active == nil {
-					active = []string{}
+					active = make([]string, 0)
 				}
 
 				return writeEnvaJSON(command.OutOrStdout(), envaStatusOutput{

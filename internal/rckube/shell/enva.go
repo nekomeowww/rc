@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
@@ -261,13 +262,13 @@ func (environments *RuntimeEnvironments) BuildEnvironment(baseEnv []string, spec
 
 	// Record saved values only once per variable across stacked targets so a
 	// later deactivation restores the true pre-activation value.
-	savedInBatch := make(map[string]struct{})
+	savedInBatch := make(set.Set[string])
 	saveOnce := func(name string) {
-		if _, alreadySaved := savedInBatch[name]; alreadySaved {
+		if savedInBatch.Contains(name) {
 			return
 		}
 
-		savedInBatch[name] = struct{}{}
+		savedInBatch.Insert(name)
 		saveEnvVar(values, name)
 	}
 
@@ -319,7 +320,7 @@ func (environments *RuntimeEnvironments) ComputeDiff(baseEnv []string, spec stri
 
 	diff := EnvironmentDiff{
 		Set:   make(map[string]string),
-		Unset: []string{},
+		Unset: make([]string, 0),
 	}
 
 	for key, afterValue := range after {
@@ -377,7 +378,7 @@ func (environments *RuntimeEnvironments) missingDefaultError() error {
 		return errors.New("no environment specified and no Prefix environments are mounted")
 	}
 
-	return fmt.Errorf("no environment specified and no default environment is configured (available: %s)", strings.Join(available, ", "))
+	return errors.New("no environment specified and no default environment is configured (available: " + strings.Join(available, ", ") + ")")
 }
 
 func resolveDefaultShell() []string {
@@ -437,13 +438,13 @@ func deactivatePrevious(values map[string]string, mounted []processwire.Environm
 		return
 	}
 
-	restored := make(map[string]struct{})
+	restored := make(set.Set[string])
 	restoreOnce := func(name string) {
-		if _, alreadyRestored := restored[name]; alreadyRestored {
+		if restored.Contains(name) {
 			return
 		}
 
-		restored[name] = struct{}{}
+		restored.Insert(name)
 		restoreEnvVar(values, name)
 	}
 
@@ -460,8 +461,8 @@ func deactivatePrevious(values map[string]string, mounted []processwire.Environm
 		}
 
 		if len(previous.Activation.PathPrepend) > 0 {
-			if _, alreadyRestored := restored["PATH"]; !alreadyRestored {
-				restored["PATH"] = struct{}{}
+			if !restored.Contains("PATH") {
+				restored.Insert("PATH")
 
 				if saved, ok := values[savedVariablePrefix+"PATH"]; ok {
 					values["PATH"] = saved

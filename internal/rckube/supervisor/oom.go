@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/samber/lo"
 )
 
 const (
@@ -265,10 +267,9 @@ func formatOOMCandidates(candidates []OOMProcess) string {
 		return "none"
 	}
 
-	parts := make([]string, len(candidates))
-	for index, proc := range candidates {
-		parts[index] = fmt.Sprintf("pid=%d comm=%s rss=%d", proc.PID, proc.Comm, proc.RSSBytes)
-	}
+	parts := lo.Map(candidates, func(proc OOMProcess, _ int) string {
+		return fmt.Sprintf("pid=%d comm=%s rss=%d", proc.PID, proc.Comm, proc.RSSBytes)
+	})
 
 	return strings.Join(parts, ", ")
 }

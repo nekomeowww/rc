@@ -31,6 +31,7 @@ import (
 
 	"github.com/failsafe-go/failsafe-go"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
+	"github.com/samber/lo"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
@@ -126,10 +127,9 @@ func (supervisor *Supervisor) ServiceStatuses() []ServiceStatus {
 		return nil
 	}
 
-	statuses := make([]ServiceStatus, 0, len(supervisor.serviceStatuses))
-	for _, status := range supervisor.serviceStatuses {
-		statuses = append(statuses, cloneServiceStatus(*status))
-	}
+	statuses := lo.MapToSlice(supervisor.serviceStatuses, func(_ string, status *ServiceStatus) ServiceStatus {
+		return cloneServiceStatus(*status)
+	})
 
 	slices.SortFunc(statuses, func(first, second ServiceStatus) int {
 		return cmp.Compare(first.Name, second.Name)

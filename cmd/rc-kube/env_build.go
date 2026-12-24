@@ -266,7 +266,7 @@ func readBuildConfig(path string) (*builder.Config, error) {
 	}
 
 	if cfg.PreparedDir == "" || cfg.OutputDir == "" {
-		return nil, fmt.Errorf("builder config %s: preparedDir and outputDir must be set for a build stage", path)
+		return nil, errors.New("builder config " + path + ": preparedDir and outputDir must be set for a build stage")
 	}
 
 	return cfg, nil

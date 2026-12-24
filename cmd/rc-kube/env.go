@@ -348,7 +348,7 @@ func (remoteRegistries) OpenToPush(cfg *builder.Config) (envRegistry, error) {
 		// directory, as the Docker CLI does, so the credentials file must
 		// be mounted under that name.
 		if name := filepath.Base(cfg.Registry.PushCredentialsFile); name != "config.json" {
-			return nil, fmt.Errorf("registry.pushCredentialsFile %s: must be named config.json", cfg.Registry.PushCredentialsFile)
+			return nil, errors.New("registry.pushCredentialsFile " + cfg.Registry.PushCredentialsFile + ": must be named config.json")
 		}
 
 		opts = append(opts, registry.WithDockerConfigDir(filepath.Dir(cfg.Registry.PushCredentialsFile)))

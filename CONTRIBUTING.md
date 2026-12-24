@@ -292,9 +292,13 @@ cmd/                                    manager, rcctl, and rc-kube entry points
 apis/kubernetes/v1alpha1/               Credential and AgentCredential APIs
 apis/kubernetes/repositories/v1alpha1/  Repository, Worktree, and RepositoryExec APIs
 apis/kubernetes/workspaces/v1alpha1/    Environment, Workspace, and WorkspaceExec APIs
-internal/controller/                    reconciliation logic by API group
-internal/cli/rcctl/                     rcctl command implementation
-internal/rckube/                        in-Pod process supervisor
+internal/controllers/                   reconciliation logic by API group
+internal/objects/, internal/models/     domain logic and Kubernetes data access
+internal/common/                        wire contract shared by the manager, rc-kube, and rcctl
+internal/rckube/                        in-Pod process supervisor and rc-kube helpers
+internal/datad/                         Data Plane Gateway and Pod-side data plane servers
+internal/k8s/                           Pod rendering and the Pod exec client
+internal/rcctl/                         rcctl command implementation
 config/                                 generated and hand-written Kubernetes manifests
 docs/                                   architecture decisions and runtime design
 test/e2e/                               isolated Kind e2e suite

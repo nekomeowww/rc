@@ -1,5 +1,15 @@
 # `internal/controllers/workspaces/` 架构重构与质量治理设计
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
 > **基线**：基于 `internal/controllers/workspaces/`（41 个生产文件 / 18,457 行 + 58 个测试文件，共 **40,354 行**）、`internal/managerconfig/` 与 `cmd/rc-manager/` 的全量摸底、业界对标、冷启动缺陷审计与目标架构设计。
 > 配套文档：[正式 Spec](2026-12-18-workspaces-controller-refactor-spec.md) | [Go 生态选型评审](2026-12-18-workspaces-ecosystem-scouting-review.md)
 

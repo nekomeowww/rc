@@ -1,5 +1,15 @@
 # Ecosystem Library Adoption & Architecture Simplification Spec (Phase 2)
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
 ## Problem Statement
 
 As `rc` has grown across its three root binaries (`rc-manager`, `rc-kube`, and `rcctl`) and its standalone environment-builder module (`enva`), maintainers face increasing cognitive load and maintenance friction when navigating, extending, or hardening the codebase:

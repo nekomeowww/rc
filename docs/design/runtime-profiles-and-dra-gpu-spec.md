@@ -1,5 +1,15 @@
 # Specification: Runtime Definitions, Sysbox Unprivileged DinD, and Kubernetes DRA GPU
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
 - **Status**: Implemented (PRs #482–#486)
 - **Companion Design Doc**: [runtime-profiles-and-dra-gpu.md](runtime-profiles-and-dra-gpu.md)
 - **Target API Versions**: `configs.rc.ayaka.io/v1alpha1`, `workspaces.rc.ayaka.io/v1alpha1`, `config.rc.ayaka.io/v1alpha1`, `resource.k8s.io/v1`

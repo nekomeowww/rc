@@ -18,11 +18,22 @@ internal/objects/*             Domain object logic & lifecycle helpers scoped by
   workspaces/needy             needy Actor daemon, bridge, and runner specs and daemon demand
 internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
 internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
-internal/datad/*               Data plane: gateway (manager-side Data Plane Gateway); sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane (Pod-side servers in rc-kube and their wiring)
-internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl (podlayout, podmanifest, lifecycle, process)
-internal/rckube/*              In-Pod rc-kube daemon (supervisor, actions, dockerlazy, editsession, install, osprocess, shell)
-internal/rcctl/*               rcctl: commands/<noun> command groups, cli shared command helpers, client/<noun> client wrappers, cluster, kubeconfig, progress, audit
-internal/k8s/*                 Manager-side and rcctl Kubernetes rendering and clients that know the rc wire contract (podspec Pod rendering and OS placement, podspec/features/blockmount, podexec)
+internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl: types, constants, pure encode/decode
+  podlayout                    rc-kube filesystem and endpoint layout per GOOS
+  podmanifest                  Ports, paths, and subcommand names the manager writes into Pods and rc-kube reads
+  lifecycle                    Lifecycle action wire form
+  process                      Process, activation, environment, and service wire types (alias processwire)
+internal/rckube/*              Everything rc-kube runs in the Pod
+  supervisor                   Process Supervisor, control socket, history, services (alias rcsupervisor)
+  actions, dockerlazy, editsession, install, osprocess, shell   Leaf helpers of rc-kube subcommands
+internal/datad/*               Data plane
+  gateway                      Manager-side Data Plane Gateway
+  sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane   Pod-side servers in rc-kube and their wiring
+internal/k8s/*                 Manager-side and rcctl Kubernetes code that knows the rc wire contract
+  podspec                      Pod rendering and OS placement (features/blockmount: Block volume wiring)
+  podexec                      Pod exec client of the rc-kube process bridge
+internal/rcctl/*               rcctl: commands/<noun> command groups, cli shared helpers, client/<noun> client wrappers, cluster, kubeconfig, progress, audit
+internal/version/*             Build version, set with -ldflags -X in the image Dockerfiles
 internal/metrics/*             Manager-only OpenTelemetry metrics
 internal/testutil/*            Shared unit-test fixtures (k8stest scheme, fake client, call counters)
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
@@ -37,6 +48,7 @@ PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 - `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `configobj`, `deviceobj`, `repoobj`, and `workspaceobj`.
 - `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`, `package runtimedefinition`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
 - `internal/models/<objs>` uses plural `package <objs>` (for example `package homeclaims`, `package runtimepods`) for stateless Kubernetes data access and builders. Model functions take a cached `client.Client` and, only where a read must bypass the cache, a live `client.Reader`; they never import `objects`, `controllers`, or a sibling model (`test/arch/boundaries_test.go`).
+- **Process zones.** Every package belongs to one zone by path: `common` (`internal/common`, `internal/version`), `rckube`, Pod-side `datad`, manager-side `datad/gateway`, `k8s`, domain (`controllers`, `objects`, `models`, `managerconfig`, `metrics`), `rcctl`, and public (`pkg`, `apis`). `common` imports only `common` and public packages and holds no process, network, or Kubernetes client code; `rckube` imports only `common` and public packages; Pod-side `datad` adds `rckube`; `k8s` imports only `common`, `k8s`, and public packages; domain packages never import `rckube`, `datad`, or `rcctl`; rcctl may import `objects` but not controllers, models, or the manager configuration; rc-kube links only `common`, `rckube`, Pod-side `datad`, and public packages. `test/arch/boundaries_test.go` holds the zones, rules, and exceptions as data and runs in `make lint`; a new top-level `internal/` directory needs a zone there, and an exception needs a reason.
 
 **Multi-group layout** (for projects with multiple API groups):
 ```

@@ -1,0 +1,27 @@
+# NOTICE: incubating and not in alint.config.toml. Fixtures pass, but on real
+# controllers the model mistakes act helpers for observe steps (precision ~0
+# on 10 files). Replace with a reconcilex guard that fails writes from
+# Observe; see .agents/polish-repo/2026-12-24/reconcile-redesign-alint-rules.md.
+name = "phase-contract"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+A controller's pass is a table of phases. Each phase owns at most one condition and has two steps. The observe step always runs, reads only from the cache, and reports what it saw as an observation; it never changes the cluster. The act step runs only when every condition the phase needs is healthy, and it makes the writes. Each phase reports only its own condition, so the derived `Ready` and every other condition keep one owner.
+
+Changing the reconciled object's status fields in memory is not a write: the framework writes status once, at the end of the pass, and any step may set the status fields its phase reports. A phase with no observe step (housekeeping) is all act and may write and read anything.
+
+Report a finding only for one of these, and only after you confirmed it in the phase table:
+- An observe step writes to the cluster or reads uncached: it creates, updates, patches, adopts, or deletes an object, patches the reconciled object's spec or metadata, writes status ahead, or calls a `...Live` read. A function is an observe step only when the table names it as `Observe` or `Blocked`, or when it is called only from such functions. Find every caller first. A function that an act step calls, directly or through other helpers, is part of the act step, never an observe step.
+- A step sets a condition that the table gives to another phase, or sets the derived `Ready` condition, on the reconciled object.
+
+Use the repository: read the phase table (usually in the controller file of the same package) and search for the callers of the function you suspect. Read at most 3 files besides the reviewed one, make at most 10 tool calls in total, and report as soon as you can, also when you found nothing.
+
+Anchor the finding on the write or the condition update. Name the phase and the step, and give the fix: move the write to the act step, or report it through the phase's own observation.
+
+Do not report:
+- Anything in an act step or a housekeeping phase, including uncached reads, writes, and calls to domain helpers.
+- Observe steps that store a cached read on the pass state, set status fields in memory, read another phase's condition to report on it, compute in memory, or queue an Event.
+- In-memory projections of a derived condition whose comment says what reads them, and conditions that a finalize step or another controller sets and the condition set keeps as retained.
+- Which conditions a phase lists in `Needs`, and the table validation the framework already does at startup.
+- The framework itself, generated code, and tests.
+"""

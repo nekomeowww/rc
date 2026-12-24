@@ -1,48 +1,73 @@
 package fixtures
 
-import "context"
+import "errors"
 
-type ArchiveState string
+// Minimal stand-ins for a phase-table reconcile framework: phases change
+// status in memory and the framework writes it once, at the end of a pass.
+type Observation struct{ Reason, Message string }
 
-const (
-	ArchiveStateRestoring ArchiveState = "Restoring"
-	ArchiveStateActive    ArchiveState = "Active"
-)
+type Pass[T any] struct{ obj T }
 
-type Workspace struct {
-	Name       string
-	State      ArchiveState
-	SnapshotID string
+func (p *Pass[T]) Object() T                                             { return p.obj }
+func (p *Pass[T]) Create(child any) error                                { return nil }
+func (p *Pass[T]) Delete(child any) error                                { return nil }
+func (p *Pass[T]) DeleteAndConfirmGone(child any) (gone bool, err error) { return true, nil }
+
+type Job struct {
+	Name      string
+	Succeeded bool
+	Snapshot  string
 }
 
-type ArchiveReconciler struct {
-	deleteJob    func(ctx context.Context, name string) (removed bool, err error)
-	deletePrefix func(ctx context.Context, prefix string) error
-	updateStatus func(ctx context.Context, ws *Workspace) error
-	createPod    func(ctx context.Context, ws *Workspace) error
+type Pod struct{ Name string }
+
+type ArchiveStatus struct {
+	State            string
+	RestoredSnapshot string
 }
 
-func (r *ArchiveReconciler) completeRestoreJob(ctx context.Context, ws *Workspace, jobName string) error {
-	// alint-expect: deletes completed restore Job before checkpointing State=Active to Status and ignores removed
-	_, err := r.deleteJob(ctx, jobName)
+type Archive struct {
+	Name   string
+	Status ArchiveStatus
+}
+
+type archivePass struct {
+	*Pass[*Archive]
+	restoreJob *Job
+	pushJob    *Job
+}
+
+var errNoRestoreJob = errors.New("no restore Job")
+
+// finishRestore is the Act step of the Restored phase.
+func finishRestore(s *archivePass) (Observation, error) {
+	if s.restoreJob == nil {
+		return Observation{}, errNoRestoreJob
+	}
+
+	if !s.restoreJob.Succeeded {
+		return Observation{Reason: "Restoring"}, nil
+	}
+
+	// alint-expect: deletes the succeeded restore Job, the only proof of the restore, while State=Active exists only in memory until the end-of-pass status write
+	err := s.Delete(s.restoreJob)
 	if err != nil {
-		return err
+		return Observation{}, err
 	}
 
-	ws.State = ArchiveStateActive
-	if err := r.updateStatus(ctx, ws); err != nil {
-		return err
-	}
+	s.Object().Status.State = "Active"
+	s.Object().Status.RestoredSnapshot = s.restoreJob.Snapshot
 
-	return r.createPod(ctx, ws)
+	return Observation{Reason: "Active"}, s.Create(&Pod{Name: s.Object().Name})
 }
 
-func (r *ArchiveReconciler) cleanupArchive(ctx context.Context, ws *Workspace, pushJobName string) error {
-	// alint-expect: ignores whether push Job has terminated before running destructive remote DeletePrefix
-	_, err := r.deleteJob(ctx, pushJobName)
+// cleanupArchive is the Act step of a housekeeping phase.
+func cleanupArchive(s *archivePass, deletePrefix func(prefix string) error) (Observation, error) {
+	// alint-expect: ignores whether the push Job is gone before deleting the remote prefix it may still write
+	_, err := s.DeleteAndConfirmGone(s.pushJob)
 	if err != nil {
-		return err
+		return Observation{}, err
 	}
 
-	return r.deletePrefix(ctx, ws.Name)
+	return Observation{}, deletePrefix(s.Object().Name)
 }

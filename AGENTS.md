@@ -92,19 +92,22 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |
 | `pkg/utils/yamlx` | Sorted, stable YAML marshaling of named entries | Writing YAML that diffs cleanly |
 
-## Environment Builder Module (`envbuild/`)
+## Environment Builder Module (`enva/`)
 
-`envbuild/` is a separate Go module (`github.com/nekomeowww/rc/envbuild`) that builds EnvSpecs in place and is meant to leave this repository as its own project. Keep it self-contained: it must not import anything from rc. rc requires it through a `replace` directive in `go.mod` and the root `go.work`; run `make fmt vet test lint`, which cover both modules (`./...` in one module never reaches the other).
+`enva/` is a separate Go module (`github.com/nekomeowww/rc/enva`) that detects, plans, builds, and activates Workspace environments (EnvSpecs) and is meant to leave this repository as its own project. Keep it self-contained: it must not import anything from rc. rc requires it through a `replace` directive in `go.mod` and the root `go.work`; run `make fmt vet test lint`, which cover both modules (`GO_MODULES` in the `Makefile`; `./...` in one module never reaches the other). Its commands run inside `rc-kube` (`rc-kube env ...` and the `enva` subcommands in `cmd/rc-kube/`); `enva/` has no `cmd/` of its own.
 
 | Package | Responsibility |
 | --- | --- |
-| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
-| `envbuild/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) |
-| `envbuild/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
-| `envbuild/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
-| `envbuild/pkg/registry` | Registry client and appending a layer to a base image |
-| `envbuild/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
-| `envbuild/cmd/envbuild` | The `envbuild` binary run by WorkspaceSetupJob Pods (image `images/envbuild`) |
+| `enva/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import (`NewFromDevcontainer`), build keys |
+| `enva/pkg/devcontainer` | Dev Container configuration model |
+| `enva/pkg/detect`, `enva/pkg/toolchains` | Toolchain detectors and running them over a repository |
+| `enva/pkg/plan`, `enva/pkg/install`, `enva/pkg/activation` | What a repository installs, installing each unit, and how a shell activates it |
+| `enva/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
+| `enva/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer |
+| `enva/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
+| `enva/pkg/registry` | OCI registry reads and pushes |
+| `enva/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
+| `enva/pkg/fsproposal` | Proposing an EnvSpec from the files an edit session changed |
 
 ## Critical Rules
 
@@ -297,6 +300,9 @@ Every rc controller runs on `pkg/k8s/reconcilex`. The rules come from [ADR 0017]
 - **Watches, not polls.** Wake a controller with `Owns`, `Watches`, and field indexes on what it reads. Do not return `RequeueAfter` to check again later.
 - **A `NOTICE:` on every `RequeueAt`.** `RequeueAt` is for a real deadline (a timeout, retention, a backoff) that no watch can report. The comment says why no watch covers it.
 - **Cached reads by default; uncached reads only before an irreversible act** (deleting storage, admitting a consumer, releasing a holder), each with a `NOTICE:`. Read your own writes through the `Pass` (`Get`, `List`), which overlays expectations on the cache.
+- **A `NOTICE:` at the call, not only on the constant.** A backoff or admission retry that calls `RequeueAt` is still a deadline and needs its own `NOTICE:`. A missing one is the most frequent `k8s/watch-cache-exceptions` finding.
+- **Check ownership of a child found by name.** Before a phase uses a child's status or runs a command in it, check `metav1.IsControlledBy`, as `Pass.Create` callers already do before a delete.
+- **Do not shadow `runtime` or `pod`.** No package or import alias named `runtime` or `pod` (ADR 0017); name the package or alias after what it models, such as `rckube` or `workspacepod`.
 - **Domain helpers take plain clients.** `internal/objects` and `internal/models` take `client.Client` and `client.Reader`, and report a blocking condition with `conditions.BlockedError`.
 
 ### Logging

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
@@ -63,5 +64,47 @@ func TestDeviceSuspendStorage(t *testing.T) {
 
 		err := h.base.Get(h.ctx, client.ObjectKey{Namespace: testNamespace, Name: running.Status.RuntimePodName}, new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "the Pod that holds the PVC is deleted")
+	})
+}
+
+func TestDeviceSuspendedWarmClaim(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// claimStorage ran whatever spec.desiredState said. A Device created
+	// Suspended claimed a warm replica, and RuntimeReady deleted its Pod in
+	// the same pass: the pool lost a replica it had to rebuild, and the
+	// Device recorded the replica's PVC, so it could not claim a warm Pod
+	// when it resumed.
+	//
+	// A suspended Device without storage now waits for its resume, which
+	// claims a replica or creates its own PVC then.
+	t.Run("leaves warm replicas to the pool until the Device resumes", func(t *testing.T) {
+		t.Parallel()
+
+		dev := sampleDevice("duo-suspended-warm")
+		dev.Spec.WarmPoolName = testWarmPoolName
+		dev.Spec.DesiredState = devicesv1alpha1.DeviceDesiredStateSuspended
+		h := newHarness(t, []client.Object{sampleDeviceDefinition()})
+		warmPod := newWarmPool(t, h)
+		require.NoError(t, h.base.Create(h.ctx, dev))
+
+		h.mustReconcile(dev.Name)
+		h.mustReconcile(dev.Name)
+
+		suspended := h.device(dev.Name)
+		assert.Equal(t, devicesv1alpha1.DevicePhaseSuspended, suspended.Status.Phase)
+		assert.Empty(t, suspended.Status.StateVolumeClaimName, "no storage is taken while suspended")
+		assert.False(t, metav1.IsControlledBy(h.pod(warmPod.Name), suspended), "the warm Pod stays in the pool")
+
+		h.updateSpec(dev.Name, func(d *devicesv1alpha1.Device) {
+			d.Spec.DesiredState = devicesv1alpha1.DeviceDesiredStateRunning
+		})
+		h.mustReconcile(dev.Name)
+
+		resumed := h.device(dev.Name)
+		assert.True(t, metav1.IsControlledBy(h.pod(warmPod.Name), resumed), "the resume claims the warm Pod")
+		assert.Equal(t, warmPod.Name, resumed.Status.RuntimePodName)
 	})
 }

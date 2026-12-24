@@ -27,7 +27,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 // osCapabilities describes the Workspace features supported by a target OS.

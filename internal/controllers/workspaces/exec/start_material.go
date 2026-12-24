@@ -29,8 +29,8 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 // Target holds the resolved runtime Pod, environment, and credentials needed

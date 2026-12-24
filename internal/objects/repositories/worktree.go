@@ -30,8 +30,8 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )

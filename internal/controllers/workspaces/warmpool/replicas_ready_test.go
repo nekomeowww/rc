@@ -25,8 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 func TestPodLevelResourcesPlanAndSpec(t *testing.T) {

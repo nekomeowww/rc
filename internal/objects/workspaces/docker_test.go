@@ -24,7 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func TestObservedAllocatedResourcesWithDocker(t *testing.T) {

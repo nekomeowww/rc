@@ -27,8 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 func TestWarmPods(t *testing.T) {

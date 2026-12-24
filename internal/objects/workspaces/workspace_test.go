@@ -25,8 +25,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 func TestBuildRuntimePodDevicesSecret(t *testing.T) {

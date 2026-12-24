@@ -85,7 +85,6 @@ var zones = []zone{
 		Name: "k8s",
 		Prefixes: []string{
 			"internal/k8s",
-			"internal/runtime/platform",
 		},
 	},
 	{

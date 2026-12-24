@@ -41,8 +41,8 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 )
 
 // envSecretConsumer is the metadata.LabelSecretConsumer value of a

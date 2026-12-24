@@ -31,7 +31,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/toolchains"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	rcplatform "github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func TestPlacePrefixEnvSpec(t *testing.T) {

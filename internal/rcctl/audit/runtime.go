@@ -97,6 +97,11 @@ type RuntimeReport struct {
 // RuntimeDefinition controller. It reports a manager config that still sets
 // the removed Docker placement fields.
 //
+// TODO: WorkspaceWarmPools and DeviceWarmPools also resolve one
+// RuntimeDefinition each and are not checked yet. Add them when an operator
+// needs warm pool findings before an upgrade; the Workspace and Device checks
+// cover the workloads users run.
+//
 // Workspaces and Devices are read in namespace (empty means all namespaces).
 // Manager flags are not visible: the checks read only the ConfigMap. The
 // reader must be uncached. Unavailable lists become incomplete observations;

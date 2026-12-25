@@ -35,19 +35,20 @@ type BlockedError struct {
 	RetryAfter time.Duration
 }
 
-// Block returns a BlockedError that waits for a watch event.
-func Block(reason, message string) *BlockedError {
+// Block returns a BlockedError that waits for a watch event. reason is any
+// string type, so a typed reason constant needs no conversion.
+func Block[R ~string](reason R, message string) *BlockedError {
 	return &BlockedError{
-		Reason:  reason,
+		Reason:  string(reason),
 		Message: message,
 	}
 }
 
 // BlockFor returns a BlockedError that also waits for the deadline after. A
 // non-positive after waits for a watch event only.
-func BlockFor(reason, message string, after time.Duration) *BlockedError {
+func BlockFor[R ~string](reason R, message string, after time.Duration) *BlockedError {
 	return &BlockedError{
-		Reason:     reason,
+		Reason:     string(reason),
 		Message:    message,
 		RetryAfter: max(after, 0),
 	}

@@ -7,14 +7,15 @@ This repository is public. Code, tests, fixtures, documentation, comments, and e
 Report a finding for any value that plausibly identifies a real environment, person, or account and is not a placeholder. Categories:
 - Names of real clusters, nodes, hosts, SSH host aliases, internal registries, or private domains.
 - IP addresses outside the documentation ranges, except loopback, unspecified addresses, and generic, documented defaults or CIDR blocks.
-- Local absolute paths that name a real user, machine, or private workspace.
-- Email addresses, usernames, account or project IDs, and token-like strings.
+- Local absolute paths that name a real user, machine, or private workspace. Paths that the product, its images, or its VM runtime define are not local paths.
+- Email addresses, usernames, account or project IDs, and token-like strings. An owner or repository name inside a Go import path or a public code-host URL is never a username finding.
 - Internal task, story, or ticket IDs in comments, docs, test names, or fixtures, such as `US-123`, `ticket T9`, or `TASK-123`. These name a private tracker even when the rest of the line is generic.
 - Measurements or validation logs presented as facts about a named, specific environment.
 
 Anchor the finding on the line. Suggest the placeholder that replaces the value.
 
 Do not report:
+- A Go import path, or any part of one, on a public code host (`github.com`, `gitlab.com`, `bitbucket.org`, `golang.org`, `k8s.io`, `sigs.k8s.io`), including the owner and repository names inside it. Import paths are public by definition; do not judge whether an owner name looks like a person.
 - Reserved placeholders and loopback names.
 - Public upstream URLs, public package names, and well-known public images.
 - The project's own public identifiers, as the file shows them: its Go module and import paths, the owner and repository name inside them, published image names, and its API group domain, including keys, labels, and names derived from that domain.
@@ -24,7 +25,11 @@ Do not report:
 - Generic, reproducible names that the repository's own scripts or manifests create, such as a kind cluster name in a Makefile target, a default namespace like `<project>-system`, or `$PWD/bin/...` tool paths.
 - Users, paths, and directories that the product itself defines inside its own runtime images and Pods.
 - Generic role descriptions that name no specific environment, and hardware or software versions without a machine name.
-- The path of the reviewed file itself as the linter receives it, such as a checkout location under a home directory. Judge only what the file contains.
+- The path of the reviewed file itself as the linter receives it, such as a checkout location under a home directory. Judge only what the file contains. The checkout directory can be a worktree whose directory name differs from the module path; never compare import paths with the reviewed file's path. The module path declared in `go.mod`, every import under it, and every dependency listed in `go.mod` are public.
+- The project's API group domain from the kubebuilder `PROJECT` file and identifiers derived from it, such as the leader election ID `<hash>.<domain>`.
+- Users, home directories (such as `/home/agent`), UIDs and GIDs (such as `1000`), and mount points (such as a macOS VM shared-folder path) that the product, its images, or its VM runtime define.
+- Repository-relative source paths in comments.
 
 Synthetic values that tests and examples make up, such as short sequential or descriptive names, are not findings. If you cannot tell whether a value is real, report it only when it looks copied from a real environment, and say that you are unsure.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

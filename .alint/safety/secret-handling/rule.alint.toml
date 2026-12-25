@@ -6,7 +6,7 @@ A secret value exists only where it is used, and only for as long as it is neede
 
 Report a finding when the reviewed file shows a secret value, or a structure that contains one, flowing into such a place. A value counts as secret only when the code shows it: it comes from a secret source, or its name, type, or documentation marks it as a credential. Report only when you can point to that value, or a structure that holds it, reaching the place; name the line where it enters and the line where it leaves. Also report these cases:
 - Secrets compared in a way that leaks timing.
-- Output of a step that received secrets captured into a summary without redaction. Report this where the output is first captured, not where an existing summary is copied.
+- Raw stdout, stderr, or termination message of a process captured into a summary, status, or error without redaction, only when the reviewed file itself starts that process and the file shows a secret value (not a reference, path, or Secret name) reaching it. Anchor on the capture line. Copying an existing summary, diagnostic, or error string is never this case.
 - Access to secrets granted to workloads that run untrusted code beyond the objects they need.
 - Files with secret contents written with permissions that other users can read.
 
@@ -27,4 +27,9 @@ Do not report:
 - Tests with fake values.
 - Text that could hold a secret only in theory. Report only when a named secret source (Secret data, a token, a password, a key, or an environment variable read from a Secret) visibly reaches the sink.
 - A secret handed to the component that needs it, such as a volume mount, a process environment, a dial credential, or the caller that requested it.
+- Environment specs, devcontainer.json, workload specs, and other user-authored configuration documents, including printing them, writing them to temporary files, ConfigMaps, or stdout, and the output of commands that process them.
+- Errors returned by in-process components or interfaces (constructors, `Start`, `Ready`, `Serve`, `Stop`, health reports, checkout results), and status, log, or termination messages built from them: their text is not a secret unless the file builds it from a secret value. Copying such an error into a status or termination message is never a finding.
+- Secret file paths, mount paths, and token-file locations in arguments or manifests: they are references.
+- Error values from `encoding/json` and other decoders: they name types and offsets, not the decoded data.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

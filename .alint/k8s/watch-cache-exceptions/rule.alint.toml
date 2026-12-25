@@ -2,25 +2,28 @@ name = "watch-cache-exceptions"
 builtInAgent = "basic-structured"
 instruction = """
 Principle:
-A controller waits for objects through watches, reads from the informer cache, and writes status once at the end of a pass. Three exceptions cost API calls or wake-ups. Each is allowed only for a stated reason, written as a `NOTICE:` comment at the call, directly above it or its enclosing block, or on the constant or helper the call uses:
+A controller waits for objects through watches, reads from the informer cache, and writes status once at the end of a pass. Three exceptions cost API calls or wake-ups. Each is allowed only for a stated reason, written as a `NOTICE:` comment at the call or in one of the places listed under "Do not report":
 - A timed requeue (such as `RequeueAt`, `RequeueAfter`, or a returned retry delay) only waits for a real deadline (an idle timeout, a TTL or retention expiry, a grace period, a credential expiry, a recorded backoff) or for a system that cannot be watched (an in-Pod service, an RPC endpoint, a kind the controller may only get). The comment says which.
 - An uncached read (a call named `...Live`, such as `GetLive` or `ListLive`, or a `Get` or `List` called directly on an API reader or live reader; the pass's plain `Get` and `List` read the cache) only sits on the path right before an irreversible act: a delete, releasing a hold or lease, removing a finalizer or fence, creating a workload that must not run twice, or recording a permanent result. The comment names the act.
 - A status write in the middle of a pass (a write-ahead record) only keeps a fact that the cluster cannot give back after a crash. The comment names the crash it prevents.
 
 Report a finding when the reviewed file:
 - Requeues on a timer to check again for something a watch can report (a child's status, another object's readiness, a Pod phase), or has a timed requeue with no `NOTICE:` that names its deadline or unwatchable system.
-- Makes a direct uncached read call with no irreversible act following it on that path, or with no comment that names the act it protects. A live reader passed as an argument to a helper is not a read in the reviewed file.
+- Makes a direct uncached read call with no irreversible act following it on that path, or with no comment that names the act it protects. A direct uncached read is a call named `...Live` or `...LiveOf`, or `Get` or `List` on a value of type `client.Reader`, made in the reviewed file. Passing such a reader on to another helper is not a read. A `...Live` call whose name starts with an irreversible action (`Delete`, `Release`, `Remove`, `Expire`) is the act itself, not a read before one: do not report it.
 - Writes status in the middle of a pass with no `NOTICE:` that names the crash. Report this only when the reviewed file shows that the call writes status (a write-ahead call, or an update or patch of the status subresource).
 
 Report only a concrete call that breaks one of these; never advice about code that might be added later. Anchor the finding on the call. Say which exception it is and what is missing: the reason in a `NOTICE:`, or a watch that replaces the timer (name it).
 
 Do not report:
-- Calls whose `NOTICE:` names a deadline, an unwatchable system, an irreversible act, or a crash, even briefly; do not ask a `NOTICE:` that names its reason for more detail. This includes a `NOTICE:` that refers to another one ("see ..."). A `NOTICE:` only on a constant declared elsewhere does not count: each call carries its own.
-- Passing a live reader as an argument to a helper, or a helper that builds a gate or client around one: the helper owns the read and its act. Report only direct uncached read calls in the reviewed file.
+- A call whose reason (a deadline, an unwatchable system, an irreversible act, or a crash) is stated in a `NOTICE:` directly above it, in the doc comment of the function that contains it, at every call site of the unexported same-file helper that contains it, or at the act that follows it ("read live above"). This includes a `NOTICE:` that refers to another one ("see ..."). Do not ask a `NOTICE:` that names its reason for more detail.
+- A `return` of a duration, deadline, or blocked-error delay inside a helper. Judge the timed requeue only at the call that schedules it (`RequeueAt`, `RequeueAfter`, a `BlockFor`-style call), where its caller states the reason.
+- Generic plumbing that forwards a delay it did not choose, such as mapping a blocked error's retry delay to `RequeueAt`, or a helper that requeues at a deadline its caller passes in.
+- A call that passes a live reader (an argument such as `live`, `LiveReader()`, or an API reader) to another function, whatever that function does, or a helper that builds a gate or client around one: the helper owns the read and its act. Report only direct uncached read calls in the reviewed file.
 - Reads that have no cached form, such as Pod logs or other subresources.
 - Patches of the reconciled object's metadata or spec (annotations, finalizers, holder sets), and calls to helpers defined in another file whose kind of write you cannot see.
 - Returning an error so that the framework retries with backoff.
 - The reconcile framework's own implementation of these primitives, generated code, and tests.
-- A helper named `...Live`, or one that takes the reader as a parameter. Its signature states the uncached read, and its caller carries the reason.
+- Any code inside the definition of a function that takes a `client.Reader` parameter or whose name ends in `Live` or `LiveOf`: such helpers state the uncached read in their signature, and their callers carry the reason.
 - A cached read through the manager client, `Pass.Get`, or `Pass.List`.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

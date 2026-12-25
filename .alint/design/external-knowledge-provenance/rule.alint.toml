@@ -19,5 +19,8 @@ Do not report:
 - Constants or blocks that already have a pinned permalink or specification/man-page citation directly above them.
 - Generated code and tests.
 - The project's own constants, condition reasons, labels, and metric names.
-- Kubernetes and standard library typed values and well-known limits, such as `corev1` constants, signal numbers, or the 65535 port limit.
+- The project's own binary names, image-internal paths, field-index keys, and lookup-key prefixes.
+- POSIX conventions that need no citation, such as `/bin/sh` and the `--` end-of-options marker, and IANA ALPN identifiers such as `http/1.1`.
+- Kubernetes and standard library typed values and well-known limits, such as `corev1` constants, Linux capability names such as `ALL`, signal numbers, or the 65535 port limit.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

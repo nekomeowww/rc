@@ -385,3 +385,54 @@ func TestModule(t *testing.T) {
 		assert.True(t, p.listeners.Released(p.config.InternalListen), "the lifecycle listener must be closed when the hardware bind fails")
 	})
 }
+
+func TestStopGRPCServer(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// stopGRPCServer called srv.Stop() after the timeout and then waited for
+	// GracefulStop without a bound. Both wait for every accepted connection
+	// to finish its HTTP/2 handshake, which grpc-go bounds only by its
+	// connection timeout (120 seconds by default). A TCP client that
+	// connected and sent nothing held the device Module stop past its
+	// timeout and the Runner deadline.
+	//
+	// stopGRPCServer now runs Stop in the background and waits for it at
+	// most one more timeout.
+	t.Run("returns within its timeouts while a connection has not finished the HTTP/2 handshake", func(t *testing.T) {
+		t.Parallel()
+
+		const timeout = 50 * time.Millisecond
+
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		srv := grpc.NewServer()
+
+		go func() { _ = srv.Serve(listener) }()
+
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		// The server sends its SETTINGS frame and then waits for the client
+		// preface, which this client never sends.
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(moduleSettle)))
+		_, err = conn.Read(make([]byte, 1))
+		require.NoError(t, err, "the gRPC server did not start the HTTP/2 handshake")
+
+		stopped := make(chan struct{})
+
+		go func() {
+			stopGRPCServer(srv, timeout)
+			close(stopped)
+		}()
+
+		select {
+		case <-stopped:
+		case <-time.After(moduleSettle):
+			t.Fatal("stopGRPCServer did not return within its timeouts")
+		}
+	})
+}

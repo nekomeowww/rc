@@ -262,7 +262,7 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 		{
 			Name:        rcsupervisor.ModuleName,
 			Container:   podmanifest.RuntimeContainerName,
-			StopTimeout: supervisorStopShare(runtime.stopGrace),
+			StopTimeout: supervisor.StopTimeout(),
 			Requires:    []module.Name{lifecycleactions.ModuleName},
 			Core:        true,
 			Required:    true,

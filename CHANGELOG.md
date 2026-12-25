@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.63.2](https://github.com/nekomeowww/rc/compare/v0.63.1...v0.63.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.40.0 ([#632](https://github.com/nekomeowww/rc/issues/632)) ([d00850c](https://github.com/nekomeowww/rc/commit/d00850c5ec186df32f332a0f2549bbd0d643f9e5))
+
 ## [0.63.1](https://github.com/nekomeowww/rc/compare/v0.63.0...v0.63.1) (2026-12-23)
 
 

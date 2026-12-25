@@ -697,6 +697,12 @@ Nothing else changes. Given `--features` (the JSON of
     fingerprint and `x86Sim` settings. The hardware listener and
     `pauseWhenReady` are settings of the warm Pod, not of the plan, so they
     are not compared.
+  - R1: the Device entry of the manifest, without the warm Pod settings,
+    joins the plan fingerprint through `Workload.SettingsDigest`, so a
+    DeviceDefinition change to an x86sim setting (model, runtime build,
+    fidelity, display port, foldable, asset links) follows the update
+    policy. Devices without the device Module pass no digest and keep their
+    fingerprint.
   - RendererVersion is 3, so running Device Pods follow the update policy and
     version 2 warm Device Pods are recycled. The fingerprint is shared, so
     Workspace Pods move once too; the golden files change only in their

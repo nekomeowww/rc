@@ -33,8 +33,10 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
+	"github.com/nekomeowww/rc/pkg/utils/digest"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
 
@@ -311,10 +313,10 @@ func BuildPod(
 	return pod, nil
 }
 
-// runsDeviceModule reports whether the Device Pod of plan runs rc-kube run
+// runsDeviceModule reports whether the Device Pod of cfg runs rc-kube run
 // with the device Module. Other Pods run their image entrypoint.
-func runsDeviceModule(plan *RuntimePlan) bool {
-	return plan.RCKubeImage != "" && plan.Driver.X86Sim != nil
+func runsDeviceModule(cfg *managerconfig.ResolvedDeviceConfig) bool {
+	return cfg.RCKubeImage != "" && cfg.Driver.X86Sim != nil
 }
 
 // NewManifest returns the Pod Manifest of the Device Pod that plan decides,
@@ -323,11 +325,29 @@ func runsDeviceModule(plan *RuntimePlan) bool {
 // mounts; warm Pods have none. pauseWhenReady pauses the auto-started guest
 // once it is ready, for warm Pods.
 func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmanifest.Manifest {
-	if !runsDeviceModule(plan) {
+	entry := newDeviceEntry(plan.ResolvedDeviceConfig, hardware, pauseWhenReady)
+	if entry == nil {
 		return nil
 	}
 
-	x86 := plan.Driver.X86Sim
+	manifest := &podmanifest.Manifest{
+		APIVersion:  podmanifest.APIVersion,
+		Fingerprint: plan.Resolution.Plan.Fingerprint,
+		Device:      entry,
+	}
+
+	return manifest
+}
+
+// newDeviceEntry returns the Device entry of the Pod Manifest of a Device Pod
+// of cfg, or nil when the Pod runs its image entrypoint. It reads only cfg,
+// so the planner can fingerprint the entry before the resolver runs.
+func newDeviceEntry(cfg *managerconfig.ResolvedDeviceConfig, hardware bool, pauseWhenReady bool) *podmanifest.Device {
+	if !runsDeviceModule(cfg) {
+		return nil
+	}
+
+	x86 := cfg.Driver.X86Sim
 
 	displayPort := x86.DisplayPort
 	if displayPort <= 0 {
@@ -340,11 +360,11 @@ func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmani
 		AutoStart:         true,
 		PauseWhenReady:    pauseWhenReady,
 		X86Sim: &podmanifest.DeviceX86Sim{
-			Model:        cmp.Or(x86.Model, plan.Model),
-			RuntimeBuild: cmp.Or(x86.RuntimeBuild, plan.OSBuild),
+			Model:        cmp.Or(x86.Model, cfg.Model),
+			RuntimeBuild: cmp.Or(x86.RuntimeBuild, cfg.OSBuild),
 			Fidelity:     x86.Fidelity,
 			DisplayPort:  displayPort,
-			Foldable:     plan.Foldable,
+			Foldable:     cfg.Foldable,
 		},
 	}
 
@@ -353,7 +373,7 @@ func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmani
 		entry.HardwareTokenFile = accessTokenMountPath + "/" + DeviceTokenSecretKey
 	}
 
-	for _, asset := range plan.Assets {
+	for _, asset := range cfg.Assets {
 		if asset.MountPath != "" && asset.TargetPath != "" {
 			entry.X86Sim.AssetLinks = append(entry.X86Sim.AssetLinks, podmanifest.DeviceAssetLink{
 				Source: asset.MountPath,
@@ -362,11 +382,21 @@ func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmani
 		}
 	}
 
-	return &podmanifest.Manifest{
-		APIVersion:  podmanifest.APIVersion,
-		Fingerprint: plan.Resolution.Plan.Fingerprint,
-		Device:      entry,
+	return entry
+}
+
+// computeSettingsDigest returns the digest of the Device entry that a Device
+// Pod of cfg runs, without the settings of a warm Pod (hardware listener and
+// pause-when-ready), or "" when the Pod runs its image entrypoint. The
+// planner passes it to the resolver, so every value of the entry is covered
+// by the plan fingerprint (decision R1 of the Pod Modules design).
+func computeSettingsDigest(cfg *managerconfig.ResolvedDeviceConfig) (string, error) {
+	entry := newDeviceEntry(cfg, false, false)
+	if entry == nil {
+		return "", nil
 	}
+
+	return digest.SHA256JSONHex(entry)
 }
 
 // renderManifestArg returns the --manifest argument of the Device container,

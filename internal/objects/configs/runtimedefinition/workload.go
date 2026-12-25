@@ -47,6 +47,13 @@ type Workload struct {
 
 	// Features lists the Features the workload asks for.
 	Features []FeatureRequest
+
+	// SettingsDigest is a digest of the settings that reach the workload's
+	// Pod Manifest but are not Feature modes, such as the x86sim settings of
+	// a Device. It joins the plan fingerprint, so a change to these settings
+	// follows the update policy (decision R1 of the Pod Modules design).
+	// Empty leaves the fingerprint unchanged.
+	SettingsDigest string
 }
 
 // FeatureRequest is one Feature a workload asks for.

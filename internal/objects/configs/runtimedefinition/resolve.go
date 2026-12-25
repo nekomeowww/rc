@@ -330,11 +330,15 @@ func resolvePlan(in Input, candidates []*Definition) (*Plan, *Rejection) {
 		RuntimeClassName string
 		Definition       runtimedef.Definition
 		Features         []runtimedef.EnabledFeature
+		// Settings is omitted when empty, so a workload without manifest
+		// settings keeps its fingerprint.
+		Settings string `json:",omitempty"` //nolint:tagliatelle // the fingerprint keeps its Go field names
 	}{
 		RendererVersion:  RendererVersion,
 		RuntimeClassName: plan.RuntimeClassName,
 		Definition:       plan.Definition,
 		Features:         plan.Features,
+		Settings:         in.Workload.SettingsDigest,
 	})
 	if err != nil {
 		// NOTICE: the plan holds only JSON-safe Kubernetes value types, so

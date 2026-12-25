@@ -21,8 +21,6 @@ design note or ADR.
 | Item | What it is | Evidence |
 | --- | --- | --- |
 | Phase handlers | Each reconcile phase becomes a handler struct built by `NewXxxPhase() func(NewXxxPhaseParams) (*XxxPhase, error)`. A phase implements `PhaseHandler[S]` (`Observe`) and, optionally, `Actor[S]` (`Act`) and `Blocker[S]` (`Blocked`), found by type assertion. A table row keeps `Owns` and `Needs` and names its handler. `ObserveFunc` and `ActFunc` adapt tiny phases. `reconcilextest.NewPass` lets a test call one handler directly. Handler fields hold only long-lived dependencies; per-pass data stays in the pass state. The Workspace controller moves first, then the other controllers one at a time. | Today `Phase[S]` in `pkg/k8s/reconcilex/phase.go` is a struct of function fields. Done when no controller builds a `Phase` from function fields and the golden tests and API call counts are unchanged. |
-| Eager Docker start | Eager mode starts dockerd through `dockerd-entrypoint.sh`. Its dind script retries a failed `cgroup.subtree_control` write forever. The docker Module already performs the same nesting step with a retry limit, so eager mode can start `docker-init -- dockerd` like lazy mode. | `internal/k8s/podspec/docker.go` (eager branch), `internal/rckube/dockerd/cgroup.go`. |
-| Flaky ownership test | `TestOwnershipConflictWatches` (DeviceWarmPool GPU template case) failed twice under full-suite load and never in isolation (0 of 74 stress runs). | `internal/controllers/devices/watches_integration_test.go`. |
 
 ## Proposed slices
 
@@ -91,6 +89,24 @@ design) and the cgroup fix:
 - **Nesting result:** when the docker Module cannot nest the cgroup, it starts
   dockerd and logs a warning. The Runner can only attach a message to a Failed
   Module, so the Module table shows Running with no reason.
+
+### Docker sidecar steps that the image entrypoint used to do
+
+Both Docker modes now start `docker-init -- dockerd` and skip
+`dockerd-entrypoint.sh`. The docker Module performs the cgroup nesting step.
+Two other steps of the entrypoint are not ported yet:
+
+- **Stale PID files:** the entrypoint removes stale `docker*.pid` files before
+  dockerd starts. A dockerd that exits uncleanly and restarts in the same
+  container could find a PID file whose PID is now reused.
+- **Shared mount propagation:** the dind script runs `mount --make-rshared /`.
+  Without it, `docker run -v ...:rshared` inside the Workspace does not
+  propagate mounts.
+
+Evidence: the WORKAROUND comment in
+`internal/k8s/podspec/features/docker/docker.go` and `runDaemon` in
+`internal/rckube/dockerd/`. Port each step into the docker Module when a user
+needs it.
 
 ## Bugs
 

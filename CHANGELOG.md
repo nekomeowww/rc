@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.64.0](https://github.com/nekomeowww/rc/compare/v0.63.2...v0.64.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* reconcile with phase tables, resolve one RuntimeDefinition per workload, and run Pod Modules ([#636](https://github.com/nekomeowww/rc/issues/636))
+
+### Bug Fixes
+
+* **deps:** update module github.com/go-openapi/testify/v2 to v2.9.1 ([#642](https://github.com/nekomeowww/rc/issues/642)) ([405d792](https://github.com/nekomeowww/rc/commit/405d792066406e35bd4bb2b8f8c08a40ff8d925e))
+
+
+### Code Refactoring
+
+* reconcile with phase tables, resolve one RuntimeDefinition per workload, and run Pod Modules ([#636](https://github.com/nekomeowww/rc/issues/636)) ([405b1db](https://github.com/nekomeowww/rc/commit/405b1dbf204ea5e6e719486b75458cfaad322492))
+
 ## [0.63.2](https://github.com/nekomeowww/rc/compare/v0.63.1...v0.63.2) (2026-12-25)
 
 

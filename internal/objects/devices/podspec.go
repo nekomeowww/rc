@@ -36,6 +36,7 @@ import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
@@ -323,7 +324,9 @@ func runsDeviceModule(cfg *managerconfig.ResolvedDeviceConfig) bool {
 // or nil when the Pod runs its image entrypoint instead of the device
 // Module. hardware serves DeviceHardwareService with the access token the Pod
 // mounts; warm Pods have none. pauseWhenReady pauses the auto-started guest
-// once it is ready, for warm Pods.
+// once it is ready, for warm Pods. The manifest has a gpu entry when the plan
+// enables the gpu Feature, so its entries match status.runtime.features one
+// to one.
 func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmanifest.Manifest {
 	entry := newDeviceEntry(plan.ResolvedDeviceConfig, hardware, pauseWhenReady)
 	if entry == nil {
@@ -334,6 +337,14 @@ func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmani
 		APIVersion:  podmanifest.APIVersion,
 		Fingerprint: plan.Resolution.Plan.Fingerprint,
 		Device:      entry,
+	}
+
+	// NOTICE: the Device container has no gpu-cdi Module: the GPU reaches
+	// the container through its resource claim or extended resource. The
+	// entry records the decided mode only, and DockerCDI stays false, as a
+	// Device Pod has no Docker sidecar.
+	if mode, ok := plan.Resolution.Plan.FeatureMode(runtimedef.FeatureGPU); ok {
+		manifest.GPU = &podmanifest.GPU{Mode: runtimedef.GPUMode(mode)}
 	}
 
 	return manifest

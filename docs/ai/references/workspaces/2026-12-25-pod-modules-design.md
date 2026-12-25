@@ -697,6 +697,10 @@ Nothing else changes. Given `--features` (the JSON of
     fingerprint and `x86Sim` settings. The hardware listener and
     `pauseWhenReady` are settings of the warm Pod, not of the plan, so they
     are not compared.
+  - A Device whose plan enables the gpu Feature also gets a `gpu` entry with
+    the decided mode, so the manifest entries match `status.runtime.features`
+    one to one (section 7). The Device container has no `gpu-cdi` Module, so
+    the entry only records the mode.
   - R1: the Device entry of the manifest, without the warm Pod settings,
     joins the plan fingerprint through `Workload.SettingsDigest`, so a
     DeviceDefinition change to an x86sim setting (model, runtime build,

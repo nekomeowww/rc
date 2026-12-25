@@ -257,6 +257,50 @@ func TestBuildDevicePod(t *testing.T) {
 
 		assert.True(t, hasRCKubeVol, "expected rc-kube-bin OCI ImageVolume to be attached")
 	})
+
+	// ROOT CAUSE:
+	//
+	// NewManifest filled only the Device entry, also when the resolved plan
+	// enabled the gpu Feature. A GPU Device recorded gpu in
+	// status.runtime.features, but its Pod Manifest had no gpu entry, so
+	// EnabledFeatures() was empty, against the one-to-one rule of section 7
+	// of the Pod Modules design.
+	//
+	// NewManifest now adds a gpu entry with the decided mode.
+	t.Run("renders one manifest entry per enabled Feature", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		def.Spec.Defaults.GPU = &devicesv1alpha1.DeviceGPU{Count: 1}
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+			GPU: managerconfig.GPUConfig{
+				Mode: managerconfig.GPUModeDRA,
+				DRA: &managerconfig.GPUDRAConfig{
+					DeviceClassName: "vgpu.example.com",
+				},
+			},
+			Runtime: managerconfig.RuntimeConfig{RCKubeImage: testRCKubeImage},
+		}, nil, "")
+		require.NoError(t, err)
+
+		plan, err := PlanRuntime(store.Current(), managerconfig.DeviceInput{
+			Definition: def,
+			Device: &devicesv1alpha1.Device{
+				Namespace: testNamespace,
+				Name:      testDeviceOne,
+			},
+		})
+		require.NoError(t, err)
+
+		features := plan.Resolution.Runtime().Features
+		require.NotEmpty(t, features, "the plan enables the gpu Feature")
+
+		manifest := NewManifest(plan, true, false)
+		require.NotNil(t, manifest)
+		assert.Equal(t, features, manifest.EnabledFeatures())
+		require.Empty(t, manifest.Validate(nil))
+	})
 }
 
 // rcKubePlan plans the sample Device with an rc-kube image, so its Pod runs

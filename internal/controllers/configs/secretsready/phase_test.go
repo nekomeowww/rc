@@ -66,7 +66,7 @@ func newTestPhase(t *testing.T) *secretsready.Phase[*configsv1alpha1.Credential]
 func TestPhase(t *testing.T) {
 	t.Parallel()
 
-	t.Run("reports a missing Secret and looks for it again", func(t *testing.T) {
+	t.Run("reports a Secret that is still missing", func(t *testing.T) {
 		t.Parallel()
 
 		phase := newTestPhase(t)
@@ -79,6 +79,41 @@ func TestPhase(t *testing.T) {
 		observed, err = phase.Act(state)
 		require.NoError(t, err)
 		assert.Equal(t, configsv1alpha1.CredentialReasonSecretNotFound, observed.Reason())
+	})
+
+	// ROOT CAUSE:
+	//
+	// The missing-Secret test checked only that Observe and Act both report
+	// SecretNotFound, so an Act that skipped its live lookup and returned the
+	// cached observation passed it too. Such an Act would never find, or
+	// label, an unlabeled Secret that a label-filtered cache hides.
+	//
+	// The test now creates the Secret after Observe, where only the live
+	// lookup of Act can find it, and checks that Act labels it.
+	t.Run("labels a Secret that the cache missed after looking for it again", func(t *testing.T) {
+		t.Parallel()
+
+		phase := newTestPhase(t)
+		state, kubeClient := newTestState(t)
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.Equal(t, configsv1alpha1.CredentialReasonSecretNotFound, observed.Reason())
+
+		secret := &corev1.Secret{
+			Namespace: testNamespace,
+			Name:      testSecretName,
+			Data:      map[string][]byte{testSecretKey: []byte("value")},
+		}
+		require.NoError(t, kubeClient.Create(t.Context(), secret))
+
+		observed, err = phase.Act(state)
+		require.NoError(t, err)
+		assert.Equal(t, configsv1alpha1.CredentialReasonSecretLabeled, observed.Reason())
+
+		var labeled corev1.Secret
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(secret), &labeled))
+		assert.Contains(t, labeled.Labels, metadata.LabelSecretConsumer)
 	})
 
 	t.Run("labels a referenced Secret that has no cache label", func(t *testing.T) {

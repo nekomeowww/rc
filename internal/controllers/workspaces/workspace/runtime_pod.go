@@ -92,6 +92,15 @@ func (p *RuntimePhase) Observe(state *workspaceState) (reconcilex.Observation, e
 
 	switch {
 	case state.warmClaim != nil:
+		raw.Status.PodName = state.warmClaim.PodName
+		if raw.Status.RuntimeImage == "" {
+			raw.Status.RuntimeImage = ws.Plan.Image
+		}
+
+		if decision := state.decision(); decision != nil {
+			state.recordRuntime(decision.Runtime())
+		}
+
 		return reconcilex.Unhealthy(workspaceobj.ReasonStarting, "Adopted warm pool Pod %s", state.warmClaim.PodName), nil
 
 	case state.terminal != nil:

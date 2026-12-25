@@ -105,11 +105,13 @@ func (p *StoragePhase) Observe(state *workspaceState) (reconcilex.Observation, e
 		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
 	}
 
+	ws, raw := state.ws, state.raw()
+
 	if state.warmClaim != nil {
+		raw.Status.HomeVolumeClaimName = state.warmClaim.HomeClaimName
 		return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, "Adopted warm pool Home PVC %s", state.warmClaim.HomeClaimName), nil
 	}
 
-	ws, raw := state.ws, state.raw()
 	defer state.publishStorage()
 
 	if !ws.UsesHomePVC() {

@@ -42,6 +42,7 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex/reconcilextest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -144,7 +145,7 @@ func tryClaimWarmPool(
 	}
 
 	// Stands in for the status write at the end of the pass, which publishes
-	// what the ClaimWarmPod phase recorded.
+	// what StorageReady and RuntimeReady record for the claim.
 	before := ws.DeepCopy()
 	ws.Status.PodName = claim.PodName
 	ws.Status.HomeVolumeClaimName = claim.HomeClaimName
@@ -910,5 +911,52 @@ func TestClaimWarmPodPhase(t *testing.T) {
 		assert.True(t, observed.IsZero())
 		assert.Nil(t, state.warmClaim)
 		assert.Empty(t, state.raw().Status.PodName)
+	})
+	// ROOT CAUSE:
+	//
+	// ClaimWarmPod, a housekeeping phase, wrote status.podName,
+	// homeVolumeClaimName, runtimeImage, and runtime, which the phase table
+	// gives to StorageReady and RuntimeReady.
+	//
+	// Act now only adopts the warm Pod and records the claim in the pass
+	// state; the Observe steps of the owning phases publish it.
+	t.Run("leaves status.podName and homeVolumeClaimName to their owning phases", func(t *testing.T) {
+		t.Parallel()
+		f := newWarmClaimFixture(t, 1)
+		check := require.New(t)
+
+		pass := reconcilextest.NewPassFromClient(t, f.kube, f.ws)
+		state, err := f.reconciler(f.kube).newState(pass)
+		check.NoError(err)
+
+		resolvedPhase, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})
+		check.NoError(err)
+		_, err = resolvedPhase.Observe(state)
+		check.NoError(err)
+		check.True(state.planned)
+
+		claimPhase, err := NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})
+		check.NoError(err)
+
+		before := state.raw().Status.DeepCopy()
+		_, err = claimPhase.Act(state)
+		check.NoError(err)
+		check.NotNil(state.warmClaim)
+		assert.Equal(t, before, &state.raw().Status, "ClaimWarmPod owns no status field")
+
+		archiver, mounter, retries := newPhaseTestCollaborators(t)
+		storagePhase, err := NewStoragePhase()(NewStoragePhaseParams{Archiver: archiver, AdmissionRetries: retries})
+		check.NoError(err)
+		_, err = storagePhase.Observe(state)
+		check.NoError(err)
+		assert.Equal(t, state.warmClaim.HomeClaimName, state.raw().Status.HomeVolumeClaimName)
+
+		runtimePhase, err := NewRuntimePhase()(NewRuntimePhaseParams{Archiver: archiver, HotMounter: mounter, AdmissionRetries: retries})
+		check.NoError(err)
+		_, err = runtimePhase.Observe(state)
+		check.NoError(err)
+		assert.Equal(t, state.warmClaim.PodName, state.raw().Status.PodName)
+		assert.Equal(t, state.ws.Plan.Image, state.raw().Status.RuntimeImage)
+		assert.NotNil(t, state.raw().Status.Runtime)
 	})
 }

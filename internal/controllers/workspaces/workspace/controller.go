@@ -189,6 +189,8 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 			Handler: may.May(NewExecutorUseLeasesPhase()(NewExecutorUseLeasesPhaseParams{})),
 		},
 		// Plans the platform, Environments, and the RuntimeDefinition.
+		// status.environments belongs here. It also refreshes
+		// status.runtime.skipped when the skipped RuntimeDefinitions change.
 		{
 			Owns:    runtimeResolved,
 			Handler: may.May(NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})),
@@ -206,14 +208,18 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 			Name:    "RecoverTerminalRuntime",
 			Handler: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})),
 		},
-		// Adopts a warm pool Pod before provisioning a new Home PVC.
+		// Adopts a warm pool Pod before provisioning a new Home PVC. It
+		// writes no status field: the Observe steps of StorageReady and
+		// RuntimeReady publish the claim.
 		{
 			Name:    "ClaimWarmPod",
 			Needs:   []string{runtimeResolved},
 			Handler: may.May(NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})),
 		},
 		// The Home PVC: provisioning, archive restore, fallback, resize.
-		// status.homeVolumeClaimName and homeStorageCapacity belong here.
+		// status.homeVolumeClaimName and homeStorageCapacity belong here,
+		// also for a warm pool claim. It writes status.storageArchive when
+		// it finalizes the archive of a missing Home.
 		{
 			Owns:  storageReady,
 			Needs: []string{runtimeResolved},
@@ -223,8 +229,9 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 			})),
 		},
 		// Stops the runtime and archives the Home when desiredState is
-		// Suspended. status.storageArchive belongs here and to
-		// RuntimeReady, which prepares a wake.
+		// Suspended. status.storageArchive belongs here; StorageReady and
+		// RuntimeReady also write it. Releasing the mount reservations of
+		// a stopped runtime clears status.podName and allocatedResources.
 		{
 			Owns: suspended,
 			Handler: may.May(NewSuspendedPhase()(NewSuspendedPhaseParams{
@@ -233,7 +240,11 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 			})),
 		},
 		// The runtime Pod. status.podName, runtime, runtimeImage,
-		// dataPlane, and dockerVolumeClaimName belong here.
+		// dataPlane, and dockerVolumeClaimName belong here, also for a warm
+		// pool claim. It writes status.storageArchive when it prepares a
+		// wake and when it marks the archive active on a running Pod, and
+		// clears status.podName and allocatedResources when it replaces the
+		// Pod.
 		{
 			Owns:  runtimeReady,
 			Needs: []string{runtimeResolved, dependenciesReady, storageReady, suspended},
@@ -249,7 +260,8 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 			Needs:   []string{runtimeResolved, dependenciesReady, runtimeReady},
 			Handler: may.May(NewMountsPhase()(NewMountsPhaseParams{HotMounter: r.hotMounter})),
 		},
-		// status.allocatedResources belongs here.
+		// status.allocatedResources belongs here; Suspended and
+		// RuntimeReady clear it when they remove the runtime Pod.
 		{
 			Owns:    workspacesv1alpha1.WorkspaceConditionResourcesResizing,
 			Needs:   []string{runtimeReady},

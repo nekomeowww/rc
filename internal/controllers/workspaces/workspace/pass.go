@@ -64,7 +64,8 @@ type workspaceState struct {
 	// homeErr is the conflict found while resolving the Home PVC.
 	homeErr error
 	// warmClaim is the warm pool Pod adopted by this pass. Phases after the
-	// adoption wait for the cache to show it.
+	// adoption wait for the cache to show it; the Observe steps of
+	// StorageReady and RuntimeReady publish it to status.
 	warmClaim *workspace.WarmClaim
 	// terminal is the diagnosis of a runtime Pod that finished or failed.
 	terminal *workspaceobj.TerminalRuntimePlan

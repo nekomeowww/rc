@@ -39,7 +39,8 @@ func NewClaimWarmPodPhase() func(NewClaimWarmPodPhaseParams) (*ClaimWarmPodPhase
 }
 
 // Act adopts a warm pool Pod and its Home PVC for a Workspace that
-// has neither a runtime Pod nor a Home PVC.
+// has neither a runtime Pod nor a Home PVC, and records the claim in the
+// pass state. It writes no status field.
 func (p *ClaimWarmPodPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw := state.raw()
 	if !state.planned || state.ws.DesiredSuspended() || state.ws.Pod != nil || state.ws.Home != nil || raw.Status.PodName != "" {
@@ -51,16 +52,10 @@ func (p *ClaimWarmPodPhase) Act(state *workspaceState) (reconcilex.Observation, 
 		return reconcilex.Observation{}, err
 	}
 
+	// The Observe steps of StorageReady and RuntimeReady publish the claim to
+	// status: they own status.homeVolumeClaimName, podName, runtimeImage,
+	// and runtime.
 	state.warmClaim = claim
-	raw.Status.PodName = claim.PodName
-	raw.Status.HomeVolumeClaimName = claim.HomeClaimName
-	if raw.Status.RuntimeImage == "" {
-		raw.Status.RuntimeImage = state.ws.Plan.Image
-	}
-
-	if decision := state.decision(); decision != nil {
-		state.recordRuntime(decision.Runtime())
-	}
 
 	return reconcilex.Observation{}, nil
 }

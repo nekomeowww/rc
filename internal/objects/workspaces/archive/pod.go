@@ -612,7 +612,7 @@ func BuildPushJob(
 			GID:            podspec.AgentUserID,
 			ReadOnly:       true,
 		}
-		mountSidecar, mountVol := blockMount.Sidecar()
+		mountSidecar, mountVol := podspec.NewMountBlockContainer(blockMount)
 		bridgeVol := k8spodspec.FromVolume(mountVol)
 		initContainers = append(initContainers, k8spodspec.FromContainer(mountSidecar, homeVol, bridgeVol))
 		homeAttach = bridgeVol.Mount(
@@ -712,7 +712,7 @@ func BuildRestoreJob(
 			GID:            podspec.AgentUserID,
 			ReadOnly:       false,
 		}
-		mountSidecar, mountVol := blockMount.Sidecar()
+		mountSidecar, mountVol := podspec.NewMountBlockContainer(blockMount)
 		bridgeVol := k8spodspec.FromVolume(mountVol)
 		initContainers = append(initContainers, k8spodspec.FromContainer(mountSidecar, homeVol, bridgeVol))
 		homeAttach = bridgeVol.Mount(

@@ -709,7 +709,7 @@ func (runtime Runtime) linuxBlockMountWiring(
 			Resources:     ptr.To(blockSidecarResources),
 		}
 		homeBlock = &bm
-		mountHomeSidecar, homeMountVolume := bm.Sidecar()
+		mountHomeSidecar, homeMountVolume := NewMountBlockContainer(bm)
 		initContainers = append(initContainers, mountHomeSidecar)
 		volumes = append(volumes, homeMountVolume)
 		homeMount = bm.ConsumerMount(false)
@@ -732,7 +732,7 @@ func (runtime Runtime) linuxBlockMountWiring(
 			bm.Resources = &stripped
 		}
 
-		mountSidecar, bridgeVol := bm.Sidecar()
+		mountSidecar, bridgeVol := NewMountBlockContainer(bm)
 		initContainers = append(initContainers, mountSidecar)
 		volumes = append(volumes, bridgeVol)
 		consumerMounts = append(consumerMounts, bm.ConsumerMount(bm.ReadOnly))
@@ -1165,7 +1165,7 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 				GID:           AgentUserID,
 				Resources:     ptr.To(blockmount.SidecarResourcesForPod(intent.Resources, false)),
 			}
-			mountSidecar, bridgeVol := bm.Sidecar()
+			mountSidecar, bridgeVol := NewMountBlockContainer(bm)
 			initContainers = append(initContainers, mountSidecar)
 			volumes = append(volumes, bridgeVol)
 			container.VolumeMounts[0] = bm.ConsumerMount(false)

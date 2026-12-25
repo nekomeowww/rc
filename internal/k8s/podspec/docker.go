@@ -342,21 +342,11 @@ func dockerSidecarWiring(
 		// Keeping the block device exclusively on one Native Sidecar avoids
 		// Cloud Hypervisor flock / VirtioBlkPciMatcher races between a one-shot
 		// formatter initContainer and the docker sidecar.
-		blockSidecarResources := blockmount.SidecarResourcesForPod(intent.Resources, usePodLevel)
-		bm := blockmount.BlockMount{
-			Name:           dockerBlockMountName,
-			PVCVolumeName:  dockerDataVolumeName,
-			MountPath:      dockerBlockDataRoot,
-			MountParentDir: dockerBlockParentDir,
-			RCKubeImage:    intent.RCKubeImage,
-			UID:            -1,
-			GID:            -1,
-			Resources:      ptr.To(blockSidecarResources),
-		}
-		mountSidecar, bridgeVol := bm.Sidecar()
+		mountSidecar, bridgeVol, dataMount := NewMountDockerDataContainer(intent.RCKubeImage,
+			blockmount.SidecarResourcesForPod(intent.Resources, usePodLevel))
 		initContainers = append(initContainers, mountSidecar)
 		volumes = append(volumes, bridgeVol)
-		sidecarMounts = append(sidecarMounts, bm.ConsumerMount(false))
+		sidecarMounts = append(sidecarMounts, dataMount)
 	} else {
 		sidecarMounts = append(sidecarMounts, corev1.VolumeMount{
 			Name:      dockerDataVolumeName,

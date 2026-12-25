@@ -268,7 +268,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 			GID:           AgentUserID,
 			Resources:     ptr.To(blockmount.SidecarResourcesForPod(intent.Resources, false)),
 		}
-		mountSidecar, bridgeVol := bm.Sidecar()
+		mountSidecar, bridgeVol := NewMountBlockContainer(bm)
 		initContainers = append(initContainers, mountSidecar)
 		volumes = append(volumes, bridgeVol)
 		applyMounts[0] = bm.ConsumerMount(false)

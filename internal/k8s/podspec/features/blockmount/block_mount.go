@@ -22,25 +22,17 @@ package blockmount
 
 import (
 	"cmp"
-	"fmt"
 	"path"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/utils/ptr"
 
-	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
-const (
-	rcKubeImageExecutable = podmanifest.RCKubeImageExecutable
-	mountBlockSubcommand  = podmanifest.MountBlockSubcommand
-	bridgeSizeBytes       = 4 << 20
-)
-
 // BlockMount describes one Block-mode PVC mounted into a Linux Pod through a
-// privileged `rc-kube mount-block` Native Sidecar and a guest-tmpfs bridge
+// privileged `rc-kube mount-block` Native Sidecar (built by
+// podspec.NewMountBlockContainer) and a guest-tmpfs bridge
 // EmptyDir. Each distinct Name yields collision-free container, device, bridge
 // volume, and ready-marker names so one Pod can attach multiple Block volumes
 // (for example "home", "cache", or prefix/data disks).
@@ -132,92 +124,6 @@ func (m BlockMount) ParentDir() string {
 // once MountPath is mounted.
 func (m BlockMount) ReadyFilePath() string {
 	return path.Join(m.ParentDir(), ".rc-mount-"+m.Name+"-ready")
-}
-
-// Sidecar builds the Native Sidecar and guest-tmpfs bridge EmptyDir that
-// format (if needed), mount, resize, and hold this Block PVC until Pod
-// termination.
-//
-// Why a guest-tmpfs parent directory is used:
-//   - Linux mount propagation propagates mounts made *inside* a shared mount
-//     point (e.g. mounting ext4 at /home/agent inside /home).
-//   - Under Kata microVMs, standard emptyDir is backed by virtiofs, whereas
-//     StorageMediumMemory uses guest tmpfs where mount propagation works
-//     natively inside the guest kernel.
-func (m BlockMount) Sidecar() (corev1.Container, corev1.Volume) {
-	parentDir := m.ParentDir()
-	readyFile := m.ReadyFilePath()
-	bridgeSize := resource.NewQuantity(bridgeSizeBytes, resource.BinarySI)
-
-	bridgeVolume := corev1.Volume{
-		Name: m.BridgeVolumeName(),
-		EmptyDir: &corev1.EmptyDirVolumeSource{
-			Medium:    corev1.StorageMediumMemory,
-			SizeLimit: bridgeSize,
-		},
-	}
-
-	args := []string{
-		mountBlockSubcommand,
-		"--block-device=" + m.DevicePath(),
-		"--mount-path=" + m.MountPath,
-		"--ready-file=" + readyFile,
-	}
-	if m.ReadOnly {
-		args = append(args, "--read-only")
-	} else {
-		args = append(args,
-			fmt.Sprintf("--uid=%d", m.UID),
-			fmt.Sprintf("--gid=%d", m.GID),
-		)
-	}
-
-	bidirectional := corev1.MountPropagationBidirectional
-	restartAlways := corev1.ContainerRestartPolicyAlways
-
-	volumeMounts := []corev1.VolumeMount{
-		{
-			Name:             m.BridgeVolumeName(),
-			MountPath:        parentDir,
-			MountPropagation: &bidirectional,
-		},
-	}
-
-	sidecarResources := DefaultSidecarResources()
-	if m.Resources != nil {
-		sidecarResources = *m.Resources.DeepCopy()
-	}
-
-	sidecar := corev1.Container{
-		Name:          m.ContainerName(),
-		Image:         m.RCKubeImage,
-		RestartPolicy: &restartAlways,
-		Command:       []string{rcKubeImageExecutable},
-		Args:          args,
-		Resources:     sidecarResources,
-		VolumeDevices: []corev1.VolumeDevice{m.RawDevice()},
-		VolumeMounts:  volumeMounts,
-		StartupProbe: &corev1.Probe{
-			Exec: &corev1.ExecAction{
-				Command: []string{
-					"test",
-					"-f",
-					readyFile,
-				},
-			},
-			PeriodSeconds:    1,
-			TimeoutSeconds:   2,
-			FailureThreshold: 60,
-		},
-		SecurityContext: &corev1.SecurityContext{
-			Privileged:   ptr.To(true),
-			RunAsNonRoot: ptr.To(false),
-			RunAsUser:    ptr.To[int64](0),
-			RunAsGroup:   ptr.To[int64](0),
-		},
-	}
-
-	return sidecar, bridgeVolume
 }
 
 // ConsumerMount returns the HostToContainer mount at ParentDir so sibling

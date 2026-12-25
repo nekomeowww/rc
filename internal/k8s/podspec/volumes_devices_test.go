@@ -183,4 +183,29 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 		require.Error(t, err)
 		assert.EqualError(t, err, "darwin Workspace runtimes do not support device attachments")
 	})
+
+	t.Run("rejects DevicesSecretName on Hyper-V VM", func(t *testing.T) {
+		t.Parallel()
+
+		runtime, err := Resolve(Target{
+			OS: corev1.Windows,
+			Placement: Placement{
+				NodeSelector: map[string]string{
+					VirtualKubeletProviderKey: HyperVVirtualKubeletProvider,
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		_, err = runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata: metav1.ObjectMeta{
+				Name:      "ws-hyperv",
+				Namespace: testNamespace,
+			},
+			Image:             "example.com/rc/win11:base",
+			DevicesSecretName: devicesSecret,
+		})
+		require.Error(t, err)
+		assert.EqualError(t, err, "device attachments require a runtime that supports device mounts")
+	})
 }

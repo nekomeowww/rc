@@ -67,7 +67,10 @@ func ValidateSecretKey(
 
 // ResolveWorkspaceCredentials resolves Workspace-scoped AgentCredentialRefs and
 // CredentialRefs into Pod credential Secret volumes, mounts, and environment
-// variables. It reads only from kube.
+// variables. Runtimes without projection support (such as Darwin and Hyper-V
+// VMs) still validate all referenced credentials and Secret keys and preserve
+// literal Process environment variables, while omitting Kubernetes Secret
+// volumes and mounts. It reads only from kube.
 func ResolveWorkspaceCredentials(
 	ctx context.Context, kube client.Reader,
 	namespace string,
@@ -76,9 +79,10 @@ func ResolveWorkspaceCredentials(
 	platform podspec.Runtime,
 ) (PodCredentials, error) {
 	projection := credentialProjection{
-		runtime: platform,
-		paths:   make(map[string]string),
-		envs:    make(map[string]string),
+		runtime:        platform,
+		projectVolumes: runtimeCapabilities(platform).SupportsProjections,
+		paths:          make(map[string]string),
+		envs:           make(map[string]string),
 	}
 
 	err := resolveAgentCredentials(ctx, kube, namespace, agentRefs, &projection)
@@ -97,9 +101,18 @@ func ResolveWorkspaceCredentials(
 type credentialProjection struct {
 	PodCredentials
 
-	runtime podspec.Runtime
-	paths   map[string]string
-	envs    map[string]string
+	runtime        podspec.Runtime
+	projectVolumes bool
+	paths          map[string]string
+	envs           map[string]string
+}
+
+func (p *credentialProjection) appendSecretFile(volumeName string, ref configsv1alpha1.SecretKeyReference, itemPath, mountPath string) {
+	if !p.projectVolumes {
+		return
+	}
+
+	p.AppendSecretFile(volumeName, ref, itemPath, mountPath)
 }
 
 func (p *credentialProjection) claimPath(mountPath, credName string) error {
@@ -158,7 +171,7 @@ func resolveAgentCredentials(
 		}
 
 		seenAgents.Insert(agentCred.Spec.Agent)
-		projection.AppendSecretFile(fmt.Sprintf("agent-cred-%d", index), agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
+		projection.appendSecretFile(fmt.Sprintf("agent-cred-%d", index), agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
 	}
 
 	return nil
@@ -230,7 +243,7 @@ func projectProcessCredential(
 			return err
 		}
 
-		projection.AppendSecretFile(fmt.Sprintf("cred-%d-file-%d", credIndex, fileIndex), file.DataRef, "data", file.MountPath)
+		projection.appendSecretFile(fmt.Sprintf("cred-%d-file-%d", credIndex, fileIndex), file.DataRef, "data", file.MountPath)
 	}
 
 	for _, envVar := range spec.Envs {
@@ -293,8 +306,8 @@ func projectSSHPrivateKeyCredential(
 		return err
 	}
 
-	projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-key", credIndex), spec.PrivateKeyRef, "id_key", keyPath)
-	projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-kh", credIndex), spec.KnownHostsRef, "known_hosts", knownHostsPath)
+	projection.appendSecretFile(fmt.Sprintf("cred-%d-ssh-key", credIndex), spec.PrivateKeyRef, "id_key", keyPath)
+	projection.appendSecretFile(fmt.Sprintf("cred-%d-ssh-kh", credIndex), spec.KnownHostsRef, "known_hosts", knownHostsPath)
 
 	return nil
 }

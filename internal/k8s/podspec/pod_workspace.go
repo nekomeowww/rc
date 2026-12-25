@@ -163,7 +163,11 @@ func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1
 	}
 
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
-	volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
+
+	if !runtime.IsHyperVVM() {
+		volumes = append(volumes, slices.Clone(intent.AdditionalVolumes)...)
+	}
+
 	volumes = append(volumes, lxcfsVolumeList...)
 
 	if !runtime.IsHyperVVM() {
@@ -190,6 +194,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 	if runtime.os == Darwin {
 		return runtime.darwinWorkspacePod(intent, rendered)
+	}
+
+	if intent.DevicesSecretName != "" && !runtime.SupportsDevicesMount() {
+		return nil, errors.New("device attachments require a runtime that supports device mounts")
 	}
 
 	volumes, lxcfsMounts, usesHomeVolume, err := runtime.workspaceBaseVolumes(intent)
@@ -249,7 +257,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		)
 	}
 
-	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
+	if !runtime.IsHyperVVM() {
+		mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
+	}
+
 	mounts = append(mounts, additionalBlockMounts...)
 	dockerSharedMounts := slices.Clone(mounts)
 	mounts = append(mounts, lxcfsMounts...)

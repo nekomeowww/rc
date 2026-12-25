@@ -334,15 +334,25 @@ func TestOwnershipConflictWatches(t *testing.T) {
 		tmpl := templates.Items[0].DeepCopy()
 		takeOver(t, c, tmpl)
 
-		// The pool reports the conflict once it needs the template again.
-		var pods corev1.PodList
-		require.NoError(t, c.List(t.Context(), &pods, client.InNamespace(ns)))
-
-		for i := range pods.Items {
-			require.NoError(t, c.Delete(t.Context(), &pods.Items[i], client.GracePeriodSeconds(0)))
-		}
-
+		// The pool reports the conflict once it needs the template again,
+		// that is, when it has to create a warm replica. Delete its replicas
+		// on every poll, not once: the pool may still be creating the first
+		// replica after the template, and its cache may still show the
+		// template it controlled when the deletion wakes it. Either way it
+		// creates a replica without reporting the conflict and then has
+		// nothing left to do.
 		require.Eventually(t, func() bool {
+			var pods corev1.PodList
+			if c.List(context.Background(), &pods, client.InNamespace(ns)) != nil {
+				return false
+			}
+
+			for i := range pods.Items {
+				if client.IgnoreNotFound(c.Delete(context.Background(), &pods.Items[i], client.GracePeriodSeconds(0))) != nil {
+					return false
+				}
+			}
+
 			return conditionReason(c, pool, func() []metav1.Condition { return pool.Status.Conditions }, devicesv1alpha1.DeviceWarmPoolConditionReplicasReady)() == "GPUTemplateUnavailable"
 		}, waitTimeout, waitInterval, "the pool reports the conflict")
 

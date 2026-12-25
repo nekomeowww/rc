@@ -45,7 +45,9 @@ import (
 func TestController(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, newController(new(DeviceWarmPoolReconciler)).Validate())
+	ctl, err := newController(new(DeviceWarmPoolReconciler))
+	require.NoError(t, err)
+	require.NoError(t, ctl.Validate())
 }
 
 // poolHarness runs one DeviceWarmPool against a fake API server. The

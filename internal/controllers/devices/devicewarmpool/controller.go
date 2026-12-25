@@ -82,33 +82,43 @@ var definitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWarmPool]{
 
 // newController returns the DeviceWarmPool phase table. Each row names the
 // file of the phase and the status fields it owns.
-func newController(r *DeviceWarmPoolReconciler) *reconcilex.Controller[*devicesv1alpha1.DeviceWarmPool, *pass] {
+func newController(reconciler *DeviceWarmPoolReconciler) (*reconcilex.Controller[*devicesv1alpha1.DeviceWarmPool, *pass], error) {
+	runtimeResolved, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{Config: reconciler.Config, RCKubeImage: reconciler.RCKubeImage})
+	if err != nil {
+		return nil, err
+	}
+
+	replicas, err := NewReplicasPhase()(NewReplicasPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
 	return reconcilex.NewController[*devicesv1alpha1.DeviceWarmPool, *pass](
 		conditionSet,
 		func(pool *devicesv1alpha1.DeviceWarmPool) *[]metav1.Condition {
 			return &pool.Status.Conditions
 		},
-		r.newPass,
+		reconciler.newPass,
 		[]*reconcilex.Phase[*pass]{
 			// definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved,
-				Observe: observeDefinition,
+				Handler: reconcilex.ObserveFunc[*pass](observeDefinition),
 			},
 			// runtime_resolved.go: plans the replicas through the shared
 			// resolver, with the pool key the claiming Devices compare.
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved,
 				Needs:   []string{devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved},
-				Observe: observeRuntimeResolved,
+				Handler: runtimeResolved,
 			},
 			// recycle.go: deletes terminal, outdated, and surplus idle warm
 			// Pods with the companions the pool still controls. It runs
 			// while the runtime is rejected, so a pool scaled to zero still
 			// drains.
 			{
-				Name: "Recycle",
-				Act:  recycle,
+				Name:    "Recycle",
+				Handler: reconcilex.ActFunc[*pass](recycle),
 			},
 			// replicas_ready.go: the GPU ResourceClaimTemplate and the
 			// missing warm replicas. Owns status.totalReplicas and
@@ -116,14 +126,13 @@ func newController(r *DeviceWarmPoolReconciler) *reconcilex.Controller[*devicesv
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionReplicasReady,
 				Needs:   []string{devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved},
-				Observe: observeReplicas,
-				Act:     scaleUp,
+				Handler: replicas,
 			},
 		},
 		reconcilex.WithObservedGeneration(func(pool *devicesv1alpha1.DeviceWarmPool) *int64 {
 			return &pool.Status.ObservedGeneration
 		}),
-	)
+	), nil
 }
 
 // DeviceWarmPoolReconciler maintains pre-booted, optionally paused standby
@@ -257,10 +266,16 @@ func (r *DeviceWarmPoolReconciler) build() (*reconcilex.Reconciler[*devicesv1alp
 
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(r.Scheme))
 
+		ctl, err := newController(r)
+		if err != nil {
+			r.buildErr = fmt.Errorf("build DeviceWarmPool phase handlers: %w", err)
+			return
+		}
+
 		r.reconciler, r.buildErr = reconcilex.New(
 			"devicewarmpool",
 			kube,
-			newController(r),
+			ctl,
 			reconcilex.WithClock(r.Clock),
 			reconcilex.WithEventRecorder(r.Recorder),
 			r.hooks,

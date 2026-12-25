@@ -34,9 +34,23 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// observeReplicas counts the available warm Pods and how many are Ready.
+// ReplicasPhase owns ReplicasReady: the GPU ResourceClaimTemplate and the
+// missing warm replicas.
+type ReplicasPhase struct{}
+
+// NewReplicasPhaseParams are the dependencies of ReplicasPhase: it has none.
+type NewReplicasPhaseParams struct{}
+
+// NewReplicasPhase returns the constructor of ReplicasPhase.
+func NewReplicasPhase() func(NewReplicasPhaseParams) (*ReplicasPhase, error) {
+	return func(NewReplicasPhaseParams) (*ReplicasPhase, error) {
+		return &ReplicasPhase{}, nil
+	}
+}
+
+// Observe counts the available warm Pods and how many are Ready.
 // Owns status.totalReplicas and status.readyReplicas.
-func observeReplicas(run *pass) (reconcilex.Observation, error) {
+func (p *ReplicasPhase) Observe(run *pass) (reconcilex.Observation, error) {
 	pool := run.Object()
 	desired := max(pool.Spec.Replicas, 0)
 
@@ -54,11 +68,11 @@ func observeReplicas(run *pass) (reconcilex.Observation, error) {
 	return reconcilex.Healthy(reasonReady, "%d/%d warm replicas ready", ready, desired), nil
 }
 
-// scaleUp creates the warm replicas missing from spec.replicas, after the
+// Act creates the warm replicas missing from spec.replicas, after the
 // GPU ResourceClaimTemplate they reference. The count comes from Pass.List,
 // which includes this controller's own creates the cache does not show yet,
 // so a lagging cache never adds an extra replica.
-func scaleUp(run *pass) (reconcilex.Observation, error) {
+func (p *ReplicasPhase) Act(run *pass) (reconcilex.Observation, error) {
 	desired := int(max(run.Object().Spec.Replicas, 0))
 	if len(run.available) >= desired {
 		return reconcilex.Observation{}, nil
@@ -80,7 +94,7 @@ func scaleUp(run *pass) (reconcilex.Observation, error) {
 		run.available = append(run.available, *pod)
 	}
 
-	return observeReplicas(run)
+	return p.Observe(run)
 }
 
 // ensureGPUTemplate creates the pool's GPU ResourceClaimTemplate, and

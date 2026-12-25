@@ -272,8 +272,8 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		// Deleting a foreign Pod or PVC that takes a child's name ends a
 		// BuildPodConflict, EditorPodConflict, or VolumeClaimConflict. Owns
 		// maps only children the Environment controls.
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(childNameMapper), builder.WithPredicates(foreignDeletes())).
-		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(childNameMapper), builder.WithPredicates(foreignDeletes())).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(childNameMapper), builder.WithPredicates(childNameDeletes())).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(childNameMapper), builder.WithPredicates(childNameDeletes())).
 		Named(controllerName).
 		Complete(r)
 }
@@ -490,18 +490,19 @@ func extractChildNames(env *workspacesv1alpha1.WorkspaceEnvironment) []string {
 	}))
 }
 
-// foreignDeletes passes the deletion of an object no WorkspaceEnvironment
-// controls. Owns already maps the children an Environment controls.
-func foreignDeletes() predicate.Predicate {
+// childNameDeletes passes every deletion to the child-name index, which
+// wakes each WorkspaceEnvironment the deleted name blocked.
+//
+// NOTICE: deletions of objects that an Environment controls pass too. Owns
+// wakes only their owner, and a child name that another Environment's
+// object holds blocks a different Environment. The owner may be enqueued
+// twice; the workqueue merges the requests.
+func childNameDeletes() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
 		UpdateFunc:  func(event.UpdateEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
-		DeleteFunc: func(deleted event.DeleteEvent) bool {
-			owner := metav1.GetControllerOf(deleted.Object)
-
-			return owner == nil || owner.Kind != environmentKind || owner.APIVersion != workspacesv1alpha1.GroupVersion.String()
-		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
 	}
 }
 

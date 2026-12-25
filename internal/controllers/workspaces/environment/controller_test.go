@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -1109,5 +1110,53 @@ func TestReconcileWorkspaceEnvironment(t *testing.T) {
 			require.NoError(t, kubeClient.List(ctx, pvcs, client.InNamespace(testNamespace)))
 			assert.NotEmpty(t, pvcs.Items, "current PVC reconciliation must not be starved while waiting on EditorIdleTimeout")
 		})
+	})
+}
+
+func TestChildNameDeletes(t *testing.T) {
+	t.Parallel()
+
+	controlled := func(kind string) *corev1.PersistentVolumeClaim {
+		isController := true
+
+		return &corev1.PersistentVolumeClaim{
+			Name:      "shared-name",
+			Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: workspacesv1alpha1.GroupVersion.String(),
+				Kind:       kind,
+				Name:       "other",
+				UID:        "other-uid",
+				Controller: &isController,
+			}}}
+	}
+
+	// ROOT CAUSE:
+	//
+	// The child-name watch passed only deletions of objects no
+	// WorkspaceEnvironment controls. When an object that another
+	// Environment controls held a child name, the blocked Environment
+	// reported a conflict, and the deletion of that object woke only its
+	// owner, so the blocked Environment never retried.
+	//
+	// The watch now passes every deletion to the child-name index.
+	t.Run("passes the deletion of an object another Environment controls", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, childNameDeletes().Delete(event.DeleteEvent{Object: controlled(environmentKind)}))
+	})
+
+	t.Run("passes the deletion of an object no Environment controls", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, childNameDeletes().Delete(event.DeleteEvent{Object: new(corev1.Pod)}))
+	})
+
+	t.Run("drops creates and updates", func(t *testing.T) {
+		t.Parallel()
+
+		obj := controlled(environmentKind)
+		assert.False(t, childNameDeletes().Create(event.CreateEvent{Object: obj}))
+		assert.False(t, childNameDeletes().Update(event.UpdateEvent{ObjectOld: obj, ObjectNew: obj}))
 	})
 }

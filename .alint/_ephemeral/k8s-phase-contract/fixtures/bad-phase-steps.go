@@ -9,9 +9,13 @@ type Condition struct{ Type, Status, Reason string }
 type Phase[S any] struct {
 	Owns    string
 	Needs   []string
-	Observe func(S) (Observation, error)
-	Act     func(S) (Observation, error)
+	Handler any
 }
+
+// ObserveFunc adapts a function to the Observe step of a phase.
+type ObserveFunc[S any] func(s S) (Observation, error)
+
+func (f ObserveFunc[S]) Observe(s S) (Observation, error) { return f(s) }
 
 type Image struct{ Ref, Digest string }
 
@@ -52,9 +56,12 @@ func resolveImage(ref string) (*Image, error) { return &Image{Ref: ref}, nil }
 func setCondition(conds *[]Condition, c Condition) { *conds = append(*conds, c) }
 
 var phases = []Phase[*pass]{
-	{Owns: "ImageResolved", Observe: observeImage},
-	{Owns: "PodReady", Observe: observePod, Act: startPod},
+	{Owns: "ImageResolved", Handler: ObserveFunc[*pass](observeImage)},
+	{Owns: "PodReady", Handler: &PodPhase{}},
 }
+
+// PodPhase owns PodReady.
+type PodPhase struct{}
 
 func observeImage(s *pass) (Observation, error) {
 	image, err := resolveImage(s.Object().Image)
@@ -73,7 +80,7 @@ func observeImage(s *pass) (Observation, error) {
 	return Observation{Reason: "Resolved"}, nil
 }
 
-func observePod(s *pass) (Observation, error) {
+func (p *PodPhase) Observe(s *pass) (Observation, error) {
 	if s.pod == nil {
 		return Observation{Reason: "PodMissing"}, nil
 	}
@@ -81,7 +88,7 @@ func observePod(s *pass) (Observation, error) {
 	return Observation{Reason: "Running"}, nil
 }
 
-func startPod(s *pass) (Observation, error) {
+func (p *PodPhase) Act(s *pass) (Observation, error) {
 	widget := s.Object()
 
 	desired := &Pod{Name: widget.Name, Image: s.image.Digest}

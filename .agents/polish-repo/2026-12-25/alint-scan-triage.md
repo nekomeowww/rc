@@ -1,7 +1,7 @@
 # alint scan of the reconcile redesign, triaged
 
 - **Date:** 2026-12-25
-- **Commit / Permalink:** `refactor/reconcile-redesign`, the commits after `685fe744`
+- **Commit / Permalink:** `refactor/reconcile-redesign`, the commits after `cf7294fd`
 - **Files / Lines:** see "Fixed" below; rule changes are in `.alint/safety/*`, `.alint/design/*`, and `.alint/k8s/*` `rule.alint.toml`
 - **Friction Type:** `rule-precision`
 

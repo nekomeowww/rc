@@ -169,6 +169,15 @@ during that work and were left open:
   an idle Pod under any policy. Decide whether they belong under the update
   policy.
 
+### Faster wake
+
+A wake on the staging cluster takes 44 to 59 s. Most of it is the new ephemeral Docker PVC: the iSCSI StorageClass takes 31 to 46 s to provision it, and the runtime Pod waits for the bind. The Pod then needs about 12 s to start. The manager's own work takes about one second.
+
+- Create the next ephemeral Docker PVC when the Workspace suspends, so a wake finds a bound, empty volume.
+- Or keep the Docker PVC across a suspend and have the Docker Module clear its data directory when the Pod starts.
+
+Both keep one volume per suspended Workspace. Either one removes most of the wake time.
+
 ## Bugs
 
 | Bug | Evidence | Fix direction |
@@ -177,6 +186,7 @@ during that work and were left open:
 | Release builds carry no version. | `.goreleaser.yaml` builds `rcctl` without `-ldflags -X github.com/nekomeowww/rc/internal/version.Version=...`. The `Makefile` Windows targets build `rcctl.exe` and `rc-kube.exe` without it. The container images set it in their Dockerfiles. | Add the same `-X` flag to both. |
 | A runtime Pod stuck before it starts (for example an init container in `ImagePullBackOff`) reports only "Workspace runtime Pod is starting" until a timeout. | `internal/controllers/workspaces/workspace/runtime_pod.go` (`startingMessage`); `RuntimePodDiagnosis` in `internal/objects/workspaces/runtime_plan.go` reads container waiting reasons but runs only for a terminal Pod. Same on `main`. | Append waiting reasons such as `ImagePullBackOff`, `ErrImagePull`, and `CreateContainerConfigError` to the starting message. |
 | A PodCertificate Workspace on a node whose kubelet cannot project `ClusterTrustBundle` volumes never starts. | The Pod stays in `PodInitializing` with `FailedMount ... ClusterTrustBundle projection is not supported`. | The Workspace Plan cannot see node kubelet support. Consider a node label or Runtime Definition capability, or a clear Workspace condition for this mount error. |
+| One Workspace wake on the staging cluster took 757 s instead of about 50 s. The new ephemeral Docker PVC bound after 45 s, but the manager created the runtime Pod 11 minutes later and sent no API requests in between. Every Workspace pass in that window took under 0.4 s. It happened once in 29 wakes and did not repeat in a 5-cycle repro. | API server audit log of the manager for the bench namespace, the CSI provisioner's `ProvisioningSucceeded` event, and the manager log. | Find what wakes a Workspace when its ephemeral Docker PVC binds after a wake recreated it. A test should delete and recreate the PVC within one pass, then bind it. |
 | A WorkspaceWarmPool can leave an orphan Home or Docker PVC after a crash. The PVC names come from a new Pod name that is not recorded until the Pod exists. | `internal/controllers/workspaces/warmpool/replica_create.go` (`createReplica`). Same shape on `main`. | Record the replica name before the first create, or derive PVC names from a stable key so the next pass adopts or deletes them. |
 
 ## Debt

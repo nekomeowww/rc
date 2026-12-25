@@ -10,4 +10,4 @@ spec:
 status:
   podName: golden-pod
   runtime:
-    fingerprint: 8d6ab02ea09b30ebac08871b37a39e4a4f38c8b7aa7768de1f17e1e0ec4471b9
+    fingerprint: e7e813938923f99f17b7d97c20b89eb6dedf84e4db376cfaabac939d57d09811

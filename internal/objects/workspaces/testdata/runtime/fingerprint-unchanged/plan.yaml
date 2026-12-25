@@ -30,7 +30,7 @@ homeVolume:
 lxcfsDir: /var/lib/lxcfs
 placement: {}
 resolution:
-  action: ReplaceWhenIdle
+  action: Keep
   runtime:
     fingerprint: e7e813938923f99f17b7d97c20b89eb6dedf84e4db376cfaabac939d57d09811
 resourcePlan:

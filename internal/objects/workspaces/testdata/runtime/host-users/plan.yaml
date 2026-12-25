@@ -25,7 +25,6 @@ definition:
         - PodCertificate
   pod:
     hostUsers: false
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -38,7 +37,7 @@ resolution:
   runtime:
     definition:
       name: user-namespaces
-    fingerprint: b939e92f4b1f979dc928a146733133b22511c1e09b225a35e151bbf925de886a
+    fingerprint: 2b0c51a5a850facfceee2e462d95ec8595f6480eed45b22a9eafee820fc3969c
 resourcePlan:
   resources: {}
 useBlockDocker: false

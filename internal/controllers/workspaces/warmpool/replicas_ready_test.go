@@ -19,6 +19,8 @@ package warmpoolctrl
 import (
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -60,6 +62,7 @@ func TestPodLevelResourcesPlanAndSpec(t *testing.T) {
 				},
 			},
 			Docker: &podspec.WorkspaceDockerPodConfig{
+				Mode:  runtimedef.DockerModePrivileged,
 				Image: testWarmPoolDinDImage,
 				Lazy:  true,
 			},

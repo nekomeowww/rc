@@ -24,6 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2584,6 +2587,7 @@ rollouts:
 			Runtime: testRCPlatform(t),
 			Image:   testRunnerImage,
 			Docker: &podspec.WorkspaceDockerPodConfig{
+				Mode:  runtimedef.DockerModePrivileged,
 				Image: "docker:28-dind",
 				Lazy:  false,
 			},
@@ -2593,6 +2597,7 @@ rollouts:
 			Runtime: testRCPlatform(t),
 			Image:   testRunnerImage,
 			Docker: &podspec.WorkspaceDockerPodConfig{
+				Mode:  runtimedef.DockerModePrivileged,
 				Image: "docker:28-dind",
 				Lazy:  true,
 			},
@@ -2781,6 +2786,7 @@ func TestDockerDefaults(t *testing.T) {
 								Privileged: new(true),
 							},
 							Resources: dockerRes,
+							Args:      dockerManifestArgs(t, runtimedef.DockerModePrivileged),
 						},
 					},
 					Containers: []corev1.Container{
@@ -2821,4 +2827,18 @@ func TestDockerDefaults(t *testing.T) {
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"enabled":false}`, string(raw))
 	})
+}
+
+// dockerManifestArgs returns the Pod Manifest argument a Docker sidecar of
+// mode is rendered with.
+func dockerManifestArgs(t *testing.T, mode runtimedef.DockerMode) []string {
+	t.Helper()
+
+	encoded, err := podmanifest.Encode(&podmanifest.Manifest{
+		APIVersion: podmanifest.APIVersion,
+		Docker:     &podmanifest.Docker{Mode: mode, Socket: podspec.DockerSocketPath},
+	})
+	require.NoError(t, err)
+
+	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded, "--", "dockerd"}
 }

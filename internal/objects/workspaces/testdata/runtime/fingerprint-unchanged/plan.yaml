@@ -23,7 +23,6 @@ definition:
         modes:
         - CSI
         - PodCertificate
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -33,7 +32,7 @@ placement: {}
 resolution:
   action: Keep
   runtime:
-    fingerprint: ebb1f4dd7a591f7d53d621dc79e594c78c26f9364a48e0eb4a630d8723c3cd4b
+    fingerprint: d8442311040221842e7af2b1e65fef8194bad23bd5840c789c626f7c6262f884
 resourcePlan:
   resources: {}
 useBlockDocker: false

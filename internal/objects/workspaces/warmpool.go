@@ -28,6 +28,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
 )
 
@@ -76,12 +77,7 @@ func BuildWarmPoolDockerResources(
 		return nil, nil
 	}
 
-	dockerPodCfg := &podspec.WorkspaceDockerPodConfig{
-		Image:          dockerCfg.DinDImage,
-		RegistryMirror: dockerCfg.RegistryMirror,
-		Lazy:           dockerCfg.Lazy,
-		Unprivileged:   rtPlan.DockerUnprivileged,
-	}
+	dockerPodCfg := NewDockerPodConfig(dockerCfg, rtPlan, PlannedWorkspaceGPU{})
 
 	var dockerPVC *corev1.PersistentVolumeClaim
 
@@ -317,11 +313,20 @@ func WarmPodMatchesWorkspace(
 	}
 
 	if wantDocker {
-		gotPrivileged := candidate.Spec.InitContainers[dockerIdx].SecurityContext != nil &&
-			ptr.Deref(candidate.Spec.InitContainers[dockerIdx].SecurityContext.Privileged, false)
-		wantPrivileged := !resolved.RuntimeDef.DockerUnprivileged
+		sidecar := candidate.Spec.InitContainers[dockerIdx]
+		gotPrivileged := sidecar.SecurityContext != nil && ptr.Deref(sidecar.SecurityContext.Privileged, false)
+		wantPrivileged := resolved.RuntimeDef.DockerMode != runtimedef.DockerModeUnprivileged
 
 		if wantPrivileged != gotPrivileged {
+			return false
+		}
+
+		// Privileged and UnsafePrivileged render the same security context,
+		// so the Docker mode the warm Pod's docker Module probes decides. A
+		// warm Pod rendered before the Docker Module has no manifest and is
+		// not claimed.
+		entry, err := podspec.DecodeDockerManifest(sidecar)
+		if err != nil || entry.Mode != resolved.RuntimeDef.DockerMode {
 			return false
 		}
 	}

@@ -4,20 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
 	// DockerContainerName is the Kubernetes Native Sidecar running dockerd
 	// inside a Linux Workspace Pod when spec.docker.enabled is true.
-	DockerContainerName = "docker"
+	DockerContainerName = podmanifest.DockerContainerName
 	// DockerMountContainerName is the Kubernetes Native Sidecar that formats
 	// (if blank), resizes, mounts, and holds a Block-mode Docker storage PVC
 	// via guest-tmpfs mount propagation before the DinD sidecar starts.
@@ -63,7 +66,12 @@ type WorkspaceDockerPodConfig struct {
 	EphemeralStorage *resource.Quantity `json:",omitempty"`
 	BlockVolume      bool               `json:",omitempty"`
 	Lazy             bool               `json:",omitempty"`
-	Unprivileged     bool               `json:",omitempty"`
+	// Mode is the decided Docker Feature mode. Unprivileged leaves the
+	// sidecar unprivileged; the other modes run it privileged.
+	Mode runtimedef.DockerMode `json:",omitempty"`
+	// GPU is the decided GPU mode of the devices the sidecar receives, or
+	// GPUModeUnset when it receives none. It turns the gpu-cdi Module on.
+	GPU runtimedef.GPUMode `json:",omitempty"`
 }
 
 // SplitDockerResources partitions a Workspace's total CPU and memory budget
@@ -145,7 +153,17 @@ func cloneResourceList(in corev1.ResourceList) corev1.ResourceList {
 
 func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent) error {
 	if osName == corev1.Linux {
-		if intent.Docker != nil && intent.Docker.Unprivileged && intent.Docker.BlockVolume {
+		if intent.Docker == nil {
+			return nil
+		}
+
+		switch intent.Docker.Mode {
+		case runtimedef.DockerModeUnprivileged, runtimedef.DockerModePrivileged, runtimedef.DockerModeUnsafePrivileged:
+		default:
+			return fmt.Errorf("docker sidecar needs a decided Docker mode, got %q", intent.Docker.Mode)
+		}
+
+		if intent.Docker.Mode == runtimedef.DockerModeUnprivileged && intent.Docker.BlockVolume {
 			return errors.New("unprivileged docker sidecar cannot use block-mode storage volumes")
 		}
 
@@ -201,18 +219,18 @@ func buildDockerSidecarAttachment(
 	homeDir string,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
-) dockerSidecarAttachment {
+) (dockerSidecarAttachment, error) {
 	usePodLevel := intent.PodLevelResources && osName == corev1.Linux
 	if intent.Docker == nil {
 		if usePodLevel {
 			return dockerSidecarAttachment{
 				runtimeResources: podresize.NonResizableResources(intent.Resources),
-			}
+			}, nil
 		}
 
 		return dockerSidecarAttachment{
 			runtimeResources: *intent.Resources.DeepCopy(),
-		}
+		}, nil
 	}
 
 	var runtimeResources, dockerResources corev1.ResourceRequirements
@@ -225,7 +243,7 @@ func buildDockerSidecarAttachment(
 		runtimeResources, dockerResources = SplitDockerResources(intent.Resources)
 	}
 
-	attachment := dockerSidecarWiring(
+	attachment, err := dockerSidecarWiring(
 		intent,
 		homeDir,
 		dockerResources,
@@ -233,9 +251,13 @@ func buildDockerSidecarAttachment(
 		sharedMounts,
 		rcKubeMounts,
 	)
+	if err != nil {
+		return dockerSidecarAttachment{}, err
+	}
+
 	attachment.runtimeResources = runtimeResources
 
-	return attachment
+	return attachment, nil
 }
 
 func dockerSidecarWiring(
@@ -245,7 +267,7 @@ func dockerSidecarWiring(
 	usePodLevel bool,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
-) dockerSidecarAttachment {
+) (dockerSidecarAttachment, error) {
 	cfg := intent.Docker
 	socketSize := resource.NewQuantity(dockerSocketSizeBytes, resource.BinarySI)
 	// NOTICE: Kata microVMs back standard emptyDir with virtiofs, which does
@@ -355,21 +377,26 @@ func dockerSidecarWiring(
 	}
 
 	sidecarMounts = append(sidecarMounts, slices.Clone(sharedMounts)...)
+	// NOTICE: the sidecar runs the rc-kube of the controller from the same
+	// ImageVolume as the runtime container (decision R4: dockerd always runs
+	// through rc-kube run, so every mode has a Module host and a report).
+	sidecarMounts = append(sidecarMounts, slices.Clone(rcKubeMounts)...)
+
+	entry := &podmanifest.Docker{
+		Mode:   cfg.Mode,
+		Lazy:   cfg.Lazy,
+		Socket: DockerSocketPath,
+		GPU:    cfg.GPU,
+	}
 
 	var (
-		command      []string
-		args         []string
+		daemon       []string
 		startupProbe *corev1.Probe
 	)
 
 	if cfg.Lazy {
-		sidecarMounts = append(sidecarMounts, slices.Clone(rcKubeMounts)...)
-		command = []string{RCKubeExecutable, "docker-lazy"}
-		args = []string{
-			"--listen=" + DockerSocketPath,
-			"--upstream=" + DockerUpstreamSocketPath,
-			fmt.Sprintf("--group=%d", AgentUserID),
-		}
+		entry.DaemonSocket = DockerUpstreamSocketPath
+		entry.Group = AgentUserID
 
 		// WORKAROUND: Invoke `docker-init -- dockerd` directly instead of
 		// `dockerd-entrypoint.sh`. Inside a Kata microVM, dockerd-entrypoint.sh
@@ -377,46 +404,35 @@ func dockerSidecarWiring(
 		// unauthenticated tcp://0.0.0.0:2375 listener when DOCKER_TLS_CERTDIR is
 		// empty. Starting dockerd under docker-init (tini) preserves zombie
 		// reaping while cutting first-activation boot from ~18.5s to ~2.1s.
-		args = append(args,
-			"--",
+		daemon = []string{
 			"docker-init",
 			"--",
 			"dockerd",
-			"--host=unix://"+DockerUpstreamSocketPath,
+			"--host=unix://" + DockerUpstreamSocketPath,
 			fmt.Sprintf("--group=%d", AgentUserID),
-		)
-
-		if useBlockMode {
-			args = append(args, "--data-root="+dockerBlockDataRoot)
-		}
-
-		if cfg.RegistryMirror != "" {
-			args = append(args, "--registry-mirror="+cfg.RegistryMirror)
 		}
 
 		// NOTICE: Intentionally omit StartupProbe in lazy mode. Per Kubernetes
 		// KEP-753 (Native Sidecars), Kubelet blocks starting the main rc-kube
 		// container until every native sidecar's StartupProbe succeeds. Because
-		// docker-lazy binds /run/rc/docker/docker.sock in milliseconds and only
-		// starts dockerd on the first client connection (and rc-kube never
+		// the docker Module binds /run/rc/docker/docker.sock in milliseconds and
+		// only starts dockerd on the first client connection (and rc-kube never
 		// dials DOCKER_HOST at startup), omitting StartupProbe lets Kubelet
 		// start rc-kube immediately in parallel without waiting for a 1s
 		// Exec probe tick over CRI -> kata-agent.
 		// Reference: https://github.com/kubernetes/enhancements/tree/release-1.33/keps/sig-node/753-sidecar-containers#startup
 	} else {
-		dockerdArgs := []string{
+		// NOTICE: dockerd-entrypoint.sh is the ENTRYPOINT of the docker:dind
+		// images, which the sidecar ran before rc-kube run. Running it keeps
+		// the cgroup v2 nesting setup of its dind script in eager mode.
+		// Reference: `docker image inspect docker:28-dind --format
+		// '{{json .Config.Entrypoint}}'` prints ["dockerd-entrypoint.sh"]
+		// (checked 2026-12-25).
+		daemon = []string{
+			"dockerd-entrypoint.sh",
 			"--host=" + DockerHostEnvValue,
 			fmt.Sprintf("--group=%d", AgentUserID),
 		}
-		if useBlockMode {
-			dockerdArgs = append(dockerdArgs, "--data-root="+dockerBlockDataRoot)
-		}
-
-		if cfg.RegistryMirror != "" {
-			dockerdArgs = append(dockerdArgs, "--registry-mirror="+cfg.RegistryMirror)
-		}
-
-		args = dockerdArgs
 
 		startupProbe = &corev1.Probe{
 			Exec: &corev1.ExecAction{
@@ -433,12 +449,39 @@ func dockerSidecarWiring(
 		}
 	}
 
+	if useBlockMode {
+		entry.DataRoot = dockerBlockDataRoot
+		entry.BlockVolume = true
+		daemon = append(daemon, "--data-root="+dockerBlockDataRoot)
+	}
+
+	if cfg.RegistryMirror != "" {
+		daemon = append(daemon, "--registry-mirror="+cfg.RegistryMirror)
+	}
+
+	encoded, err := podmanifest.Encode(&podmanifest.Manifest{
+		APIVersion: podmanifest.APIVersion,
+		Docker:     entry,
+	})
+	if err != nil {
+		return dockerSidecarAttachment{}, fmt.Errorf("render the Docker sidecar Pod Manifest: %w", err)
+	}
+
+	// TODO: the manifest holds only the Docker entry and no fingerprint
+	// until slice M5 renders one manifest for every container of the Pod.
+	command := []string{RCKubeExecutable, podmanifest.RunSubcommand}
+	args := slices.Concat([]string{
+		"--" + podmanifest.ContainerFlag + "=" + DockerContainerName,
+		"--" + podmanifest.ManifestFlag + "=" + encoded,
+		"--",
+	}, daemon)
+
 	sidecarSecurityContext := &corev1.SecurityContext{
 		RunAsNonRoot: ptr.To(false),
 		RunAsUser:    ptr.To[int64](0),
 		RunAsGroup:   ptr.To[int64](0),
 	}
-	if !cfg.Unprivileged {
+	if cfg.Mode != runtimedef.DockerModeUnprivileged {
 		// NOTICE: VM-isolated runtimes (such as Kata) run dockerd privileged
 		// inside the guest kernel; user-namespace runtimes (such as Sysbox)
 		// set Unprivileged=true and omit privileged: true.
@@ -489,5 +532,36 @@ func dockerSidecarWiring(
 			socketMount,
 		},
 		env: dockerEnv,
+	}, nil
+}
+
+// DecodeDockerManifest returns the Docker entry of the Pod Manifest a
+// rendered Docker sidecar runs with. It fails for a sidecar rendered without
+// rc-kube run.
+func DecodeDockerManifest(sidecar corev1.Container) (*podmanifest.Docker, error) {
+	prefix := "--" + podmanifest.ManifestFlag + "="
+
+	for _, arg := range sidecar.Args {
+		if arg == "--" {
+			break
+		}
+
+		encoded, ok := strings.CutPrefix(arg, prefix)
+		if !ok {
+			continue
+		}
+
+		manifest, err := podmanifest.Decode(encoded)
+		if err != nil {
+			return nil, err
+		}
+
+		if manifest.Docker == nil {
+			return nil, errors.New("the Docker sidecar Pod Manifest has no docker entry")
+		}
+
+		return manifest.Docker, nil
 	}
+
+	return nil, fmt.Errorf("container %s has no %s argument", sidecar.Name, prefix)
 }

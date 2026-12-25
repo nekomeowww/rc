@@ -23,7 +23,6 @@ definition:
         modes:
         - CSI
         - PodCertificate
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -36,7 +35,7 @@ resolution:
     features:
     - mode: HostDevice
       name: gpu
-    fingerprint: 28e6fd2051b953c832d27a9e51c77d9bc744865620ce6d14daf4122f16f3ec2d
+    fingerprint: b7deb324b90d052c25e16bfb7e62fa5184e34ba6fa154394f7ed88ce82e5872e
 resourcePlan:
   claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
   containerClaims:

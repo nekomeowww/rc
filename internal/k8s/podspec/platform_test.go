@@ -3,6 +3,8 @@ package podspec
 import (
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+
 	"al.essio.dev/pkg/shellescape"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -509,6 +511,7 @@ func TestPrepareHomeMounts(t *testing.T) {
 				},
 			},
 			Docker: &WorkspaceDockerPodConfig{
+				Mode:  runtimedef.DockerModePrivileged,
 				Image: "example.com/docker:dind",
 			},
 			Initializers: []Initializer{

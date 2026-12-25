@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -1751,6 +1753,13 @@ rollouts:
 					sc.Privileged = ptr.To(true)
 				}
 
+				// The default runtime decides UnsafePrivileged and Sysbox
+				// decides Unprivileged.
+				mode := runtimedef.DockerModeUnprivileged
+				if dockerPrivileged {
+					mode = runtimedef.DockerModeUnsafePrivileged
+				}
+
 				runtimeRes, dockerRes := podspec.SplitDockerResources(res)
 				pod.Spec.Containers[0].Resources = runtimeRes
 				pod.Spec.InitContainers = []corev1.Container{
@@ -1758,6 +1767,7 @@ rollouts:
 						Name:            podspec.DockerContainerName,
 						SecurityContext: sc,
 						Resources:       dockerRes,
+						Args:            dockerManifestArgs(t, mode),
 					},
 				}
 			}
@@ -2164,4 +2174,18 @@ rollouts:
 		})
 		require.ErrorContains(t, err, "manager config store")
 	})
+}
+
+// dockerManifestArgs returns the Pod Manifest argument a Docker sidecar of
+// mode is rendered with.
+func dockerManifestArgs(t *testing.T, mode runtimedef.DockerMode) []string {
+	t.Helper()
+
+	encoded, err := podmanifest.Encode(&podmanifest.Manifest{
+		APIVersion: podmanifest.APIVersion,
+		Docker:     &podmanifest.Docker{Mode: mode, Socket: podspec.DockerSocketPath},
+	})
+	require.NoError(t, err)
+
+	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded, "--", "dockerd"}
 }

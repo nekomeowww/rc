@@ -27,6 +27,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -82,7 +83,7 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		assert.Equal(t, "sysbox-runc", plan.RuntimeClassName)
 		require.NotNil(t, plan.HostUsers)
 		assert.False(t, *plan.HostUsers)
-		assert.True(t, plan.DockerUnprivileged)
+		assert.Equal(t, runtimedef.DockerModeUnprivileged, plan.DockerMode)
 		assert.False(t, plan.UseBlockDocker, "sysbox must fall back to Filesystem Docker volume even when global mode is block")
 		assert.False(t, plan.UseLXCFS)
 	})
@@ -418,18 +419,18 @@ type runtimeGoldenResolution struct {
 // runtimeGoldenResolved is the stable projection of PlannedRuntimeDefinition
 // and the ResolvedWorkspace fields that runtime resolution decides.
 type runtimeGoldenResolved struct {
-	Resolution         runtimeGoldenResolution           `json:"resolution"`
-	RuntimeClassName   string                            `json:"runtimeClassName,omitempty"`
-	Definition         runtimedef.Definition             `json:"definition"`
-	Placement          runtimeGoldenPlacement            `json:"placement"`
-	HostUsers          *bool                             `json:"hostUsers,omitempty"`
-	UseLXCFS           bool                              `json:"useLxcfs"`
-	LXCFSDir           string                            `json:"lxcfsDir,omitempty"`
-	HomeVolume         runtimeGoldenHomeVolume           `json:"homeVolume"`
-	UseBlockDocker     bool                              `json:"useBlockDocker"`
-	DockerUnprivileged bool                              `json:"dockerUnprivileged"`
-	Docker             *podspec.WorkspaceDockerPodConfig `json:"docker,omitempty"`
-	ResourcePlan       runtimeGoldenResourcePlan         `json:"resourcePlan"`
+	Resolution       runtimeGoldenResolution           `json:"resolution"`
+	RuntimeClassName string                            `json:"runtimeClassName,omitempty"`
+	Definition       runtimedef.Definition             `json:"definition"`
+	Placement        runtimeGoldenPlacement            `json:"placement"`
+	HostUsers        *bool                             `json:"hostUsers,omitempty"`
+	UseLXCFS         bool                              `json:"useLxcfs"`
+	LXCFSDir         string                            `json:"lxcfsDir,omitempty"`
+	HomeVolume       runtimeGoldenHomeVolume           `json:"homeVolume"`
+	UseBlockDocker   bool                              `json:"useBlockDocker"`
+	DockerMode       runtimedef.DockerMode             `json:"dockerMode,omitempty"`
+	Docker           *podspec.WorkspaceDockerPodConfig `json:"docker,omitempty"`
+	ResourcePlan     runtimeGoldenResourcePlan         `json:"resourcePlan"`
 }
 
 var runtimeGoldenSources = map[cfval.Source]string{
@@ -490,10 +491,48 @@ func TestRuntimeResolutionGolden(t *testing.T) {
 			podYAML, err := yaml.Marshal(pod)
 			require.NoError(t, err)
 			assertRuntimeGolden(t, podPath, podYAML)
+
+			assertDockerManifestMatchesFeatures(t, plan.Resolution.Runtime, pod)
 		})
 	}
 
 	assert.NotZero(t, cases, "testdata/runtime must contain golden cases")
+}
+
+// assertDockerManifestMatchesFeatures checks that the Docker entry of the Pod
+// Manifest says what status.runtime.features says: a docker Feature renders a
+// Docker sidecar whose entry runs in the Feature's mode, and the entry asks
+// for GPU CDI in the gpu Feature's mode only when the GPU reaches the sidecar
+// through a DRA claim.
+func assertDockerManifestMatchesFeatures(t *testing.T, runtime *runtimedef.ResolvedRuntime, pod *corev1.Pod) {
+	t.Helper()
+
+	var features []runtimedef.EnabledFeature
+	if runtime != nil {
+		features = runtime.Features
+	}
+
+	docker, hasDocker := lo.Find(features, func(f runtimedef.EnabledFeature) bool { return f.Name == runtimedef.FeatureDocker })
+	gpu, hasGPU := lo.Find(features, func(f runtimedef.EnabledFeature) bool { return f.Name == runtimedef.FeatureGPU })
+
+	sidecar, hasSidecar := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == podspec.DockerContainerName })
+	require.Equal(t, hasDocker, hasSidecar, "a docker Feature and a Docker sidecar must come together")
+
+	if !hasDocker {
+		return
+	}
+
+	entry, err := podspec.DecodeDockerManifest(sidecar)
+	require.NoError(t, err)
+	require.NotNil(t, entry, "the Docker sidecar must carry a Pod Manifest Docker entry")
+	assert.Equal(t, docker.Mode, string(entry.Mode))
+
+	sidecarClaims := len(sidecar.Resources.Claims) > 0
+	if hasGPU && sidecarClaims {
+		assert.Equal(t, gpu.Mode, string(entry.GPU))
+	} else {
+		assert.Empty(t, entry.GPU, "the Docker entry must not ask for GPU CDI without a GPU claim on the sidecar")
+	}
 }
 
 func assertRuntimeGolden(t *testing.T, path string, actual []byte) {
@@ -546,13 +585,8 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 
 	if cfg.DockerEnabled().ToValue() {
 		defaultSize := cfg.Docker.DefaultStorage.DeepCopy()
-		resolved.Docker = &podspec.WorkspaceDockerPodConfig{
-			Image:            cfg.Docker.DinDImage,
-			RegistryMirror:   cfg.Docker.RegistryMirror,
-			Lazy:             cfg.Docker.Lazy,
-			Unprivileged:     rtPlan.DockerUnprivileged,
-			EphemeralStorage: &defaultSize,
-		}
+		resolved.Docker = NewDockerPodConfig(cfg.Docker, rtPlan, resolved.GPUPlan)
+		resolved.Docker.EphemeralStorage = &defaultSize
 	}
 
 	pod, err := BuildRuntimePod(ws, resolved)
@@ -579,9 +613,9 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 			RequestedSource: runtimeGoldenSources[rtPlan.HomeVolume.Requested.Source()],
 			Effective:       rtPlan.HomeVolume.Effective,
 		},
-		UseBlockDocker:     rtPlan.UseBlockDocker,
-		DockerUnprivileged: rtPlan.DockerUnprivileged,
-		Docker:             resolved.Docker,
+		UseBlockDocker: rtPlan.UseBlockDocker,
+		DockerMode:     rtPlan.DockerMode,
+		Docker:         resolved.Docker,
 		ResourcePlan: runtimeGoldenResourcePlan{
 			Resources:       resolved.GPUPlan.Resources,
 			PodClaims:       resolved.GPUPlan.PodClaims,

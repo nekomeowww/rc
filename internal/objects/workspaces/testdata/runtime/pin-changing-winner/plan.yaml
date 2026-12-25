@@ -26,7 +26,6 @@ definition:
   pod:
     nodeSelector:
       pool.example.com/name: new
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -41,7 +40,7 @@ resolution:
     definition:
       generation: 1
       name: new-pool
-    fingerprint: 21a1b81406de5e0d7bc45935c44c363edddc16d51b722303fd89723c0d79b4f3
+    fingerprint: 96f4d0dc914af8f39637252815d4c6662ccf3e1919e8790b4d76e1d304601e67
 resourcePlan:
   resources: {}
 useBlockDocker: false

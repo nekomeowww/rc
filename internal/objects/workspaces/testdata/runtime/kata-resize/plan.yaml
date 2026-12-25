@@ -22,7 +22,6 @@ definition:
       spiffe:
         modes:
         - PodCertificate
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -34,7 +33,7 @@ resolution:
   runtime:
     definition:
       name: kata-in-place-resize
-    fingerprint: 26a39ed629eea704498175e858fe2e91b9baeb6b76ba9b68bc1b83ba316dfc91
+    fingerprint: 4bb104051ca40017e648f0759b77aef3b2dee00643b377096ebe50dda29ac72f
 resourcePlan:
   resources:
     limits:

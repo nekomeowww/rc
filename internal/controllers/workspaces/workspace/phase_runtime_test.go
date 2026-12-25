@@ -483,12 +483,12 @@ func TestRCKubeInjection(t *testing.T) {
 			{
 				name: "Windows",
 				os:   corev1.Windows,
-				hash: "11f691ec10d12904534242a2af37f3a4cbb6b376455ad20dec5eebe8eb6d25b0",
+				hash: "87d41301bdaedcabeb20b76890392e1e737b7e7a2ad47075fa4892ba3f71748f",
 			},
 			{
 				name: "Darwin",
 				os:   podspec.Darwin,
-				hash: "f37a6fe88e1cc34c772e2c7472c7fcb040e057b2c2be69d9febf49ad600eee66",
+				hash: "426f543e9b4f83cb80e00c2a4f98b25c3e27a37c1394a92d9face0290dfdc5c1",
 			},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -3274,8 +3274,8 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			PodResourceClaims:       gpuPlan.PodClaims,
 			ContainerResourceClaims: gpuPlan.ContainerClaims,
 			Docker: &podspec.WorkspaceDockerPodConfig{
-				Image:        "docker:29-dind",
-				Unprivileged: true,
+				Image: "docker:29-dind",
+				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)

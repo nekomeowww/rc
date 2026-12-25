@@ -42,7 +42,11 @@ import (
 // NOTICE: the fingerprint covers the plan, not the rendered Pod, so a change in
 // how rc renders a Pod from a plan does not replace running Pods. Increase this
 // on purpose when a rendering change must reach running Pods.
-const RendererVersion = 1
+//
+// Version 2: the Docker sidecar runs dockerd through rc-kube run and the
+// docker Module (Pod Modules slice M3, decision R9), so running Docker Pods
+// follow the update policy to get the Module report and the dockerd restart.
+const RendererVersion = 2
 
 // Rejection reasons.
 const (

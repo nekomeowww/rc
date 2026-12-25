@@ -21,7 +21,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -61,8 +63,9 @@ type DockerConfig struct {
 	DefaultStorage resource.Quantity
 	// RegistryMirror is passed to dockerd as --registry-mirror when set.
 	RegistryMirror string
-	// Lazy defers starting dockerd (and formatting any Block volume) until the
-	// first client connects to /run/rc/docker/docker.sock via rc-kube docker-lazy.
+	// Lazy defers starting dockerd until the first client connects to
+	// /run/rc/docker/docker.sock; the docker Module of the Docker sidecar
+	// listens there.
 	Lazy bool
 }
 
@@ -110,5 +113,42 @@ func ApplyDockerStatus(current *workspacesv1alpha1.Workspace, resolved *Resolved
 
 	if current.Spec.Docker == nil || !current.Spec.Docker.Enabled || current.Spec.Docker.Volume == nil {
 		current.Status.DockerVolumeClaimName = ""
+	}
+}
+
+// NewDockerPodConfig returns the Docker sidecar config that config and the
+// runtime plan decide, before any data volume is chosen: the image, the
+// registry mirror, lazy start, the decided Docker mode, and the GPU mode of
+// DockerGPUMode. gpu is the planned GPU of a Workspace; warm pools pass the
+// zero value, as they have no GPU.
+func NewDockerPodConfig(config DockerConfig, plan *PlannedRuntimeDefinition, gpu PlannedWorkspaceGPU) *podspec.WorkspaceDockerPodConfig {
+	return &podspec.WorkspaceDockerPodConfig{
+		Image:          config.DinDImage,
+		RegistryMirror: config.RegistryMirror,
+		Lazy:           config.Lazy,
+		Mode:           plan.DockerMode,
+		GPU:            DockerGPUMode(plan.DecidedGPUMode(), gpu),
+	}
+}
+
+// DockerGPUMode returns the GPU mode the Docker sidecar writes a CDI spec
+// for, or GPUModeUnset. The sidecar writes one only when it receives the
+// GPU, and only for the modes that expose NVIDIA device nodes.
+//
+// NOTICE: the GPU reaches the sidecar only as the synthesized DRA claim,
+// which the renderer attaches to the sidecar as well as to the runtime
+// container. Extended resources (HAMi, device plugins) reach only the
+// runtime container that requests them, so the sidecar has no device nodes
+// and a CDI spec would claim a GPU it does not have.
+func DockerGPUMode(mode runtimedef.GPUMode, gpu PlannedWorkspaceGPU) runtimedef.GPUMode {
+	if gpu.DesiredTemplate == nil {
+		return runtimedef.GPUModeUnset
+	}
+
+	switch mode {
+	case runtimedef.GPUModeHostDevice, runtimedef.GPUModeNVProxy:
+		return mode
+	default:
+		return runtimedef.GPUModeUnset
 	}
 }

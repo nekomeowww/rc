@@ -22,7 +22,6 @@ definition:
         modes:
         - CSI
         - PodCertificate
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -32,7 +31,7 @@ placement:
 resolution:
   action: Create
   runtime:
-    fingerprint: c9d05b4584809121174b3200826a949b6096c6a2758cda9c8c48e7d23eb4aabf
+    fingerprint: 51dc5609f08e45b7938721d6544124fa9294f5a1314fa23edc209878ef584703
 resourcePlan:
   resources: {}
 runtimeClassName: gvisor

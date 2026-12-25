@@ -34,7 +34,6 @@ definition:
     - effect: NoSchedule
       key: workspace.example.com/own
       operator: Exists
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -57,7 +56,7 @@ resolution:
     definition:
       generation: 3
       name: shared-pool
-    fingerprint: af0fa6073cc33538a42a243dfeecbaf5e29071a7a2c53ca8024ccdb28dec6991
+    fingerprint: b2cd6410b17a3d1e03c31974f2b9e8cf67fd9d10c2e9f4eef7b9c7f1b110cae1
 resourcePlan:
   resources: {}
 useBlockDocker: false

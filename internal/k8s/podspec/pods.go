@@ -529,13 +529,16 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 	mounts = append(mounts, rcKubeMounts...)
 
-	dockerAttachment := buildDockerSidecarAttachment(
+	dockerAttachment, err := buildDockerSidecarAttachment(
 		runtime.os,
 		intent,
 		runtime.MountPath(runtime.layout.home),
 		dockerSharedMounts,
 		rcKubeMounts,
 	)
+	if err != nil {
+		return nil, err
+	}
 	runtimeResources := dockerAttachment.runtimeResources
 	dockerEnv := dockerAttachment.env
 	initContainers = append(initContainers, dockerAttachment.initContainers...)

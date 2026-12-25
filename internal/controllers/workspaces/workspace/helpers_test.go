@@ -745,7 +745,7 @@ const (
 // testLinuxPlanFingerprint is the plan fingerprint of a minimal Linux
 // runtime. A change of it replaces every idle Linux runtime Pod, so a test
 // pins it.
-const testLinuxPlanFingerprint = "48ca6733e3387e5133d4ff267de598341c1766e8e141d5dba19fc9683ed135ba"
+const testLinuxPlanFingerprint = "0a74affbe255d9dd943a019a2c31909ea1fc1a72a572d8967f49c7f14c8cd295"
 
 const (
 	testArchiveStorageClass    = "topolvm-thin"

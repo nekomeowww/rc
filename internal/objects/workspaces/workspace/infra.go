@@ -154,12 +154,7 @@ func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 		return conditions.Block(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}
 
-	podCfg := &podspec.WorkspaceDockerPodConfig{
-		Image:          dockerCfg.DinDImage,
-		RegistryMirror: dockerCfg.RegistryMirror,
-		Lazy:           dockerCfg.Lazy,
-		Unprivileged:   rtPlan.DockerUnprivileged,
-	}
+	podCfg := workspaceobj.NewDockerPodConfig(dockerCfg, rtPlan, resolved.GPUPlan)
 
 	switch {
 	case raw.Spec.Docker != nil && raw.Spec.Docker.Volume != nil:

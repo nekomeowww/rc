@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: 49fd0ed4669db8dfee22eaf30b5a4a892b036a4069ef9aaf6611275b0ba825dc
+    workspaces.rc.ayaka.io/plan-fingerprint: 123d39f5954f128fe9ef5da4f39f42de52ab8963050483ac6328c97c890b4750
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -79,8 +79,15 @@ spec:
   hostUsers: false
   initContainers:
   - args:
+    - --container=docker
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
+    - --
+    - dockerd-entrypoint.sh
     - --host=unix:///run/rc/docker/docker.sock
     - --group=1000
+    command:
+    - /opt/rc/bin/rc-kube
+    - run
     env:
     - name: DOCKER_TLS_CERTDIR
     image: docker:28-dind
@@ -119,6 +126,10 @@ spec:
     - mountPath: /mnt/rc/worktrees
       mountPropagation: HostToContainer
       name: hot-worktree-roots
+    - mountPath: /opt/rc/bin
+      name: rc-kube-bin
+      readOnly: true
+      subPath: usr/local/bin
   nodeSelector:
     kubernetes.io/os: linux
   os:

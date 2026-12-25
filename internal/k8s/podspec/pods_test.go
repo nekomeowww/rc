@@ -33,9 +33,9 @@ func TestValidateWorkspacePodIntent(t *testing.T) {
 
 		err := validateWorkspacePodIntent(corev1.Linux, WorkspacePodIntent{
 			Docker: &WorkspaceDockerPodConfig{
-				Image:        testDinD28Image,
-				Unprivileged: true,
-				BlockVolume:  true,
+				Image:       testDinD28Image,
+				Mode:        runtimedef.DockerModeUnprivileged,
+				BlockVolume: true,
 			},
 		})
 		require.Error(t, err)
@@ -47,8 +47,8 @@ func TestValidateWorkspacePodIntent(t *testing.T) {
 
 		err := validateWorkspacePodIntent(corev1.Linux, WorkspacePodIntent{
 			Docker: &WorkspaceDockerPodConfig{
-				Image:        testDinD28Image,
-				Unprivileged: true,
+				Image: testDinD28Image,
+				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)
@@ -203,8 +203,8 @@ func TestWorkspacePodHostUsersAndResourceClaims(t *testing.T) {
 			HomeClaim:   "ws-dind-dra-home",
 			RCKubeImage: testDataPlaneRCKubeImage,
 			Docker: &WorkspaceDockerPodConfig{
-				Image:        testDinD28Image,
-				Unprivileged: true,
+				Image: testDinD28Image,
+				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 			PodResourceClaims: []corev1.PodResourceClaim{
 				{
@@ -276,8 +276,8 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 			RCKubeImage:       testDataPlaneRCKubeImage,
 			DevicesSecretName: devicesSecret,
 			Docker: &WorkspaceDockerPodConfig{
-				Image:        testDinD28Image,
-				Unprivileged: true,
+				Image: testDinD28Image,
+				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)
@@ -1076,6 +1076,7 @@ func TestWorkspacePodBlockMountPodLevelResources(t *testing.T) {
 				},
 			},
 			Docker: &WorkspaceDockerPodConfig{
+				Mode:             runtimedef.DockerModePrivileged,
 				Image:            testDinD28Image,
 				StorageClassName: "fast-block",
 				EphemeralStorage: &size,
@@ -1163,6 +1164,7 @@ func TestWorkspacePodAdditionalBlockMounts(t *testing.T) {
 			},
 		},
 		Docker: &WorkspaceDockerPodConfig{
+			Mode:  runtimedef.DockerModePrivileged,
 			Image: testDinD28Image,
 			Lazy:  true,
 		},

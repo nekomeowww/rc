@@ -30,7 +30,6 @@ definition:
     - effect: NoSchedule
       key: pool.example.com/high
       operator: Exists
-dockerUnprivileged: false
 homeVolume:
   effective: Filesystem
   requested: Filesystem
@@ -48,7 +47,7 @@ resolution:
   runtime:
     definition:
       name: aa-high-priority
-    fingerprint: ae1f533d9e70b294767b65bebff4a5739f9fb1ef752d0e1794b74686d1765762
+    fingerprint: 04bae373e02c4c52d7d83d0e85cf615b723f491f1b000cb075cd7972898d3952
 resourcePlan:
   resources: {}
 useBlockDocker: false

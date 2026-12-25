@@ -1,6 +1,9 @@
 package podspec
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -8,6 +11,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -110,6 +116,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 				},
 			},
 			Docker: &WorkspaceDockerPodConfig{
+				Mode:           runtimedef.DockerModePrivileged,
 				Image:          "docker:27-dind",
 				RegistryMirror: "https://mirror.example.com",
 				DataClaimName:  "ws-docker-docker",
@@ -185,6 +192,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 			HomeClaim:   "ws-eph-home",
 			RCKubeImage: "ghcr.io/nekomeowww/rc/rc-kube:latest",
 			Docker: &WorkspaceDockerPodConfig{
+				Mode:             runtimedef.DockerModePrivileged,
 				Image:            "docker:27-dind",
 				StorageClassName: "gp3",
 				EphemeralStorage: &size,
@@ -219,6 +227,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 			HomeClaim:   "ws-lazy-home",
 			RCKubeImage: testDataPlaneRCKubeImage,
 			Docker: &WorkspaceDockerPodConfig{
+				Mode:             runtimedef.DockerModePrivileged,
 				Image:            "example.com/dind:27",
 				StorageClassName: "topolvm-thin",
 				EphemeralStorage: &size,
@@ -257,7 +266,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		}
 
 		require.NotNil(t, sidecar)
-		assert.Equal(t, []string{RCKubeExecutable, "docker-lazy"}, sidecar.Command)
+		assert.Equal(t, []string{RCKubeExecutable, "run"}, sidecar.Command)
 		assert.NotContains(t, sidecar.Args, "--block-device=/dev/rc-block-docker-data")
 		assert.NotContains(t, sidecar.Args, "--mount-path="+dockerDataMountPath)
 		assert.Contains(t, sidecar.Args, "--data-root="+dockerBlockDataRoot)
@@ -291,6 +300,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 			{
 				name: "lazy ephemeral block volume",
 				cfg: &WorkspaceDockerPodConfig{
+					Mode:             runtimedef.DockerModePrivileged,
 					Image:            testDinD28Image,
 					StorageClassName: "fast-block",
 					EphemeralStorage: &size,
@@ -301,6 +311,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 			{
 				name: "eager persistent block volume",
 				cfg: &WorkspaceDockerPodConfig{
+					Mode:          runtimedef.DockerModePrivileged,
 					Image:         testDinD28Image,
 					DataClaimName: "ws-docker-block",
 					BlockVolume:   true,
@@ -374,11 +385,11 @@ func TestWorkspacePodDocker(t *testing.T) {
 				assert.Empty(t, dockerSidecar.VolumeDevices, "docker sidecar must not attach raw block device directly")
 				assert.Contains(t, dockerSidecar.Args, "--data-root="+dockerBlockDataRoot)
 
-				if tc.cfg.Lazy {
-					assert.Equal(t, []string{RCKubeExecutable, "docker-lazy"}, dockerSidecar.Command)
-				} else {
-					assert.Nil(t, dockerSidecar.Command, "eager block docker sidecar should not wrap dockerd in sh -ec mount script")
-				}
+				assert.Equal(t, []string{RCKubeExecutable, "run"}, dockerSidecar.Command, "both modes run dockerd through rc-kube run")
+
+				entry, _ := decodeDockerSidecar(t, dockerSidecar)
+				assert.True(t, entry.BlockVolume)
+				assert.Equal(t, dockerBlockDataRoot, entry.DataRoot)
 
 				var storageMount *corev1.VolumeMount
 
@@ -414,8 +425,8 @@ func TestWorkspacePodDocker(t *testing.T) {
 			HomeClaim:   "ws-unpriv-home",
 			RCKubeImage: testDataPlaneRCKubeImage,
 			Docker: &WorkspaceDockerPodConfig{
-				Image:        testDinD28Image,
-				Unprivileged: true,
+				Image: testDinD28Image,
+				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)
@@ -440,5 +451,161 @@ func TestWorkspacePodDocker(t *testing.T) {
 		assert.Equal(t, int64(0), *sidecar.SecurityContext.RunAsUser)
 		require.NotNil(t, sidecar.SecurityContext.RunAsGroup)
 		assert.Equal(t, int64(0), *sidecar.SecurityContext.RunAsGroup)
+	})
+}
+
+// decodeDockerSidecar returns the Docker entry of the Pod Manifest a Docker
+// sidecar runs with, and the dockerd command line after "--".
+func decodeDockerSidecar(t *testing.T, sidecar corev1.Container) (*podmanifest.Docker, []string) {
+	t.Helper()
+
+	require.Equal(t, []string{RCKubeExecutable, podmanifest.RunSubcommand}, sidecar.Command)
+
+	separator := slices.Index(sidecar.Args, "--")
+	require.GreaterOrEqual(t, separator, 0, "the Docker sidecar has no dockerd command line")
+	require.Contains(t, sidecar.Args[:separator], "--container=docker")
+
+	encoded, found := "", false
+	for _, arg := range sidecar.Args[:separator] {
+		if value, ok := strings.CutPrefix(arg, "--manifest="); ok {
+			encoded, found = value, true
+		}
+	}
+
+	require.True(t, found, "the Docker sidecar has no --manifest")
+
+	manifest, err := podmanifest.Decode(encoded)
+	require.NoError(t, err)
+	require.NotNil(t, manifest.Docker)
+	assert.Nil(t, manifest.DataPlane, "the Docker sidecar manifest holds only the Docker entry")
+
+	return manifest.Docker, sidecar.Args[separator+1:]
+}
+
+func dockerSidecarOf(t *testing.T, pod *corev1.Pod) corev1.Container {
+	t.Helper()
+
+	index := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == DockerContainerName })
+	require.GreaterOrEqual(t, index, 0, "no Docker sidecar")
+
+	return pod.Spec.InitContainers[index]
+}
+
+func TestWorkspacePodDockerManifest(t *testing.T) {
+	t.Parallel()
+
+	runtime, err := Resolve(Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	size := resource.MustParse("20Gi")
+
+	for _, mode := range []runtimedef.DockerMode{
+		runtimedef.DockerModeUnprivileged,
+		runtimedef.DockerModePrivileged,
+		runtimedef.DockerModeUnsafePrivileged,
+	} {
+		for _, lazy := range []bool{false, true} {
+			for _, block := range []bool{false, true} {
+				name := fmt.Sprintf("%s lazy=%t block=%t", mode, lazy, block)
+
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+
+					cfg := &WorkspaceDockerPodConfig{
+						Mode:             mode,
+						Image:            testDinD28Image,
+						RegistryMirror:   "https://mirror.example.com",
+						StorageClassName: "fast-block",
+						EphemeralStorage: &size,
+						BlockVolume:      block,
+						Lazy:             lazy,
+					}
+					intent := WorkspacePodIntent{
+						Metadata:    metav1.ObjectMeta{Name: "ws-docker", Namespace: testDockerNamespace},
+						Image:       testDataPlaneRunnerImage,
+						HomeClaim:   "ws-docker-home",
+						RCKubeImage: testDataPlaneRCKubeImage,
+						Docker:      cfg,
+					}
+
+					pod, err := runtime.WorkspacePod(intent)
+					if mode == runtimedef.DockerModeUnprivileged && block {
+						require.ErrorContains(t, err, "unprivileged docker sidecar cannot use block-mode storage volumes")
+
+						return
+					}
+
+					require.NoError(t, err)
+
+					sidecar := dockerSidecarOf(t, pod)
+					entry, daemon := decodeDockerSidecar(t, sidecar)
+
+					want := &podmanifest.Docker{
+						Mode:   mode,
+						Lazy:   lazy,
+						Socket: DockerSocketPath,
+					}
+					wantDaemon := []string{"dockerd-entrypoint.sh", "--host=" + DockerHostEnvValue, "--group=1000"}
+
+					if lazy {
+						want.DaemonSocket = DockerUpstreamSocketPath
+						want.Group = AgentUserID
+						wantDaemon = []string{"docker-init", "--", "dockerd", "--host=unix://" + DockerUpstreamSocketPath, "--group=1000"}
+					}
+
+					if block {
+						want.DataRoot = dockerBlockDataRoot
+						want.BlockVolume = true
+						wantDaemon = append(wantDaemon, "--data-root="+dockerBlockDataRoot)
+					}
+
+					wantDaemon = append(wantDaemon, "--registry-mirror=https://mirror.example.com")
+
+					assert.Equal(t, want, entry)
+					assert.Equal(t, wantDaemon, daemon)
+					assert.Equal(t, lazy, sidecar.StartupProbe == nil, "only eager Docker waits for dockerd before rc-kube starts")
+					assert.Equal(t, mode != runtimedef.DockerModeUnprivileged, sidecar.SecurityContext.Privileged != nil && *sidecar.SecurityContext.Privileged)
+					assert.Contains(t, sidecar.VolumeMounts, corev1.VolumeMount{
+						Name:      rcKubeVolumeName,
+						MountPath: RCKubeDirectory,
+						SubPath:   rcKubeImageBinSubPath,
+						ReadOnly:  true,
+					}, "the sidecar runs the injected rc-kube")
+				})
+			}
+		}
+	}
+
+	t.Run("names the GPU mode of the sidecar devices", func(t *testing.T) {
+		t.Parallel()
+
+		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "ws-gpu", Namespace: testDockerNamespace},
+			Image:       testDataPlaneRunnerImage,
+			HomeClaim:   "ws-gpu-home",
+			RCKubeImage: testDataPlaneRCKubeImage,
+			Docker: &WorkspaceDockerPodConfig{
+				Mode:  runtimedef.DockerModePrivileged,
+				Image: testDinD28Image,
+				GPU:   runtimedef.GPUModeHostDevice,
+			},
+		})
+		require.NoError(t, err)
+
+		entry, _ := decodeDockerSidecar(t, dockerSidecarOf(t, pod))
+		assert.Equal(t, runtimedef.GPUModeHostDevice, entry.GPU)
+	})
+
+	t.Run("rejects a Docker sidecar without a decided mode", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata:    metav1.ObjectMeta{Name: "ws-nomode", Namespace: testDockerNamespace},
+			Image:       testDataPlaneRunnerImage,
+			HomeClaim:   "ws-nomode-home",
+			RCKubeImage: testDataPlaneRCKubeImage,
+			Docker:      &WorkspaceDockerPodConfig{Image: testDinD28Image},
+		})
+		require.ErrorContains(t, err, "needs a decided Docker mode")
 	})
 }

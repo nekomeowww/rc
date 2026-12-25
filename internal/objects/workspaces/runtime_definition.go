@@ -75,13 +75,15 @@ type PlannedRuntimeDefinition struct {
 	// The Workspace controller records Resolution.Runtime() in status.runtime
 	// and acts on Resolution.Action. When resolution fails, Resolution is the
 	// only field set.
-	Resolution         runtimedefinition.Decision
-	Placement          podspec.Placement
-	HostUsers          *bool
-	UseLXCFS           bool
-	HomeVolume         homeVolumePlan
-	UseBlockDocker     bool
-	DockerUnprivileged bool
+	Resolution     runtimedefinition.Decision
+	Placement      podspec.Placement
+	HostUsers      *bool
+	UseLXCFS       bool
+	HomeVolume     homeVolumePlan
+	UseBlockDocker bool
+	// DockerMode is the decided Docker Feature mode, or DockerModeUnset when
+	// the plan enables no Docker Feature.
+	DockerMode runtimedef.DockerMode
 }
 
 // DecidedGPUMode returns the GPU Feature mode the resolver decided, or
@@ -192,15 +194,15 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 	dockerMode, _ := decision.Plan.FeatureMode(runtimedef.FeatureDocker)
 
 	return &PlannedRuntimeDefinition{
-		RuntimeClassName:   rcName,
-		Definition:         def,
-		Resolution:         decision,
-		Placement:          placement,
-		HostUsers:          pod.HostUsers,
-		UseLXCFS:           def.LXCFSSupported(),
-		HomeVolume:         home,
-		UseBlockDocker:     in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock),
-		DockerUnprivileged: dockerMode == string(runtimedef.DockerModeUnprivileged),
+		RuntimeClassName: rcName,
+		Definition:       def,
+		Resolution:       decision,
+		Placement:        placement,
+		HostUsers:        pod.HostUsers,
+		UseLXCFS:         def.LXCFSSupported(),
+		HomeVolume:       home,
+		UseBlockDocker:   in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock),
+		DockerMode:       runtimedef.DockerMode(dockerMode),
 	}, nil
 }
 

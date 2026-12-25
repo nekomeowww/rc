@@ -25,7 +25,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/netx"
 )
 
 // listenSocket binds the public Docker socket of lazy mode, owned by group
@@ -64,16 +65,6 @@ func listenSocket(ctx context.Context, path string, group int64) (net.Listener, 
 	return listener, nil
 }
 
-// Bounds of the wait before accept calls Accept again after an error.
-//
-// Source: https://github.com/golang/go/blob/go1.27.5/src/net/http/server.go#L3574-L3594
-// NOTICE: the same backoff as net/http.Server.Serve, which retries
-// temporary Accept errors such as EMFILE from 5ms, doubling up to 1s.
-const (
-	minAcceptRetry = 5 * time.Millisecond
-	maxAcceptRetry = time.Second
-)
-
 // accept serves client connections of lazy mode until ctx ends or the
 // listener closes. Any other Accept error, such as EMFILE when the sidecar
 // runs out of file descriptors, is logged and retried with a bounded
@@ -82,7 +73,7 @@ func (m *Module) accept(ctx context.Context) {
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
 
-	var retry time.Duration
+	var backoff netx.AcceptBackoff
 
 	for {
 		conn, err := m.listener.Accept()
@@ -91,19 +82,17 @@ func (m *Module) accept(ctx context.Context) {
 				return
 			}
 
-			retry = min(max(2*retry, minAcceptRetry), maxAcceptRetry)
+			retry := backoff.Next()
 			m.logger.Error("Could not accept a Docker client connection", "error", err, "retryIn", retry)
 
-			select {
-			case <-time.After(retry):
-			case <-ctx.Done():
+			if !netx.Sleep(ctx, retry) {
 				return
 			}
 
 			continue
 		}
 
-		retry = 0
+		backoff.Reset()
 
 		handlers.Go(func() { m.forward(ctx, conn) })
 	}

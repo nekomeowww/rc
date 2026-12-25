@@ -30,6 +30,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,4 +368,79 @@ func TestMuxWithHTTPFallbackSupportsHTTP2(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, 2, resp.ProtoMajor)
 	assert.Equal(t, "HTTP/2.0:/healthz", string(body))
+}
+
+// failingListener fails every Accept, as a listener does after the process
+// runs out of file descriptors, until it is closed.
+type failingListener struct {
+	mu      sync.Mutex
+	closed  bool
+	accepts atomic.Int64
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	l.accepts.Add(1)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.closed {
+		return nil, net.ErrClosed
+	}
+
+	return nil, errors.New("accept tcp: too many open files")
+}
+
+func (l *failingListener) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.closed = true
+
+	return nil
+}
+
+func (l *failingListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+}
+
+func TestMuxServeListener(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// Mux.ServeListener retried a failed Accept at once with no delay and no
+	// report, so an Accept error that persists, such as EMFILE, spun one CPU
+	// core and the caller never saw the error.
+	//
+	// The loop now reports the error through WithAcceptErrorHandler and waits
+	// with a doubling delay, as net/http.Server does, before it calls Accept
+	// again.
+	t.Run("backs off and reports while Accept keeps failing", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			reported  atomic.Int64
+			lastErr   atomic.Value
+			lastRetry atomic.Int64
+		)
+
+		mux, err := tlsmux.New(&tls.Config{}, tlsmux.WithAcceptErrorHandler(func(err error, retryIn time.Duration) {
+			lastErr.Store(err)
+			lastRetry.Store(int64(retryIn))
+			reported.Add(1)
+		}))
+		require.NoError(t, err)
+
+		ln := &failingListener{}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		require.NoError(t, mux.ServeListener(ctx, ln))
+		assert.Less(t, ln.accepts.Load(), int64(50), "Accept must not be retried in a tight loop")
+		assert.Positive(t, reported.Load())
+		assert.NotNil(t, lastErr.Load())
+		assert.Positive(t, lastRetry.Load())
+	})
 }

@@ -27,6 +27,7 @@ import (
 
 	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/tlsmux"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 const (
@@ -87,6 +88,9 @@ func (u *UnifiedTLSServer) ServeListener(ctx context.Context, ln net.Listener, t
 		cloned,
 		tlsmux.WithHandshakeTimeout(u.handshakeTimeout),
 		tlsmux.WithHTTPFallback(u.httpHandler),
+		tlsmux.WithAcceptErrorHandler(func(err error, retryIn time.Duration) {
+			ctrl.Log.WithName("data-plane-gateway").Error(err, "Could not accept a unified TLS connection", "retryIn", retryIn)
+		}),
 	)
 	if err != nil {
 		_ = ln.Close()

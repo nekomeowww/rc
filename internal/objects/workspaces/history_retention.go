@@ -105,7 +105,7 @@ func (retention *HistoryRetention) Sync(ctx context.Context, target client.Objec
 		return HistoryPruneInterval - now.Sub(last)
 	}
 
-	retention.prune(ctx, target, pod, policy)
+	PruneSupervisorHistory(ctx, retention.pruner, target, pod, policy)
 
 	retention.mutex.Lock()
 	// Entries of replaced runtimes age out instead of accumulating.
@@ -121,14 +121,15 @@ func (retention *HistoryRetention) Sync(ctx context.Context, target client.Objec
 	return HistoryPruneInterval
 }
 
-// prune sends policy to the Supervisor of pod.
+// PruneSupervisorHistory sends policy to the Supervisor of pod, which runs
+// target. Workspace runtimes and WorkspaceEnvironment editors both use it.
 //
 // NOTICE: an unreachable Supervisor is an observation, not an error: a
 // runtime Pod without the rc-kube container (for example one an older
-// manager created) or a failed exec skips this pass, and Sync tries again
-// after one interval. History is diagnostic, so it never fails or floods a
-// reconcile.
-func (retention *HistoryRetention) prune(ctx context.Context, target client.Object, pod *corev1.Pod, policy *workspacesv1alpha1.ExecutionRetentionPolicy) {
+// manager created) or a failed exec skips this call, and the caller tries
+// again after one interval. History is diagnostic, so it never fails or
+// floods a reconcile.
+func PruneSupervisorHistory(ctx context.Context, pruner HistoryPruner, target client.Object, pod *corev1.Pod, policy *workspacesv1alpha1.ExecutionRetentionPolicy) {
 	log := logf.FromContext(ctx).V(1).WithValues("pod", pod.Name)
 
 	if !slices.ContainsFunc(pod.Spec.Containers, func(container corev1.Container) bool { return container.Name == RuntimeContainerName }) {
@@ -142,7 +143,7 @@ func (retention *HistoryRetention) prune(ctx context.Context, target client.Obje
 		return
 	}
 
-	err = retention.pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, RuntimeContainerName), executionretention.Policy(policy))
+	err = pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, RuntimeContainerName), executionretention.Policy(policy))
 	if err != nil {
 		log.Info("Skipped process history pruning: Supervisor could not be reached", "error", err.Error())
 	}

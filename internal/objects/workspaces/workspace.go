@@ -36,6 +36,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
@@ -63,7 +64,7 @@ const (
 	ReasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
 	// WorkspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod writes.
 	WorkspaceWriteWorktreesAnnotation = metadata.AnnotationWorkspaceWriteWorktrees
-	RuntimeContainerName              = "rc-kube"
+	RuntimeContainerName              = podmanifest.RuntimeContainerName
 	PersistentVolumeClaimKind         = "PersistentVolumeClaim"
 	ReasonStarting                    = "Starting"
 	ReasonInitializationFailed        = "InitializationFailed"

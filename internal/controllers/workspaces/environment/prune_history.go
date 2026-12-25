@@ -22,11 +22,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/internal/objects/workspaces/executionretention"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -79,21 +76,12 @@ func (p *PruneHistoryPhase) Act(pass *environmentPass) (reconcilex.Observation, 
 		return reconcilex.Observation{}, nil
 	}
 
-	platform, err := podspec.FromPod(editor)
-	if err != nil {
-		logf.FromContext(pass).Error(err, "Could not resolve runtime platform for history retention", "pod", editor.Name)
-		return reconcilex.Observation{}, nil
-	}
-
 	ctx, cancel := context.WithTimeout(pass, historyPruneTimeout)
 	defer cancel()
 
-	// A failed pass is retried on the next interval rather than in a tight
-	// loop: history is diagnostic.
-	err = p.history.PruneHistory(ctx, platform.ProcessTarget(env.Namespace, editor.Name, workspaceobj.RuntimeContainerName), executionretention.Policy(env.Spec.ExecutionRetention))
-	if err != nil {
-		logf.FromContext(pass).Error(err, "Could not prune process history", "pod", editor.Name)
-	}
+	// A failed or skipped call is retried on the next interval rather than in
+	// a tight loop: history is diagnostic.
+	workspaceobj.PruneSupervisorHistory(ctx, p.history, env, editor, env.Spec.ExecutionRetention)
 
 	env.Status.LastHistoryPruneTime = &metav1.Time{Time: now}
 	pass.RequeueAt(now.Add(workspaceobj.HistoryPruneInterval))

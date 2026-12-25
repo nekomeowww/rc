@@ -42,9 +42,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
-// lifecycleCommandName is the subcommand that runs Workspace lifecycle actions.
-const lifecycleCommandName = "lifecycle"
-
 // NewCommand creates the in-Pod runtime and bridge command tree.
 func NewCommand() *cobra.Command {
 	var hideKubernetesEnvironment bool
@@ -206,7 +203,7 @@ func newLifecycleCommand() *cobra.Command {
 	var encodedActions string
 
 	command := &cobra.Command{
-		Use:   lifecycleCommandName,
+		Use:   podmanifest.LifecycleSubcommand,
 		Short: "Run ordered Workspace lifecycle actions",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -218,8 +215,8 @@ func newLifecycleCommand() *cobra.Command {
 			return lifecycleactions.Run(command.Context(), actions, command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
 		},
 	}
-	command.Flags().StringVar(&encodedActions, "actions", "", "Base64url-encoded lifecycle action list")
-	_ = command.MarkFlagRequired("actions")
+	command.Flags().StringVar(&encodedActions, podmanifest.ActionsFlag, "", "Base64url-encoded lifecycle action list")
+	_ = command.MarkFlagRequired(podmanifest.ActionsFlag)
 
 	return command
 }
@@ -458,7 +455,7 @@ func newResizeCommand() *cobra.Command {
 func newHealthCommand() *cobra.Command {
 	var address string
 
-	command := &cobra.Command{Use: "health", Short: "Check local supervisor readiness", Args: cobra.NoArgs,
+	command := &cobra.Command{Use: podmanifest.HealthSubcommand, Short: "Check local supervisor readiness", Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(command.Context(), 2*time.Second)
 			defer cancel()

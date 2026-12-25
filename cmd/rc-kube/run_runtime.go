@@ -62,31 +62,31 @@ const defaultStopGrace = 10 * time.Second
 // runtimeFlagNames lists the flags of runtimeOptions, so rc-kube run can
 // reject them for the other containers.
 var runtimeFlagNames = []string{
-	"health-listen",
-	"state-dir",
-	"transcript-scope",
-	"stop-grace",
-	"max-transcript-bytes",
-	"initialize-actions",
-	"services",
+	podmanifest.HealthListenFlag,
+	podmanifest.StateDirectoryFlag,
+	podmanifest.TranscriptScopeFlag,
+	podmanifest.StopGraceFlag,
+	podmanifest.MaxTranscriptBytesFlag,
+	podmanifest.InitializeActionsFlag,
+	podmanifest.ServicesFlag,
 	processwire.ActivationFileFlag,
 	processwire.EditSessionFlag,
 }
 
 func (o *runtimeOptions) addFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&o.healthListen, "health-listen", "",
+	fs.StringVar(&o.healthListen, podmanifest.HealthListenFlag, "",
 		"Optional TCP address for the HTTP /healthz probe listener (for example :18080)")
-	fs.StringVar(&o.transcriptScope, "transcript-scope", "",
+	fs.StringVar(&o.transcriptScope, podmanifest.TranscriptScopeFlag, "",
 		"Persistent target identity used to discard inherited transcript copies")
-	fs.StringVar(&o.stateDirectory, "state-dir", podlayout.Current().StateDirectory(),
+	fs.StringVar(&o.stateDirectory, podmanifest.StateDirectoryFlag, podlayout.Current().StateDirectory(),
 		"Persistent process state directory")
-	fs.DurationVar(&o.stopGrace, "stop-grace", defaultStopGrace,
+	fs.DurationVar(&o.stopGrace, podmanifest.StopGraceFlag, defaultStopGrace,
 		"Process stop grace period before forced tree termination")
-	fs.Int64Var(&o.maxTranscriptBytes, "max-transcript-bytes", 64<<20,
+	fs.Int64Var(&o.maxTranscriptBytes, podmanifest.MaxTranscriptBytesFlag, 64<<20,
 		"Maximum durable bytes retained per process; zero disables")
-	fs.StringVar(&o.initializeActions, "initialize-actions", "",
+	fs.StringVar(&o.initializeActions, podmanifest.InitializeActionsFlag, "",
 		"Lifecycle actions run in the runtime container before readiness")
-	fs.StringVar(&o.encodedServices, "services", "",
+	fs.StringVar(&o.encodedServices, podmanifest.ServicesFlag, "",
 		"Base64url-encoded resident services to keep running")
 	fs.StringVar(&o.activationFile, processwire.ActivationFileFlag, "",
 		"JSON runtime activation file whose scripts enva and new shells use")

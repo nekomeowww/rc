@@ -25,16 +25,16 @@ const (
 	HomeVolumeName    = "home"
 	homeVolumeName    = HomeVolumeName
 	runtimeVolumeName = "rc-runtime"
-	lifecycleCommand  = "lifecycle"
+	lifecycleCommand  = podmanifest.LifecycleSubcommand
 	// envCommand runs the rc-kube env subcommands.
-	envCommand = "env"
+	envCommand = podmanifest.EnvSubcommand
 	// actionsFlag names the encoded actions of rc-kube lifecycle.
-	actionsFlag = "actions"
+	actionsFlag = podmanifest.ActionsFlag
 	// servicesFlag, transcriptScopeFlag, and initializeActionsFlag name
 	// runtime container flags of rc-kube run.
-	servicesFlag          = "services"
-	transcriptScopeFlag   = "transcript-scope"
-	initializeActionsFlag = "initialize-actions"
+	servicesFlag          = podmanifest.ServicesFlag
+	transcriptScopeFlag   = podmanifest.TranscriptScopeFlag
+	initializeActionsFlag = podmanifest.InitializeActionsFlag
 )
 
 // PodUsesBlockHomeVolume reports whether pod mounts its Home PVC as a raw block

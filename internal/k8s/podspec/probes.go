@@ -4,6 +4,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
@@ -14,9 +15,9 @@ const (
 	// HealthPath is the HTTP path served by rc-kube's health listener.
 	HealthPath = "/healthz"
 	// healthListenFlag names the rc-kube run flag of the health listener.
-	healthListenFlag = "health-listen"
+	healthListenFlag = podmanifest.HealthListenFlag
 	// healthCommand runs the rc-kube health subcommand.
-	healthCommand = "health"
+	healthCommand = podmanifest.HealthSubcommand
 )
 
 // NOTICE: On Linux, StartupProbe and ReadinessProbe use HTTPGet on /healthz

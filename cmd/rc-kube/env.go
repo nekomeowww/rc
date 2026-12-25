@@ -34,6 +34,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/registry"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/enva/pkg/utils"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
@@ -68,7 +69,7 @@ type envRegistries interface {
 
 func newEnvCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:    "env",
+		Use:    podmanifest.EnvSubcommand,
 		Short:  "Apply, build, and propose Workspace environments",
 		Hidden: true,
 	}

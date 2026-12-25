@@ -44,7 +44,7 @@ const (
 	// socketFlag and stateDirectoryFlag name the Supervisor endpoint and
 	// process state directory flags of rc-kube run and rc-kube health.
 	socketFlag         = podmanifest.SocketFlag
-	stateDirectoryFlag = "state-dir"
+	stateDirectoryFlag = podmanifest.StateDirectoryFlag
 )
 
 // Darwin is the node OS label used by macOS virtual-kubelet providers. The

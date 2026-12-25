@@ -68,7 +68,7 @@ func TestLifecycleCommandRunsEncodedActions(t *testing.T) {
 
 	output := new(bytes.Buffer)
 	command := NewCommand()
-	command.SetArgs([]string{lifecycleCommandName, testActionsFlag, encoded})
+	command.SetArgs([]string{podmanifest.LifecycleSubcommand, testActionsFlag, encoded})
 	command.SetOut(output)
 	command.SetErr(output)
 
@@ -91,7 +91,7 @@ func TestLifecycleCommandHidesKubernetesEnvironment(t *testing.T) {
 
 	output := new(bytes.Buffer)
 	command := NewCommand()
-	command.SetArgs([]string{lifecycleCommandName, "--" + processwire.HideKubernetesEnvironmentFlag, testActionsFlag, encoded})
+	command.SetArgs([]string{podmanifest.LifecycleSubcommand, "--" + processwire.HideKubernetesEnvironmentFlag, testActionsFlag, encoded})
 	command.SetOut(output)
 	command.SetErr(output)
 
@@ -116,7 +116,7 @@ func TestLifecycleCommandPutsItsDirectoryOnPath(t *testing.T) {
 
 	output := new(bytes.Buffer)
 	command := NewCommand()
-	command.SetArgs([]string{lifecycleCommandName, testActionsFlag, encoded})
+	command.SetArgs([]string{podmanifest.LifecycleSubcommand, testActionsFlag, encoded})
 	command.SetOut(output)
 	command.SetErr(output)
 
@@ -313,7 +313,7 @@ func TestManagerRenderedArgs(t *testing.T) {
 		for _, argv := range [][]string{initializer.Command, runtimeContainer.Lifecycle.PreStop.Exec.Command} {
 			command := parseRCKubeArgs(t, argv)
 
-			assert.Equal(t, lifecycleCommandName, command.Name())
+			assert.Equal(t, podmanifest.LifecycleSubcommand, command.Name())
 			assert.Equal(t, "true", flagValue(t, command, processwire.HideKubernetesEnvironmentFlag))
 			actions, err := lifecycle.Decode(flagValue(t, command, "actions"))
 			require.NoError(t, err)

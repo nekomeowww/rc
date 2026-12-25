@@ -43,7 +43,7 @@ const (
 )
 
 // NOTICE: a finished bootstrap Job is kept for three days for inspection,
-// then Kubernetes deletes it. CheckoutReady stays True without it.
+// then Kubernetes deletes it. A recorded checkout result stays without it.
 const bootstrapJobTTLSeconds = int32(3 * 24 * 60 * 60)
 
 // CheckoutPhase owns CheckoutReady: the Git checkout in the child volume.
@@ -84,6 +84,26 @@ func checkedOut(worktree *repositoriesv1alpha1.Worktree) bool {
 	return meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
 }
 
+// checkoutOutcomeRecorded reports whether CheckoutReady already holds a
+// durable bootstrap result. CheckoutReady=True is durable for every Worktree;
+// BootstrapFailed is durable for Job-bootstrapped Worktrees so TTL expiry does
+// not recreate a failed checkout Job, while deferred Worktrees keep observing
+// Workspace runtime retries.
+func checkoutOutcomeRecorded(worktree *repositoriesv1alpha1.Worktree) bool {
+	checkout := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+	if checkout == nil {
+		return false
+	}
+
+	if checkout.Status == metav1.ConditionTrue {
+		return true
+	}
+
+	return !worktreeobj.Deferred(worktree) &&
+		checkout.Status == metav1.ConditionFalse &&
+		checkout.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed)
+}
+
 // Act runs the bootstrap Job once and records its result. A
 // Worktree of a Temporary Workspace is checked out by the Workspace runtime
 // instead, and this reads the result from its Pods.
@@ -101,7 +121,7 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	if checkedOut(worktree) {
+	if checkoutOutcomeRecorded(worktree) {
 		return reconcilex.Observation{}, nil
 	}
 
@@ -198,7 +218,8 @@ func expireBootstrapJob(req *pass) (reconcilex.Observation, error) {
 // resultRecorded reports a CheckoutReady condition, as read at the start of
 // the pass, that holds the bootstrap Job's final result.
 func resultRecorded(condition *metav1.Condition) bool {
-	return condition != nil && (condition.Status == metav1.ConditionTrue || condition.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed))
+	return condition != nil && (condition.Status == metav1.ConditionTrue ||
+		(condition.Status == metav1.ConditionFalse && condition.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed)))
 }
 
 // observeWorkspaceCheckout reads the checkout result of a Temporary

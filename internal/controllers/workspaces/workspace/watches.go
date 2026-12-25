@@ -193,7 +193,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// NOTICE: the manager caches only Secrets labeled
 		// metadata.LabelSecretConsumer, so this watch sees only labeled
 		// Secrets. DependenciesReady labels the user Secrets a Workspace
-		// references (labelUserSecrets); the Device controller labels the
+		// references (DependenciesPhase.Act); the Device controller labels the
 		// devices Secret. Credential and AgentCredential Secrets are labeled
 		// by their own controllers, whose status change wakes the Workspace
 		// through the two watches below.

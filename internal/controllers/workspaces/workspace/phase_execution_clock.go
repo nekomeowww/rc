@@ -20,12 +20,26 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// recordExecutionClock records the latest completion of the Workspace's
+// ExecutionClockPhase is the ExecutionClock housekeeping phase: it keeps
+// status.lastExecutionCompletedAt, the idle clock.
+type ExecutionClockPhase struct{}
+
+// NewExecutionClockPhaseParams are the dependencies of ExecutionClockPhase: it has none.
+type NewExecutionClockPhaseParams struct{}
+
+// NewExecutionClockPhase returns the constructor of ExecutionClockPhase.
+func NewExecutionClockPhase() func(NewExecutionClockPhaseParams) (*ExecutionClockPhase, error) {
+	return func(NewExecutionClockPhaseParams) (*ExecutionClockPhase, error) {
+		return &ExecutionClockPhase{}, nil
+	}
+}
+
+// Act records the latest completion of the Workspace's
 // executions as its idle clock, status.lastExecutionCompletedAt. The cache
 // keeps a deleting WorkspaceExec until its finalizer sees this record, so
 // the clock survives the deletion of the execution history it came from.
 // This controller is the only writer of the field (ADR 0017).
-func recordExecutionClock(state *workspaceState) (reconcilex.Observation, error) {
+func (p *ExecutionClockPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw := state.raw()
 
 	latest := state.processes.LastCompletion

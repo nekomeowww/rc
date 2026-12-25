@@ -35,6 +35,7 @@ import (
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestHotMount(t *testing.T) {
@@ -1029,5 +1030,44 @@ func TestWorktreeAdmission(t *testing.T) {
 		remaining, err = gate.Close(ctx, worktree)
 		require.NoError(t, err)
 		assert.Empty(t, remaining, "suspension must drain storage even after admission closes")
+	})
+}
+
+func TestMountsPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("needs a hot mounter", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewMountsPhase()(NewMountsPhaseParams{})
+		require.ErrorContains(t, err, "needs HotMounter")
+	})
+
+	t.Run("reports no hot mounts on a held Workspace that mounts no Worktree", func(t *testing.T) {
+		t.Parallel()
+
+		_, mounter, _ := newPhaseTestCollaborators(t)
+		phase, err := NewMountsPhase()(NewMountsPhaseParams{HotMounter: mounter})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+		state.homeObserved = true
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsHealthy())
+		assert.Equal(t, reasonMounted, observed.Reason())
+	})
+
+	t.Run("waits for the plan before the Home is observed", func(t *testing.T) {
+		t.Parallel()
+
+		_, mounter, _ := newPhaseTestCollaborators(t)
+		phase, err := NewMountsPhase()(NewMountsPhaseParams{HotMounter: mounter})
+		require.NoError(t, err)
+
+		observed, err := phase.Observe(newPhaseTestState(t, newPhaseTestWorkspace()))
+		require.NoError(t, err)
+		assert.Equal(t, reconcilex.ReasonBlocked, observed.Reason())
 	})
 }

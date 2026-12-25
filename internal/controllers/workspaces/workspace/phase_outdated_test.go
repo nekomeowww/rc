@@ -24,10 +24,12 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // legacyPodAnnotations are the drift records an older manager wrote on a
@@ -157,5 +159,77 @@ func TestManagerUpgrade(t *testing.T) {
 		}
 
 		assert.Equal(t, podUID, fixture.currentPodUID(t), "ADR 0011: an image change never replaces a running Pod")
+	})
+}
+
+func TestOutdatedPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits for the plan when no Outdated condition was recorded", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewOutdatedPhase()(NewOutdatedPhaseParams{})
+		require.NoError(t, err)
+
+		observed, err := phase.Observe(newPhaseTestState(t, newPhaseTestWorkspace()))
+		require.NoError(t, err)
+		assert.Equal(t, reconcilex.ReasonNotObserved, observed.Reason())
+	})
+
+	t.Run("repeats the recorded condition without a plan", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewOutdatedPhase()(NewOutdatedPhaseParams{})
+		require.NoError(t, err)
+
+		ws := newPhaseTestWorkspace()
+		ws.Status.Conditions = []metav1.Condition{{
+			Type:    workspacesv1alpha1.WorkspaceConditionOutdated,
+			Status:  metav1.ConditionTrue,
+			Reason:  reasonEnvironmentAdvanced,
+			Message: "Workspace uses an older Environment revision or image",
+		}}
+
+		observed, err := phase.Observe(newPhaseTestState(t, ws))
+		require.NoError(t, err)
+		assert.False(t, observed.IsHealthy(), "Outdated=True is unhealthy")
+		assert.Equal(t, reasonEnvironmentAdvanced, observed.Reason())
+	})
+}
+
+func TestResourcesResizingPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clears the allocated resources without a runtime Pod", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})
+		require.NoError(t, err)
+
+		ws := newPhaseTestWorkspace()
+		ws.Status.AllocatedResources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
+		state := newPhaseTestState(t, ws)
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsHealthy())
+		assert.Equal(t, reasonNotResizing, observed.Reason())
+		assert.Nil(t, state.raw().Status.AllocatedResources)
+	})
+}
+
+func TestStorageResizingPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reports a matching Home volume before any resize is evaluated", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewStorageResizingPhase()(NewStorageResizingPhaseParams{})
+		require.NoError(t, err)
+
+		observed, err := phase.Observe(newPhaseTestState(t, newPhaseTestWorkspace()))
+		require.NoError(t, err)
+		assert.True(t, observed.IsHealthy())
+		assert.Equal(t, reasonNotResizing, observed.Reason())
 	})
 }

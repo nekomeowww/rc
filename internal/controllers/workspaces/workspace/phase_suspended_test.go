@@ -4289,3 +4289,57 @@ func TestVolumeSnapshotArchive(t *testing.T) {
 		assert.Zero(t, res.RequeueAfter, "the ProvisioningFailed Event watch starts the fallback pass instead of a poll")
 	})
 }
+
+func TestSuspendedPhase(t *testing.T) {
+	t.Parallel()
+
+	newPhase := func(t *testing.T) *SuspendedPhase {
+		t.Helper()
+
+		archiver, mounter, _ := newPhaseTestCollaborators(t)
+		phase, err := NewSuspendedPhase()(NewSuspendedPhaseParams{Archiver: archiver, HotMounter: mounter})
+		require.NoError(t, err)
+
+		return phase
+	}
+
+	t.Run("needs an archiver and a hot mounter", func(t *testing.T) {
+		t.Parallel()
+
+		archiver, mounter, _ := newPhaseTestCollaborators(t)
+
+		_, err := NewSuspendedPhase()(NewSuspendedPhaseParams{HotMounter: mounter})
+		require.ErrorContains(t, err, "needs Archiver")
+
+		_, err = NewSuspendedPhase()(NewSuspendedPhaseParams{Archiver: archiver})
+		require.ErrorContains(t, err, "needs HotMounter")
+	})
+
+	t.Run("reports a running Workspace and leaves it alone", func(t *testing.T) {
+		t.Parallel()
+
+		phase := newPhase(t)
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsHealthy())
+		assert.Equal(t, reasonRunning, observed.Reason())
+
+		observed, err = phase.Act(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsZero())
+	})
+
+	t.Run("reports a suspending Workspace as stopping", func(t *testing.T) {
+		t.Parallel()
+
+		ws := newPhaseTestWorkspace()
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+
+		observed, err := newPhase(t).Observe(newPhaseTestState(t, ws))
+		require.NoError(t, err)
+		assert.False(t, observed.IsHealthy())
+		assert.Equal(t, workspaceobj.ReasonStopping, observed.Reason())
+	})
+}

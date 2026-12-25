@@ -46,10 +46,24 @@ const (
 	eventReasonRuntimeDefinitionReplaced = "RuntimeDefinitionDeleted"
 )
 
-// observeRuntimeResolved plans the Workspace from the cache: the platform,
+// RuntimeResolvedPhase owns RuntimeResolved: the plan of the platform, the
+// Environments, and the RuntimeDefinition.
+type RuntimeResolvedPhase struct{}
+
+// NewRuntimeResolvedPhaseParams are the dependencies of RuntimeResolvedPhase: it has none.
+type NewRuntimeResolvedPhaseParams struct{}
+
+// NewRuntimeResolvedPhase returns the constructor of RuntimeResolvedPhase.
+func NewRuntimeResolvedPhase() func(NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+	return func(NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+		return &RuntimeResolvedPhase{}, nil
+	}
+}
+
+// Observe plans the Workspace from the cache: the platform,
 // the Home PVC it already has, its Environments, and the RuntimeDefinition
 // that applies. Every later phase reads the plan from the state.
-func observeRuntimeResolved(state *workspaceState) (reconcilex.Observation, error) {
+func (p *RuntimeResolvedPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	raw, gen := state.raw(), state.Generation()
 
 	plan, err := workspaceobj.PlanPlatform(raw, state.cfg)

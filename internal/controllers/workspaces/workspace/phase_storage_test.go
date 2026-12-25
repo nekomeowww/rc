@@ -18,6 +18,7 @@ package workspacectrl
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -828,5 +829,55 @@ func TestStorageReadyHomeConflict(t *testing.T) {
 		assert.Equal(t, metav1.ConditionFalse, storage.Status)
 		assert.Equal(t, "VolumeSnapshotFallback", storage.Reason)
 		assert.Equal(t, ready.Message, storage.Message, "StorageReady publishes the same wait as Ready")
+	})
+}
+
+func TestStoragePhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("needs an archiver and admission retries", func(t *testing.T) {
+		t.Parallel()
+
+		archiver, _, retries := newPhaseTestCollaborators(t)
+
+		_, err := NewStoragePhase()(NewStoragePhaseParams{AdmissionRetries: retries})
+		require.ErrorContains(t, err, "needs Archiver")
+
+		_, err = NewStoragePhase()(NewStoragePhaseParams{Archiver: archiver})
+		require.ErrorContains(t, err, "needs AdmissionRetries")
+	})
+
+	t.Run("reports the reason of the need that blocks it", func(t *testing.T) {
+		t.Parallel()
+
+		archiver, _, retries := newPhaseTestCollaborators(t)
+		phase, err := NewStoragePhase()(NewStoragePhaseParams{Archiver: archiver, AdmissionRetries: retries})
+		require.NoError(t, err)
+
+		need := metav1.Condition{
+			Type:    workspacesv1alpha1.WorkspaceConditionRuntimeResolved,
+			Status:  metav1.ConditionFalse,
+			Reason:  "EnvironmentNotFound",
+			Message: "Environment base does not exist",
+		}
+
+		observed := phase.Blocked(newPhaseTestState(t, newPhaseTestWorkspace()), need)
+		assert.False(t, observed.IsHealthy())
+		assert.Equal(t, need.Reason, observed.Reason())
+		assert.Equal(t, need.Message, observed.Message())
+	})
+
+	t.Run("reports a Home PVC conflict before the blocking need", func(t *testing.T) {
+		t.Parallel()
+
+		archiver, _, retries := newPhaseTestCollaborators(t)
+		phase, err := NewStoragePhase()(NewStoragePhaseParams{Archiver: archiver, AdmissionRetries: retries})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+		state.homeErr = errors.New("home PVC belongs to another Workspace")
+
+		observed := phase.Blocked(state, metav1.Condition{Type: workspacesv1alpha1.WorkspaceConditionRuntimeResolved})
+		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, observed.Reason())
 	})
 }

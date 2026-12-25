@@ -37,6 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const testUserSecret = "user-config"
@@ -182,5 +183,32 @@ func TestLabelUserSecrets(t *testing.T) {
 		f.reconcile(t)
 		assert.Equal(t, workspaceobj.ReasonSecretLabeled, f.dependencies(t).Reason)
 		assert.Equal(t, configobj.SecretConsumerWorkspaces, f.secret(t).Labels[metadata.LabelSecretConsumer])
+	})
+}
+
+func TestDependenciesPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits for the Workspace plan", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewDependenciesPhase()(NewDependenciesPhaseParams{})
+		require.NoError(t, err)
+
+		observed, err := phase.Observe(newPhaseTestState(t, newPhaseTestWorkspace()))
+		require.NoError(t, err)
+		assert.False(t, observed.IsHealthy())
+		assert.Equal(t, reconcilex.ReasonBlocked, observed.Reason())
+	})
+
+	t.Run("labels nothing when the Workspace reads no user Secret", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewDependenciesPhase()(NewDependenciesPhaseParams{})
+		require.NoError(t, err)
+
+		observed, err := phase.Act(newPhaseTestState(t, newPhaseTestWorkspace()))
+		require.NoError(t, err)
+		assert.True(t, observed.IsZero(), "Act keeps the observed condition")
 	})
 }

@@ -39,11 +39,25 @@ const reasonDependenciesResolved = "Resolved"
 // watch. The recheck runs only while a referenced Secret is missing.
 const missingSecretRecheck = time.Minute
 
-// observeDependencies resolves, from the cache, the ConfigMaps, Secrets,
+// DependenciesPhase owns DependenciesReady: the ConfigMaps, Secrets,
+// Repositories, and Worktrees the runtime Pod uses.
+type DependenciesPhase struct{}
+
+// NewDependenciesPhaseParams are the dependencies of DependenciesPhase: it has none.
+type NewDependenciesPhaseParams struct{}
+
+// NewDependenciesPhase returns the constructor of DependenciesPhase.
+func NewDependenciesPhase() func(NewDependenciesPhaseParams) (*DependenciesPhase, error) {
+	return func(NewDependenciesPhaseParams) (*DependenciesPhase, error) {
+		return &DependenciesPhase{}, nil
+	}
+}
+
+// Observe resolves, from the cache, the ConfigMaps, Secrets,
 // services, Repositories, and Worktrees the runtime Pod uses. A missing or
 // unready dependency is reported; its watch wakes the Workspace when it
 // changes.
-func observeDependencies(state *workspaceState) (reconcilex.Observation, error) {
+func (p *DependenciesPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.planned {
 		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
 	}
@@ -56,7 +70,7 @@ func observeDependencies(state *workspaceState) (reconcilex.Observation, error) 
 	return reconcilex.Healthy(reasonDependenciesResolved, "Workspace dependencies are available"), nil
 }
 
-// labelUserSecrets labels the user Secrets the Workspace reads from the cache
+// Act labels the user Secrets the Workspace reads from the cache
 // (workspaceobj.CachedUserSecretNames), so the label-filtered Secret cache
 // holds them and their changes wake the Workspace.
 //
@@ -68,7 +82,7 @@ func observeDependencies(state *workspaceState) (reconcilex.Observation, error) 
 // uncached GET and one PATCH per Secret, once. It touches only metadata.labels,
 // is added only when the key is absent (a value another rc domain set is
 // kept), and carries an optimistic lock.
-func labelUserSecrets(state *workspaceState) (reconcilex.Observation, error) {
+func (p *DependenciesPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	var labeled, missing []string
 
 	for _, name := range workspaceobj.CachedUserSecretNames(state.raw()) {

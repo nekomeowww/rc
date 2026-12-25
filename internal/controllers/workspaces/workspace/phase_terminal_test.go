@@ -1363,3 +1363,48 @@ defaults:
 		assert.True(t, metav1.IsControlledBy(pod, f.pool))
 	})
 }
+
+func TestRecoverTerminalRuntimePhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("needs a hot mounter", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{})
+		require.ErrorContains(t, err, "needs HotMounter")
+	})
+
+	t.Run("does nothing without a runtime Pod", func(t *testing.T) {
+		t.Parallel()
+
+		_, mounter, _ := newPhaseTestCollaborators(t)
+		phase, err := NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: mounter})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+
+		observed, err := phase.Act(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsZero())
+		assert.Nil(t, state.terminal, "no diagnosis without a terminal Pod")
+	})
+}
+
+func TestClaimWarmPodPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claims no warm Pod before the Workspace is planned", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+
+		observed, err := phase.Act(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsZero())
+		assert.Nil(t, state.warmClaim)
+		assert.Empty(t, state.raw().Status.PodName)
+	})
+}

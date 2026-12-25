@@ -5372,3 +5372,52 @@ func TestIsPodRebuildRequiredForResourcesChanges(t *testing.T) {
 		assert.False(t, workspaceobj.IsPodRebuildRequiredForResourcesChanges(pod, *withEphemeral, &rebuild))
 	})
 }
+
+func TestRuntimePhase(t *testing.T) {
+	t.Parallel()
+
+	newPhase := func(t *testing.T) *RuntimePhase {
+		t.Helper()
+
+		archiver, mounter, retries := newPhaseTestCollaborators(t)
+		phase, err := NewRuntimePhase()(NewRuntimePhaseParams{Archiver: archiver, HotMounter: mounter, AdmissionRetries: retries})
+		require.NoError(t, err)
+
+		return phase
+	}
+
+	t.Run("needs every collaborator", func(t *testing.T) {
+		t.Parallel()
+
+		archiver, mounter, retries := newPhaseTestCollaborators(t)
+
+		_, err := NewRuntimePhase()(NewRuntimePhaseParams{HotMounter: mounter, AdmissionRetries: retries})
+		require.ErrorContains(t, err, "needs Archiver")
+
+		_, err = NewRuntimePhase()(NewRuntimePhaseParams{Archiver: archiver, AdmissionRetries: retries})
+		require.ErrorContains(t, err, "needs HotMounter")
+
+		_, err = NewRuntimePhase()(NewRuntimePhaseParams{Archiver: archiver, HotMounter: mounter})
+		require.ErrorContains(t, err, "needs AdmissionRetries")
+	})
+
+	t.Run("reports a starting runtime without a Pod", func(t *testing.T) {
+		t.Parallel()
+
+		observed, err := newPhase(t).Observe(newPhaseTestState(t, newPhaseTestWorkspace()))
+		require.NoError(t, err)
+		assert.False(t, observed.IsHealthy())
+		assert.Equal(t, workspaceobj.ReasonStarting, observed.Reason())
+	})
+
+	t.Run("keeps the diagnosis of a terminal runtime while a need blocks it", func(t *testing.T) {
+		t.Parallel()
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+		state.terminal = &workspaceobj.TerminalRuntimePlan{Message: "Workspace runtime Pod failed"}
+
+		observed := newPhase(t).Blocked(state, metav1.Condition{Type: workspacesv1alpha1.WorkspaceConditionDependenciesReady, Reason: "SecretNotFound"})
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, observed.Reason())
+		assert.Equal(t, "Workspace runtime Pod failed", observed.Message())
+	})
+}

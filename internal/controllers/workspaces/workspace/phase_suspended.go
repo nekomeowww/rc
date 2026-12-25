@@ -17,6 +17,7 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -51,9 +52,43 @@ var suspendTransitionReasons = []string{
 	"RestoreConflict",
 }
 
-// observeSuspended reports, from the cache, whether the Workspace runs or is
-// stopping. syncSuspended reports the final state once the runtime is gone.
-func observeSuspended(state *workspaceState) (reconcilex.Observation, error) {
+// SuspendedPhase owns Suspended: it stops the runtime and archives the
+// Home when desiredState is Suspended.
+type SuspendedPhase struct {
+	archiver   *workspace.Archiver
+	hotMounter *workspace.HotMounter
+}
+
+// NewSuspendedPhaseParams are the dependencies of SuspendedPhase.
+type NewSuspendedPhaseParams struct {
+	// Archiver restores, archives, and cleans up the Home.
+	Archiver *workspace.Archiver
+
+	// HotMounter runs the Worktree hot-mount helper Pods.
+	HotMounter *workspace.HotMounter
+}
+
+// NewSuspendedPhase returns the constructor of SuspendedPhase.
+func NewSuspendedPhase() func(params NewSuspendedPhaseParams) (*SuspendedPhase, error) {
+	return func(params NewSuspendedPhaseParams) (*SuspendedPhase, error) {
+		if params.Archiver == nil {
+			return nil, errors.New("the Suspended phase needs Archiver")
+		}
+
+		if params.HotMounter == nil {
+			return nil, errors.New("the Suspended phase needs HotMounter")
+		}
+
+		return &SuspendedPhase{
+			archiver:   params.Archiver,
+			hotMounter: params.HotMounter,
+		}, nil
+	}
+}
+
+// Observe reports, from the cache, whether the Workspace runs or is
+// stopping. Act reports the final state once the runtime is gone.
+func (p *SuspendedPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.ws.DesiredSuspended() {
 		return reconcilex.Healthy(reasonRunning, "Workspace is not suspended"), nil
 	}
@@ -65,17 +100,17 @@ func observeSuspended(state *workspaceState) (reconcilex.Observation, error) {
 	return reconcilex.Unknown(workspaceobj.ReasonStopping, "Workspace runtime is stopping"), nil
 }
 
-// syncSuspended stops the runtime Pod and its mounts, releases the mount
+// Act stops the runtime Pod and its mounts, releases the mount
 // reservations, and advances the archive. It runs whatever the dependencies
 // report: they are needed to start a runtime, not to stop one.
-func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
+func (p *SuspendedPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	ws := state.ws
 	if !ws.DesiredSuspended() || state.active() || ws.Plan == nil {
 		return reconcilex.Observation{}, nil
 	}
 
 	if volumeclaim.IsTerminating(state.homeErr) {
-		return state.releaseTerminatingHome()
+		return p.releaseTerminatingHome(state)
 	}
 
 	hasHotMounts, err := workspace.HasHotMountPods(state, state.Kube().Client(), ws.Raw)
@@ -84,7 +119,7 @@ func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
 	}
 
 	if hasHotMounts {
-		removed, err := state.r.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
+		removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -95,15 +130,15 @@ func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
 	}
 
 	if ws.Pod != nil {
-		return state.stopRuntimePod()
+		return p.stopRuntimePod(state)
 	}
 
-	released, err := state.releaseClaims()
+	released, err := state.releaseClaims(p.hotMounter)
 	if err != nil || !released {
 		return reconcilex.Unknown(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping"), err
 	}
 
-	err = state.r.archiver().SyncSuspended(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
+	err = p.archiver.SyncSuspended(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 	state.publishArchive()
 
 	if err == nil {
@@ -130,10 +165,10 @@ func syncSuspended(state *workspaceState) (reconcilex.Observation, error) {
 	return reconcilex.Unhealthy(blocker.Reason, "%s", blocker.Message), nil
 }
 
-func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
-	ws := s.ws
+func (p *SuspendedPhase) stopRuntimePod(state *workspaceState) (reconcilex.Observation, error) {
+	ws := state.ws
 
-	if !s.podOwned() {
+	if !state.podOwned() {
 		return reconcilex.Unknown(workspaceobj.ReasonRuntimePodConflict, "A Pod with the Workspace runtime name exists but is not owned by this Workspace"), nil
 	}
 
@@ -142,7 +177,7 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 		return reconcilex.Unknown(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping"), nil
 	}
 
-	holdReady, holdDeadline, err := s.r.archiver().EnsureHoldPodForSuspend(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
+	holdReady, holdDeadline, err := p.archiver.EnsureHoldPodForSuspend(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("ensure warm-suspend hold Pod before stopping runtime: %w", err)
 	}
@@ -151,18 +186,18 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 		// NOTICE: the hold Pod scheduling timeout is a deadline. A hold Pod
 		// that stays Pending without a PodScheduled condition makes no event.
 		if holdDeadline > 0 {
-			s.RequeueAt(s.Now().Add(holdDeadline))
+			state.RequeueAt(state.Now().Add(holdDeadline))
 		}
 
 		return reconcilex.Unknown(workspaceobj.ReasonStopping, "Waiting for warm-suspend hold Pod to schedule before stopping runtime"), nil
 	}
 
-	err = s.deletePod(ws.Pod)
+	err = state.deletePod(ws.Pod)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("delete suspended Workspace runtime Pod: %w", err)
 	}
 
-	logf.FromContext(s).Info("Deleted Workspace runtime Pod", "name", ws.Pod.Name)
+	logf.FromContext(state).Info("Deleted Workspace runtime Pod", "name", ws.Pod.Name)
 
 	return reconcilex.Unknown(workspaceobj.ReasonStopping, "Workspace runtime Pod is stopping"), nil
 }
@@ -174,7 +209,7 @@ func (s *workspaceState) stopRuntimePod() (reconcilex.Observation, error) {
 // WorktreeHolderIndex and RepositoryHolderIndex, so a hold admitted for a
 // Pod that was never created is released too, on the pass its Worktree or
 // Lease event starts.
-func (s *workspaceState) releaseClaims() (bool, error) {
+func (s *workspaceState) releaseClaims(mounter *workspace.HotMounter) (bool, error) {
 	raw := s.raw()
 
 	held, err := workspace.FindHeldWorktrees(s, s.Kube().Client(), raw)
@@ -191,7 +226,7 @@ func (s *workspaceState) releaseClaims() (bool, error) {
 		return true, nil
 	}
 
-	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, s.r.hotMounter, s.cfg.HotMountImage)
+	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, mounter, s.cfg.HotMountImage)
 	if err != nil || !released {
 		return false, err
 	}
@@ -205,23 +240,23 @@ func (s *workspaceState) releaseClaims() (bool, error) {
 // releaseTerminatingHome tears down the runtime and archive helper Pods of a
 // suspended Workspace whose Home PVC is already Terminating, which breaks the
 // pvc-protection deadlock between the claim and its consumers.
-func (s *workspaceState) releaseTerminatingHome() (reconcilex.Observation, error) {
-	ws := s.ws
+func (p *SuspendedPhase) releaseTerminatingHome(state *workspaceState) (reconcilex.Observation, error) {
+	ws := state.ws
 
-	if s.podOwned() && ws.Pod.DeletionTimestamp.IsZero() {
-		err := s.deletePod(ws.Pod)
+	if state.podOwned() && ws.Pod.DeletionTimestamp.IsZero() {
+		err := state.deletePod(ws.Pod)
 		if err != nil {
 			return reconcilex.Observation{}, fmt.Errorf("delete Workspace runtime Pod holding terminating home PVC: %w", err)
 		}
 
-		logf.FromContext(s).Info("Deleted Workspace runtime Pod holding terminating home PVC", "name", ws.Pod.Name)
+		logf.FromContext(state).Info("Deleted Workspace runtime Pod holding terminating home PVC", "name", ws.Pod.Name)
 	}
 
-	archived, err := s.r.archiver().CleanupForTerminatingHome(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
-	s.publishArchive()
+	archived, err := p.archiver.CleanupForTerminatingHome(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
+	state.publishArchive()
 
 	if err != nil {
-		return s.blocked(err)
+		return state.blocked(err)
 	}
 
 	if archived {
@@ -230,7 +265,7 @@ func (s *workspaceState) releaseTerminatingHome() (reconcilex.Observation, error
 
 	// The terminating Home is why the Workspace cannot settle, so Ready names
 	// it rather than a plain Stopping.
-	return reconcilex.Unknown(workspacesv1alpha1.ReasonVolumeClaimConflict, "%s", s.homeErr.Error()), nil
+	return reconcilex.Unknown(workspacesv1alpha1.ReasonVolumeClaimConflict, "%s", state.homeErr.Error()), nil
 }
 
 // publishArchive records the archive state the archiver planned.

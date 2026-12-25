@@ -88,8 +88,8 @@ func (cfg *WorkspaceDockerPodConfig) usesEphemeralClaim() bool {
 // container.
 func SplitDockerResources(total corev1.ResourceRequirements) (corev1.ResourceRequirements, corev1.ResourceRequirements) {
 	runtimeRes := corev1.ResourceRequirements{
-		Requests: cloneResourceList(total.Requests),
-		Limits:   cloneResourceList(total.Limits),
+		Requests: total.Requests.DeepCopy(),
+		Limits:   total.Limits.DeepCopy(),
 		Claims:   slices.Clone(total.Claims),
 	}
 
@@ -100,7 +100,7 @@ func SplitDockerResources(total corev1.ResourceRequirements) (corev1.ResourceReq
 			return nil, nil
 		}
 
-		rt := cloneResourceList(src)
+		rt := src.DeepCopy()
 		dk := corev1.ResourceList{}
 
 		if cpu, ok := src[corev1.ResourceCPU]; ok && !cpu.IsZero() {
@@ -143,19 +143,6 @@ func dockerResourceShare(total, minShare, maxShare int64) int64 {
 	share = min(share, maxShare, half)
 
 	return share
-}
-
-func cloneResourceList(in corev1.ResourceList) corev1.ResourceList {
-	if len(in) == 0 {
-		return nil
-	}
-
-	out := make(corev1.ResourceList, len(in))
-	for k, v := range in {
-		out[k] = v.DeepCopy()
-	}
-
-	return out
 }
 
 type dockerSidecarAttachment struct {

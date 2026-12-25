@@ -42,8 +42,8 @@ func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart c
 	spec := corev1.PodSpec{
 		ServiceAccountName: serviceAccount, AutomountServiceAccountToken: automount,
 		RestartPolicy: restart,
-		NodeSelector:  mapsClone(runtime.placement.NodeSelector), Tolerations: slices.Clone(runtime.placement.Tolerations),
-		Affinity: affinityClone(runtime.placement.Affinity), RuntimeClassName: cloneStringPointer(runtime.placement.RuntimeClassName),
+		NodeSelector:  maps.Clone(runtime.placement.NodeSelector), Tolerations: slices.Clone(runtime.placement.Tolerations),
+		Affinity: runtime.placement.Affinity.DeepCopy(), RuntimeClassName: cloneStringPointer(runtime.placement.RuntimeClassName),
 		SecurityContext: PodSecurityContext(runtime.os), InitContainers: init, Containers: containers, Volumes: volumes,
 	}
 	if runtime.os != Darwin {
@@ -71,19 +71,4 @@ func DefaultResizePolicy(policy []corev1.ContainerResizePolicy) []corev1.Contain
 	}
 
 	return slices.Clone(policy)
-}
-
-func mapsClone(input map[string]string) map[string]string {
-	output := make(map[string]string, len(input))
-	maps.Copy(output, input)
-
-	return output
-}
-
-func affinityClone(input *corev1.Affinity) *corev1.Affinity {
-	if input == nil {
-		return nil
-	}
-
-	return input.DeepCopy()
 }

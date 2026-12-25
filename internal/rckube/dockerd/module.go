@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -93,6 +94,10 @@ type NewModuleParams struct {
 	StopTimeout       time.Duration
 	RestartBackoff    time.Duration
 	MaxRestartBackoff time.Duration
+
+	// Logger receives what the cgroup nesting step did; nil means
+	// slog.Default().
+	Logger *slog.Logger
 }
 
 // Module runs dockerd for the decided Docker mode.
@@ -106,6 +111,10 @@ type Module struct {
 	stop    time.Duration
 	backoff time.Duration
 	maxWait time.Duration
+	logger  *slog.Logger
+	// cgroup holds the cgroup files; Probe sets it from the Probe Host
+	// root when it is nil.
+	cgroup cgroupFS
 
 	listener net.Listener
 	// activate is closed by the first client connection in lazy mode.
@@ -147,6 +156,7 @@ func NewModule() func(params NewModuleParams) (*Module, error) {
 			stop:     cmp.Or(params.StopTimeout, DefaultStopTimeout),
 			backoff:  cmp.Or(params.RestartBackoff, DefaultRestartBackoff),
 			maxWait:  cmp.Or(params.MaxRestartBackoff, DefaultMaxRestartBackoff),
+			logger:   cmp.Or(params.Logger, slog.Default()),
 			activate: make(chan struct{}),
 			first:    make(chan error, 1),
 			up:       make(chan struct{}),
@@ -158,11 +168,16 @@ func NewModule() func(params NewModuleParams) (*Module, error) {
 func (m *Module) Name() module.Name { return ModuleName }
 
 // Probe confirms the decided Docker mode, and that the data root is mounted
-// on a block device when the Docker volume is in Block mode.
+// on a block device when the Docker volume is in Block mode. It also takes
+// the cgroup files from the root of host, for the nesting step of Serve.
 func (m *Module) Probe(ctx context.Context, host *module.Host) (module.Facts, error) {
 	claim, ok := module.ClaimForDockerMode(m.config.Mode)
 	if !ok {
 		return module.Facts{}, fmt.Errorf("docker mode %q has no capability path", m.config.Mode)
+	}
+
+	if m.cgroup == nil {
+		m.cgroup = newRootFS(host.Root())
 	}
 
 	facts, err := module.ProbeClaims(ctx, host, module.NewProbes(), claim)
@@ -252,6 +267,33 @@ func (m *Module) Stop(context.Context) error {
 	return nil
 }
 
+// prepareCgroup runs the cgroup v2 nesting step (see nestCgroup) before the
+// first dockerd start. It runs here, in the process tree of the container
+// entrypoint, because processes that `kubectl exec` starts can live in
+// another cgroup namespace, for example in a Kata Containers guest.
+//
+// A failure is only logged and dockerd starts anyway: dockerd still runs
+// containers, only without the controllers that could not be enabled, which
+// is how it ran before this step existed. Failing the Module would take
+// Docker away for a limit most containers never set.
+func (m *Module) prepareCgroup() {
+	if m.cgroup == nil {
+		return
+	}
+
+	nesting, err := nestCgroup(m.cgroup)
+	if err != nil {
+		m.logger.Warn("Could not nest the cgroup for dockerd, so container resource limits may not apply",
+			"moved", nesting.Moved, "enabled", nesting.Enabled, "error", err)
+
+		return
+	}
+
+	if len(nesting.Enabled) > 0 {
+		m.logger.Info("Nested the cgroup for dockerd", "moved", nesting.Moved, "enabled", nesting.Enabled)
+	}
+}
+
 func (m *Module) daemonSocket() string {
 	if m.config.Lazy {
 		return m.config.DaemonSocket
@@ -260,8 +302,11 @@ func (m *Module) daemonSocket() string {
 	return m.config.Socket
 }
 
-// superviseDaemon starts dockerd and restarts it whenever it exits.
+// superviseDaemon nests the cgroup, then starts dockerd and restarts it
+// whenever it exits.
 func (m *Module) superviseDaemon(ctx context.Context) error {
+	m.prepareCgroup()
+
 	backoff := m.backoff
 	served := false
 

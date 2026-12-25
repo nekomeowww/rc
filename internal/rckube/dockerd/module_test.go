@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -111,6 +112,8 @@ type dockerPod struct {
 	starts string
 	pod    *moduletest.Pod
 	config podmanifest.Docker
+	// cgroup replaces the cgroup files under the Pod root when not nil.
+	cgroup cgroupFS
 }
 
 func newDockerPod(t *testing.T, mode runtimedef.DockerMode, lazy bool) *dockerPod {
@@ -147,7 +150,7 @@ func (p *dockerPod) runner(behavior string, opts ...module.RunnerOption) *module
 		AfterRunning: module.FailureReported,
 		Enabled:      func(m *podmanifest.Manifest) bool { return m.Docker != nil },
 		New: func(env module.Env) (module.Module, error) {
-			return NewModule()(NewModuleParams{
+			docker, err := NewModule()(NewModuleParams{
 				Config:            env.Manifest.Docker,
 				Daemon:            []string{os.Args[0], fakeDockerdCommand, daemonSocket, p.starts, behavior},
 				Health:            env.ReportHealth,
@@ -157,7 +160,13 @@ func (p *dockerPod) runner(behavior string, opts ...module.RunnerOption) *module
 				StopTimeout:       time.Second,
 				RestartBackoff:    10 * time.Millisecond,
 				MaxRestartBackoff: 50 * time.Millisecond,
+				Logger:            slog.New(slog.DiscardHandler),
 			})
+			if err == nil && p.cgroup != nil {
+				docker.cgroup = p.cgroup
+			}
+
+			return docker, err
 		},
 	}}
 
@@ -255,6 +264,41 @@ func TestModule(t *testing.T) {
 		assert.Equal(t, "ping", echo(t, p.config.Socket), "a second client reuses the running dockerd")
 		assert.Len(t, p.pids(), 1)
 	})
+
+	// ROOT CAUSE:
+	//
+	// Lazy mode starts `docker-init -- dockerd` without dockerd-entrypoint.sh,
+	// so nothing ran the cgroup v2 nesting step of the dind script. In a Kata
+	// Containers guest the root of the container's cgroup namespace kept
+	// its processes and lacked the io and memory controllers, and `docker
+	// run --memory` failed.
+	//
+	// The Module now nests the cgroup before the first dockerd start, in
+	// every mode, from its own process tree: processes that `kubectl exec`
+	// starts live in another cgroup namespace there and cannot do it.
+	for _, lazy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("nests the cgroup before the first dockerd start with lazy %t", lazy), func(t *testing.T) {
+			t.Parallel()
+
+			p := newDockerPod(t, runtimedef.DockerModePrivileged, lazy)
+			cgroup := newFakeCgroupFS("cpuset cpu io memory pids", "cpuset cpu pids", "1")
+
+			var startsAtNesting atomic.Int64
+
+			startsAtNesting.Store(-1)
+
+			cgroup.onWrite = func() { startsAtNesting.CompareAndSwap(-1, int64(len(p.pids()))) }
+			p.cgroup = cgroup
+
+			runner := p.runner("serve")
+			start(t, runner)
+
+			require.Eventually(t, runner.Ready, settle, 10*time.Millisecond)
+			assert.Equal(t, "ping", echo(t, p.config.Socket))
+			assert.Equal(t, int64(0), startsAtNesting.Load(), "dockerd started before the cgroup was nested")
+			assert.Equal(t, enables(controllerIO, controllerMemory), cgroup.written(subtree))
+		})
+	}
 
 	t.Run("restarts a crashed dockerd and keeps the run going", func(t *testing.T) {
 		t.Parallel()

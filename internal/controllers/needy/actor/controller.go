@@ -21,6 +21,7 @@ package actorctrl
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -90,59 +91,74 @@ var conditions = &reconcilex.ConditionSet{
 	},
 }
 
-// phases is the Actor's phase table.
-var phases = []*reconcilex.Phase[*pass]{
-	// daemon_ready.go: the namespace's daemon Deployment and client token.
-	{
-		Owns:    workspacesv1alpha1.ActorConditionDaemonReady,
-		Observe: (*pass).observeDaemon,
-	},
-	// executors_ready.go: executor Workspaces, leases, and bridge Pods.
-	{
-		Owns:    workspacesv1alpha1.ActorConditionExecutorsReady,
-		Needs:   []string{workspacesv1alpha1.ActorConditionDaemonReady},
-		Observe: (*pass).observeExecutors,
-		Act:     (*pass).prepareExecutors,
-		Blocked: blockedBy(workspacesv1alpha1.ActorConditionExecutorsReady),
-	},
-	// runner_ready.go: the runner credential, proxy policy, and runner Pod.
-	// Owns status.runnerName and status.podName.
-	{
-		Owns: workspacesv1alpha1.ActorConditionRunnerReady,
-		Needs: []string{
-			workspacesv1alpha1.ActorConditionDaemonReady,
-			workspacesv1alpha1.ActorConditionExecutorsReady,
+// newPhases returns the Actor's phase table.
+func newPhases() ([]*reconcilex.Phase[*pass], error) {
+	executors, err := NewExecutorsPhase()(NewExecutorsPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	runner, err := NewRunnerPhase()(NewRunnerPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	runCreated, err := NewRunCreatedPhase()(NewRunCreatedPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	running, err := NewRunningPhase()(NewRunningPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	return []*reconcilex.Phase[*pass]{
+		// daemon_ready.go: the namespace's daemon Deployment and client token.
+		{
+			Owns:    workspacesv1alpha1.ActorConditionDaemonReady,
+			Handler: reconcilex.ObserveFunc[*pass]((*pass).observeDaemon),
 		},
-		Observe: (*pass).observeRunner,
-		Act:     (*pass).startRunner,
-		Blocked: blockedBy(workspacesv1alpha1.ActorConditionRunnerReady),
-	},
-	// run_created.go: the needy run. Owns status.runID and status.startedAt.
-	{
-		Owns: workspacesv1alpha1.ActorConditionRunCreated,
-		Needs: []string{
-			workspacesv1alpha1.ActorConditionDaemonReady,
-			workspacesv1alpha1.ActorConditionExecutorsReady,
-			workspacesv1alpha1.ActorConditionRunnerReady,
+		// executors_ready.go: executor Workspaces, leases, and bridge Pods.
+		{
+			Owns:    workspacesv1alpha1.ActorConditionExecutorsReady,
+			Needs:   []string{workspacesv1alpha1.ActorConditionDaemonReady},
+			Handler: executors,
 		},
-		Observe: (*pass).observeRunCreated,
-		Act:     (*pass).createRun,
-		Blocked: blockedBy(workspacesv1alpha1.ActorConditionRunCreated),
-	},
-	// running.go: follows the run, stops it at its deadlines, and ends the
-	// Actor. It needs nothing so that it can end the Actor whatever blocks
-	// the start. Owns status.phase, message, completedAt, runState,
-	// actorState, exitCode, lastActivityTime, and stopReason.
-	{
-		Owns:    workspacesv1alpha1.ActorConditionRunning,
-		Observe: (*pass).observeRunning,
-		Act:     (*pass).followRun,
-	},
-	// cleanup.go: what an ended Actor still holds, and its own deletion.
-	{
-		Name: "CleanUp",
-		Act:  (*pass).cleanUp,
-	},
+		// runner_ready.go: the runner credential, proxy policy, and runner Pod.
+		// Owns status.runnerName and status.podName.
+		{
+			Owns: workspacesv1alpha1.ActorConditionRunnerReady,
+			Needs: []string{
+				workspacesv1alpha1.ActorConditionDaemonReady,
+				workspacesv1alpha1.ActorConditionExecutorsReady,
+			},
+			Handler: runner,
+		},
+		// run_created.go: the needy run. Owns status.runID and status.startedAt.
+		{
+			Owns: workspacesv1alpha1.ActorConditionRunCreated,
+			Needs: []string{
+				workspacesv1alpha1.ActorConditionDaemonReady,
+				workspacesv1alpha1.ActorConditionExecutorsReady,
+				workspacesv1alpha1.ActorConditionRunnerReady,
+			},
+			Handler: runCreated,
+		},
+		// running.go: follows the run, stops it at its deadlines, and ends the
+		// Actor. It needs nothing so that it can end the Actor whatever blocks
+		// the start. Owns status.phase, message, completedAt, runState,
+		// actorState, exitCode, lastActivityTime, and stopReason.
+		{
+			Owns:    workspacesv1alpha1.ActorConditionRunning,
+			Handler: running,
+		},
+		// cleanup.go: what an ended Actor still holds, and its own deletion.
+		{
+			Name:    "CleanUp",
+			Handler: reconcilex.ActFunc[*pass]((*pass).cleanUp),
+		},
+	}, nil
 }
 
 // Option configures a Reconciler.
@@ -309,6 +325,13 @@ func (r *Reconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Actor],
 		}
 
 		kube := reconcilex.NewKube(r.client, reconcilex.WithLiveReader(reader), reconcilex.WithScheme(r.scheme))
+
+		phases, err := newPhases()
+		if err != nil {
+			r.buildErr = fmt.Errorf("build Actor phase handlers: %w", err)
+			return
+		}
+
 		r.inner, r.buildErr = reconcilex.New("workspaces-actor", kube, reconcilex.NewController[*workspacesv1alpha1.Actor, *pass](
 			conditions,
 			func(a *workspacesv1alpha1.Actor) *[]metav1.Condition { return &a.Status.Conditions },

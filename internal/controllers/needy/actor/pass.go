@@ -192,21 +192,19 @@ func (s *pass) daemonError(err error) (reconcilex.Observation, error) {
 	return reconcilex.Observation{}, err
 }
 
-// blockedBy reports, for a start phase whose need is not healthy, the need's
-// own reason, so Ready names the first cause and not the chain of waits. An
-// ended Actor keeps what it recorded.
-func blockedBy(own string) func(*pass, metav1.Condition) reconcilex.Observation {
-	return func(s *pass, need metav1.Condition) reconcilex.Observation {
-		if s.ended() {
-			return s.recorded(own)
-		}
-
-		if need.Reason == "" {
-			return reconcilex.Observation{}
-		}
-
-		return reconcilex.Unhealthy(need.Reason, "%s", need.Message)
+// blocked reports, for the start phase that owns own and whose need is not
+// healthy, the need's own reason, so Ready names the first cause and not the
+// chain of waits. An ended Actor keeps what it recorded.
+func (s *pass) blocked(own string, need metav1.Condition) reconcilex.Observation {
+	if s.ended() {
+		return s.recorded(own)
 	}
+
+	if need.Reason == "" {
+		return reconcilex.Observation{}
+	}
+
+	return reconcilex.Unhealthy(need.Reason, "%s", need.Message)
 }
 
 func isDaemonAvailable(deployment *appsv1.Deployment, clientSecret *corev1.Secret) bool {

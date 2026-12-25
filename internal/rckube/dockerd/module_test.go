@@ -14,6 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+//go:build !windows
+
+// NOTICE: the fake dockerd is killed with Unix signals, and the Docker
+// sidecar only runs in Linux Pods, so these tests do not build on Windows.
+
 package dockerd
 
 import (

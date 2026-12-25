@@ -698,3 +698,49 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 	})
 	assert.Equal(t, http.StatusUnauthorized, statusCode)
 }
+
+func TestGRPCDataPlaneAuthenticatorBackendFailure(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// AuthenticateSSH, AuthenticateExecd, and AuthenticateE2B replaced every
+	// RPC error with sshproto.ErrUnauthorized and dropped the cause, so an
+	// outage of the auth plugin looked the same as a wrong password and was
+	// never logged.
+	//
+	// The authenticator still fails closed with ErrUnauthorized, but now
+	// wraps the backend error and logs it.
+	t.Run("fails closed and keeps the backend error", func(t *testing.T) {
+		t.Parallel()
+
+		client := &stubAuthClient{
+			execdFn: func(_ context.Context, _ *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error) {
+				return nil, status.Error(codes.Unavailable, "auth backend down")
+			},
+		}
+		auth := gateway.NewGRPCDataPlaneAuthenticator(client, time.Second)
+
+		_, err := auth.AuthenticateExecd(t.Context(), gateway.ExecdAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: "backend-down-token",
+		})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, codes.Unavailable, status.Code(err))
+	})
+
+	t.Run("keeps a denied decision a plain ErrUnauthorized", func(t *testing.T) {
+		t.Parallel()
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(&stubAuthClient{}, time.Second)
+
+		_, err := auth.AuthenticateExecd(t.Context(), gateway.ExecdAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: "denied-token",
+		})
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, codes.Unknown, status.Code(err))
+	})
+}

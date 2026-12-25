@@ -25,20 +25,14 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -181,60 +175,4 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		Watches(&repositoriesv1alpha1.WorktreeExec{}, handler.EnqueueRequestsFromMapFunc(holders.WorktreesOf), builder.WithPredicates(holders.OnDelete)).
 		Named("repositories-worktree").
 		Complete(reconciler)
-}
-
-// worktreesForPod maps a Pod event to the Worktrees whose volume it mounts,
-// and to the Worktrees that clone the Repository whose parent volume it
-// mounts: clone admission waits until such Pods stop.
-func worktreesForPod(cache client.Reader) handler.MapFunc {
-	children := repoindex.WorktreesUsingPod(cache)
-	clones := repoindex.ForPod(cache, repoindex.CloningWorktrees)
-
-	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return append(children(ctx, obj), clones(ctx, obj)...)
-	}
-}
-
-// worktreesOfWorkspaces maps Workspaces to the Worktrees their specs mount.
-func worktreesOfWorkspaces(ctx context.Context, workspaces ...*workspacesv1alpha1.Workspace) []reconcile.Request {
-	return lo.FlatMap(workspaces, func(workspace *workspacesv1alpha1.Workspace, _ int) []reconcile.Request {
-		return holders.WorktreesOf(ctx, workspace)
-	})
-}
-
-// workspaceMountsChanged passes the Workspace events that can change what a
-// Worktree waits for: creation, deletion, a spec change, and the start or
-// end of its deletion. Status updates pass nothing.
-var workspaceMountsChanged = predicate.Funcs{
-	UpdateFunc: func(e event.UpdateEvent) bool {
-		return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
-			!e.ObjectOld.GetDeletionTimestamp().Equal(e.ObjectNew.GetDeletionTimestamp()) ||
-			!equality.Semantic.DeepEqual(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
-	},
-}
-
-// pass is the state one pass shares.
-type pass struct {
-	*reconcilex.Pass[*repositoriesv1alpha1.Worktree]
-
-	// recordedCheckout is CheckoutReady as read at the start of the pass, or
-	// nil.
-	recordedCheckout *metav1.Condition
-	// claim is the child volume VolumeReady found. It is set whenever
-	// VolumeReady is healthy.
-	claim *corev1.PersistentVolumeClaim
-}
-
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) *pass {
-	recordedCheckout := meta.FindStatusCondition(p.Object().Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
-
-	return &pass{
-		Pass:             p,
-		recordedCheckout: recordedCheckout.DeepCopy(),
-	}
-}
-
-// cachedReader reads from the manager cache.
-func (req *pass) cachedReader() client.Reader {
-	return req.Kube().Client()
 }

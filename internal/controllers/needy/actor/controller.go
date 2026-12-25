@@ -25,7 +25,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -347,34 +346,6 @@ func (r *Reconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.Actor],
 
 func (r *Reconciler) config() needyobj.Config {
 	return needyobj.ResolveConfig(r.managerConfig, r.Config)
-}
-
-// executorWorkspaces indexes Actors by the Workspaces they use as executors,
-// so a Workspace event wakes only those Actors.
-var executorWorkspaces = reconcilex.FieldIndex[*workspacesv1alpha1.Actor]{
-	Field: executorWorkspaceIndex,
-	Extract: func(actor *workspacesv1alpha1.Actor) []string {
-		return lo.FilterMap(actor.Spec.Executors, func(binding workspacesv1alpha1.ActorExecutor, _ int) (string, bool) {
-			if binding.WorkspaceRef == nil {
-				return "", false
-			}
-
-			return binding.WorkspaceRef.Name, binding.WorkspaceRef.Name != ""
-		})
-	},
-}
-
-// daemonDemand indexes the Actors that need their namespace's daemon, so a
-// daemon Deployment event wakes only those Actors.
-var daemonDemand = reconcilex.FieldIndex[*workspacesv1alpha1.Actor]{
-	Field: daemonDemandIndex,
-	Extract: func(actor *workspacesv1alpha1.Actor) []string {
-		if !needyobj.ActorNeedsDaemon(actor) {
-			return nil
-		}
-
-		return []string{needsDaemonValue}
-	},
 }
 
 // funcClock adapts a time source to clock.PassiveClock.

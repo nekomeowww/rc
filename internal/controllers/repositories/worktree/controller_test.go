@@ -22,9 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -96,32 +94,3 @@ const (
 	podWatchNamespace = "team"
 	podWatchWorktree  = "clone"
 )
-
-// ROOT CAUSE:
-//
-// Clone admission reserves the Repository and then waits for every Pod that
-// mounts the parent volume to stop. The Worktree controller mapped Pod events
-// only to the Worktrees whose child volume a Pod mounts, so the stop of a Pod
-// on the parent volume woke no Worktree: the clone waited, and its
-// reservation blocked writers, until an unrelated event.
-//
-// A Pod on a Repository's parent volume now also wakes the Worktrees that
-// clone that Repository.
-func TestWorktreesForPod(t *testing.T) {
-	t.Parallel()
-
-	t.Run("wakes a Worktree that clones the Repository whose volume the Pod mounts", func(t *testing.T) {
-		t.Parallel()
-
-		repository := &repositoriesv1alpha1.Repository{Name: "parent", Namespace: podWatchNamespace, Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: "parent-volume"}}
-		worktree := &repositoriesv1alpha1.Worktree{Name: podWatchWorktree, Namespace: podWatchNamespace, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "parent"}}}
-		pod := &corev1.Pod{Name: "direct", Namespace: podWatchNamespace, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
-			Name:                  "repository",
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "parent-volume"},
-		}}}}
-		c := repotest.FakeBuilder(t, repository, worktree, pod).Build()
-
-		requests := worktreesForPod(c)(t.Context(), pod)
-		assert.Contains(t, requests, reconcile.Request{Namespace: podWatchNamespace, Name: podWatchWorktree})
-	})
-}

@@ -28,7 +28,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
@@ -37,7 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -64,19 +62,6 @@ var conditionSet = &reconcilex.ConditionSet{
 		{Name: devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved, CountsTowardReady: true},
 		{Name: devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved, CountsTowardReady: true},
 		{Name: devicesv1alpha1.DeviceWarmPoolConditionReplicasReady, CountsTowardReady: true},
-	},
-}
-
-// definitionRefIndex finds the DeviceWarmPools that reference a
-// DeviceDefinition.
-var definitionRefIndex = reconcilex.FieldIndex[*devicesv1alpha1.DeviceWarmPool]{
-	Field: "spec.definitionRef.name",
-	Extract: func(pool *devicesv1alpha1.DeviceWarmPool) []string {
-		if pool.Spec.DefinitionRef.Name == "" {
-			return nil
-		}
-
-		return []string{pool.Spec.DefinitionRef.Name}
 	},
 }
 
@@ -161,40 +146,6 @@ type DeviceWarmPoolReconciler struct {
 // +kubebuilder:rbac:groups=devices.rc.ayaka.io,resources=devicedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
-
-// conflictedPoolsMapper enqueues the DeviceWarmPools in the namespace of a
-// ResourceClaimTemplate that report it unavailable, when the template is not
-// controlled by a DeviceWarmPool. The Owns handler enqueues only the
-// controller owner, so without this watch the deletion or release of a
-// conflicting template would wake its owner and never the waiting pool.
-func conflictedPoolsMapper(reader client.Reader) handler.MapFunc {
-	return func(ctx context.Context, obj client.Object) []ctrl.Request {
-		if owner := metav1.GetControllerOf(obj); owner != nil &&
-			owner.Kind == "DeviceWarmPool" &&
-			owner.APIVersion == devicesv1alpha1.GroupVersion.String() {
-			return nil
-		}
-
-		var list devicesv1alpha1.DeviceWarmPoolList
-
-		err := reader.List(ctx, &list, client.InNamespace(obj.GetNamespace()))
-		if err != nil {
-			log.FromContext(ctx).Error(err, "Could not list DeviceWarmPools for a conflicting ResourceClaimTemplate", "name", obj.GetName())
-			return nil
-		}
-
-		var requests []ctrl.Request
-
-		for i := range list.Items {
-			pool := &list.Items[i]
-			if c := meta.FindStatusCondition(pool.Status.Conditions, devicesv1alpha1.DeviceWarmPoolConditionReplicasReady); c != nil && c.Reason == reasonGPUTemplate {
-				requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)})
-			}
-		}
-
-		return requests
-	}
-}
 
 // Reconcile runs one pass over a DeviceWarmPool.
 func (r *DeviceWarmPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

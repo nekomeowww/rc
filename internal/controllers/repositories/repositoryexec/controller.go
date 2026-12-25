@@ -36,7 +36,6 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
-	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -124,26 +123,4 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForClaim(cache, execs))).
 		Named("repositories-repositoryexec").
 		Complete(reconciler)
-}
-
-// pass is the state one pass shares.
-type pass struct {
-	*reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]
-
-	record oneshot.Record
-	holder string
-}
-
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) *pass {
-	exec := p.Object()
-
-	return &pass{
-		Pass: p,
-		record: oneshot.Record{
-			JobName:     &exec.Status.JobName,
-			CompletedAt: &exec.Status.CompletedAt,
-			Conditions:  &exec.Status.Conditions,
-		},
-		holder: volumeaccess.Holder(volumeaccess.KindRepositoryExec, exec, volumeaccess.Write).Key(),
-	}
 }

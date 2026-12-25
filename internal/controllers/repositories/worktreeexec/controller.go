@@ -34,9 +34,6 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
-	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
-	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
-	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -113,38 +110,4 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForJobPod(cache, func() client.ObjectList { return new(repositoriesv1alpha1.WorktreeExecList) }))).
 		Named("repositories-worktreeexec").
 		Complete(reconciler)
-}
-
-// pass is the state one pass shares.
-type pass struct {
-	*reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]
-
-	record oneshot.Record
-	holder holdset.Holder
-	// worktree is the referenced Worktree from the cache, or nil.
-	worktree *repositoriesv1alpha1.Worktree
-}
-
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]) (*pass, error) {
-	exec := p.Object()
-
-	worktree, err := p.Get[repositoriesv1alpha1.Worktree](client.ObjectKey{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name})
-	if err != nil {
-		return nil, err
-	}
-
-	return &pass{
-		Pass: p,
-		record: oneshot.Record{
-			JobName:     &exec.Status.JobName,
-			CompletedAt: &exec.Status.CompletedAt,
-			Conditions:  &exec.Status.Conditions,
-		},
-		holder:   repoobj.ExecHolder(exec),
-		worktree: worktree,
-	}, nil
-}
-
-func (req *pass) access() worktreeobj.MountAccess {
-	return worktreeobj.MountAccess{Client: req.Kube().Client(), Reader: req.Kube().LiveReader()}
 }

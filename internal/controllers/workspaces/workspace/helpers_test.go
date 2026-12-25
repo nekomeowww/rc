@@ -909,7 +909,9 @@ func (fixture *runtimeRecoveryFixture) setPodReady(t *testing.T, uid string) *co
 	return pod
 }
 
-func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
+// newRuntimeRecoveryFixture creates the Workspace and its first runtime Pod
+// with a manager config that mutate changes.
+func newRuntimeRecoveryFixture(t *testing.T, mutate ...func(*managerconfig.ManagerConfig)) *runtimeRecoveryFixture {
 	t.Helper()
 
 	ctx := context.Background()
@@ -930,7 +932,7 @@ func newRuntimeRecoveryFixture(t *testing.T) *runtimeRecoveryFixture {
 		WithStatusSubresource(ws, &workspacesv1alpha1.WorkspaceExec{}, home, &corev1.Pod{}).
 		WithObjects(ws, home).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
 	fixture := &runtimeRecoveryFixture{ctx: ctx, client: kubeClient, workspace: ws}
-	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
+	reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t, mutate...)}
 	fixture.reconciler = reconciler
 	key := client.ObjectKeyFromObject(ws)
 	request := reconcile.Request{NamespacedName: key}

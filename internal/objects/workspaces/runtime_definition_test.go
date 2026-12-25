@@ -89,6 +89,61 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		assert.False(t, plan.UseLXCFS)
 	})
 
+	// Decision R1 of the Pod Modules design: the manager config settings the
+	// Feature renderers write into the Pod Manifest are plan fingerprint
+	// inputs, so the resolver applies the update policy to a change of them.
+	t.Run("changes the runtime fingerprint with each manager config setting of the Pod Manifest", func(t *testing.T) {
+		t.Parallel()
+
+		base := func() runtimeDefinitionInput {
+			return runtimeDefinitionInput{
+				OS:               corev1.Linux,
+				EvalContext:      managerconfig.EvalContext{RuntimeClass: testSysboxRuntimeClass},
+				Docker:           &DockerConfig{RuntimeClass: testSysboxRuntimeClass},
+				DataPlaneEnabled: true,
+				DataPlane: managerconfig.DataPlaneConfig{
+					GatewaySPIFFEID: "spiffe://example.com/ns/rc-system/sa/rc-gateway",
+				},
+			}
+		}
+
+		fingerprint := func(t *testing.T, in runtimeDefinitionInput) string {
+			t.Helper()
+
+			plan, err := PlanRuntimeDefinition(in)
+			require.NoError(t, err)
+
+			return plan.RuntimeFingerprint()
+		}
+
+		want := fingerprint(t, base())
+
+		for _, tc := range []struct {
+			name   string
+			mutate func(in *runtimeDefinitionInput)
+		}{
+			{name: "docker lazy", mutate: func(in *runtimeDefinitionInput) { in.Docker.Lazy = true }},
+			{name: "docker registry mirror", mutate: func(in *runtimeDefinitionInput) { in.Docker.RegistryMirror = "https://mirror.example.com" }},
+			{name: "docker storage volume mode", mutate: func(in *runtimeDefinitionInput) { in.Docker.StorageVolumeMode = DockerStorageVolumeModeBlock }},
+			{
+				name: "Data Plane gateway SPIFFE ID",
+				mutate: func(in *runtimeDefinitionInput) {
+					in.DataPlane.GatewaySPIFFEID = "spiffe://example.com/ns/rc-system/sa/other"
+				},
+			},
+			{name: "Data Plane SPIFFE socket directory", mutate: func(in *runtimeDefinitionInput) { in.DataPlane.SPIFFESocketDir = "/run/spiffe" }},
+			{name: "Data Plane PodCertificate signer", mutate: func(in *runtimeDefinitionInput) { in.DataPlane.PodCertificateSigner = "example.com/signer" }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				in := base()
+				tc.mutate(&in)
+				assert.NotEqual(t, want, fingerprint(t, in))
+			})
+		}
+	})
+
 	t.Run("rejects sysbox when actual home PVC is Block", func(t *testing.T) {
 		t.Parallel()
 

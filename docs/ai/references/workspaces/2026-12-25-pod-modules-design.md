@@ -759,6 +759,19 @@ Nothing else changes. Given `--features` (the JSON of
     setting (lazy, block storage, registry mirror, gateway SPIFFE ID, SPIFFE
     socket dir and file, PodCertificate signer, SSH, execd port, envd,
     insecure) and checks that the plan fingerprint changes.
+  - R1, follow-up fix: the update policy reads the Resolved Runtime
+    fingerprint, not the Pod plan fingerprint, so the manager config
+    settings of the manifest (Docker `lazy`, registry mirror, and storage
+    volume mode; Data Plane gateway SPIFFE ID, SPIFFE socket dir, and
+    PodCertificate signer) are also resolver inputs (`Input.Settings`).
+    Before, a change to one of them resolved to Keep while the Pod plan
+    fingerprint changed, and the controller replaced an idle Pod whose
+    definition says `Pin`. Now the change makes the Workspace `Outdated`,
+    and `Pin` keeps the Pod. Settings from the Workspace spec, such as the
+    SSH listener, still replace an idle Pod under any policy. The
+    fingerprints of Docker and Data Plane Workspaces change once, so those
+    Pods follow the update policy without a `RendererVersion` bump; Device
+    fingerprints do not change.
   - R6: `--data-plane-insecure` is now the `development.insecureDataPlane`
     manifest field, written only by `dataplane.RenderInsecure`.
   - R9: RendererVersion is 4. The golden files change in their

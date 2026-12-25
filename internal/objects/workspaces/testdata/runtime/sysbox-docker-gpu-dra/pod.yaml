@@ -11,7 +11,7 @@ spec:
   containers:
   - args:
     - --container=rc-kube
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImMyN2MwNTg4YThkNTU1NmZiMjQ1MzQzNjM2NGQ2ZGVlNTE0ZmI0NTE4MWNkMmYwODI1MDdjYzQ2ZTc1MjBmYzkiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImM0ODE3ZmQxNWIzYWYyYjliMzFkNTQwNDUzMzgyNWNmNDdmMGVmMWY3NzI0M2M3OTAwMTlmOTllNDExOTE1ZGEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
     - --socket
     - /run/rc/rc-kube.sock
     - --state-dir
@@ -84,7 +84,7 @@ spec:
   initContainers:
   - args:
     - --container=docker
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImMyN2MwNTg4YThkNTU1NmZiMjQ1MzQzNjM2NGQ2ZGVlNTE0ZmI0NTE4MWNkMmYwODI1MDdjYzQ2ZTc1MjBmYzkiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImM0ODE3ZmQxNWIzYWYyYjliMzFkNTQwNDUzMzgyNWNmNDdmMGVmMWY3NzI0M2M3OTAwMTlmOTllNDExOTE1ZGEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
     - --
     - docker-init
     - --

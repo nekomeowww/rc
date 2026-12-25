@@ -259,6 +259,28 @@ func (c *Client) FetchRuntime(ctx context.Context, build string) error {
 	return c.runStreaming(ctx, cli.BuildRuntimeFetchCommand(trimmed))
 }
 
+// ListRuntimes runs `x86sim runtime list <platform> --json` and returns the
+// decoded catalog, including whether each runtime is downloaded.
+//
+// It returns an error when the process fails (for example an x86sim release
+// without `--json`) or when the output is not a supported catalog.
+func (c *Client) ListRuntimes(ctx context.Context, platform Platform) ([]Runtime, error) {
+	cli, err := c.BuildCLI()
+	if err != nil {
+		return nil, err
+	}
+
+	// NOTICE: runOutput keeps only the last MaxCLIOutputBytes of stdout. A
+	// catalog larger than that is cut and fails to decode, so callers must
+	// treat a decode error as "unknown", not as "not downloaded".
+	out, err := c.runOutput(ctx, cli.BuildRuntimeListCommand(platform, WithRuntimeListJSON()))
+	if err != nil {
+		return nil, err
+	}
+
+	return ParseRuntimeList([]byte(out))
+}
+
 // CreateDevice runs `x86sim device create --model <model> [name]` and returns
 // the created device directory printed on stdout (when absolute).
 func (c *Client) CreateDevice(ctx context.Context, model, name string) (string, error) {

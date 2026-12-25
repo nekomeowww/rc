@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/google/renameio/v2/maybe"
+	"github.com/samber/lo"
 )
 
 const (
@@ -33,6 +34,12 @@ const (
 	legacyDataPrefix = "/root/.local/share/x86sim"
 
 	versionStampFile = ".x86sim-version"
+
+	// runtimeDownloadDir is the directory below runtimes/<runtime> where
+	// `x86sim runtime fetch` keeps the archive while it downloads. It was seen
+	// on a Device state volume after an interrupted fetch; no upstream
+	// permalink documents it.
+	runtimeDownloadDir = "download"
 
 	// darlingPrefix matches per-device Darling prefix cache directories created
 	// under X86SIM_CACHE by upstream x86sim v0.18.0
@@ -153,7 +160,11 @@ func ResolveDeviceDir(configured, dataDir, slug string) string {
 }
 
 // HasInstalledRuntime reports whether <dataDir>/runtimes contains at least one
-// extracted or symlinked simulator runtime directory.
+// extracted or symlinked simulator runtime directory. A runtime directory that
+// holds only an in-progress download/ directory does not count.
+//
+// It cannot tell a complete runtime from a partly unpacked one. Callers that
+// know the runtime build should ask Client.ListRuntimes first.
 func HasInstalledRuntime(dataDir string) bool {
 	if strings.TrimSpace(dataDir) == "" {
 		return false
@@ -171,19 +182,43 @@ func HasInstalledRuntime(dataDir string) bool {
 			continue
 		}
 
-		if entry.IsDir() {
+		runtimeDir := filepath.Join(runtimesDir, entry.Name())
+
+		if entry.IsDir() && !isRuntimeDownloadOnly(runtimeDir) {
 			return true
 		}
 
 		if entry.Type()&os.ModeSymlink != 0 {
-			info, statErr := os.Stat(filepath.Join(runtimesDir, entry.Name()))
-			if statErr == nil && info.IsDir() {
+			info, statErr := os.Stat(runtimeDir)
+			if statErr == nil && info.IsDir() && !isRuntimeDownloadOnly(runtimeDir) {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+// isRuntimeDownloadOnly reports whether runtimeDir holds nothing but the
+// download/ directory that `x86sim runtime fetch` writes before it unpacks.
+//
+// NOTICE: The only layout evidence in this repository is that an unpacked
+// runtime has RuntimeRoot/ (see HasRuntimeSWCD) and that an interrupted fetch
+// leaves runtimes/<platform>-<version>-<build>-arm64/download/runtime.aar.
+// Empty runtime directories and mounted runtimes without RuntimeRoot/ still
+// count as installed, as they did before, so this rule only rejects the
+// download-only case.
+func isRuntimeDownloadOnly(runtimeDir string) bool {
+	entries, err := os.ReadDir(runtimeDir)
+	if err != nil {
+		return false
+	}
+
+	visible := lo.Filter(entries, func(entry os.DirEntry, _ int) bool {
+		return !strings.HasPrefix(entry.Name(), ".")
+	})
+
+	return len(visible) == 1 && visible[0].Name() == runtimeDownloadDir && visible[0].IsDir()
 }
 
 // HasProvisionedDevice reports whether deviceDir contains an initialized x86sim

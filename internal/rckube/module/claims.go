@@ -64,6 +64,20 @@ var spiffeClaims = map[runtimedef.SPIFFEMode]Claim{
 	runtimedef.SPIFFEModePodCertificate: ClaimSPIFFEPodCertificate,
 }
 
+// ClaimForDockerMode returns the capability path of a decided Docker mode.
+func ClaimForDockerMode(mode runtimedef.DockerMode) (Claim, bool) {
+	claim, ok := dockerClaims[mode]
+
+	return claim, ok
+}
+
+// ClaimForGPUMode returns the capability path of a decided GPU mode.
+func ClaimForGPUMode(mode runtimedef.GPUMode) (Claim, bool) {
+	claim, ok := gpuClaims[mode]
+
+	return claim, ok
+}
+
 // ListDefinitionClaims returns the checkable claims of a Runtime Definition:
 // its Docker and GPU modes, its SPIFFE modes, Block volumes, and LXCFS. A
 // disabled or unset capability claims nothing. The result is sorted.

@@ -417,6 +417,51 @@ func TestReconcilerErrors(t *testing.T) {
 
 	// ROOT CAUSE:
 	//
+	// PatchObject ran mutate on the in-memory object before it sent the
+	// patch, and kept that change when the patch failed with an error other
+	// than a conflict, such as a 500 or an admission denial. The status write
+	// at the end of the pass then found a metadata change in memory and
+	// failed with "metadata or spec changed in memory", so neither
+	// Ready=ReconcileError nor the conditions of earlier phases were recorded.
+	//
+	// PatchObject now changes the in-memory object only after the patch
+	// succeeds, so the pass still writes status after a failed patch.
+	t.Run("writes status after a failed PatchObject", func(t *testing.T) {
+		t.Parallel()
+
+		patchErr := apierrors.NewForbidden(widgetsResource, "w", errors.New("denied by admission"))
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		h.faults = interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return patchErr
+			},
+		}
+		label := &reconcilex.Phase[*widgetPass]{
+			Name: phaseLabel,
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
+				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
+			}),
+		}
+		r := h.reconciler(newWidgetController(widgetPhases(label)))
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, patchErr)
+		assert.NotContains(t, err.Error(), "changed in memory")
+		assert.Equal(t, 1, h.calls.get("status"))
+
+		w := h.widget()
+		assert.Empty(t, w.Labels)
+		assert.Equal(t, reasonResolved, condition(t, w, condImageResolved).Reason)
+		assert.Equal(t, reasonPodRunning, condition(t, w, condPodReady).Reason)
+		assert.Equal(t, reasonUpToDate, condition(t, w, condOutdated).Reason)
+
+		ready := condition(t, w, condReady)
+		assert.Equal(t, metav1.ConditionUnknown, ready.Status)
+		assert.Equal(t, reconcilex.ReasonReconcileError, ready.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
 	// An Act that records its owned condition and writes it ahead, then
 	// fails, returned the zero Observation. runPhase then reported the
 	// Observe result from before the record, so the end of the pass replaced

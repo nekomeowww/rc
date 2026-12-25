@@ -790,11 +790,14 @@ func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
 // object right away, with an optimistic lock. mutate runs on the object and
 // must not change status. The status changes the pass made so far stay in
 // memory for the final write. A conflict ends the pass without a status
-// write; the watch event of the competing write starts the next one.
+// write; the watch event of the competing write starts the next one. Any
+// other failure leaves the object the phases see as it was, so the pass still
+// writes status at its end.
 //
 // PatchObject always patches the reconciled object, never a child. mutate runs
-// twice, once on the copy the patch is computed from and once on the object
-// the phases see, so it must make the same change both times.
+// twice, once on the copy the patch is computed from and, after the patch
+// succeeds, once on the object the phases see, so it must make the same
+// change both times.
 func (p *Pass[T]) PatchObject(mutate func(T)) error {
 	err := p.checkWritable("patch object")
 	if err != nil {
@@ -807,7 +810,6 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 	}
 
 	mutate(target)
-	mutate(p.obj)
 
 	from := p.before.GetResourceVersion()
 
@@ -832,8 +834,12 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 
 	p.before = target
 
-	// Copy what the server set so the final status diff sees no metadata
-	// change. Spec already matches because mutate ran on both copies.
+	// mutate runs on the object the phases see only now: after a failed
+	// patch, a change kept in memory would fail the status write at the end
+	// of the pass. Then copy what the server set so the final status diff
+	// sees no metadata change. Spec already matches because mutate ran on
+	// both copies.
+	mutate(p.obj)
 	p.obj.SetResourceVersion(target.GetResourceVersion())
 	p.obj.SetGeneration(target.GetGeneration())
 	p.obj.SetManagedFields(target.GetManagedFields())

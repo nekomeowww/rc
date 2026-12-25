@@ -50,8 +50,9 @@ import (
 // Name, and its Handler is an Actor only.
 //
 // An error from Observe or Act ends the pass: the later phases do not run,
-// not even their Observe step. Status is still written, and Ready is not True
-// after such a pass. An unhealthy need is not an error and does not stop the
+// not even their Observe step. Status is still written, unless the error is a
+// conflict of PatchObject or WriteAhead, and Ready is not True after such a
+// pass. An unhealthy need is not an error and does not stop the
 // later phases.
 //
 // A Phase is a row of code in the controller table, not a status.phase value.

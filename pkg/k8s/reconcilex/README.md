@@ -344,8 +344,10 @@ conditions, as the Kubernetes API conventions ask
 `PatchObject` means what it says: a merge patch with an optimistic lock
 ([`MergeFromWithOptimisticLock`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/patch.go#L59-L67)).
 Two details: it always patches the reconciled object, never a child, and
-`mutate` runs twice, once on the copy the patch is computed from and once on the
-object the phases see, so it must make the same change both times.
+`mutate` runs twice, once on the copy the patch is computed from and, after the
+patch succeeds, once on the object the phases see, so it must make the same
+change both times. A failed patch leaves the object the phases see unchanged,
+so the pass still writes status.
 
 ### Short examples
 

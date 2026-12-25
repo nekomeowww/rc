@@ -21,6 +21,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -44,6 +45,16 @@ func (pruner *failingHistoryPruner) PruneHistory(context.Context, processwire.Ta
 	return pruner.err
 }
 
+// blockingHistoryPruner is a Supervisor that never answers: PruneHistory
+// returns only when its context ends.
+type blockingHistoryPruner struct{}
+
+func (blockingHistoryPruner) PruneHistory(ctx context.Context, _ processwire.Target, _ processwire.HistoryPolicy) error {
+	<-ctx.Done()
+
+	return ctx.Err()
+}
+
 // errorCountingSink is a logr.LogSink that counts Error calls.
 type errorCountingSink struct {
 	errors *atomic.Int32
@@ -56,19 +67,27 @@ func (sink errorCountingSink) Error(error, string, ...any)    { sink.errors.Add(
 func (sink errorCountingSink) WithValues(...any) logr.LogSink { return sink }
 func (sink errorCountingSink) WithName(string) logr.LogSink   { return sink }
 
+// historyWorkspace returns the Workspace whose runtime historyRuntimePod is.
+func historyWorkspace() *workspacesv1alpha1.Workspace {
+	return &workspacesv1alpha1.Workspace{Name: "ws", Namespace: "team-a", UID: "ws-uid"}
+}
+
+// historyRuntimePod returns a running runtime Pod with one container.
+func historyRuntimePod(container string) *corev1.Pod {
+	return &corev1.Pod{
+		Name:      "ws",
+		Namespace: "team-a",
+		UID:       "pod-uid",
+		Spec:      corev1.PodSpec{Containers: []corev1.Container{{Name: container}}},
+		Status:    corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+}
+
 func TestHistoryRetentionUnreachableSupervisor(t *testing.T) {
 	t.Parallel()
 
-	workspace := &workspacesv1alpha1.Workspace{Name: "ws", Namespace: "team-a", UID: "ws-uid"}
-	runtimePod := func(container string) *corev1.Pod {
-		return &corev1.Pod{
-			Name:      "ws",
-			Namespace: "team-a",
-			UID:       "pod-uid",
-			Spec:      corev1.PodSpec{Containers: []corev1.Container{{Name: container}}},
-			Status:    corev1.PodStatus{Phase: corev1.PodRunning},
-		}
-	}
+	workspace := historyWorkspace()
+	runtimePod := historyRuntimePod
 	newRetention := func(t *testing.T, pod *corev1.Pod, pruner HistoryPruner) *HistoryRetention {
 		t.Helper()
 
@@ -109,5 +128,33 @@ func TestHistoryRetentionUnreachableSupervisor(t *testing.T) {
 		require.Equal(t, HistoryPruneInterval, retention.Sync(ctx, workspace, "ws", nil))
 		assert.Equal(t, int32(1), pruner.calls.Load(), "a failed prune waits for the next interval")
 		assert.Zero(t, errorLogs.Load())
+	})
+}
+
+func TestPruneSupervisorHistory(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// PruneSupervisorHistory called the Supervisor with the caller's context.
+	// The WorkspaceEnvironment phase bounded that call itself, but the
+	// Workspace path through HistoryRetention.Sync did not, and the Pod exec
+	// under it has no timeout, so a Supervisor that never answered held the
+	// Workspace pass until the reconcile context ended.
+	//
+	// PruneSupervisorHistory now bounds the call with historyPruneTimeout for
+	// every caller.
+	t.Run("bounds a hung supervisor call", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			// The bubble's fake clock moves only while every goroutine
+			// waits, so the hung call ends at the bound without real waiting.
+			start := time.Now()
+
+			PruneSupervisorHistory(context.Background(), blockingHistoryPruner{}, historyWorkspace(), historyRuntimePod(RuntimeContainerName), nil)
+
+			assert.Equal(t, historyPruneTimeout, time.Since(start), "the call returns at the bound")
+		})
 	})
 }

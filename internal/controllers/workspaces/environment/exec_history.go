@@ -17,22 +17,12 @@ limitations under the License.
 package environmentctrl
 
 import (
-	"context"
-	"time"
-
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
-
-// historyPruneTimeout bounds one call to the editor's supervisor.
-//
-// NOTICE: the supervisor runs in the editor Pod and can be slow or gone; a
-// pass must not wait on it longer than a short request. History is
-// diagnostic, so a call that times out is tried again on the next interval.
-const historyPruneTimeout = 10 * time.Second
 
 // PruneHistoryPhase applies spec.executionRetention to the editor's supervisor.
 type PruneHistoryPhase struct {
@@ -76,12 +66,9 @@ func (p *PruneHistoryPhase) Act(pass *environmentPass) (reconcilex.Observation, 
 		return reconcilex.Observation{}, nil
 	}
 
-	ctx, cancel := context.WithTimeout(pass, historyPruneTimeout)
-	defer cancel()
-
-	// A failed or skipped call is retried on the next interval rather than in
-	// a tight loop: history is diagnostic.
-	workspaceobj.PruneSupervisorHistory(ctx, p.history, env, editor, env.Spec.ExecutionRetention)
+	// A failed, skipped, or timed-out call is retried on the next interval
+	// rather than in a tight loop: history is diagnostic.
+	workspaceobj.PruneSupervisorHistory(pass, p.history, env, editor, env.Spec.ExecutionRetention)
 
 	env.Status.LastHistoryPruneTime = &metav1.Time{Time: now}
 	pass.RequeueAt(now.Add(workspaceobj.HistoryPruneInterval))

@@ -38,6 +38,14 @@ import (
 // HistoryPruneInterval spaces retention passes on one running supervisor.
 const HistoryPruneInterval = time.Hour
 
+// historyPruneTimeout bounds one call to a Supervisor.
+//
+// NOTICE: the Supervisor runs in the runtime or editor Pod and can be slow or
+// gone, and the Pod exec under the call has no timeout of its own. A pass must
+// not wait on it longer than a short request. History is diagnostic, so a call
+// that times out is tried again on the next interval.
+const historyPruneTimeout = 10 * time.Second
+
 // HistoryPruner applies a retention policy to one supervisor's history.
 type HistoryPruner interface {
 	PruneHistory(ctx context.Context, target processwire.Target, policy processwire.HistoryPolicy) error
@@ -122,7 +130,8 @@ func (retention *HistoryRetention) Sync(ctx context.Context, target client.Objec
 }
 
 // PruneSupervisorHistory sends policy to the Supervisor of pod, which runs
-// target. Workspace runtimes and WorkspaceEnvironment editors both use it.
+// target. Workspace runtimes and WorkspaceEnvironment editors both use it. It
+// waits at most 10 seconds for the Supervisor.
 //
 // NOTICE: an unreachable Supervisor is an observation, not an error: a
 // runtime Pod without the rc-kube container (for example one an older
@@ -142,6 +151,9 @@ func PruneSupervisorHistory(ctx context.Context, pruner HistoryPruner, target cl
 		log.Info("Skipped process history pruning: runtime platform could not be resolved", "error", err.Error())
 		return
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, historyPruneTimeout)
+	defer cancel()
 
 	err = pruner.PruneHistory(ctx, platform.ProcessTarget(target.GetNamespace(), pod.Name, RuntimeContainerName), executionretention.Policy(policy))
 	if err != nil {

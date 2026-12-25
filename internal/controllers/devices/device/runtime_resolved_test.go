@@ -35,6 +35,7 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex/reconcilextest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -315,5 +316,26 @@ func TestDeviceReconcilerResolvedRuntime(t *testing.T) {
 		assert.Equal(t, "gvisor-z", updated.Status.Runtime.Definition.Name)
 		assert.NotEmpty(t, updated.Status.RuntimePodName)
 		assert.True(t, hasEvent(h.drainEvents(), corev1.EventTypeWarning, "RuntimeDefinitionDeleted"))
+	})
+}
+
+func TestRuntimeResolvedPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits for the DeviceDefinition", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})
+		require.NoError(t, err)
+
+		dev := sampleDevice("unresolved")
+		state, err := new(DeviceReconciler).newPass(reconcilextest.NewPassFromClient(t, k8stest.NewFakeClient(t, dev.DeepCopy()), dev))
+		require.NoError(t, err)
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.False(t, observed.IsHealthy())
+		assert.Equal(t, reasonRuntimeUnresolved, observed.Reason())
+		assert.Nil(t, state.plan, "no plan without a DeviceDefinition")
 	})
 }

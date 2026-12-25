@@ -32,9 +32,22 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// observeEndpoints reports whether the Device's endpoints accept
+// EndpointsPhase owns EndpointsReady: the Device Service and its endpoints.
+type EndpointsPhase struct{}
+
+// NewEndpointsPhaseParams are the dependencies of EndpointsPhase: it has none.
+type NewEndpointsPhaseParams struct{}
+
+// NewEndpointsPhase returns the constructor of EndpointsPhase.
+func NewEndpointsPhase() func(NewEndpointsPhaseParams) (*EndpointsPhase, error) {
+	return func(NewEndpointsPhaseParams) (*EndpointsPhase, error) {
+		return &EndpointsPhase{}, nil
+	}
+}
+
+// Observe reports whether the Device's endpoints accept
 // connections: the Service exists and the guest runs.
-func observeEndpoints(run *pass) (reconcilex.Observation, error) {
+func (p *EndpointsPhase) Observe(run *pass) (reconcilex.Observation, error) {
 	svc, err := run.deviceService()
 	if err != nil {
 		return reconcilex.Observation{}, err
@@ -85,10 +98,10 @@ func endpointsObservation(dev *devicesv1alpha1.Device, svc *corev1.Service) reco
 	}
 }
 
-// ensureEndpoints keeps the ClusterIP Service in line with the planned
+// Act keeps the ClusterIP Service in line with the planned
 // endpoints and publishes them on status. The internal lifecycle port is
 // never exposed.
-func ensureEndpoints(run *pass) (reconcilex.Observation, error) {
+func (p *EndpointsPhase) Act(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 	desired := deviceobj.BuildService(dev, run.plan.Endpoints)
 

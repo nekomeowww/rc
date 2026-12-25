@@ -40,7 +40,6 @@ import (
 type pass struct {
 	*reconcilex.Pass[*devicesv1alpha1.Device]
 
-	r    *DeviceReconciler
 	conn *lifecycleConn
 
 	// pod is the Device's running Pod: controlled by the Device, not
@@ -69,7 +68,7 @@ type pass struct {
 	// serviceRead tells a missing Service from one not read yet.
 	service     *corev1.Service
 	serviceRead bool
-	// runtimeObserved is what observeRuntime reported (runtime_ready.go).
+	// runtimeObserved is what RuntimePhase.Observe reported (runtime_ready.go).
 	runtimeObserved reconcilex.Observation
 	// guest is the last guest status the lifecycle service reported in this
 	// pass (runtime_ready.go), nil when the pass did not ask.
@@ -84,7 +83,6 @@ func (r *DeviceReconciler) newPass(p *reconcilex.Pass[*devicesv1alpha1.Device]) 
 
 	s := &pass{
 		Pass: p,
-		r:    r,
 		conn: conn,
 	}
 
@@ -187,8 +185,9 @@ func (s *pass) podToken(pod *corev1.Pod) (string, error) {
 	return strings.TrimSpace(string(sec.Data[deviceobj.InternalTokenSecretKey])), nil
 }
 
-// lifecycle returns the lifecycle client of pod, opening it once per pass.
-func (s *pass) lifecycle(pod *corev1.Pod) (LifecycleClient, error) {
+// lifecycle returns the lifecycle client of pod, opening it with open once
+// per pass.
+func (s *pass) lifecycle(pod *corev1.Pod, open lifecycleOpener) (LifecycleClient, error) {
 	if s.conn.client != nil {
 		return s.conn.client, nil
 	}
@@ -198,7 +197,7 @@ func (s *pass) lifecycle(pod *corev1.Pod) (LifecycleClient, error) {
 		return nil, err
 	}
 
-	lc, err := s.r.NewLifecycleClient(pod.Status.PodIP, token)
+	lc, err := open(pod.Status.PodIP, token)
 	if err != nil {
 		return nil, fmt.Errorf("connect to Device lifecycle service of Pod %s: %w", pod.Name, err)
 	}
@@ -207,6 +206,9 @@ func (s *pass) lifecycle(pod *corev1.Pod) (LifecycleClient, error) {
 
 	return lc, nil
 }
+
+// lifecycleOpener opens the lifecycle client of a Device Pod.
+type lifecycleOpener = func(podIP, token string) (LifecycleClient, error)
 
 type lifecycleConnKey struct{}
 

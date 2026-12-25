@@ -26,12 +26,38 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// observeRuntimeResolved plans the Device's runtime in one pure pass: the
+// RuntimeResolvedPhase owns RuntimeResolved: it plans the Device runtime through
+// the shared RuntimeDefinition resolver.
+type RuntimeResolvedPhase struct {
+	config      *managerconfig.Store
+	rcKubeImage string
+}
+
+// NewRuntimeResolvedPhaseParams are the dependencies of RuntimeResolvedPhase.
+type NewRuntimeResolvedPhaseParams struct {
+	// Config is the hot-reloaded manager config the plan reads.
+	Config *managerconfig.Store
+
+	// RCKubeImage is the static rc-kube image of this manager build.
+	RCKubeImage string
+}
+
+// NewRuntimeResolvedPhase returns the constructor of RuntimeResolvedPhase.
+func NewRuntimeResolvedPhase() func(params NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+	return func(params NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+		return &RuntimeResolvedPhase{
+			config:      params.Config,
+			rcKubeImage: params.RCKubeImage,
+		}, nil
+	}
+}
+
+// Observe plans the Device's runtime in one pure pass: the
 // DeviceDefinition merged with the Device, the single RuntimeDefinition that
 // applies (ADR 0016), the gpu Feature when the Device asks for a GPU, and
 // the change-safety Action against the Pod and the recorded Resolved
 // Runtime. A spec that cannot be planned is an observation, not an error.
-func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
+func (p *RuntimeResolvedPhase) Observe(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 	if run.definition == nil {
 		// Not healthy, so the runner reports that it waits for
@@ -46,11 +72,11 @@ func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
 
 	current, deleted := deviceobj.NewCurrent(run.pod != nil, dev.Status.Runtime, defs.Items)
 
-	plan, err := deviceobj.PlanRuntime(run.r.Config.Current(), managerconfig.DeviceInput{
+	plan, err := deviceobj.PlanRuntime(p.config.Current(), managerconfig.DeviceInput{
 		Device:             dev,
 		Definition:         run.definition,
 		RuntimeDefinitions: defs.Items,
-		StaticRCKubeImage:  run.r.RCKubeImage,
+		StaticRCKubeImage:  p.rcKubeImage,
 	}, deviceobj.WithCurrent(current))
 	if rejection, ok := errors.AsType[*deviceobj.Rejection](err); ok {
 		run.rejection = rejection

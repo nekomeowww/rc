@@ -49,9 +49,23 @@ func (s *pass) stateClaimName() string {
 	}
 }
 
-// observeStorage reports whether the state PVC exists and belongs to the
+// StoragePhase owns StorageReady: it claims a warm replica or creates the
+// state PVC.
+type StoragePhase struct{}
+
+// NewStoragePhaseParams are the dependencies of StoragePhase: it has none.
+type NewStoragePhaseParams struct{}
+
+// NewStoragePhase returns the constructor of StoragePhase.
+func NewStoragePhase() func(NewStoragePhaseParams) (*StoragePhase, error) {
+	return func(NewStoragePhaseParams) (*StoragePhase, error) {
+		return &StoragePhase{}, nil
+	}
+}
+
+// Observe reports whether the state PVC exists and belongs to the
 // Device.
-func observeStorage(run *pass) (reconcilex.Observation, error) {
+func (p *StoragePhase) Observe(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 	name := run.stateClaimName()
 
@@ -86,12 +100,12 @@ func (s *pass) storageObservation() reconcilex.Observation {
 	return reconcilex.Healthy(reasonReady, "State PVC %q ready", name)
 }
 
-// claimStorage gives a Device without storage its state PVC when it is not
+// Act gives a Device without storage its state PVC when it is not
 // suspended: a matching warm replica's PVC, claimed together with its Pod,
 // or a new PVC of its own. For
 // a claimed warm Pod, it moves the companion PVC and token Secret to the
 // Device.
-func claimStorage(run *pass) (reconcilex.Observation, error) {
+func (p *StoragePhase) Act(run *pass) (reconcilex.Observation, error) {
 	if run.claimInFlight != "" {
 		return reconcilex.Observation{}, nil
 	}

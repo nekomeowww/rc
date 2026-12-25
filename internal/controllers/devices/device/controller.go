@@ -115,80 +115,100 @@ var conditionSet = &reconcilex.ConditionSet{
 
 // newController returns the Device phase table. Each row names the file of
 // the phase and the status fields it owns.
-func newController(r *DeviceReconciler) *reconcilex.Controller[*devicesv1alpha1.Device, *pass] {
+func newController(reconciler *DeviceReconciler) (*reconcilex.Controller[*devicesv1alpha1.Device, *pass], error) {
+	runtimeResolved, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{Config: reconciler.Config, RCKubeImage: reconciler.RCKubeImage})
+	if err != nil {
+		return nil, err
+	}
+
+	storage, err := NewStoragePhase()(NewStoragePhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	runtimeReady, err := NewRuntimePhase()(NewRuntimePhaseParams{NewLifecycleClient: reconciler.NewLifecycleClient})
+	if err != nil {
+		return nil, err
+	}
+
+	endpoints, err := NewEndpointsPhase()(NewEndpointsPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	outdated, err := NewOutdatedPhase()(NewOutdatedPhaseParams{NewLifecycleClient: reconciler.NewLifecycleClient})
+	if err != nil {
+		return nil, err
+	}
+
 	return reconcilex.NewController[*devicesv1alpha1.Device, *pass](
 		conditionSet,
 		func(dev *devicesv1alpha1.Device) *[]metav1.Condition {
 			return &dev.Status.Conditions
 		},
-		r.newPass,
+		reconciler.newPass,
 		[]*reconcilex.Phase[*pass]{
 			// definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionDefinitionResolved,
-				Observe: observeDefinition,
+				Handler: reconcilex.ObserveFunc[*pass](observeDefinition),
 			},
 			// runtime_resolved.go: plans the runtime through the shared
 			// resolver. Owns status.platform, status.driverKind, status.model.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionRuntimeResolved,
 				Needs:   []string{devicesv1alpha1.DeviceConditionDefinitionResolved},
-				Observe: observeRuntimeResolved,
+				Handler: runtimeResolved,
 			},
 			// credentials.go: the access and internal token Secrets. Owns
 			// status.accessTokenSecretName.
 			{
-				Name: "Credentials",
-				Act:  ensureCredentials,
+				Name:    "Credentials",
+				Handler: reconcilex.ActFunc[*pass](ensureCredentials),
 			},
 			// storage.go: claims a warm replica or creates the state PVC.
 			// Owns status.stateVolumeClaimName.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionStorageReady,
 				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
-				Observe: observeStorage,
-				Act:     claimStorage,
+				Handler: storage,
 			},
 			// runtime_ready.go: the Device Pod and its guest. Owns
 			// status.phase, status.runtimePodName, status.runtimePodIP,
 			// status.runtime, status.runningSince, status.suspendedAt, and
 			// status.lastActivityTime. Starting and running also wait for
-			// StorageReady, checked in runRuntime, because suspending must
+			// StorageReady, checked in RuntimePhase.Act, because suspending must
 			// not: a terminating state PVC waits for the Pod to go.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionRuntimeReady,
 				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
-				Observe: observeRuntime,
-				Act:     runRuntime,
-				Blocked: runtimeBlocked,
+				Handler: runtimeReady,
 			},
 			// endpoints.go: the Service. Owns status.serviceName and
 			// status.endpoints.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionEndpointsReady,
 				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
-				Observe: observeEndpoints,
-				Act:     ensureEndpoints,
+				Handler: endpoints,
 			},
 			// outdated.go: drift between the Device Pod and the resolved
 			// runtime, and its replacement under ReplaceWhenIdle.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionOutdated,
-				Observe: observeOutdated,
-				Act:     replaceOutdated,
+				Handler: outdated,
 			},
 			// attachments.go: entries in Workspace devices Secrets. Owns
 			// status.attachedWorkspaces.
 			{
-				Name: "WorkspaceAttachments",
-				Act:  syncAttachments,
+				Name:    "WorkspaceAttachments",
+				Handler: reconcilex.ActFunc[*pass](syncAttachments),
 			},
 		},
 		reconcilex.WithFinalizer(deviceFinalizer, finalize),
 		reconcilex.WithObservedGeneration(func(dev *devicesv1alpha1.Device) *int64 {
 			return &dev.Status.ObservedGeneration
 		}),
-	)
+	), nil
 }
 
 // DeviceReconciler reconciles Device resources.
@@ -309,10 +329,16 @@ func (r *DeviceReconciler) build() (*reconcilex.Reconciler[*devicesv1alpha1.Devi
 
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(r.Scheme))
 
+		ctl, err := newController(r)
+		if err != nil {
+			r.buildErr = fmt.Errorf("build Device phase handlers: %w", err)
+			return
+		}
+
 		r.reconciler, r.buildErr = reconcilex.New(
 			"device",
 			kube,
-			newController(r),
+			ctl,
 			reconcilex.WithClock(r.Clock),
 			reconcilex.WithEventRecorder(r.Recorder),
 			r.hooks,

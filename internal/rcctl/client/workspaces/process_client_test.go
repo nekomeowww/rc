@@ -37,7 +37,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 )
 
 func TestResultErrorRejectsEveryNonSuccessTerminalPhase(t *testing.T) {
@@ -80,7 +80,7 @@ func TestProcessClientRejectsDeletingOrFencedOwnerBeforeCreatingResources(t *tes
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 			processClient := &ProcessClient{Kube: kubeClient}
 			_, err := processClient.Start(ctx, ProcessStartRequest{Namespace: workspace.Namespace, Target: workspacesv1alpha1.WorkspaceExecTargetReference{Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace, Name: workspace.Name}, Command: []string{"true"}, Environment: map[string]string{"ADMISSION_TEST": "fixture"}})
-			require.ErrorIs(t, err, workspacesmodel.ErrAdmissionClosed)
+			require.ErrorIs(t, err, admission.ErrClosed)
 
 			processes := new(workspacesv1alpha1.WorkspaceExecList)
 			require.NoError(t, kubeClient.List(ctx, processes))

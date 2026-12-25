@@ -28,8 +28,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -111,9 +111,9 @@ func (p *ProcessRunningPhase) startProcess(pass *execPass) (reconcilex.Observati
 // makes the Workspace the controller owner of the WorkspaceExec. A closed
 // fence ends the execution and returns its observation.
 func (p *ProcessRunningPhase) admitExecution(pass *execPass, workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (reconcilex.Observation, error) {
-	err := workspacesmodel.AdmitExecution(pass, pass.Kube().LiveReader(), workspace, current)
+	err := admission.AdmitExecution(pass, pass.Kube().LiveReader(), workspace, current)
 	if err != nil {
-		if errors.Is(err, workspacesmodel.ErrAdmissionClosed) || errors.Is(err, workspacesmodel.ErrAdmissionOwnerChanged) || apierrors.IsNotFound(err) {
+		if errors.Is(err, admission.ErrClosed) || errors.Is(err, admission.ErrOwnerChanged) || apierrors.IsNotFound(err) {
 			return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseFailed, "WorkspaceAdmissionRejected", err.Error()), nil
 		}
 

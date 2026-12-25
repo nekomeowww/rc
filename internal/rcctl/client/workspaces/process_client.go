@@ -43,7 +43,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 )
 
 // envSecretConsumer is the metadata.LabelSecretConsumer value of a
@@ -485,7 +485,7 @@ func (processes *ProcessClient) processOwner(ctx context.Context, namespace stri
 			return nil, fmt.Errorf("get WorkspaceExec Workspace owner: %w", err)
 		}
 
-		err = workspacesmodel.CheckAdmission(workspace)
+		err = admission.Check(workspace)
 		if err != nil {
 			return nil, err
 		}

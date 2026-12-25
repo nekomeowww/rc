@@ -20,7 +20,7 @@ import (
 	"fmt"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -45,7 +45,7 @@ func NewExecutorUseLeasesPhase() func(NewExecutorUseLeasesPhaseParams) (*Executo
 func (p *ExecutorUseLeasesPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw, now := state.raw(), state.Now()
 
-	expired, leaseExpiry, err := workspacesmodel.FindExpiredExecutorLeases(state, state.Kube().Client(), raw, now)
+	expired, leaseExpiry, err := admission.FindExpiredExecutorLeases(state, state.Kube().Client(), raw, now)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -53,18 +53,18 @@ func (p *ExecutorUseLeasesPhase) Act(state *workspaceState) (reconcilex.Observat
 	state.leaseExpiry = leaseExpiry
 
 	if len(expired) > 0 {
-		err = state.PatchObject(func(ws *workspacesv1alpha1.Workspace) { workspacesmodel.RemoveExecutorLeases(ws, expired) })
+		err = state.PatchObject(func(ws *workspacesv1alpha1.Workspace) { admission.RemoveExecutorLeases(ws, expired) })
 		if err != nil {
 			return reconcilex.Observation{}, fmt.Errorf("sweep executor leases: %w", err)
 		}
 	}
 
-	if !leaseExpiry.IsZero() && workspacesmodel.CanWakeExecutor(raw) {
+	if !leaseExpiry.IsZero() && admission.CanWakeExecutor(raw) {
 		// The lifecycle owner alone changes desiredState; the optimistic lock
 		// serializes the wake against a concurrent suspension.
 		err = state.PatchObject(func(ws *workspacesv1alpha1.Workspace) {
 			ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
-			delete(ws.Annotations, workspacesmodel.IdleGenerationAnnotation)
+			delete(ws.Annotations, admission.IdleGenerationAnnotation)
 		})
 		if err != nil {
 			return reconcilex.Observation{}, fmt.Errorf("wake executor Workspace: %w", err)

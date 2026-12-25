@@ -25,7 +25,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/needy"
@@ -73,7 +73,7 @@ func (p *RunCreatedPhase) Act(state *pass) (reconcilex.Observation, error) {
 
 	// CreateRun may build an image for longer than the regular reasoning
 	// grace. Bound this reservation by both the call and Actor deadlines.
-	refusal, err := state.admitExecutors(true, workspacesmodel.WithLeaseDuration(daemon.CreateTimeout()+2*daemon.CallTimeout()))
+	refusal, err := state.admitExecutors(true, admission.WithLeaseDuration(daemon.CreateTimeout()+2*daemon.CallTimeout()))
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}

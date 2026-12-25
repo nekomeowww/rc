@@ -36,8 +36,8 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -296,10 +296,10 @@ func (s *workspaceState) requestSuspension(reason string) error {
 			ws.Annotations = make(map[string]string)
 		}
 
-		delete(ws.Annotations, workspacesmodel.IdleGenerationAnnotation)
+		delete(ws.Annotations, admission.IdleGenerationAnnotation)
 
 		if reason == workspacesv1alpha1.WorkspaceAutomaticSuspendIdle {
-			ws.Annotations[workspacesmodel.IdleGenerationAnnotation] = strconv.FormatInt(ws.Generation+1, 10)
+			ws.Annotations[admission.IdleGenerationAnnotation] = strconv.FormatInt(ws.Generation+1, 10)
 		}
 
 		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
@@ -360,7 +360,7 @@ func (s *workspaceState) deleteExpired() error {
 		return err
 	}
 
-	err = workspacesmodel.ConfirmAdmissionClosed(s, s.Kube().LiveReader(), raw)
+	err = admission.ConfirmClosed(s, s.Kube().LiveReader(), raw)
 	if err != nil {
 		return err
 	}

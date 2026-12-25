@@ -14,9 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package workspaces provides stateless Kubernetes admission fencing and
-// Actor executor-lease coordination on Workspace objects.
-package workspaces
+// Package admission holds the Workspace execution admission fence and the
+// needy Actor executor leases on Workspace objects: the rules that decide
+// whether a Workspace admits a new execution or may be woken, and the reads
+// and writes that apply them.
+package admission
 
 import (
 	"context"
@@ -30,20 +32,20 @@ import (
 )
 
 var (
-	// ErrAdmissionClosed means the Workspace is deleting or no longer admits new
+	// ErrClosed means the Workspace is deleting or no longer admits new
 	// executions.
-	ErrAdmissionClosed = errors.New("workspace execution admission is closed")
-	// ErrAdmissionOwnerChanged prevents an old execution from targeting a
+	ErrClosed = errors.New("workspace execution admission is closed")
+	// ErrOwnerChanged prevents an old execution from targeting a
 	// replacement Workspace that happens to reuse its owner's name.
-	ErrAdmissionOwnerChanged = errors.New("workspace execution owner has changed")
+	ErrOwnerChanged = errors.New("workspace execution owner has changed")
 )
 
-// CheckAdmission rejects a deleting or fenced Workspace before a client creates
+// Check rejects a deleting or fenced Workspace before a client creates
 // resources. This is early feedback only; every controller Runtime.Start must
 // also call AdmitExecution.
-func CheckAdmission(workspace *workspacesv1alpha1.Workspace) error {
+func Check(workspace *workspacesv1alpha1.Workspace) error {
 	if !workspace.DeletionTimestamp.IsZero() || workspace.Status.ExecutionAdmissionClosed {
-		return fmt.Errorf("%w: %s/%s", ErrAdmissionClosed, workspace.Namespace, workspace.Name)
+		return fmt.Errorf("%w: %s/%s", ErrClosed, workspace.Namespace, workspace.Name)
 	}
 
 	return nil
@@ -76,21 +78,21 @@ func AdmitExecution(
 	}
 
 	if current.UID != expected.UID {
-		return ErrAdmissionOwnerChanged
+		return ErrOwnerChanged
 	}
 
 	owner := metav1.GetControllerOf(process)
 	if owner != nil && (owner.UID != current.UID || owner.Kind != "Workspace" || owner.Name != current.Name || owner.APIVersion != workspacesv1alpha1.SchemeGroupVersion.String()) {
-		return ErrAdmissionOwnerChanged
+		return ErrOwnerChanged
 	}
 
-	return CheckAdmission(current)
+	return Check(current)
 }
 
-// ConfirmAdmissionClosed checks through the live APIReader that the closed
+// ConfirmClosed checks through the live APIReader that the closed
 // execution admission fence of workspace is persisted at its
 // resourceVersion.
-func ConfirmAdmissionClosed(ctx context.Context, live client.Reader, workspace *workspacesv1alpha1.Workspace) error {
+func ConfirmClosed(ctx context.Context, live client.Reader, workspace *workspacesv1alpha1.Workspace) error {
 	// An older CRD can prune this field. Confirm using a fresh object so response
 	// decoding cannot leave an unpersisted value from the request in memory.
 	// Do not replace the closed snapshot or its DELETE precondition with this read.

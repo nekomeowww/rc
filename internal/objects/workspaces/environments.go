@@ -36,6 +36,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 const (
@@ -277,19 +278,12 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			resolved.Initializers = append(resolved.Initializers, WorkspaceInitializer{
 				Name:  fmt.Sprintf("rc-env-replay-%d", index),
 				Image: resolved.Image,
-				Action: lifecycle.Action{Command: []string{
-					runtime.Executable(),
-					"env",
-					"apply",
-					"--" + processwire.EnvConfigFlag,
-					runtime.EnvironmentConfigFile(EnvironmentReplayConfigKey(name)),
-					"--" + processwire.EnvResultFlag,
-					runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayResult)),
-					"--" + processwire.EnvMarkerFlag,
-					runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayMarker)),
-					"--" + processwire.EnvPrefixFlag,
-					runtime.EnvironmentMountPath(name),
-				}},
+				Action: lifecycle.Action{Command: cliargs.New(runtime.Executable(), "env", "apply").
+					String(processwire.EnvConfigFlag, runtime.EnvironmentConfigFile(EnvironmentReplayConfigKey(name))).
+					String(processwire.EnvResultFlag, runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayResult))).
+					String(processwire.EnvMarkerFlag, runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayMarker))).
+					String(processwire.EnvPrefixFlag, runtime.EnvironmentMountPath(name)).
+					Strings()},
 			})
 		default:
 			return fmt.Errorf("WorkspaceEnvironment %s has unknown materialization %q", name, prefix.Pinned.Materialization)

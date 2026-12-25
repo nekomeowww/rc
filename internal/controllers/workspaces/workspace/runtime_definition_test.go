@@ -56,6 +56,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -1848,21 +1849,15 @@ func TestWorkspaceEnvironments(t *testing.T) {
 		initializer := findInitContainer(pod, "rc-env-replay-2")
 		require.NotNil(t, initializer, "replay the environment before the runtime starts")
 		assert.Equal(t, testRunnerImage, initializer.Image, "replay in the runtime image")
-		require.Len(t, initializer.Command, 4)
-		actions, err := lifecycle.Decode(initializer.Command[3])
-		require.NoError(t, err)
+		actions := decodeLifecycleActions(t, initializer.Command)
 		assert.Equal(t, []lifecycle.Action{{Command: []string{
 			podspec.RCKubeExecutable,
 			"env",
 			"apply",
-			"--config",
-			"/run/rc/environments/replay-tools.json",
-			"--result",
-			"/opt/rc/envs/tools/.rc/apply-result.json",
-			"--marker",
-			"/opt/rc/envs/tools/.rc/applied",
-			"--prefix",
-			"/opt/rc/envs/tools",
+			"--config=/run/rc/environments/replay-tools.json",
+			"--result=/opt/rc/envs/tools/.rc/apply-result.json",
+			"--marker=/opt/rc/envs/tools/.rc/applied",
+			"--prefix=/opt/rc/envs/tools",
 		}}}, actions, "the replay's steps find the prefix in RC_ENV_PREFIX")
 		assert.Nil(t, findInitContainer(pod, podspec.SeedHomeContainerName), "a blank home needs no seed")
 		assert.Equal(t, &corev1.ImageVolumeSource{Reference: testEnvToolsImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, workspaceobj.EnvironmentToolsVolumeName).Image)
@@ -1873,9 +1868,9 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			ReadOnly:  true,
 		}, "replay with the overlay tools of the env-tools image")
 
-		args := container.Args
-		require.Contains(t, args, "--activation-file")
-		assert.Equal(t, "/run/rc/environments/activation.json", args[len(args)-1])
+		activationFile, ok := cliargs.Lookup(container.Args, processwire.ActivationFileFlag)
+		require.True(t, ok)
+		assert.Equal(t, "/run/rc/environments/activation.json", activationFile)
 
 		configMap := fixture.configMap()
 
@@ -2345,7 +2340,8 @@ func TestWorkspaceEnvironments(t *testing.T) {
 			pod := new(corev1.Pod)
 			require.NoError(t, fixture.client.Get(context.Background(), fixture.key, pod))
 			assert.Nil(t, findPodVolume(pod, workspaceobj.EnvironmentConfigVolumeName))
-			assert.NotContains(t, pod.Spec.Containers[0].Args, "--activation-file")
+			_, hasActivationFile := cliargs.Lookup(pod.Spec.Containers[0].Args, processwire.ActivationFileFlag)
+			assert.False(t, hasActivationFile)
 		})
 	})
 

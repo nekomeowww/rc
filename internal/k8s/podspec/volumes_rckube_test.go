@@ -85,8 +85,7 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assertions.Equal(testWindowsImage, container.Image, "the runtime keeps the Workspace image")
 	assertions.Equal([]string{"/opt/rc/bin/rc-kube", podmanifest.RunSubcommand}, container.Command)
-	assertions.Contains(container.Args, healthListenArgument, "Linux rc-kube enables the HTTP /healthz listener")
-	assertions.Contains(container.Args, ":18080")
+	assertions.Contains(container.Args, "--health-listen=:18080", "Linux rc-kube enables the HTTP /healthz listener")
 	requirements.NotNil(container.StartupProbe)
 	assertions.Nil(container.StartupProbe.Exec, "Linux StartupProbe must avoid Exec forks inside Kata microVMs")
 	requirements.NotNil(container.StartupProbe.HTTPGet)
@@ -104,7 +103,7 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 	assertions.Equal(int32(1), container.ReadinessProbe.PeriodSeconds)
 	assertions.Equal(int32(1), container.ReadinessProbe.TimeoutSeconds)
 	assertions.Equal(RCKubeExecutable, container.Lifecycle.PreStop.Exec.Command[0])
-	assertions.Contains(container.Args, "/home/agent/.rc/processes", "keep the state directory")
+	assertions.Contains(container.Args, "--state-dir=/home/agent/.rc/processes", "keep the state directory")
 
 	for _, checked := range []corev1.Container{initializer, container} {
 		mount := findRCKubeMount(checked)
@@ -197,7 +196,7 @@ func TestLinuxEditorPodRunsInjectedRCKube(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assertions.Equal(RCKubeExecutable, container.Command[0])
 	assertions.Contains(container.Args, "--"+processwire.EditSessionFlag, "the editor snapshots the files of its session")
-	assertions.Contains(container.Args, healthListenArgument)
+	assertions.Contains(container.Args, "--health-listen=:18080")
 	requirements.NotNil(container.ReadinessProbe)
 	assertions.Nil(container.ReadinessProbe.Exec)
 	requirements.NotNil(container.ReadinessProbe.HTTPGet)

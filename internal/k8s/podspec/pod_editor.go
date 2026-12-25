@@ -54,7 +54,7 @@ type EditorPodIntent struct {
 
 // EnvironmentEditorPod compiles a final editor Pod for the target OS.
 func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod, error) {
-	manifestArgs, err := emptyManifestArgs()
+	runArgs, err := emptyManifestArgs()
 	if err != nil {
 		return nil, err
 	}
@@ -89,15 +89,15 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		Resources:       intent.Resources,
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		Command:         []string{runtime.layout.executable, podmanifest.RunSubcommand},
-		Args:            slices.Concat(manifestArgs, []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")}),
 		StartupProbe:    runtime.startupProbe(),
 		ReadinessProbe:  runtime.readinessProbe(),
 		VolumeMounts:    mounts,
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
-	if intent.TranscriptScope != "" {
-		container.Args = append(container.Args, "--transcript-scope", intent.TranscriptScope)
-	}
+	runArgs.
+		String(socketFlag, runtime.layout.endpoint).
+		String(stateDirectoryFlag, runtime.join(runtime.layout.home, ".rc", "processes")).
+		StringIf(intent.TranscriptScope != "", transcriptScopeFlag, intent.TranscriptScope)
 
 	var initContainers []corev1.Container
 
@@ -106,12 +106,15 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		// editors run an injected rc-kube. Until then they run the rc-kube
 		// of their image without --edit-session, so an image built before
 		// the flag existed still starts.
-		container.Args = append(container.Command, container.Args...)
+		container.Args = slices.Concat(container.Command, runArgs.Strings())
 		container.Command = nil
 	} else {
 		// The injected rc-kube has the flag, so Linux editors always take a
 		// baseline of the session and expose the HTTP /healthz probe listener.
-		container.Args = append(container.Args, "--"+processwire.EditSessionFlag, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
+		container.Args = runArgs.
+			Bool(processwire.EditSessionFlag).
+			String(healthListenFlag, fmt.Sprintf(":%d", HealthPort)).
+			Strings()
 		runAsRoot, runAsRootGroup := int64(0), int64(0)
 		runAsNonRoot, disallowPrivilegeEscalation, allowPrivilegeEscalation := false, false, true
 		container.SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: &allowPrivilegeEscalation}

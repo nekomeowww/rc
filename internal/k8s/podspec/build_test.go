@@ -61,7 +61,7 @@ func TestEnvironmentBuildPodReplaysIntoTheHome(t *testing.T) {
 	apply := pod.Spec.Containers[0]
 	assert.Equal(t, BuildApplyContainerName, apply.Name)
 	assert.Equal(t, testBuildImage, apply.Image, "steps run in the environment's image")
-	assert.Equal(t, RCKubeExecutable+" env apply --config /run/rc/build/config/apply.json --termination-log /dev/termination-log", strings.Join(apply.Command, " "))
+	assert.Equal(t, RCKubeExecutable+" env apply --config=/run/rc/build/config/apply.json --termination-log=/dev/termination-log", strings.Join(apply.Command, " "))
 	assert.Equal(t, []string{
 		testLinuxHome,
 		"/run/rc/build/config",
@@ -109,7 +109,7 @@ func TestEnvironmentBuildPodMountsAPrefixVolumeOverItsPrefix(t *testing.T) {
 
 	apply := pod.Spec.Containers[0]
 	assert.Contains(t, apply.Env, corev1.EnvVar{Name: "RC_ENV_PREFIX", Value: testPrefixPath}, "setup steps find the prefix")
-	assert.Equal(t, []string{"--prefix", testPrefixPath}, apply.Command[len(apply.Command)-2:], "a build that leaves the prefix empty fails")
+	assert.Equal(t, "--prefix="+testPrefixPath, apply.Command[len(apply.Command)-1], "a build that leaves the prefix empty fails")
 }
 
 func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
@@ -141,14 +141,14 @@ func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 	assert.Nil(t, prepare.SecurityContext.RunAsUser, "prepare runs as the Pod's non-root user")
 
 	assert.Equal(t, testBuildImage, run.Image)
-	assert.Equal(t, RCKubeExecutable+" env build run --config /run/rc/build/config/build.json", strings.Join(run.Command, " "))
+	assert.Equal(t, RCKubeExecutable+" env build run --config=/run/rc/build/config/build.json", strings.Join(run.Command, " "))
 	assert.Contains(t, mountPaths(run.VolumeMounts), secretFile)
 	assert.NotContains(t, mountPaths(run.VolumeMounts), pushDirectory, "the stage that runs user code never sees the push credentials")
 	assert.Zero(t, *run.SecurityContext.RunAsUser, "the steps change the root filesystem")
 	assert.False(t, *run.SecurityContext.RunAsNonRoot)
 
 	assert.Equal(t, testRCKubeImage, publish.Image)
-	assert.Contains(t, publish.Command, "--termination-log")
+	assert.Contains(t, publish.Command, "--termination-log=/dev/termination-log")
 	assert.Contains(t, mountPaths(publish.VolumeMounts), pushDirectory)
 	assert.NotContains(t, mountPaths(publish.VolumeMounts), secretFile)
 	output, found := lo.Find(publish.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.MountPath == "/run/rc/build/output" })
@@ -183,7 +183,7 @@ func TestEnvironmentBuildPodOnWindows(t *testing.T) {
 	assert.Empty(t, pod.Spec.InitContainers, "Windows images bring their own rc-kube")
 	apply := pod.Spec.Containers[0]
 	assert.Nil(t, apply.Command)
-	assert.Equal(t, windowsExecutable+` env apply --config C:\run\rc\build\config\apply.json --termination-log /dev/termination-log`, strings.Join(apply.Args, " "))
+	assert.Equal(t, windowsExecutable+` env apply --config=C:\run\rc\build\config\apply.json --termination-log=/dev/termination-log`, strings.Join(apply.Args, " "))
 	assert.NotContains(t, mountPaths(apply.VolumeMounts), EnvToolsDirectory, "the env-tools image is Linux-only")
 	assert.Equal(t, `C:\run\rc\build\secrets\token`, runtime.BuildSecretFile("token"))
 	assert.Equal(t, `C:\rel\sub`, runtime.MountPath("rel/sub"), "relative mount paths must anchor to the drive root instead of producing C:rel")

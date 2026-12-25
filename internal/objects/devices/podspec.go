@@ -23,7 +23,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -34,6 +33,7 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -219,12 +219,12 @@ func BuildPod(
 
 	env = append(env, plan.Env...)
 
-	manifestArg, err := renderManifestArg(plan, accessTokenSecretName != "", pauseWhenReady)
+	encodedManifest, err := encodeManifest(plan, accessTokenSecretName != "", pauseWhenReady)
 	if err != nil {
 		return nil, fmt.Errorf("build Device Pod %s/%s: %w", namespace, name, err)
 	}
 
-	if manifestArg != "" {
+	if encodedManifest != "" {
 		runVol := podspec.EmptyDir(rcKubeRunVolumeName)
 		attachments = append(attachments, runVol.Mount(rcKubeRunMountPath))
 	}
@@ -267,12 +267,12 @@ func BuildPod(
 		}
 
 		podSpec.Container(DeviceRuntimeContainerName, plan.Image, func(container *podspec.Container) {
-			if manifestArg != "" {
+			if encodedManifest != "" {
 				container.Command(RcKubeMountPath+"/rc-kube", podmanifest.RunSubcommand)
-				container.Args(
-					"--"+podmanifest.ContainerFlag+"="+podmanifest.DeviceContainerName,
-					manifestArg,
-				)
+				container.Args(cliargs.New().
+					String(podmanifest.ContainerFlag, podmanifest.DeviceContainerName).
+					String(podmanifest.ManifestFlag, encodedManifest).
+					Strings()...)
 			}
 
 			container.Ports(ports...)
@@ -411,9 +411,10 @@ func computeSettingsDigest(cfg *managerconfig.ResolvedDeviceConfig) (string, err
 	return digest.SHA256JSONHex(entry)
 }
 
-// renderManifestArg returns the --manifest argument of the Device container,
-// or "" when the Pod runs its image entrypoint.
-func renderManifestArg(plan *RuntimePlan, hardware bool, pauseWhenReady bool) (string, error) {
+// encodeManifest returns the encoded Pod Manifest of the Device container,
+// the value of its --manifest argument, or "" when the Pod runs its image
+// entrypoint.
+func encodeManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) (string, error) {
 	manifest := NewManifest(plan, hardware, pauseWhenReady)
 	if manifest == nil {
 		return "", nil
@@ -424,7 +425,7 @@ func renderManifestArg(plan *RuntimePlan, hardware bool, pauseWhenReady bool) (s
 		return "", fmt.Errorf("render the Device Pod Manifest: %w", err)
 	}
 
-	return "--" + podmanifest.ManifestFlag + "=" + encoded, nil
+	return encoded, nil
 }
 
 // DecodeManifest returns the Pod Manifest the Device container of pod runs
@@ -436,16 +437,12 @@ func DecodeManifest(pod *corev1.Pod) (*podmanifest.Manifest, error) {
 		return nil, fmt.Errorf("pod %s has no %s container", pod.Name, DeviceRuntimeContainerName)
 	}
 
-	prefix := "--" + podmanifest.ManifestFlag + "="
-
-	for _, arg := range pod.Spec.Containers[i].Args {
-		encoded, ok := strings.CutPrefix(arg, prefix)
-		if ok {
-			return podmanifest.Decode(encoded)
-		}
+	encoded, ok := cliargs.Lookup(pod.Spec.Containers[i].Args, podmanifest.ManifestFlag)
+	if !ok {
+		return nil, nil
 	}
 
-	return nil, nil
+	return podmanifest.Decode(encoded)
 }
 
 // DescribeModuleFailure returns one line naming the required Module that

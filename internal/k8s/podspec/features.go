@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +28,7 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/docker"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/gpu"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -45,11 +45,10 @@ type renderedFeatures struct {
 
 // manifestArgs returns the leading rc-kube run arguments of container: the
 // container name and the Pod Manifest.
-func (r renderedFeatures) manifestArgs(container string) []string {
-	return []string{
-		"--" + podmanifest.ContainerFlag + "=" + container,
-		"--" + podmanifest.ManifestFlag + "=" + r.encoded,
-	}
+func (r renderedFeatures) manifestArgs(container string) *cliargs.Args {
+	return cliargs.New().
+		String(podmanifest.ContainerFlag, container).
+		String(podmanifest.ManifestFlag, r.encoded)
 }
 
 // renderFeatures runs the renderer of each enabled Feature of intent and
@@ -138,7 +137,7 @@ func (runtime Runtime) renderFeatures(intent WorkspacePodIntent) (renderedFeatur
 // emptyManifestArgs returns the rc-kube run arguments of a runtime container
 // whose Pod has no Features and no Resolved Runtime, such as an environment
 // editor.
-func emptyManifestArgs() ([]string, error) {
+func emptyManifestArgs() (*cliargs.Args, error) {
 	rendered := renderedFeatures{manifest: &podmanifest.Manifest{APIVersion: podmanifest.APIVersion}}
 
 	encoded, err := podmanifest.Encode(rendered.manifest)
@@ -167,18 +166,10 @@ func DecodeManifest(pod *corev1.Pod, container string) (*podmanifest.Manifest, e
 		return nil, fmt.Errorf("pod %s has no %s container", pod.Name, container)
 	}
 
-	prefix := "--" + podmanifest.ManifestFlag + "="
-
-	for _, arg := range slices.Concat(found.Command, found.Args) {
-		if arg == "--" {
-			break
-		}
-
-		encoded, ok := strings.CutPrefix(arg, prefix)
-		if ok {
-			return podmanifest.Decode(encoded)
-		}
+	encoded, ok := cliargs.Lookup(slices.Concat(found.Command, found.Args), podmanifest.ManifestFlag)
+	if !ok {
+		return nil, fmt.Errorf("container %s of pod %s has no --%s argument", container, pod.Name, podmanifest.ManifestFlag)
 	}
 
-	return nil, fmt.Errorf("container %s of pod %s has no %s argument", container, pod.Name, prefix)
+	return podmanifest.Decode(encoded)
 }

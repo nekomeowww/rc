@@ -79,6 +79,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | --- | --- | --- |
 | `pkg/apierrors` | Protocol-agnostic canonical `*apierrors.Error` (HTTP status, canonical `Code`, headers, cause wrapping) | Returning structured API errors before protocol-specific serialization |
 | `pkg/cdi/dind/nvidia` | Zero-CGo CNCF CDI spec generator for NVIDIA GPUs and HAMi-core vGPU propagation inside DinD sidecars | Generating `/etc/cdi/nvidia.yaml` for nested Docker containers |
+| `pkg/cliargs` | Stdlib-only GNU-style command line builder that always renders `--name=value`, and `Lookup` that reads a flag value back in either pflag form | Rendering or reading the rc-kube (or another cobra/pflag) command lines of Pod specs and Pod exec |
 | `pkg/tlsmux` | Stdlib-only TLS termination, ALPN fast-path, `PeekedConn` byte-prefix routing, `ChanListener`, and `WithHTTPFallback` | Multiplexing multiple protocols (for example SSH + HTTPS) on one TLS port |
 | `pkg/echox` | Generic Echo v5 `Response` interface (`JSON[T]`, `NoContent`, `Bytes`), `Wrap` / `WrapWithErrorMapper`, and `Register` route/mux collector | Writing Echo v5 handlers or mounting Echo + ConnectRPC / `http.Handler` routes cleanly |
 | `pkg/opshttp` | Operational HTTP server for `/healthz`, `/debug/pprof/`, and `/metrics` on a dedicated listener | Serving probes and diagnostics without exec probes or sharing the data plane listener |

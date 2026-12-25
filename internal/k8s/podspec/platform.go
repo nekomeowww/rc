@@ -37,12 +37,14 @@ const (
 	runtimeContainerName = podmanifest.RuntimeContainerName
 	// imageExecutable is the rc-kube that an image provides on PATH. Linux
 	// runtime Pods created before the controller injected rc-kube use it.
-	imageExecutable        = runtimeContainerName
-	windowsExecutable      = "rc-kube.exe"
-	darwinExecutable       = "/usr/local/bin/rc-kube"
-	darwinHome             = "/Volumes/My Shared Files/home"
-	socketArgument         = "--socket"
-	stateDirectoryArgument = "--state-dir"
+	imageExecutable   = runtimeContainerName
+	windowsExecutable = "rc-kube.exe"
+	darwinExecutable  = "/usr/local/bin/rc-kube"
+	darwinHome        = "/Volumes/My Shared Files/home"
+	// socketFlag and stateDirectoryFlag name the Supervisor endpoint and
+	// process state directory flags of rc-kube run and rc-kube health.
+	socketFlag         = podmanifest.SocketFlag
+	stateDirectoryFlag = "state-dir"
 )
 
 // Darwin is the node OS label used by macOS virtual-kubelet providers. The

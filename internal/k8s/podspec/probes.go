@@ -3,6 +3,8 @@ package podspec
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 const (
@@ -10,8 +12,11 @@ const (
 	// for Kubelet HTTPGet StartupProbe and ReadinessProbe checks.
 	HealthPort = int32(18080)
 	// HealthPath is the HTTP path served by rc-kube's health listener.
-	HealthPath           = "/healthz"
-	healthListenArgument = "--health-listen"
+	HealthPath = "/healthz"
+	// healthListenFlag names the rc-kube run flag of the health listener.
+	healthListenFlag = "health-listen"
+	// healthCommand runs the rc-kube health subcommand.
+	healthCommand = "health"
 )
 
 // NOTICE: On Linux, StartupProbe and ReadinessProbe use HTTPGet on /healthz
@@ -39,7 +44,7 @@ func (runtime Runtime) startupProbe() *corev1.Probe {
 
 	return &corev1.Probe{
 		Exec: &corev1.ExecAction{
-			Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
+			Command: runtime.healthCommand(),
 		},
 		PeriodSeconds:    1,
 		TimeoutSeconds:   2,
@@ -62,9 +67,17 @@ func (runtime Runtime) readinessProbe() *corev1.Probe {
 
 	return &corev1.Probe{
 		Exec: &corev1.ExecAction{
-			Command: []string{runtime.layout.executable, "health", socketArgument, runtime.layout.endpoint},
+			Command: runtime.healthCommand(),
 		},
 		PeriodSeconds:  1,
 		TimeoutSeconds: 3,
 	}
+}
+
+// healthCommand returns the rc-kube health command line that checks the
+// Supervisor endpoint of the runtime container.
+func (runtime Runtime) healthCommand() []string {
+	return cliargs.New(runtime.layout.executable, healthCommand).
+		String(socketFlag, runtime.layout.endpoint).
+		Strings()
 }

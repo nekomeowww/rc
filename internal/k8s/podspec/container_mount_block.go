@@ -28,19 +28,28 @@ package podspec
 // Pod that runs format-block.
 
 import (
-	"fmt"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 // blockBridgeSizeBytes sizes the guest-tmpfs bridge of a mount-block
 // sidecar, which holds only mount points and a ready marker.
 const blockBridgeSizeBytes = 4 << 20
+
+// The flags of rc-kube mount-block.
+const (
+	blockDeviceFlag = "block-device"
+	mountPathFlag   = "mount-path"
+	readyFileFlag   = "ready-file"
+	readOnlyFlag    = "read-only"
+	uidFlag         = "uid"
+	gidFlag         = "gid"
+)
 
 // NewMountBlockContainer returns the mount-block Native Sidecar of mount and the
 // guest-tmpfs bridge EmptyDir it mounts into: the sidecar formats (if
@@ -65,19 +74,14 @@ func NewMountBlockContainer(mount blockmount.BlockMount) (corev1.Container, core
 		},
 	}
 
-	args := []string{
-		podmanifest.MountBlockSubcommand,
-		"--block-device=" + mount.DevicePath(),
-		"--mount-path=" + mount.MountPath,
-		"--ready-file=" + readyFile,
-	}
+	args := cliargs.New(podmanifest.MountBlockSubcommand).
+		String(blockDeviceFlag, mount.DevicePath()).
+		String(mountPathFlag, mount.MountPath).
+		String(readyFileFlag, readyFile)
 	if mount.ReadOnly {
-		args = append(args, "--read-only")
+		args.Bool(readOnlyFlag)
 	} else {
-		args = append(args,
-			fmt.Sprintf("--uid=%d", mount.UID),
-			fmt.Sprintf("--gid=%d", mount.GID),
-		)
+		args.Int(uidFlag, mount.UID).Int(gidFlag, mount.GID)
 	}
 
 	bidirectional := corev1.MountPropagationBidirectional
@@ -101,7 +105,7 @@ func NewMountBlockContainer(mount blockmount.BlockMount) (corev1.Container, core
 		Image:         mount.RCKubeImage,
 		RestartPolicy: &restartAlways,
 		Command:       []string{rcKubeImageExecutable},
-		Args:          args,
+		Args:          args.Strings(),
 		Resources:     sidecarResources,
 		VolumeDevices: []corev1.VolumeDevice{mount.RawDevice()},
 		VolumeMounts:  volumeMounts,

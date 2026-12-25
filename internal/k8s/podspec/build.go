@@ -11,6 +11,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 const (
@@ -215,15 +216,11 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		Name:      BuildApplyContainerName,
 		Image:     intent.Image,
 		Resources: intent.Resources,
-		Command: []string{
-			runtime.layout.executable,
-			envCommand,
-			"apply",
-			"--" + processwire.EnvConfigFlag,
-			runtime.buildConfigFile(BuildApplyConfigKey),
-			"--" + processwire.EnvTerminationLogFlag,
-			buildTerminationLog,
-		},
+		Command: cliargs.New(runtime.layout.executable, envCommand, "apply").
+			String(processwire.EnvConfigFlag, runtime.buildConfigFile(BuildApplyConfigKey)).
+			String(processwire.EnvTerminationLogFlag, buildTerminationLog).
+			StringIf(intent.MountPath != "", processwire.EnvPrefixFlag, mountPath).
+			Strings(),
 		// A stage that fails before it writes its termination log, such as
 		// on an unreadable config, still reports the end of its log, where
 		// rc-kube prints its error.
@@ -232,7 +229,6 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 	}
 	if intent.MountPath != "" {
 		apply.Env = append(apply.Env, corev1.EnvVar{Name: processwire.PrefixVariable, Value: mountPath})
-		apply.Command = append(apply.Command, "--"+processwire.EnvPrefixFlag, mountPath)
 	}
 
 	automount := false
@@ -345,7 +341,10 @@ func (runtime Runtime) captureContainers(
 	stage := func(name, image, executable, command string, arguments ...string) corev1.Container {
 		return corev1.Container{
 			Name: name, Image: image,
-			Command:                  append([]string{executable, envCommand, "build", command, "--" + processwire.EnvConfigFlag, config}, arguments...),
+			Command: cliargs.New(executable, envCommand, "build", command).
+				String(processwire.EnvConfigFlag, config).
+				Append(arguments...).
+				Strings(),
 			TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 			SecurityContext:          ContainerSecurityContext(corev1.Linux),
 		}
@@ -378,7 +377,8 @@ func (runtime Runtime) captureContainers(
 		{Name: buildOutputVolumeName, MountPath: paths.Output},
 	}, secretMounts...)
 
-	publish := stage(BuildPublishContainerName, intent.RCKubeImage, rcKubeImageExecutable, "publish", "--"+processwire.EnvTerminationLogFlag, buildTerminationLog)
+	publish := stage(BuildPublishContainerName, intent.RCKubeImage, rcKubeImageExecutable, "publish",
+		cliargs.New().String(processwire.EnvTerminationLogFlag, buildTerminationLog).Strings()...)
 
 	publish.VolumeMounts = append([]corev1.VolumeMount{
 		configMount,

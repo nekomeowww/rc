@@ -17,6 +17,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -340,22 +341,15 @@ func TestWorkspacePodPassesActivationFileToSupervisor(t *testing.T) {
 		pod, err := runtime.WorkspacePod(intent)
 		require.NoError(t, err)
 
-		args := pod.Spec.Containers[0].Args
-		index := -1
-
-		for i, arg := range args {
-			if arg == "--activation-file" {
-				index = i
-			}
-		}
-
-		require.GreaterOrEqual(t, index, 0, os)
-		require.Less(t, index+1, len(args))
-		assert.Equal(t, intent.ActivationFile, args[index+1], os)
+		activationFile, ok := cliargs.Lookup(pod.Spec.Containers[0].Args, processwire.ActivationFileFlag)
+		require.True(t, ok, os)
+		assert.Equal(t, intent.ActivationFile, activationFile, os)
 
 		pod, err = runtime.WorkspacePod(testRCKubeIntent())
 		require.NoError(t, err)
-		assert.NotContains(t, pod.Spec.Containers[0].Args, "--activation-file", "no activation without environments")
+
+		_, ok = cliargs.Lookup(pod.Spec.Containers[0].Args, processwire.ActivationFileFlag)
+		assert.False(t, ok, "no activation without environments")
 	}
 }
 

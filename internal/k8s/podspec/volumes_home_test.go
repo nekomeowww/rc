@@ -29,10 +29,8 @@ func TestLinuxWorkspacePodSeedsHomeFromItsImage(t *testing.T) {
 		RCKubeExecutable,
 		"env",
 		"seed",
-		"--from",
-		runtime.layout.home,
-		"--to",
-		seedHomeMountPath,
+		"--from=" + runtime.layout.home,
+		"--to=" + seedHomeMountPath,
 	}, seed.Command)
 	assert.Contains(t, seed.VolumeMounts, corev1.VolumeMount{
 		Name:      homeVolumeName,

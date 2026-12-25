@@ -90,7 +90,7 @@ func TestWorkspacePodHomeBlockVolume(t *testing.T) {
 	// Verify seed-home uses HostToContainer on seedHomeMountPath and targets /mnt/rc/seed-home/agent.
 	seed := pod.Spec.InitContainers[1]
 	assert.Equal(t, SeedHomeContainerName, seed.Name)
-	assert.Contains(t, seed.Command, "/mnt/rc/seed-home/agent")
+	assert.Contains(t, seed.Command, "--to=/mnt/rc/seed-home/agent")
 	require.NotNil(t, seed.VolumeMounts[0].MountPropagation)
 	assert.Equal(t, corev1.MountPropagationHostToContainer, *seed.VolumeMounts[0].MountPropagation)
 

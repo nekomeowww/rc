@@ -9,6 +9,7 @@ import (
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 // SeedHomeContainerName copies the home of the runtime image into the home
@@ -39,15 +40,10 @@ func (runtime Runtime) seedHome(image string, rcKubeMount corev1.VolumeMount, ho
 	return corev1.Container{
 		Name:  SeedHomeContainerName,
 		Image: image,
-		Command: []string{
-			runtime.layout.executable,
-			envCommand,
-			"seed",
-			"--" + processwire.EnvSeedSourceFlag,
-			runtime.layout.home,
-			"--" + processwire.EnvSeedTargetFlag,
-			targetDir,
-		},
+		Command: cliargs.New(runtime.layout.executable, envCommand, "seed").
+			String(processwire.EnvSeedSourceFlag, runtime.layout.home).
+			String(processwire.EnvSeedTargetFlag, targetDir).
+			Strings(),
 		VolumeMounts: []corev1.VolumeMount{
 			homeMount,
 			rcKubeMount,

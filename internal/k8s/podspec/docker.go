@@ -319,7 +319,7 @@ func dockerSidecarWiring(
 	sidecarMounts = append(sidecarMounts, slices.Clone(rcKubeMounts)...)
 
 	command := []string{RCKubeExecutable, podmanifest.RunSubcommand}
-	args := slices.Concat(rendered.manifestArgs(DockerContainerName), []string{"--"}, rendered.docker.Daemon)
+	args := rendered.manifestArgs(DockerContainerName).Append("--").Append(rendered.docker.Daemon...).Strings()
 
 	restartAlways := corev1.ContainerRestartPolicyAlways
 	sidecar := corev1.Container{

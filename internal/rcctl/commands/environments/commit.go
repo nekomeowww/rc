@@ -48,6 +48,7 @@ import (
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -332,18 +333,11 @@ func (p podDraftProposer) Propose(
 	// injects rc-kube, so the platform's executable is the one it runs.
 	executable := platform.ProcessTarget(environment.Namespace, "", "").Executable
 
-	processCommand := []string{
-		executable,
-		"env",
-		"propose",
-		"--output",
-		"json",
-	}
-	if len(current) > 0 {
-		processCommand = append(processCommand, "--current", "-")
-	} else {
-		processCommand = append(processCommand, "--base-image", environment.EditorImage())
-	}
+	processCommand := cliargs.New(executable, "env", "propose").
+		String("output", "json").
+		StringIf(len(current) > 0, "current", "-").
+		StringIf(len(current) == 0, "base-image", environment.EditorImage()).
+		Strings()
 
 	processClient := &workspaceclient.ProcessClient{
 		Kube:    p.clusterClient.Kube,

@@ -12,14 +12,10 @@ spec:
   - args:
     - --container=rc-kube
     - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjRhNjYxZTg2YzQ1MDU0NDc3ZDU0ZWQxMzg1N2Y4MTVhYjA4NDlmOTAxMjI5NzZiMmFkNzdhNTdhYTk2Y2I3MGEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
-    - --socket
-    - /run/rc/rc-kube.sock
-    - --state-dir
-    - /home/agent/.rc/processes
-    - --health-listen
-    - :18080
-    - --transcript-scope
-    - workspace/00000000-0000-0000-0000-000000000001
+    - --socket=/run/rc/rc-kube.sock
+    - --state-dir=/home/agent/.rc/processes
+    - --health-listen=:18080
+    - --transcript-scope=workspace/00000000-0000-0000-0000-000000000001
     command:
     - /opt/rc/bin/rc-kube
     - run

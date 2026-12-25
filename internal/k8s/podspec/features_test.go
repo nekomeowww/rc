@@ -38,7 +38,7 @@ func runtimeManifestArgs(t *testing.T) []string {
 	args, err := emptyManifestArgs()
 	require.NoError(t, err)
 
-	return args
+	return args.Strings()
 }
 
 // featureIntent returns a Linux Workspace Pod intent that enables features
@@ -215,6 +215,6 @@ func TestDecodeManifest(t *testing.T) {
 		legacy.Spec.Containers[0].Args = nil
 
 		_, err := DecodeManifest(legacy, runtimeContainerName)
-		require.ErrorContains(t, err, "has no --manifest= argument")
+		require.ErrorContains(t, err, "has no --manifest argument")
 	})
 }

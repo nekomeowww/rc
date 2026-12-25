@@ -51,6 +51,7 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/version"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
@@ -233,12 +234,16 @@ func TestWindowsRuntime(t *testing.T) {
 		assertions.Empty(container.Command, "retain image entrypoint session initialization")
 		assertions.Equal([]string{testWindowsExecutable, podmanifest.RunSubcommand, "--container=rc-kube"}, container.Args[:3])
 		assertions.True(strings.HasPrefix(container.Args[3], "--manifest="), "the runtime container receives the Pod Manifest")
-		assertions.Equal([]string{"--socket", testWindowsEndpoint, "--state-dir", `C:\home\agent\.rc\processes`, "--transcript-scope", "workspace/workspace-uid", "--initialize-actions"}, container.Args[4:11])
-		actions, err := lifecycle.Decode(container.Args[11])
+		requirements.Len(container.Args, 8)
+		assertions.Equal([]string{"--socket=" + testWindowsEndpoint, `--state-dir=C:\home\agent\.rc\processes`, "--transcript-scope=workspace/workspace-uid"}, container.Args[4:7])
+		encodedActions, ok := strings.CutPrefix(container.Args[7], "--initialize-actions=")
+		requirements.True(ok, "the runtime container receives the initialize actions")
+
+		actions, err := lifecycle.Decode(encodedActions)
 		requirements.NoError(err)
 		assertions.Equal([]lifecycle.Action{action}, actions)
 		assertions.Nil(container.SecurityContext)
-		assertions.Equal([]string{testWindowsExecutable, "health", "--socket", testWindowsEndpoint}, container.ReadinessProbe.Exec.Command)
+		assertions.Equal([]string{testWindowsExecutable, "health", "--socket=" + testWindowsEndpoint}, container.ReadinessProbe.Exec.Command)
 		assertions.Equal(testWindowsExecutable, container.Lifecycle.PreStop.Exec.Command[0])
 		assertions.Equal(`C:\home\agent`, container.VolumeMounts[0].MountPath)
 
@@ -4664,7 +4669,8 @@ func TestWorkspaceTopologyTracksServices(t *testing.T) {
 	pod, err := workspaceobj.BuildRuntimePod(ws, withServices)
 	require.NoError(t, err)
 	assert.Equal(t, second, pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
-	assert.Contains(t, pod.Spec.Containers[0].Args, "--services")
+	_, hasServices := cliargs.Lookup(pod.Spec.Containers[0].Args, "services")
+	assert.True(t, hasServices)
 	assert.Equal(t, environment, pod.Spec.Containers[0].Env)
 }
 

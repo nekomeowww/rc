@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/samber/lo"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 const (
@@ -53,26 +53,22 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent, rendered re
 
 	stateDirectory := runtime.join(runtime.layout.home, ".rc", "processes")
 	logPath := runtime.join(runtime.layout.home, ".rc", "rc-kube.log")
-	quotedExec := shellescape.Quote(runtime.layout.executable)
-	quotedEndpoint := shellescape.Quote(runtime.layout.endpoint)
-	quotedStateDir := shellescape.Quote(stateDirectory)
-	runCommand := strings.Join(lo.Map(slices.Concat([]string{podmanifest.RunSubcommand}, rendered.manifestArgs(runtimeContainerName)), func(arg string, _ int) string {
-		return shellescape.Quote(arg)
-	}), " ")
+	healthCommandLine := shellescape.QuoteCommand(runtime.healthCommand())
+	runCommandLine := shellescape.QuoteCommand(cliargs.New(runtime.layout.executable, podmanifest.RunSubcommand).
+		Append(rendered.manifestArgs(runtimeContainerName).Strings()...).
+		String(socketFlag, runtime.layout.endpoint).
+		String(stateDirectoryFlag, stateDirectory).
+		Strings())
 
-	startup := "set -eu\nmkdir -p " + shellescape.Quote(runtime.layout.run) + " " + quotedStateDir + "\n"
+	startup := "set -eu\nmkdir -p " + shellescape.Quote(runtime.layout.run) + " " + shellescape.Quote(stateDirectory) + "\n"
 	if len(actions) > 0 {
-		startup += fmt.Sprintf("%s %s %s %s\n", quotedExec, lifecycleCommand, actionsArgument, shellescape.Quote(encoded))
+		startup += shellescape.QuoteCommand(runtime.lifecycleCommandLine(encoded, false)) + "\n"
 	}
 
 	startup += fmt.Sprintf(
-		"if ! %[1]s health %[2]s %[3]s >/dev/null 2>&1; then\n  nohup %[1]s %[4]s %[2]s %[3]s %[5]s %[6]s >%[7]s 2>&1 </dev/null &\nfi\nattempt=0\nuntil %[1]s health %[2]s %[3]s >/dev/null 2>&1; do\n  attempt=$((attempt + 1))\n  [ \"$attempt\" -lt 8 ] || exit 1\n  sleep 1\ndone\n",
-		quotedExec,
-		socketArgument,
-		quotedEndpoint,
-		runCommand,
-		stateDirectoryArgument,
-		quotedStateDir,
+		"if ! %[1]s >/dev/null 2>&1; then\n  nohup %[2]s >%[3]s 2>&1 </dev/null &\nfi\nattempt=0\nuntil %[1]s >/dev/null 2>&1; do\n  attempt=$((attempt + 1))\n  [ \"$attempt\" -lt 8 ] || exit 1\n  sleep 1\ndone\n",
+		healthCommandLine,
+		runCommandLine,
 		shellescape.Quote(logPath),
 	)
 
@@ -87,7 +83,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent, rendered re
 		}
 
 		containerLifecycle.PreStop = &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
-			Command: []string{runtime.layout.executable, lifecycleCommand, actionsArgument, beforeStop},
+			Command: runtime.lifecycleCommandLine(beforeStop, false),
 		}}
 	}
 

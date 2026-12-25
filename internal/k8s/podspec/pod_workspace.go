@@ -13,6 +13,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
@@ -24,11 +25,16 @@ const (
 	HomeVolumeName    = "home"
 	homeVolumeName    = HomeVolumeName
 	runtimeVolumeName = "rc-runtime"
-	actionsArgument   = "--actions"
 	lifecycleCommand  = "lifecycle"
-	servicesArgument  = "--services"
 	// envCommand runs the rc-kube env subcommands.
 	envCommand = "env"
+	// actionsFlag names the encoded actions of rc-kube lifecycle.
+	actionsFlag = "actions"
+	// servicesFlag, transcriptScopeFlag, and initializeActionsFlag name
+	// runtime container flags of rc-kube run.
+	servicesFlag          = "services"
+	transcriptScopeFlag   = "transcript-scope"
+	initializeActionsFlag = "initialize-actions"
 )
 
 // PodUsesBlockHomeVolume reports whether pod mounts its Home PVC as a raw block
@@ -271,17 +277,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	// A Linux runtime without a Service Account token hides the API server
 	// variables from every process that rc-kube starts. With a token, the
 	// variables stay, so in-cluster clients keep working.
-	var runtimeFlags []string
-	if runtime.os == corev1.Linux && !intent.AutomountToken {
-		runtimeFlags = []string{"--" + processwire.HideKubernetesEnvironmentFlag}
-	}
-
-	lifecycleCommandLine := func(encoded string) []string {
-		command := []string{runtime.layout.executable, lifecycleCommand}
-		command = append(command, runtimeFlags...)
-
-		return append(command, actionsArgument, encoded)
-	}
+	hideKubernetesEnvironment := runtime.os == corev1.Linux && !intent.AutomountToken
 
 	for _, initializer := range intent.Initializers {
 		if initializer.Image == "" {
@@ -295,7 +291,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 		initContainers = append(initContainers, corev1.Container{
 			Name: initializer.Name, Image: initializer.Image,
-			Command:      lifecycleCommandLine(encoded),
+			Command:      runtime.lifecycleCommandLine(encoded, hideKubernetesEnvironment),
 			Env:          slices.Clone(dockerEnv),
 			VolumeMounts: slices.Clone(mounts), SecurityContext: ContainerSecurityContext(runtime.os),
 		})
@@ -314,26 +310,17 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		}
 
 		containerLifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
-			Command: lifecycleCommandLine(encoded),
+			Command: runtime.lifecycleCommandLine(encoded, hideKubernetesEnvironment),
 		}}}
 	}
 
-	runArgs := slices.Concat(
-		rendered.manifestArgs(runtimeContainerName),
-		[]string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
-	)
-	if runtime.os == corev1.Linux {
-		runArgs = append(runArgs, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
-	}
-
-	runArgs = append(runArgs, runtimeFlags...)
-	if intent.TranscriptScope != "" {
-		runArgs = append(runArgs, "--transcript-scope", intent.TranscriptScope)
-	}
-
-	if intent.ActivationFile != "" {
-		runArgs = append(runArgs, "--"+processwire.ActivationFileFlag, intent.ActivationFile)
-	}
+	runArgs := rendered.manifestArgs(runtimeContainerName).
+		String(socketFlag, runtime.layout.endpoint).
+		String(stateDirectoryFlag, runtime.join(runtime.layout.home, ".rc", "processes")).
+		StringIf(runtime.os == corev1.Linux, healthListenFlag, fmt.Sprintf(":%d", HealthPort)).
+		BoolIf(hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag).
+		StringIf(intent.TranscriptScope != "", transcriptScopeFlag, intent.TranscriptScope).
+		StringIf(intent.ActivationFile != "", processwire.ActivationFileFlag, intent.ActivationFile)
 
 	if len(intent.Services) > 0 {
 		encoded, err := processwire.EncodeServices(intent.Services)
@@ -341,7 +328,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			return nil, fmt.Errorf("encode Workspace services: %w", err)
 		}
 
-		runArgs = append(runArgs, servicesArgument, encoded)
+		runArgs.String(servicesFlag, encoded)
 	}
 
 	volumes = append(volumes, rendered.dataPlane.Volumes...)
@@ -359,7 +346,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		Image:           intent.Image,
 		ImagePullPolicy: intent.ImagePullPolicy,
 		Command:         []string{runtime.layout.executable, podmanifest.RunSubcommand},
-		Args:            runArgs,
+		Args:            runArgs.Strings(),
 		Ports:           rendered.dataPlane.Ports,
 		Env:             runtimeEnv,
 		Resources:       runtimeResources,
@@ -383,12 +370,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 				return nil, fmt.Errorf("encode Windows Workspace initializers: %w", err)
 			}
 
-			container.Args = append(container.Command, container.Args...)
-			container.Args = append(container.Args, "--initialize-actions", encoded)
-		} else {
-			container.Args = append(container.Command, container.Args...)
+			runArgs.String(initializeActionsFlag, encoded)
 		}
 
+		container.Args = slices.Concat(container.Command, runArgs.Strings())
 		container.Command = nil
 		initContainers = nil
 	}
@@ -474,4 +459,14 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 	}
 
 	return nil
+}
+
+// lifecycleCommandLine returns the rc-kube lifecycle command line that runs
+// the encoded lifecycle actions, hiding the Kubernetes API server variables
+// from them when hideKubernetesEnvironment is true.
+func (runtime Runtime) lifecycleCommandLine(encoded string, hideKubernetesEnvironment bool) []string {
+	return cliargs.New(runtime.layout.executable, lifecycleCommand).
+		BoolIf(hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag).
+		String(actionsFlag, encoded).
+		Strings()
 }

@@ -54,6 +54,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -63,6 +64,7 @@ import (
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -164,22 +166,18 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.Len(pod.Spec.InitContainers, 3, "run deferred Git bootstrap before user initializers")
 		assertions.Equal(worktreeobj.ContainerName(worktree.Namespace, worktree.Name, worktree.UID), pod.Spec.InitContainers[0].Name)
 		assertions.Equal(testRunnerImage, pod.Spec.InitContainers[0].Image, "use the controller runner for internal Git initialization")
-		bootstrapActions, err := lifecycle.Decode(pod.Spec.InitContainers[0].Command[3])
-		requirements.NoError(err)
+		bootstrapActions := decodeLifecycleActions(t, pod.Spec.InitContainers[0].Command)
 		requirements.Len(bootstrapActions, 1)
 		assertions.Equal("/workspace/repository", bootstrapActions[0].WorkingDirectory)
 		assertions.Contains(bootstrapActions[0].Command, worktree.Spec.Branch)
-		initializeCommand, err := lifecycle.Decode(pod.Spec.InitContainers[1].Command[3])
-		requirements.NoError(err)
+		initializeCommand := decodeLifecycleActions(t, pod.Spec.InitContainers[1].Command)
 		assertions.Equal(testRuntimeImage, pod.Spec.InitContainers[1].Image, "use the Workspace image for user lifecycle actions")
 		assertions.Equal([]string{lifecycleToolTestName, "prepare"}, initializeCommand[0].Command)
-		initializeScript, err := lifecycle.Decode(pod.Spec.InitContainers[2].Command[3])
-		requirements.NoError(err)
+		initializeScript := decodeLifecycleActions(t, pod.Spec.InitContainers[2].Command)
 		assertions.Equal("printf initialized", initializeScript[0].Script)
 		requirements.NotNil(pod.Spec.Containers[0].Lifecycle)
 		requirements.NotNil(pod.Spec.Containers[0].Lifecycle.PreStop)
-		beforeStop, err := lifecycle.Decode(pod.Spec.Containers[0].Lifecycle.PreStop.Exec.Command[3])
-		requirements.NoError(err)
+		beforeStop := decodeLifecycleActions(t, pod.Spec.Containers[0].Lifecycle.PreStop.Exec.Command)
 		assertions.Equal([]string{lifecycleToolTestName, "cleanup"}, beforeStop[0].Command)
 
 		// Mount admission updates Worktree metadata; status writers must re-fetch its resourceVersion.
@@ -495,7 +493,8 @@ func TestReconcileWorkspace(t *testing.T) {
 		assertions.Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, prefixClaim.Spec.AccessModes, "a clone belongs to one Workspace, which mounts it read-only")
 		requirements.NotNil(prefixClaim.Spec.DataSource)
 		assertions.Equal(testPrefixEarlier, prefixClaim.Spec.DataSource.Name)
-		assertions.Contains(pod.Spec.Containers[0].Args, "--activation-file")
+		_, hasActivationFile := cliargs.Lookup(pod.Spec.Containers[0].Args, processwire.ActivationFileFlag)
+		assertions.True(hasActivationFile)
 
 		serviceAccount := new(corev1.ServiceAccount)
 		requirements.NoError(kubeClient.Get(ctx, types.NamespacedName{Name: "rc-workspace", Namespace: ws.Namespace}, serviceAccount), "get shared ServiceAccount")
@@ -2848,4 +2847,18 @@ func warmManifestArgs(t *testing.T, fingerprint string, mode runtimedef.DockerMo
 	require.NoError(t, err)
 
 	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded}
+}
+
+// decodeLifecycleActions returns the lifecycle actions of an rc-kube
+// lifecycle command line.
+func decodeLifecycleActions(t *testing.T, command []string) []lifecycle.Action {
+	t.Helper()
+
+	encoded, ok := cliargs.Lookup(command, "actions")
+	require.True(t, ok, "the lifecycle command has no --actions argument")
+
+	actions, err := lifecycle.Decode(encoded)
+	require.NoError(t, err)
+
+	return actions
 }

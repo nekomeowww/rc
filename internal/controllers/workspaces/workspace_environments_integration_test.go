@@ -218,7 +218,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		Expect(clone.Spec.DataSource.Name).To(Equal(testPrefixEarlier))
 		Expect(metav1.IsControlledBy(clone, workspace)).To(BeTrue())
 		Expect(volume(pod, testEnvironmentVolume).PersistentVolumeClaim.ReadOnly).To(BeTrue())
-		Expect(pod.Spec.Containers[0].Args).To(ContainElements("--activation-file", "/run/rc/environments/activation.json"))
+		Expect(pod.Spec.Containers[0].Args).To(ContainElement("--activation-file=/run/rc/environments/activation.json"))
 
 		runtimeActivation, configMap := activation(key)
 		Expect(metav1.IsControlledBy(configMap, workspace)).To(BeTrue())

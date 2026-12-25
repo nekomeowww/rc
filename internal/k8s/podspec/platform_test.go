@@ -2,6 +2,7 @@ package podspec
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"al.essio.dev/pkg/shellescape"
@@ -13,6 +14,7 @@ import (
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -72,9 +74,11 @@ func TestWindowsWorkspacePodIsRenderedOnce(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assert.Empty(t, pod.Spec.InitContainers)
 	assert.Empty(t, container.Command)
-	require.GreaterOrEqual(t, len(container.Args), 10)
-	assert.Equal(t, slices.Concat([]string{windowsExecutable, podmanifest.RunSubcommand}, runtimeManifestArgs(t), []string{socketArgument, `\\.\pipe\rc-kube`, stateDirectoryArgument, `C:\home\agent\.rc\processes`, "--initialize-actions"}), container.Args[:9])
-	encoded := container.Args[9]
+	require.Len(t, container.Args, 7)
+	assert.Equal(t, slices.Concat([]string{windowsExecutable, podmanifest.RunSubcommand}, runtimeManifestArgs(t), []string{`--socket=\\.\pipe\rc-kube`, `--state-dir=C:\home\agent\.rc\processes`}), container.Args[:6])
+	encoded, ok := strings.CutPrefix(container.Args[6], "--initialize-actions=")
+	require.True(t, ok)
+
 	actions, err := lifecycle.Decode(encoded)
 	require.NoError(t, err)
 	assert.Equal(t, []lifecycle.Action{action}, actions)
@@ -177,10 +181,10 @@ func TestHyperVVMWorkspacePod(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assert.Empty(t, container.VolumeMounts)
 	assert.Contains(t, container.Args, windowsExecutable)
-	assert.Contains(t, container.Args, `\\.\pipe\rc-kube`)
+	assert.Contains(t, container.Args, `--socket=\\.\pipe\rc-kube`)
 	require.NotNil(t, container.ReadinessProbe)
 	require.NotNil(t, container.ReadinessProbe.Exec)
-	assert.Equal(t, []string{windowsExecutable, "health", "--socket", `\\.\pipe\rc-kube`}, container.ReadinessProbe.Exec.Command)
+	assert.Equal(t, []string{windowsExecutable, "health", `--socket=\\.\pipe\rc-kube`}, container.ReadinessProbe.Exec.Command)
 }
 
 func TestProcessCompilesLogicalRequest(t *testing.T) {
@@ -285,21 +289,15 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 			require.NoError(t, err)
 
 			container := pod.Spec.Containers[0]
-			index := -1
 
-			for position, argument := range container.Args {
-				if argument == servicesArgument {
-					index = position
-				}
-			}
+			encoded, ok := cliargs.Lookup(container.Args, servicesFlag)
+			require.True(t, ok, "the runtime container receives the services argument")
 
-			require.NotEqual(t, -1, index, "the runtime container receives the services argument")
-			require.Less(t, index+1, len(container.Args))
-			decoded, err := processwire.DecodeServices(container.Args[index+1])
+			decoded, err := processwire.DecodeServices(encoded)
 			require.NoError(t, err)
 			assert.Equal(t, services, decoded)
 			assert.Equal(t, environment, container.Env, "Kubernetes resolves Secret values at container start")
-			assert.NotContains(t, container.Args[index+1], "agent-token", "the argument carries references by variable name only")
+			assert.NotContains(t, encoded, "agent-token", "the argument carries references by variable name only")
 		})
 	}
 }
@@ -335,7 +333,8 @@ func TestWorkspacePodWithoutServicesIsUnchanged(t *testing.T) {
 	require.NoError(t, err)
 
 	container := pod.Spec.Containers[0]
-	assert.NotContains(t, container.Args, servicesArgument)
+	_, ok := cliargs.Lookup(container.Args, servicesFlag)
+	assert.False(t, ok)
 	assert.Nil(t, container.Env)
 }
 
@@ -406,7 +405,7 @@ func TestShellQuotingInPodScripts(t *testing.T) {
 		script := startup[2]
 		assert.Contains(t, script, shellescape.Quote(runtime.layout.run))
 		assert.Contains(t, script, shellescape.Quote(runtime.layout.executable))
-		assert.Contains(t, script, shellescape.Quote(runtime.layout.endpoint))
+		assert.Contains(t, script, shellescape.Quote("--socket="+runtime.layout.endpoint))
 		assert.NotContains(t, script, `"`+runtime.layout.run+`"`)
 		assert.NotContains(t, script, `"`+runtime.layout.executable+`"`)
 		assert.NotContains(t, script, `"`+runtime.layout.endpoint+`"`)

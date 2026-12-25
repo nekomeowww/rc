@@ -66,7 +66,7 @@ func TestKubeRuntimeStartsThroughRcKubeBridge(t *testing.T) {
 	requirements.NoError(err, "marshal expected request")
 	assertions.Equal(executor.output, state, "decode supervisor state")
 	assertions.Equal(target, executor.target, "exec in selected runtime")
-	assertions.Equal([]string{runtimeBridgeCommand, runtimeProcessGroup, "start", runtimeSocketFlag, DefaultSocketPath}, executor.command, "invoke versioned bridge command")
+	assertions.Equal([]string{runtimeBridgeCommand, runtimeProcessGroup, "start", "--socket=" + DefaultSocketPath}, executor.command, "invoke versioned bridge command")
 	assertions.JSONEq(string(expectedRequest), string(bytes.TrimSpace(executor.input)), "send exact start request")
 }
 
@@ -82,7 +82,7 @@ func TestKubeRuntimeAttachesWithInitialTerminalSize(t *testing.T) {
 	requirements.NoError(err, "attach through Pod exec bridge")
 	assertions.Equal(target, executor.target, "exec in selected runtime")
 	assertions.Equal(
-		[]string{runtimeBridgeCommand, runtimeProcessGroup, "attach", testProcessID, runtimeSocketFlag, DefaultSocketPath, runtimeClientIDFlag, "terminal-01", "--rows", "42", "--columns", "120"},
+		[]string{runtimeBridgeCommand, runtimeProcessGroup, "attach", testProcessID, "--socket=" + DefaultSocketPath, "--client-id=terminal-01", "--rows=42", "--columns=120"},
 		executor.command,
 		"send the initial terminal size with the attach request",
 	)
@@ -96,15 +96,15 @@ func TestKubeRuntimeUsesWindowsTargetFromAnyHost(t *testing.T) {
 	target := processwire.Target{Namespace: "windows-test", Pod: "windows", Container: runtimeBridgeCommand, Executable: "rc-kube.exe", Endpoint: `\\.\pipe\rc-kube`}
 	_, err := runtime.Start(context.Background(), target, processwire.StartRequest{ID: testProcessID, Command: []string{"electron.exe", "main.cjs"}})
 	require.NoError(t, err)
-	require.Len(t, executor.command, 5)
+	require.Len(t, executor.command, 4)
 	assert.Equal(t, "rc-kube.exe", executor.command[0])
-	assert.Equal(t, `\\.\pipe\rc-kube`, executor.command[4])
+	assert.Equal(t, `--socket=\\.\pipe\rc-kube`, executor.command[3])
 
 	err = runtime.Attach(context.Background(), target, testProcessID, "terminal-01", nil, io.Discard, io.Discard, processwire.AttachOptions{Rows: 24, Columns: 80})
 	require.NoError(t, err)
-	require.Len(t, executor.command, 12)
+	require.Len(t, executor.command, 8)
 	assert.Equal(t, "rc-kube.exe", executor.command[0])
-	assert.Equal(t, `\\.\pipe\rc-kube`, executor.command[5])
+	assert.Equal(t, `--socket=\\.\pipe\rc-kube`, executor.command[4])
 }
 
 type historyPodExecutor struct {
@@ -124,7 +124,7 @@ func TestKubeRuntimeListsHistoryThroughRcKubeBridge(t *testing.T) {
 	entries, err := NewKubeRuntime(executor).List(t.Context(), processwire.Target{})
 	require.NoError(t, err)
 	require.Equal(t, executor.entries, entries)
-	require.Equal(t, []string{runtimeBridgeCommand, runtimeProcessGroup, "list", runtimeSocketFlag, DefaultSocketPath}, executor.command)
+	require.Equal(t, []string{runtimeBridgeCommand, runtimeProcessGroup, "list", "--socket=" + DefaultSocketPath}, executor.command)
 }
 
 func TestKubeRuntimePrunesHistoryWithPolicy(t *testing.T) {
@@ -135,10 +135,10 @@ func TestKubeRuntimePrunesHistoryWithPolicy(t *testing.T) {
 	require.NoError(t, NewKubeRuntime(executor).PruneHistory(t.Context(), processwire.Target{}, policy))
 	require.Equal(t, []string{
 		runtimeBridgeCommand, runtimeProcessGroup, "prune-history",
-		"--ttl-after-finished", "2160h0m0s",
-		"--max-entries", "15000",
-		"--transcript-ttl", "336h0m0s",
-		runtimeSocketFlag, DefaultSocketPath,
+		"--socket=" + DefaultSocketPath,
+		"--ttl-after-finished=2160h0m0s",
+		"--max-entries=15000",
+		"--transcript-ttl=336h0m0s",
 	}, executor.command)
 }
 

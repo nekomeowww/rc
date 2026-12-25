@@ -23,12 +23,12 @@ package docker
 import (
 	"errors"
 	"fmt"
-	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -93,8 +93,6 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 		Socket: SocketPath,
 	}
 
-	group := "--group=" + strconv.FormatInt(intent.Group, 10)
-
 	var patch Patch
 
 	// WORKAROUND: Run `docker-init -- dockerd` directly instead of
@@ -123,20 +121,16 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 	// Remove when: the dind script bounds its cgroup nesting retries, and
 	// dockerd-entrypoint.sh no longer adds seconds to the start in a Kata
 	// guest or a TCP listener without TLS.
-	patch.Daemon = []string{
-		"docker-init",
-		"--",
-		"dockerd",
-		// The docker Module kills dockerd only after its own shutdown
-		// bound (see podmanifest.DockerShutdownTimeout).
-		"--shutdown-timeout=" + strconv.Itoa(int(podmanifest.DockerShutdownTimeout.Seconds())),
-	}
+	daemon := cliargs.New("docker-init", "--", "dockerd")
+	// The docker Module kills dockerd only after its own shutdown bound (see
+	// podmanifest.DockerShutdownTimeout).
+	daemon.Int("shutdown-timeout", int64(podmanifest.DockerShutdownTimeout.Seconds()))
 
 	if intent.Lazy {
 		entry.DaemonSocket = DaemonSocketPath
 		entry.Group = intent.Group
 
-		patch.Daemon = append(patch.Daemon, "--host=unix://"+DaemonSocketPath, group)
+		daemon.String("host", "unix://"+DaemonSocketPath).Int("group", intent.Group)
 
 		// NOTICE: Intentionally omit StartupProbe in lazy mode. Per Kubernetes
 		// KEP-753 (Native Sidecars), Kubelet blocks starting the main rc-kube
@@ -148,7 +142,7 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 		// Exec probe tick over CRI -> kata-agent.
 		// Reference: https://github.com/kubernetes/enhancements/tree/release-1.33/keps/sig-node/753-sidecar-containers#startup
 	} else {
-		patch.Daemon = append(patch.Daemon, "--host="+HostEnvValue, group)
+		daemon.String("host", HostEnvValue).Int("group", intent.Group)
 
 		patch.StartupProbe = &corev1.Probe{
 			Exec: &corev1.ExecAction{
@@ -169,12 +163,11 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 		entry.DataRoot = intent.DataRoot
 		entry.BlockVolume = true
 
-		patch.Daemon = append(patch.Daemon, "--data-root="+intent.DataRoot)
+		daemon.String("data-root", intent.DataRoot)
 	}
 
-	if intent.RegistryMirror != "" {
-		patch.Daemon = append(patch.Daemon, "--registry-mirror="+intent.RegistryMirror)
-	}
+	daemon.StringIf(intent.RegistryMirror != "", "registry-mirror", intent.RegistryMirror)
+	patch.Daemon = daemon.Strings()
 
 	patch.SecurityContext = &corev1.SecurityContext{
 		RunAsNonRoot: ptr.To(false),

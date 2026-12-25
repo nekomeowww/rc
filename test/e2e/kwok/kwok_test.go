@@ -86,6 +86,16 @@ globalDefault: false
 				"{.metadata.labels.e2e\\.example\\.com/team}")).To(Equal("alpha"))
 		})
 
+		It("runs the runtime container through rc-kube run with the Pod Manifest", func() {
+			pod := podName(name)
+			Expect(utils.GetJSONPath(workspaceNamespace, "pod", pod,
+				"{.spec.containers[?(@.name=='rc-kube')].command[1]}")).To(Equal("run"))
+			Expect(utils.GetJSONPath(workspaceNamespace, "pod", pod,
+				"{.spec.containers[?(@.name=='rc-kube')].args[0]}")).To(Equal("--container=rc-kube"))
+			Expect(utils.GetJSONPath(workspaceNamespace, "pod", pod,
+				"{.spec.containers[?(@.name=='rc-kube')].args[1]}")).To(HavePrefix("--manifest="))
+		})
+
 		It("patches runtime Pod labels in place", func() {
 			uid := podUID(name)
 			_, err := utils.Kubectl("patch", "workspace", name, "-n", workspaceNamespace, "--type=merge",

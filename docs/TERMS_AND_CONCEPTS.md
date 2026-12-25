@@ -387,8 +387,11 @@ name.
 The typed, versioned document (`internal/common/podmanifest`) that tells
 `rc-kube` which Modules run in each container of a Pod, and in which mode.
 It holds no secrets and only values that the WarmPool claim match covers.
-`rc-kube serve --manifest` reads it; until the manager renders it (slice M5),
-`rc-kube serve` builds the same document from its legacy flags.
+The manager renders one manifest per Pod from the enabled Features of the
+Resolved Runtime, through one Feature renderer per Feature
+(`internal/k8s/podspec/features`), and passes the same document to every
+`rc-kube run --container=NAME --manifest=...` of the Pod. Each enabled Feature
+has exactly one entry, in the same mode.
 
 *Avoid*: Pod config, runtime manifest.
 

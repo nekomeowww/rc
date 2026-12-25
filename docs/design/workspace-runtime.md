@@ -128,9 +128,9 @@ initializers, the `beforeStop` hook, the readiness probe, and Pod exec run
 `/opt/rc/bin/rc-kube`. The socket, the state directory, and the home layout do
 not change.
 
-As PID 1, `rc-kube serve` starts itself under the `tini` next to it. An image
-with its own init system sets `RC_KUBE_INIT`; `rc-kube serve` then runs
-`$RC_KUBE_INIT <rc-kube path> serve <arguments>` instead. An image built
+As PID 1, `rc-kube run --container=rc-kube` starts itself under the `tini` next to it. An image
+with its own init system sets `RC_KUBE_INIT`; `rc-kube run --container=rc-kube` then runs
+`$RC_KUBE_INIT <rc-kube path> run <arguments>` instead. An image built
 before injection that put an `rc-kube` script on `PATH` keeps that start
 sequence. On Linux, `rc-kube` also puts its own directory first on `PATH` for
 the processes that it starts, so `rc-kube process touch` works in an image
@@ -302,7 +302,7 @@ condition.
   proto and mise tool-version managers. It does not promise Python, Rust, or
   another language toolchain.
 
-Activation is switchable per shell. `rc-kube serve --activation-file` reads a
+Activation is switchable per shell. `rc-kube run --container=rc-kube --activation-file` reads a
 JSON runtime activation: the Home environment's activation and, for each Prefix
 environment, its variables, `pathPrepend` entries, and shell hooks, plus the
 default. Before it creates a runtime Pod, the controller renders this file
@@ -603,7 +603,7 @@ spec:
 - `RC_KUBE_SOCKET` holds the local endpoint. `rc-kube process` commands use it
   by default.
 
-The controller passes the list to `rc-kube serve` as one encoded argument. A
+The controller passes the list to `rc-kube run --container=rc-kube` as one encoded argument. A
 value from a Secret or ConfigMap becomes an `RC_SERVICE_ENV_<n>` variable of the
 runtime container, so Kubernetes reads it at container start and the Pod spec
 holds only the reference. The supervisor resolves these variables and removes

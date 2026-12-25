@@ -121,6 +121,44 @@ esac
 		assert.Contains(t, logText, "ctl simtouch orientation landscapeLeft")
 	})
 
+	t.Run("lists runtimes through runtime list --json", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		bin, logPath := writeFakeCLI(t, `
+if [ "$1 $2 $3 $4" = "runtime list ios --json" ]; then
+  echo '{"schema":1,"runtimes":[{"version":"27.2","build":"24B8117","platform":"ios","downloaded":false}]}'
+  exit 0
+fi
+echo "unknown: $*" >&2
+exit 1
+`)
+		client := NewClient(WithBinaryPath(bin))
+
+		runtimes, err := client.ListRuntimes(context.Background(), PlatformIOS)
+		require.NoError(t, err)
+		require.Len(t, runtimes, 1)
+		assert.Equal(t, "24B8117", runtimes[0].Build)
+		assert.False(t, runtimes[0].Downloaded)
+
+		logBytes, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(logBytes), "runtime list ios --json")
+	})
+
+	t.Run("returns runtime list process and decode errors", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		failing, _ := writeFakeCLI(t, `
+echo "unknown flag: --json" >&2
+exit 2
+`)
+		_, err := NewClient(WithBinaryPath(failing)).ListRuntimes(context.Background(), PlatformIOS)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unknown flag: --json")
+
+		plain, _ := writeFakeCLI(t, `
+echo "iOS 27.2 (24B8117) 8.3 GB"
+`)
+		_, err = NewClient(WithBinaryPath(plain)).ListRuntimes(context.Background(), PlatformIOS)
+		require.Error(t, err)
+	})
+
 	t.Run("clears stale Darling prefix caches when version changes while keeping AOT cache", func(t *testing.T) {
 		bin, _ := writeFakeCLI(t, `
 if [ "$1" = "version" ]; then

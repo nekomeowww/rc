@@ -300,14 +300,40 @@ func (cli *CLI) BuildCheckCommand() *Command {
 	return cli.cmd("check")
 }
 
-// BuildRuntimeListCommand builds `x86sim runtime list [platform]`.
-func (cli *CLI) BuildRuntimeListCommand(platform Platform) *Command {
+// RuntimeListOption configures `x86sim runtime list`.
+type RuntimeListOption func(*runtimeListConfig)
+
+type runtimeListConfig struct {
+	json bool
+}
+
+// WithRuntimeListJSON passes `--json` to `x86sim runtime list`, which prints
+// the catalog in the format ParseRuntimeList decodes.
+func WithRuntimeListJSON() RuntimeListOption {
+	return func(cfg *runtimeListConfig) {
+		cfg.json = true
+	}
+}
+
+// BuildRuntimeListCommand builds `x86sim runtime list [platform] [--json]`.
+func (cli *CLI) BuildRuntimeListCommand(platform Platform, opts ...RuntimeListOption) *Command {
+	var cfg runtimeListConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	args := []string{
 		"runtime",
 		"list",
 	}
 	if platform != "" {
 		args = append(args, string(platform))
+	}
+
+	if cfg.json {
+		args = append(args, "--json")
 	}
 
 	return cli.cmd(args...)

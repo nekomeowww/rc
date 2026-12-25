@@ -54,6 +54,43 @@ func TestHasInstalledRuntime(t *testing.T) {
 
 	// ROOT CAUSE:
 	//
+	// An interrupted `x86sim runtime fetch` leaves only
+	// <dataDir>/runtimes/<runtime>/download/runtime.aar behind.
+	// HasInstalledRuntime counted every runtime directory as installed, so the
+	// Device skipped the fetch and `x86sim device create` failed.
+	//
+	// HasInstalledRuntime now skips a runtime directory whose only entry is the
+	// in-progress download/ directory.
+	t.Run("ignores runtime directories that only hold an in-progress download", func(t *testing.T) {
+		t.Parallel()
+
+		dataDir := t.TempDir()
+		runtimeDir := filepath.Join(dataDir, "runtimes", "ios-27.2-24B8117-arm64")
+		downloadDir := filepath.Join(runtimeDir, "download")
+		require.NoError(t, os.MkdirAll(downloadDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(downloadDir, "runtime.aar"), []byte("partial"), 0o600))
+
+		assert.False(t, HasInstalledRuntime(dataDir))
+
+		require.NoError(t, os.MkdirAll(filepath.Join(runtimeDir, "RuntimeRoot"), 0o755))
+		assert.True(t, HasInstalledRuntime(dataDir))
+	})
+
+	t.Run("ignores symlinked runtime directories that only hold an in-progress download", func(t *testing.T) {
+		t.Parallel()
+
+		dataDir := t.TempDir()
+		runtimesDir := filepath.Join(dataDir, "runtimes")
+		target := filepath.Join(t.TempDir(), "ios-27.2-24B8117-arm64")
+		require.NoError(t, os.MkdirAll(filepath.Join(target, "download"), 0o755))
+		require.NoError(t, os.MkdirAll(runtimesDir, 0o755))
+		require.NoError(t, os.Symlink(target, filepath.Join(runtimesDir, "ios-27.2-24B8117-arm64")))
+
+		assert.False(t, HasInstalledRuntime(dataDir))
+	})
+
+	// ROOT CAUSE:
+	//
 	// EnsureAssetLinks symlinks mounted OCI ImageVolume runtimes into
 	// <dataDir>/runtimes/<build>. Because os.ReadDir entry.IsDir returns false
 	// for symlinks, HasInstalledRuntime returned false even when a valid

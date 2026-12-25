@@ -30,6 +30,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/samber/lo"
+
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/x86sim"
 )
@@ -555,7 +557,7 @@ func (d *X86SimDriver) ensureProvisioned(ctx context.Context) error {
 }
 
 func (d *X86SimDriver) provisionDevice(ctx context.Context, dataDir string) error {
-	if !x86sim.HasInstalledRuntime(dataDir) {
+	if !d.hasInstalledRuntime(ctx, dataDir) {
 		if d.cfg.RuntimeBuild == "" {
 			return fmt.Errorf(
 				"no installed iOS simulator runtime in %s and no runtimeBuild configured on DeviceDefinition: %w",
@@ -584,6 +586,34 @@ func (d *X86SimDriver) provisionDevice(ctx context.Context, dataDir string) erro
 	}
 
 	return nil
+}
+
+// hasInstalledRuntime reports whether the simulator runtime is ready for
+// `x86sim device create`. With a configured runtimeBuild, the x86sim catalog
+// decides, because an interrupted fetch leaves a runtime directory behind that
+// the directory check cannot tell from an unpacked one. Without a build, or
+// when the catalog cannot be read (for example an x86sim release without
+// `runtime list --json`), it falls back to the runtimes directory.
+func (d *X86SimDriver) hasInstalledRuntime(ctx context.Context, dataDir string) bool {
+	if d.cfg.RuntimeBuild == "" {
+		return x86sim.HasInstalledRuntime(dataDir)
+	}
+
+	// This driver only runs iOS simulators; DeviceDefinition has no platform field.
+	runtimes, err := d.client.ListRuntimes(ctx, x86sim.PlatformIOS)
+	if err != nil {
+		if d.cfg.Output != nil {
+			_, _ = fmt.Fprintf(d.cfg.Output, "device Module: warning: list iOS runtimes failed, checking %s/runtimes instead: %v\n", dataDir, err)
+		}
+
+		return x86sim.HasInstalledRuntime(dataDir)
+	}
+
+	found, ok := lo.Find(runtimes, func(entry x86sim.Runtime) bool {
+		return entry.Build == d.cfg.RuntimeBuild
+	})
+
+	return ok && found.Downloaded
 }
 
 func (d *X86SimDriver) startLocked(ctx context.Context) (devicev1alpha1.GuestState, error) {

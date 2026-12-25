@@ -50,9 +50,23 @@ const (
 	reasonVolumeDeleted          = "VolumeDeleted"
 )
 
-// observeVolume reports the recorded VolumeReady. Act re-derives it; an Act
+// VolumePhase owns VolumeReady: the child volume, cloned once from the
+// Repository.
+type VolumePhase struct{}
+
+// NewVolumePhaseParams are the dependencies of VolumePhase: it has none.
+type NewVolumePhaseParams struct{}
+
+// NewVolumePhase returns the constructor of VolumePhase.
+func NewVolumePhase() func(NewVolumePhaseParams) (*VolumePhase, error) {
+	return func(NewVolumePhaseParams) (*VolumePhase, error) {
+		return &VolumePhase{}, nil
+	}
+}
+
+// Observe reports the recorded VolumeReady. Act re-derives it; an Act
 // that waits for an event keeps this.
-func observeVolume(req *pass) (reconcilex.Observation, error) {
+func (p *VolumePhase) Observe(req *pass) (reconcilex.Observation, error) {
 	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionVolumeReady), nil
 }
 
@@ -72,10 +86,10 @@ func recorded(worktree *repositoriesv1alpha1.Worktree, conditionType string) rec
 	}
 }
 
-// reconcileVolume converges the child volume: it clones the Repository once,
+// Act converges the child volume: it clones the Repository once,
 // then protects, and expands the clone. A Worktree whose storage was deleted
 // never clones again.
-func reconcileVolume(req *pass) (reconcilex.Observation, error) {
+func (p *VolumePhase) Act(req *pass) (reconcilex.Observation, error) {
 	worktree := req.Object()
 
 	claimName, claim, err := volumeclaim.Resolve(req, req.cachedReader(), worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)

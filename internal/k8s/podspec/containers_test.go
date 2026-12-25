@@ -33,10 +33,10 @@ func TestNewMountBlockContainer(t *testing.T) {
 		t.Parallel()
 
 		home := blockmount.BlockMount{
-			Name:          "home",
-			PVCVolumeName: "home",
-			MountPath:     "/home/agent",
-			RCKubeImage:   "rc-kube:latest",
+			Name:          HomeVolumeName,
+			PVCVolumeName: HomeVolumeName,
+			MountPath:     testLinuxHome,
+			RCKubeImage:   testRCKubeImage,
 			UID:           1000,
 			GID:           1000,
 		}
@@ -44,7 +44,7 @@ func TestNewMountBlockContainer(t *testing.T) {
 			Name:          "cache",
 			PVCVolumeName: "cache-pvc",
 			MountPath:     "/mnt/cache/store",
-			RCKubeImage:   "rc-kube:latest",
+			RCKubeImage:   testRCKubeImage,
 			UID:           1000,
 			GID:           1000,
 			ReadOnly:      true,
@@ -86,10 +86,10 @@ func TestNewMountBlockContainer(t *testing.T) {
 
 		override := &corev1.ResourceRequirements{}
 		bm := blockmount.BlockMount{
-			Name:          "home",
-			PVCVolumeName: "home",
-			MountPath:     "/home/agent",
-			RCKubeImage:   "rc-kube:latest",
+			Name:          HomeVolumeName,
+			PVCVolumeName: HomeVolumeName,
+			MountPath:     testLinuxHome,
+			RCKubeImage:   testRCKubeImage,
 			UID:           1000,
 			GID:           1000,
 			Resources:     override,

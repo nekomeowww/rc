@@ -1078,7 +1078,7 @@ func TestWorkspacePodBlockMountPodLevelResources(t *testing.T) {
 			Docker: &WorkspaceDockerPodConfig{
 				Mode:             runtimedef.DockerModePrivileged,
 				Image:            testDinD28Image,
-				StorageClassName: "fast-block",
+				StorageClassName: testBlockStorageClass,
 				EphemeralStorage: &size,
 				BlockVolume:      true,
 				Lazy:             true,

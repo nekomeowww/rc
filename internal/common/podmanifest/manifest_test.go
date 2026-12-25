@@ -34,6 +34,10 @@ const (
 
 const testGatewayID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
 
+// daemonSocketField is the field path Docker validation reports for the
+// daemon socket.
+const daemonSocketField = "m.docker.daemonSocket"
+
 func csiManifest() *Manifest {
 	return &Manifest{
 		APIVersion:  APIVersion,
@@ -266,17 +270,17 @@ func TestDockerValidate(t *testing.T) {
 		{
 			name:   "needs the daemon socket of lazy Docker",
 			mutate: func(d *Docker) { d.DaemonSocket = "" },
-			want:   []string{"m.docker.daemonSocket"},
+			want:   []string{daemonSocketField},
 		},
 		{
 			name:   "rejects a daemon socket equal to the socket",
 			mutate: func(d *Docker) { d.DaemonSocket = d.Socket },
-			want:   []string{"m.docker.daemonSocket"},
+			want:   []string{daemonSocketField},
 		},
 		{
 			name:   "rejects a daemon socket on eager Docker",
 			mutate: func(d *Docker) { d.Lazy = false },
-			want:   []string{"m.docker.daemonSocket"},
+			want:   []string{daemonSocketField},
 		},
 		{
 			name:   "rejects a negative group",

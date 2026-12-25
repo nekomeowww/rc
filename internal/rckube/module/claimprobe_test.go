@@ -71,6 +71,7 @@ func TestProbeClaims(t *testing.T) {
 		_, err := ProbeClaims(t.Context(), host, NewProbes(), ClaimDockerPrivileged)
 
 		var missingErr *CapabilityMissingError
+
 		require.Error(t, err)
 		assert.NotErrorAs(t, err, &missingErr)
 		assert.ErrorContains(t, err, "capabilities.docker.privileged: probe capabilities")

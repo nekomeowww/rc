@@ -539,6 +539,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	if err != nil {
 		return nil, err
 	}
+
 	runtimeResources := dockerAttachment.runtimeResources
 	dockerEnv := dockerAttachment.env
 	initContainers = append(initContainers, dockerAttachment.initContainers...)

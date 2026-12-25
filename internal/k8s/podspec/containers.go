@@ -42,7 +42,7 @@ import (
 // sidecar, which holds only mount points and a ready marker.
 const blockBridgeSizeBytes = 4 << 20
 
-// NewMountBlockContainer returns the mount-block Native Sidecar of m and the
+// NewMountBlockContainer returns the mount-block Native Sidecar of mount and the
 // guest-tmpfs bridge EmptyDir it mounts into: the sidecar formats (if
 // needed), mounts, resizes, and holds the Block PVC until Pod termination.
 //
@@ -52,13 +52,13 @@ const blockBridgeSizeBytes = 4 << 20
 //   - Under Kata microVMs, standard emptyDir is backed by virtiofs, whereas
 //     StorageMediumMemory uses guest tmpfs where mount propagation works
 //     natively inside the guest kernel.
-func NewMountBlockContainer(m blockmount.BlockMount) (corev1.Container, corev1.Volume) {
-	parentDir := m.ParentDir()
-	readyFile := m.ReadyFilePath()
+func NewMountBlockContainer(mount blockmount.BlockMount) (corev1.Container, corev1.Volume) {
+	parentDir := mount.ParentDir()
+	readyFile := mount.ReadyFilePath()
 	bridgeSize := resource.NewQuantity(blockBridgeSizeBytes, resource.BinarySI)
 
 	bridgeVolume := corev1.Volume{
-		Name: m.BridgeVolumeName(),
+		Name: mount.BridgeVolumeName(),
 		EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium:    corev1.StorageMediumMemory,
 			SizeLimit: bridgeSize,
@@ -67,16 +67,16 @@ func NewMountBlockContainer(m blockmount.BlockMount) (corev1.Container, corev1.V
 
 	args := []string{
 		podmanifest.MountBlockSubcommand,
-		"--block-device=" + m.DevicePath(),
-		"--mount-path=" + m.MountPath,
+		"--block-device=" + mount.DevicePath(),
+		"--mount-path=" + mount.MountPath,
 		"--ready-file=" + readyFile,
 	}
-	if m.ReadOnly {
+	if mount.ReadOnly {
 		args = append(args, "--read-only")
 	} else {
 		args = append(args,
-			fmt.Sprintf("--uid=%d", m.UID),
-			fmt.Sprintf("--gid=%d", m.GID),
+			fmt.Sprintf("--uid=%d", mount.UID),
+			fmt.Sprintf("--gid=%d", mount.GID),
 		)
 	}
 
@@ -85,25 +85,25 @@ func NewMountBlockContainer(m blockmount.BlockMount) (corev1.Container, corev1.V
 
 	volumeMounts := []corev1.VolumeMount{
 		{
-			Name:             m.BridgeVolumeName(),
+			Name:             mount.BridgeVolumeName(),
 			MountPath:        parentDir,
 			MountPropagation: &bidirectional,
 		},
 	}
 
 	sidecarResources := blockmount.DefaultSidecarResources()
-	if m.Resources != nil {
-		sidecarResources = *m.Resources.DeepCopy()
+	if mount.Resources != nil {
+		sidecarResources = *mount.Resources.DeepCopy()
 	}
 
 	sidecar := corev1.Container{
-		Name:          m.ContainerName(),
-		Image:         m.RCKubeImage,
+		Name:          mount.ContainerName(),
+		Image:         mount.RCKubeImage,
 		RestartPolicy: &restartAlways,
 		Command:       []string{rcKubeImageExecutable},
 		Args:          args,
 		Resources:     sidecarResources,
-		VolumeDevices: []corev1.VolumeDevice{m.RawDevice()},
+		VolumeDevices: []corev1.VolumeDevice{mount.RawDevice()},
 		VolumeMounts:  volumeMounts,
 		StartupProbe: &corev1.Probe{
 			Exec: &corev1.ExecAction{

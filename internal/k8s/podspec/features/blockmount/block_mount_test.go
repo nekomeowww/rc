@@ -8,11 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-const (
-	testBlockHomeName    = "home"
-	testBlockRCKubeImage = "rc-kube:latest"
-)
-
 // ROOT CAUSE:
 //
 // BlockMount.Sidecar previously hardcoded Limits.Memory=128Mi and Requests

@@ -1,3 +1,5 @@
+//go:build !windows
+
 /*
 Copyright 2026.
 
@@ -14,8 +16,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-//go:build !windows
-
 // NOTICE: the fake dockerd is killed with Unix signals, and the Docker
 // sidecar only runs in Linux Pods, so these tests do not build on Windows.
 
@@ -24,7 +24,6 @@ package dockerd
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -184,7 +183,7 @@ func start(t *testing.T, runner *module.Runner) <-chan error {
 
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		<-done //nolint:errcheck // the spec asserts the run result itself when it needs it.
 	})
 
 	return done
@@ -352,7 +351,7 @@ func TestModule(t *testing.T) {
 		cancel()
 		require.NoError(t, <-done)
 
-		assert.Error(t, syscall.Kill(p.pids()[0], 0), "dockerd still runs")
+		require.Error(t, syscall.Kill(p.pids()[0], 0), "dockerd still runs")
 		assert.NoFileExists(t, p.config.Socket)
 	})
 }
@@ -452,7 +451,8 @@ func TestModuleProbe(t *testing.T) {
 		_, err = m.Probe(t.Context(), p.pod.Host())
 
 		var missingErr *module.CapabilityMissingError
+
 		require.Error(t, err)
-		assert.False(t, errors.As(err, &missingErr))
+		assert.NotErrorAs(t, err, &missingErr)
 	})
 }

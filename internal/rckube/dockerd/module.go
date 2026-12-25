@@ -209,7 +209,7 @@ func (m *Module) Ready(ctx context.Context) error {
 	case err := <-m.first:
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("wait for the first dockerd start: %w", ctx.Err())
 	}
 }
 
@@ -268,7 +268,7 @@ func (m *Module) superviseDaemon(ctx context.Context) error {
 	for {
 		upSince, err := m.runDaemon(ctx)
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // an ended ctx stops dockerd on purpose; its exit is no failure.
 		}
 
 		if !served && upSince.IsZero() && !m.config.Lazy {
@@ -308,8 +308,10 @@ func (m *Module) superviseDaemon(ctx context.Context) error {
 func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
 	_ = os.Remove(m.daemonSocket())
 
+	// stopDaemon ends dockerd with SIGTERM and a grace period, so the command
+	// context never cancels and kills it at once.
 	//nolint:gosec // the manager renders the dockerd command line.
-	cmd := exec.Command(m.daemon[0], m.daemon[1:]...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.daemon[0], m.daemon[1:]...)
 	cmd.Stdout = m.stdout
 	cmd.Stderr = m.stderr
 
@@ -322,7 +324,7 @@ func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
 
 	go func() { exited <- describeExit(cmd.Wait()) }()
 
-	err, gone := m.waitSocket(ctx, exited)
+	gone, err := m.waitSocket(ctx, exited)
 	if err != nil {
 		if !gone {
 			m.stopDaemon(cmd, exited)
@@ -332,6 +334,7 @@ func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
 	}
 
 	upSince := time.Now()
+
 	m.setUp(true)
 	m.reportFirst(nil)
 
@@ -339,7 +342,8 @@ func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
 	case err = <-exited:
 	case <-ctx.Done():
 		m.stopDaemon(cmd, exited)
-		err = ctx.Err()
+
+		err = fmt.Errorf("stop dockerd: %w", ctx.Err())
 	}
 
 	m.setUp(false)
@@ -347,11 +351,10 @@ func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
 	return upSince, err
 }
 
-// waitSocket waits until dockerd accepts connections on its socket. gone
-// reports that it read the exit of dockerd from exited.
-//
-//nolint:revive // gone qualifies the error, so it comes second.
-func (m *Module) waitSocket(ctx context.Context, exited <-chan error) (err error, gone bool) {
+// waitSocket waits until dockerd accepts connections on its socket. The
+// boolean reports that it read the exit of dockerd from exited, so the caller
+// must not wait for that exit again.
+func (m *Module) waitSocket(ctx context.Context, exited <-chan error) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, m.ready)
 	defer cancel()
 
@@ -365,14 +368,14 @@ func (m *Module) waitSocket(ctx context.Context, exited <-chan error) (err error
 		if dialErr == nil {
 			_ = conn.Close()
 
-			return nil, false
+			return false, nil
 		}
 
 		select {
 		case exitErr := <-exited:
-			return fmt.Errorf("exited before it listened on %s: %w", m.daemonSocket(), exitErr), true
+			return true, fmt.Errorf("exited before it listened on %s: %w", m.daemonSocket(), exitErr)
 		case <-ctx.Done():
-			return fmt.Errorf("did not listen on %s in %s: %w", m.daemonSocket(), m.ready, ctx.Err()), false
+			return false, fmt.Errorf("did not listen on %s in %s: %w", m.daemonSocket(), m.ready, ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -385,10 +388,11 @@ func (m *Module) stopDaemon(cmd *exec.Cmd, exited <-chan error) {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 
 	select {
-	case <-exited:
+	case <-exited: //nolint:errcheck // stopping: the exit status changes nothing.
 	case <-time.After(m.stop):
 		_ = cmd.Process.Kill()
-		<-exited
+
+		<-exited //nolint:errcheck // stopping: the exit status changes nothing.
 	}
 }
 

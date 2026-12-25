@@ -75,12 +75,12 @@ func answerModules(connection net.Conn, report func() podmanifest.ModuleReport) 
 	switch {
 	case request.Version != protocolVersion:
 		_ = writeProtocolResponse(connection, protocolResponse{Error: "unsupported protocol version", Code: "version"})
-	case request.Action == "ping":
+	case request.Action == protocolActionPing:
 		_ = writeProtocolResponse(connection, protocolResponse{})
-	case request.Action == "modules":
+	case request.Action == protocolActionModules:
 		table := report()
 		_ = writeProtocolResponse(connection, protocolResponse{Modules: &table})
 	default:
-		_ = writeProtocolResponse(connection, protocolResponse{Error: "unknown action", Code: protocolCodeBadRequest})
+		_ = writeProtocolResponse(connection, protocolResponse{Error: protocolErrorUnknown, Code: protocolCodeBadRequest})
 	}
 }

@@ -452,6 +452,7 @@ func dockerSidecarWiring(
 	if useBlockMode {
 		entry.DataRoot = dockerBlockDataRoot
 		entry.BlockVolume = true
+
 		daemon = append(daemon, "--data-root="+dockerBlockDataRoot)
 	}
 

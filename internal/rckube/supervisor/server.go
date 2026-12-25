@@ -34,6 +34,14 @@ import (
 
 const protocolCodeBadRequest = "bad_request"
 
+// Actions and errors that both the Supervisor server and the Module table
+// endpoint of rc-kube run answer.
+const (
+	protocolActionPing    = "ping"
+	protocolActionModules = "modules"
+	protocolErrorUnknown  = "unknown action"
+)
+
 // Server exposes one Supervisor over an OS-local endpoint.
 type Server struct {
 	supervisor *Supervisor
@@ -161,7 +169,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 	}
 
 	switch request.Action {
-	case "ping":
+	case protocolActionPing:
 		server.writeState(connection, processwire.State{}, nil)
 	case "start":
 		if request.Start == nil {
@@ -198,9 +206,9 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 	case "diagnostics":
 		diagnostics := server.supervisor.Diagnostics()
 		_ = writeProtocolResponse(connection, protocolResponse{Diagnostics: &diagnostics})
-	case "modules":
+	case protocolActionModules:
 		if server.modules == nil {
-			_ = writeProtocolResponse(connection, protocolResponse{Error: "unknown action", Code: protocolCodeBadRequest})
+			_ = writeProtocolResponse(connection, protocolResponse{Error: protocolErrorUnknown, Code: protocolCodeBadRequest})
 			return
 		}
 
@@ -267,7 +275,7 @@ func (server *Server) handle(serverContext context.Context, connection net.Conn)
 			_, _ = fmt.Fprintf(connection, "\r\n[rc-kube: %s]\r\n", err)
 		}
 	default:
-		_ = writeProtocolResponse(connection, protocolResponse{Error: "unknown action", Code: protocolCodeBadRequest})
+		_ = writeProtocolResponse(connection, protocolResponse{Error: protocolErrorUnknown, Code: protocolCodeBadRequest})
 	}
 }
 

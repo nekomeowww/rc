@@ -560,17 +560,17 @@ func (r *Runner) becomeRunning(e *entry) {
 }
 
 // reportHealth applies one Env.ReportHealth call; see its contract.
-func (r *Runner) reportHealth(e *entry, err error) {
+func (r *Runner) reportHealth(target *entry, err error) {
 	r.mu.Lock()
 
-	if e.ctx == nil || e.ctx.Err() != nil {
+	if target.ctx == nil || target.ctx.Err() != nil {
 		r.mu.Unlock()
 
 		return
 	}
 
-	e.healthErr = err
-	state := e.status.State
+	target.healthErr = err
+	state := target.status.State
 
 	var (
 		next   podmanifest.ModuleState
@@ -579,11 +579,11 @@ func (r *Runner) reportHealth(e *entry, err error) {
 	)
 
 	switch {
-	case err != nil && (state == podmanifest.ModuleRunning || e.downByHealth):
-		e.downByHealth = true
+	case err != nil && (state == podmanifest.ModuleRunning || target.downByHealth):
+		target.downByHealth = true
 		next, reason, msg = podmanifest.ModuleFailed, podmanifest.ReasonExited, err.Error()
-	case err == nil && e.downByHealth:
-		e.downByHealth = false
+	case err == nil && target.downByHealth:
+		target.downByHealth = false
 		next = podmanifest.ModuleRunning
 	default:
 		// Starting keeps the report for becomeRunning; any other state is
@@ -595,10 +595,10 @@ func (r *Runner) reportHealth(e *entry, err error) {
 
 	r.mu.Unlock()
 
-	r.set(e, next, reason, msg)
+	r.set(target, next, reason, msg)
 
 	if next == podmanifest.ModuleFailed {
-		r.endOnDown(e)
+		r.endOnDown(target)
 	}
 }
 

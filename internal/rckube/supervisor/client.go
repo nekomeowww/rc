@@ -88,7 +88,7 @@ func (client *Client) LastActivity(ctx context.Context) (time.Time, error) {
 
 // Modules returns the Module table of the rc-kube serving the endpoint.
 func (client *Client) Modules(ctx context.Context) (podmanifest.ModuleReport, error) {
-	connection, _, response, err := client.open(ctx, protocolRequest{Action: "modules"})
+	connection, _, response, err := client.open(ctx, protocolRequest{Action: protocolActionModules})
 	if err != nil {
 		return podmanifest.ModuleReport{}, err
 	}
@@ -215,7 +215,7 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 
 // Ping verifies that initialization finished and the supervisor accepts requests.
 func (client *Client) Ping(ctx context.Context) error {
-	_, err := client.stateRequest(ctx, protocolRequest{Action: "ping"})
+	_, err := client.stateRequest(ctx, protocolRequest{Action: protocolActionPing})
 	return err
 }
 

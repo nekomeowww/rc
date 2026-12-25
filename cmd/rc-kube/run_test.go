@@ -58,10 +58,13 @@ func lazyDockerManifest(t *testing.T, gpu runtimedef.GPUMode) *podmanifest.Manif
 	}
 }
 
+// testDaemon is the daemon command the docker runner tests pass.
+const testDaemon = "dockerd"
+
 func dockerTableStates(t *testing.T, pod *moduletest.Pod, manifest *podmanifest.Manifest, cdiPath string) (map[string]podmanifest.ModuleStatus, error) {
 	t.Helper()
 
-	runner, err := newDockerRunner(manifest, []string{"dockerd"}, dockerDependencies{
+	runner, err := newDockerRunner(manifest, []string{testDaemon}, dockerDependencies{
 		host:          pod.Host(),
 		cdiOutputPath: cdiPath,
 		stdout:        io.Discard,
@@ -88,6 +91,7 @@ func dockerTableStates(t *testing.T, pod *moduletest.Pod, manifest *podmanifest.
 
 	if runErr == nil {
 		cancel()
+
 		runErr = <-done
 	}
 
@@ -153,7 +157,7 @@ func TestDockerRunner(t *testing.T) {
 	t.Run("needs a docker entry and a dockerd command line", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := newDockerRunner(&podmanifest.Manifest{APIVersion: podmanifest.APIVersion}, []string{"dockerd"}, dockerDependencies{})
+		_, err := newDockerRunner(&podmanifest.Manifest{APIVersion: podmanifest.APIVersion}, []string{testDaemon}, dockerDependencies{})
 		require.ErrorContains(t, err, "no docker entry")
 
 		_, err = newDockerRunner(lazyDockerManifest(t, ""), nil, dockerDependencies{})
@@ -173,7 +177,7 @@ func TestRunCommand(t *testing.T) {
 		want string
 	}{
 		{name: "serves only the Docker sidecar", args: []string{"--container=rc-kube", "--manifest=" + encoded}, want: "serves only --container=docker"},
-		{name: "rejects an invalid manifest", args: []string{"--container=docker", "--manifest=e30", "--", "dockerd"}, want: "Pod Manifest"},
+		{name: "rejects an invalid manifest", args: []string{"--container=docker", "--manifest=e30", "--", testDaemon}, want: "Pod Manifest"},
 		{name: "needs a manifest", args: []string{"--container=docker"}, want: `"manifest" not set`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

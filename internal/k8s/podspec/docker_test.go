@@ -21,6 +21,9 @@ const (
 	testDinD28Image     = "example.com/dind:28"
 )
 
+// testBlockStorageClass is a StorageClass that provides Block volumes.
+const testBlockStorageClass = "fast-block"
+
 func TestSplitDockerResources(t *testing.T) {
 	t.Parallel()
 
@@ -302,7 +305,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 				cfg: &WorkspaceDockerPodConfig{
 					Mode:             runtimedef.DockerModePrivileged,
 					Image:            testDinD28Image,
-					StorageClassName: "fast-block",
+					StorageClassName: testBlockStorageClass,
 					EphemeralStorage: &size,
 					BlockVolume:      true,
 					Lazy:             true,
@@ -515,7 +518,7 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 						Mode:             mode,
 						Image:            testDinD28Image,
 						RegistryMirror:   "https://mirror.example.com",
-						StorageClassName: "fast-block",
+						StorageClassName: testBlockStorageClass,
 						EphemeralStorage: &size,
 						BlockVolume:      block,
 						Lazy:             lazy,
@@ -556,6 +559,7 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 					if block {
 						want.DataRoot = dockerBlockDataRoot
 						want.BlockVolume = true
+
 						wantDaemon = append(wantDaemon, "--data-root="+dockerBlockDataRoot)
 					}
 

@@ -32,7 +32,7 @@ import (
 // StartFailed). The Facts of the Probes that ran are merged, with attribute
 // and flag names prefixed by the Probe name.
 func ProbeClaims(ctx context.Context, host *Host, probes []Probe, claims ...Claim) (Facts, error) {
-	facts := Facts{Attributes: map[string]string{}}
+	facts := Facts{Attributes: make(map[string]string)}
 
 	for _, probe := range probes {
 		index := slices.IndexFunc(claims, func(claim Claim) bool { return slices.Contains(probe.Claims, claim) })

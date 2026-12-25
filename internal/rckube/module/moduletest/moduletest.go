@@ -21,6 +21,7 @@ package moduletest
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -65,7 +66,7 @@ func (k *Kernel) Stat(path string) (module.Node, error) {
 
 	info, err := os.Stat(path)
 	if err != nil {
-		return module.Node{}, err
+		return module.Node{}, fmt.Errorf("stat %s: %w", path, err)
 	}
 
 	if info.IsDir() {
@@ -114,7 +115,7 @@ func NewPod(t *testing.T) *Pod {
 	return &Pod{
 		t:      t,
 		Root:   root,
-		Kernel: &Kernel{root: root, nodes: map[string]module.Node{}},
+		Kernel: &Kernel{root: root, nodes: make(map[string]module.Node)},
 	}
 }
 

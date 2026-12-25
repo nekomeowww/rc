@@ -18,6 +18,7 @@ package workspacectrl
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -211,6 +213,114 @@ func TestFinalizeWorkspace(t *testing.T) {
 		_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
 		require.NoError(t, err)
 		assert.True(t, workspaceGone(t, fixture), "the finalizer is removed once the adopted Pod is gone")
+	})
+}
+
+func TestStopExecutionsForDeletion(t *testing.T) {
+	t.Parallel()
+
+	// deleteWorkspaceWithFinishedExec creates a Succeeded WorkspaceExec in the
+	// Workspace and deletes the Workspace.
+	deleteWorkspaceWithFinishedExec := func(t *testing.T, fixture *runtimeRecoveryFixture) *workspacesv1alpha1.WorkspaceExec {
+		t.Helper()
+
+		observed := &workspacesv1alpha1.WorkspaceExec{
+			Name:      "succeeded-exec",
+			Namespace: fixture.workspace.Namespace,
+			UID:       "observed-exec-uid",
+			Spec: workspacesv1alpha1.WorkspaceExecSpec{
+				TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+					Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+					Name: fixture.workspace.Name,
+				},
+				Command: []string{testTrueValue},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, observed))
+
+		observed.Status.Phase = workspacesv1alpha1.WorkspaceExecPhaseSucceeded
+		require.NoError(t, fixture.client.Status().Update(fixture.ctx, observed))
+		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.workspace))
+
+		return observed
+	}
+
+	// ROOT CAUSE:
+	//
+	// stopExecutionsForDeletion deleted a terminal WorkspaceExec it read from
+	// the cache by name only. When the cached one was already gone and a new
+	// WorkspaceExec with the same name had been created, the finalizer deleted
+	// the new one.
+	//
+	// The delete now carries the observed UID as a precondition, and the
+	// conflict it gets for a replacement is left for the next pass to re-read.
+	t.Run("leaves a same-name WorkspaceExec created after the cache read", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		observed := deleteWorkspaceWithFinishedExec(t, fixture)
+
+		fixture.restart()
+		fixture.reconciler.Client = interceptor.NewClient(fixture.client, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*workspacesv1alpha1.WorkspaceExec); !ok {
+					return c.Delete(ctx, obj, opts...)
+				}
+
+				// The cached WorkspaceExec was replaced after the cache read.
+				replacement := observed.DeepCopy()
+				replacement.ResourceVersion = ""
+				replacement.UID = "replacement-exec-uid"
+				replacement.Status = workspacesv1alpha1.WorkspaceExecStatus{}
+
+				require.NoError(t, c.Delete(ctx, observed.DeepCopy()))
+				require.NoError(t, c.Create(ctx, replacement))
+
+				// NOTICE: the fake client checks only a resourceVersion
+				// precondition, so the API server's UID check is applied here.
+				deleteOptions := new(client.DeleteOptions).ApplyOptions(opts)
+				if deleteOptions.Preconditions != nil && deleteOptions.Preconditions.UID != nil && *deleteOptions.Preconditions.UID != replacement.UID {
+					return apierrors.NewConflict(workspacesv1alpha1.GroupVersion.WithResource("workspaceexecs").GroupResource(), obj.GetName(), errors.New("UID precondition failed"))
+				}
+
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
+		require.NoError(t, err, "a UID conflict is re-read next pass, not a failed pass")
+
+		current := new(workspacesv1alpha1.WorkspaceExec)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(observed), current), "the replacement WorkspaceExec survives")
+		assert.Equal(t, "replacement-exec-uid", string(current.UID))
+	})
+
+	t.Run("deletes the observed terminal WorkspaceExec", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		observed := deleteWorkspaceWithFinishedExec(t, fixture)
+
+		var preconditionUID types.UID
+
+		fixture.restart()
+		fixture.reconciler.Client = interceptor.NewClient(fixture.client, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deleteOptions := new(client.DeleteOptions).ApplyOptions(opts)
+				if _, ok := obj.(*workspacesv1alpha1.WorkspaceExec); ok && deleteOptions.Preconditions != nil && deleteOptions.Preconditions.UID != nil {
+					preconditionUID = *deleteOptions.Preconditions.UID
+				}
+
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		_, err := fixture.reconciler.Reconcile(fixture.ctx, requestFor(fixture.workspace))
+		require.NoError(t, err)
+
+		err = fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(observed), new(workspacesv1alpha1.WorkspaceExec))
+		assert.True(t, apierrors.IsNotFound(err), "the terminal WorkspaceExec is deleted")
+		assert.Equal(t, observed.UID, preconditionUID, "the delete is guarded by the observed UID")
 	})
 }
 

@@ -23,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
@@ -153,11 +154,12 @@ func stopExecutionsForDeletion(pass *workspacePass, ws *workspacesv1alpha1.Works
 
 		switch {
 		case process.Status.Phase.Terminal():
-			// REVIEW: raw delete of a terminal WorkspaceExec from the cache, with no
-			// UID precondition, so a WorkspaceExec created with the same name after the
-			// cache read could be deleted. Add a UID precondition.
-			err = kube.Delete(pass, process)
-			if err != nil && !apierrors.IsNotFound(err) {
+			// NOTICE: raw delete of a WorkspaceExec read from the cache, guarded by
+			// its observed UID so a same-name WorkspaceExec created after the cache
+			// read is not deleted. A conflict or NotFound leaves the name waiting,
+			// and the next pass reads it again.
+			err = kube.Delete(pass, process, client.Preconditions{UID: &process.UID})
+			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return nil, fmt.Errorf("delete terminal process while finalizing Workspace: %w", err)
 			}
 

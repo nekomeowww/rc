@@ -66,8 +66,9 @@ phase waits. When the needs are not True and the observation is not healthy,
 the condition reports that it is blocked on the named condition. A phase owns
 at most one condition. Housekeeping phases, such as history pruning, own none.
 A wait in one phase therefore does not stop phases that
-do not depend on it. A phase that reads a value an earlier phase left in the
-pass state names that phase in `After`. `After` only orders the table: it never
+do not depend on it. A wait is an unhealthy observation; an error is not a
+wait, and it ends the pass (see Consequences). A phase that reads a value an
+earlier phase left in the pass state names that phase in `After`. `After` only orders the table: it never
 stops a step, so the value must be safe to read when the earlier phase did not
 write it. The table is checked when the controller starts: every owned
 condition has one owner, every need names a condition that exists, and every
@@ -141,6 +142,20 @@ Workspaces with Worktree mounts.
 - Changes to a definition or a Feature Gate enqueue only the workloads that
   used them, through an index, not every workload.
 - Finalizer patches carry an optimistic lock.
+- An error from a phase ends the pass. Status is still written, unless the
+  pass lost an optimistic lock, `Ready` is not True, and the error goes to the
+  work queue, which retries it with backoff. The later phases do not run, not
+  even their observe step, because they may act on state the failed phase did
+  not finish: Retention could suspend a Workspace whose executor leases the
+  failed phase did not read, and a Device could write its Workspace
+  attachments with the empty token of a failed credentials phase.
+- So a condition that lasts until a person or another system changes
+  something, such as a refused RBAC request or an invalid object, must be
+  reported as an unhealthy observation (`conditions.BlockedError` or
+  `reconcilex.Unhealthy`), never as an error. As an error, it would stop
+  Retention and every later phase on each retry, for as long as it lasts.
+  Only a failure that a retry can fix, such as an unavailable API server,
+  is an error.
 - The 2-second dependency polls and the per-mount uncached reads go away. The
   call-budget tests on `test/pin-workspace-behavior` record today's numbers as
   the baseline.

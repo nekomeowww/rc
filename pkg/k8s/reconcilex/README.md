@@ -188,7 +188,10 @@ the later phases do not run, not even their `Observe` step. Status is still
 written, `Ready` is Unknown with `ReconcileError`, and the error goes to the
 work queue with backoff. An unhealthy need is a wait, not an error, and does
 not stop the later phases. On the first pass over a new object, the conditions
-of the phases after the error are therefore not written yet.
+of the phases after the error are therefore not written yet. Report a condition
+that lasts until someone changes something, such as a refused RBAC request, as
+an unhealthy observation, not as an error: an error stops the later phases on
+every retry for as long as it lasts.
 
 **The pass state.** `newState` builds the state `S` once per pass, and every
 phase reads and writes it. Handlers keep no data of a pass in their fields. A

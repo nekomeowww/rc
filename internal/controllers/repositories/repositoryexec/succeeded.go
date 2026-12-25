@@ -39,13 +39,35 @@ const (
 	reasonWaitingForRepository = "WaitingForRepository"
 )
 
-func observeSucceeded(req *pass) (reconcilex.Observation, error) {
+// SucceededPhase owns Succeeded: it admits the writer, runs the command Job once,
+// and records its result.
+type SucceededPhase struct {
+	runnerImage string
+}
+
+// NewSucceededPhaseParams are the dependencies of SucceededPhase.
+type NewSucceededPhaseParams struct {
+	// RunnerImage runs the command.
+	RunnerImage string
+}
+
+// NewSucceededPhase returns the constructor of SucceededPhase.
+func NewSucceededPhase() func(params NewSucceededPhaseParams) (*SucceededPhase, error) {
+	return func(params NewSucceededPhaseParams) (*SucceededPhase, error) {
+		return &SucceededPhase{
+			runnerImage: params.RunnerImage,
+		}, nil
+	}
+}
+
+// Observe reports the recorded result.
+func (p *SucceededPhase) Observe(req *pass) (reconcilex.Observation, error) {
 	return req.record.Observe(), nil
 }
 
-// run reflects the Job of an accepted exec, or admits the writer and creates
+// Act reflects the Job of an accepted exec, or admits the writer and creates
 // the Job. A terminal result is never rewritten.
-func run(req *pass) (reconcilex.Observation, error) {
+func (p *SucceededPhase) Act(req *pass) (reconcilex.Observation, error) {
 	if req.record.Terminal() != nil {
 		req.record.Backfill()
 		return reconcilex.Observation{}, nil
@@ -71,12 +93,12 @@ func run(req *pass) (reconcilex.Observation, error) {
 		req.record.Finish(nil, req.Now())
 		return reconcilex.Unhealthy(oneshot.ReasonJobConflict, "A Job with the requested name already exists"), nil
 	default:
-		return start(req)
+		return p.start(req)
 	}
 }
 
 // start admits the exec as the Repository's writer and creates its Job.
-func start(req *pass) (reconcilex.Observation, error) {
+func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 	exec := req.Object()
 
 	key := client.ObjectKey{Namespace: exec.Namespace, Name: exec.Spec.RepositoryRef.Name}
@@ -130,7 +152,7 @@ func start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Unknown(reasonWaitingForRepository, "Repository is in use"), nil
 	}
 
-	job := repoobj.BuildRepositoryExecJob(exec, repository, req.runnerImage)
+	job := repoobj.BuildRepositoryExecJob(exec, repository, p.runnerImage)
 
 	err = oneshot.Schedule(req.Pass, req.record, job, "Command Job is scheduled for creation")
 	if err != nil {

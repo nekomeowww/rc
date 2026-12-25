@@ -64,18 +64,23 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("repository exec runner image must not be empty")
 	}
 
+	succeeded, err := NewSucceededPhase()(NewSucceededPhaseParams{RunnerImage: runnerImage})
+	if err != nil {
+		return nil, err
+	}
+
 	reconciler, err := reconcilex.New("repositoryexec", kube, reconcilex.NewController[*repositoriesv1alpha1.RepositoryExec, *pass](
 		oneshot.Conditions,
 		func(e *repositoriesv1alpha1.RepositoryExec) *[]metav1.Condition { return &e.Status.Conditions },
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) (*pass, error) {
-			return newPass(p, runnerImage), nil
+			return newPass(p), nil
 		},
 		[]*reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer and runs the Job once.
 			// Owns status.jobName and status.completedAt.
-			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},
+			{Owns: oneshot.ConditionSucceeded, Handler: succeeded},
 			// release.go: releases the Repository after a terminal result.
-			{Name: "ReleaseRepository", Act: release},
+			{Name: "ReleaseRepository", Handler: reconcilex.ActFunc[*pass](release)},
 		},
 		reconcilex.WithFinalizer(Finalizer, finalize),
 	), opts...)
@@ -125,17 +130,15 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 type pass struct {
 	*reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]
 
-	runnerImage string
-	record      oneshot.Record
-	holder      string
+	record oneshot.Record
+	holder string
 }
 
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec], runnerImage string) *pass {
+func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) *pass {
 	exec := p.Object()
 
 	return &pass{
-		Pass:        p,
-		runnerImage: runnerImage,
+		Pass: p,
 		record: oneshot.Record{
 			JobName:     &exec.Status.JobName,
 			CompletedAt: &exec.Status.CompletedAt,

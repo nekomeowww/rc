@@ -302,30 +302,31 @@ type Observation struct {
 }
 
 // Healthy reports a healthy observation with reason and a formatted message.
-func Healthy(reason, format string, args ...any) Observation {
+// reason is any string type, so a typed reason constant needs no conversion.
+func Healthy[R ~string](reason R, format string, args ...any) Observation {
 	return Observation{
 		health:  healthHealthy,
-		reason:  reason,
+		reason:  string(reason),
 		message: fmt.Sprintf(format, args...),
 	}
 }
 
 // Unhealthy reports an observation that is not healthy, such as a Pod that is
 // still pending or a spec that cannot be resolved.
-func Unhealthy(reason, format string, args ...any) Observation {
+func Unhealthy[R ~string](reason R, format string, args ...any) Observation {
 	return Observation{
 		health:  healthUnhealthy,
-		reason:  reason,
+		reason:  string(reason),
 		message: fmt.Sprintf(format, args...),
 	}
 }
 
 // Unknown reports that the phase could not tell, for example because a
 // system it reads did not answer.
-func Unknown(reason, format string, args ...any) Observation {
+func Unknown[R ~string](reason R, format string, args ...any) Observation {
 	return Observation{
 		health:  healthUnknown,
-		reason:  reason,
+		reason:  string(reason),
 		message: fmt.Sprintf(format, args...),
 	}
 }

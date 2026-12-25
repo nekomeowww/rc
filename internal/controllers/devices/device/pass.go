@@ -54,24 +54,24 @@ type pass struct {
 	// claimedWarmPod is true in the pass that claimed pod from a warm pool.
 	claimedWarmPod bool
 
-	definition *devicesv1alpha1.DeviceDefinition // definition.go
-	plan       *deviceobj.RuntimePlan            // runtime_resolved.go
-	rejection  *deviceobj.Rejection              // runtime_resolved.go
+	definition *devicesv1alpha1.DeviceDefinition // runtime_device_definition.go
+	plan       *deviceobj.RuntimePlan            // runtime_definition.go
+	rejection  *deviceobj.Rejection              // runtime_definition.go
 	// deletedDefinition names the recorded RuntimeDefinition that was
-	// deleted while the Device had no Pod (runtime_resolved.go).
+	// deleted while the Device had no Pod (runtime_definition.go).
 	deletedDefinition string
 
-	pvc           *corev1.PersistentVolumeClaim // storage.go
-	accessToken   string                        // credentials.go
-	internalToken string                        // credentials.go
-	// service is the Device Service as this pass read it (endpoints.go);
+	pvc           *corev1.PersistentVolumeClaim // storage_state.go
+	accessToken   string                        // access_tokens.go
+	internalToken string                        // access_tokens.go
+	// service is the Device Service as this pass read it (endpoint_service.go);
 	// serviceRead tells a missing Service from one not read yet.
 	service     *corev1.Service
 	serviceRead bool
-	// runtimeObserved is what RuntimePhase.Observe reported (runtime_ready.go).
+	// runtimeObserved is what RuntimePhase.Observe reported (runtime_pod.go).
 	runtimeObserved reconcilex.Observation
 	// guest is the last guest status the lifecycle service reported in this
-	// pass (runtime_ready.go), nil when the pass did not ask.
+	// pass (runtime_pod.go), nil when the pass did not ask.
 	guest *devicev1alpha1.GetStatusResponse
 }
 

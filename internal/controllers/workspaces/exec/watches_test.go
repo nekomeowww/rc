@@ -182,7 +182,7 @@ func TestWorkspaceExecTargetWakeups(t *testing.T) {
 	//
 	// A deleting, finished execution waits for its target to record its
 	// completion time; a target that is deleting releases it at once
-	// (finalize.go). Both target mappers woke such an execution only once
+	// (finalizer.go). Both target mappers woke such an execution only once
 	// the completion time was recorded, so a target that began deletion
 	// first never woke it, and its finalizer stayed.
 	//

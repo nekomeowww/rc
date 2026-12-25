@@ -85,19 +85,19 @@ func newController(reconciler *DeviceWarmPoolReconciler) (*reconcilex.Controller
 		},
 		reconciler.newPass,
 		[]*reconcilex.Phase[*pass]{
-			// definition.go: reads the DeviceDefinition.
+			// runtime_device_definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved,
 				Handler: reconcilex.ObserveFunc[*pass](observeDefinition),
 			},
-			// runtime_resolved.go: plans the replicas through the shared
+			// runtime_definition.go: plans the replicas through the shared
 			// resolver, with the pool key the claiming Devices compare.
 			{
 				Owns:    devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved,
 				Needs:   []string{devicesv1alpha1.DeviceWarmPoolConditionDefinitionResolved},
 				Handler: runtimeResolved,
 			},
-			// recycle.go: deletes terminal, outdated, and surplus idle warm
+			// replica_recycle.go: deletes terminal, outdated, and surplus idle warm
 			// Pods with the companions the pool still controls. It runs
 			// while the runtime is rejected, so a pool scaled to zero still
 			// drains.
@@ -105,7 +105,7 @@ func newController(reconciler *DeviceWarmPoolReconciler) (*reconcilex.Controller
 				Name:    "Recycle",
 				Handler: reconcilex.ActFunc[*pass](recycle),
 			},
-			// replicas_ready.go: the GPU ResourceClaimTemplate and the
+			// replica_create.go: the GPU ResourceClaimTemplate and the
 			// missing warm replicas. Owns status.totalReplicas and
 			// status.readyReplicas.
 			{

@@ -36,16 +36,16 @@ type pass struct {
 
 	// available holds the pool's unclaimed warm Pods that are not
 	// terminating, as the cache and this controller's own writes show them.
-	// recycle.go removes what it deletes; replicas_ready.go appends what it
+	// replica_recycle.go removes what it deletes; replica_create.go appends what it
 	// creates.
 	available []corev1.Pod
 
-	cfg workspaceobj.ReconciledManagerConfig // runtime_resolved.go
+	cfg workspaceobj.ReconciledManagerConfig // runtime_definition.go
 	// plan is the resolved Workspace Plan, nil when the resolver rejected
-	// the pool (runtime_resolved.go).
+	// the pool (runtime_definition.go).
 	plan *workspaceobj.PlannedRuntimeDefinition
 	// templateHash keys the warm Pods built from plan; empty when plan is
-	// nil (runtime_resolved.go).
+	// nil (runtime_definition.go).
 	templateHash string
 }
 

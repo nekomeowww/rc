@@ -334,6 +334,55 @@ var failedReasons = map[string]struct{}{
 A literal that fits on one line may stay on one line. Some older code still
 packs entries; reformat it when you change it.
 
+### Controller package layout
+
+Each controller package under `internal/controllers/<group>/<obj>/` uses the
+same file names, so you learn them once. These are the only single-word file
+names:
+
+| File | What it holds |
+| --- | --- |
+| `controller.go` | Read this first. The reconciler type, the condition set, the phase table (`reconcilex.NewController`), `SetupWithManager`, and reconciler options. |
+| `pass.go` | The pass state type and its constructor. |
+| `watches.go` | Field indexes, watch mappers, and predicates. |
+| `metrics.go` | Metrics, observability, and metering. |
+| `finalizer.go` | The finalizer and deletion cleanup. |
+| `doc.go` | Optional. The package doc with a map of the files. Larger packages have one. |
+
+Name every other file `${mechanism}_${part}.go`: first the mechanism it
+belongs to (for example `runtime`, `storage`, `mount`, `retention`, `replica`,
+`holdset`), then the part. `ls` then groups the files by mechanism. One file
+may hold several phases of the same mechanism, and helpers that are not
+phases also take the name of the mechanism that uses them. Use the same
+mechanism word in different packages when the mechanism is the same. Tests
+pair with their source file (`runtime_pod_test.go` tests `runtime_pod.go`).
+
+The Workspace controller looks like this:
+
+```text
+$ ls internal/controllers/workspaces/workspace | grep -v _test.go
+controller.go
+doc.go
+exec_history.go
+finalizer.go
+metrics.go
+mount_worktrees.go
+needy_leases.go
+pass.go
+retention_idle_clock.go
+retention_policy.go
+runtime_definition.go
+runtime_dependencies.go
+runtime_pod.go
+runtime_resize.go
+runtime_update.go
+runtime_warm_pool.go
+storage_home.go
+storage_resize.go
+suspend_archive.go
+watches.go
+```
+
 ## Writing docs
 
 Docs, ADRs, skills, code comments, and test fixtures describe rc, not one

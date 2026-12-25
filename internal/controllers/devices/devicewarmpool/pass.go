@@ -35,13 +35,13 @@ type pass struct {
 
 	// available holds the pool's unclaimed warm Pods that are not
 	// terminating, as the cache and this controller's own writes show them.
-	// recycle.go removes what it deletes; replicas_ready.go appends what it
+	// replica_recycle.go removes what it deletes; replica_create.go appends what it
 	// creates.
 	available []corev1.Pod
 
-	definition *devicesv1alpha1.DeviceDefinition // definition.go
+	definition *devicesv1alpha1.DeviceDefinition // runtime_device_definition.go
 	// plan is the resolved replica plan, nil when the resolver rejected the
-	// pool (runtime_resolved.go).
+	// pool (runtime_definition.go).
 	plan *deviceobj.RuntimePlan
 }
 

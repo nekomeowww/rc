@@ -75,10 +75,10 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			return newPass(p), nil
 		},
 		[]*reconcilex.Phase[*pass]{
-			// succeeded.go: admits the writer and runs the Job once.
+			// job_run.go: admits the writer and runs the Job once.
 			// Owns status.jobName and status.completedAt.
 			{Owns: oneshot.ConditionSucceeded, Handler: succeeded},
-			// release.go: releases the Repository after a terminal result.
+			// holdset_release.go: releases the Repository after a terminal result.
 			{Name: "ReleaseRepository", Handler: reconcilex.ActFunc[*pass](release)},
 		},
 		reconcilex.WithFinalizer(Finalizer, finalize),

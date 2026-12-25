@@ -14,11 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package devicectrl reconciles Devices: it resolves the DeviceDefinition and
-// the Device's runtime through the shared RuntimeDefinition resolver, claims
-// or creates the state PVC and the Device Pod, drives the guest through the
-// in-Pod lifecycle service, publishes the endpoints, and attaches the Device
-// to Workspaces.
 package devicectrl
 
 import (
@@ -148,32 +143,32 @@ func newController(reconciler *DeviceReconciler) (*reconcilex.Controller[*device
 		},
 		reconciler.newPass,
 		[]*reconcilex.Phase[*pass]{
-			// definition.go: reads the DeviceDefinition.
+			// runtime_device_definition.go: reads the DeviceDefinition.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionDefinitionResolved,
 				Handler: reconcilex.ObserveFunc[*pass](observeDefinition),
 			},
-			// runtime_resolved.go: plans the runtime through the shared
+			// runtime_definition.go: plans the runtime through the shared
 			// resolver. Owns status.platform, status.driverKind, status.model.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionRuntimeResolved,
 				Needs:   []string{devicesv1alpha1.DeviceConditionDefinitionResolved},
 				Handler: runtimeResolved,
 			},
-			// credentials.go: the access and internal token Secrets. Owns
+			// access_tokens.go: the access and internal token Secrets. Owns
 			// status.accessTokenSecretName.
 			{
 				Name:    "Credentials",
 				Handler: reconcilex.ActFunc[*pass](ensureCredentials),
 			},
-			// storage.go: claims a warm replica or creates the state PVC.
+			// storage_state.go: claims a warm replica or creates the state PVC.
 			// Owns status.stateVolumeClaimName.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionStorageReady,
 				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
 				Handler: storage,
 			},
-			// runtime_ready.go: the Device Pod and its guest. Owns
+			// runtime_pod.go: the Device Pod and its guest. Owns
 			// status.phase, status.runtimePodName, status.runtimePodIP,
 			// status.runtime, status.runningSince, status.suspendedAt, and
 			// status.lastActivityTime. Starting and running also wait for
@@ -184,20 +179,20 @@ func newController(reconciler *DeviceReconciler) (*reconcilex.Controller[*device
 				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
 				Handler: runtimeReady,
 			},
-			// endpoints.go: the Service. Owns status.serviceName and
+			// endpoint_service.go: the Service. Owns status.serviceName and
 			// status.endpoints.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionEndpointsReady,
 				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
 				Handler: endpoints,
 			},
-			// outdated.go: drift between the Device Pod and the resolved
+			// runtime_update.go: drift between the Device Pod and the resolved
 			// runtime, and its replacement under ReplaceWhenIdle.
 			{
 				Owns:    devicesv1alpha1.DeviceConditionOutdated,
 				Handler: outdated,
 			},
-			// attachments.go: entries in Workspace devices Secrets. Owns
+			// workspace_attachments.go: entries in Workspace devices Secrets. Owns
 			// status.attachedWorkspaces.
 			{
 				Name:    "WorkspaceAttachments",

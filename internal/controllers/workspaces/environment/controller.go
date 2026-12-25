@@ -14,12 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package environmentctrl reconciles WorkspaceEnvironments: their revisions,
-// builds, commits, draft editor, and history retention.
-//
-// Start reading at the condition set and the phase table below. Each phase
-// lives in the file named after its condition, or after the housekeeping it
-// does.
 package environmentctrl
 
 import (
@@ -124,47 +118,47 @@ func newPhases(history workspaceobj.HistoryPruner) ([]*reconcilex.Phase[*environ
 	}
 
 	return []*reconcilex.Phase[*environmentPass]{
-		// execution_clock.go: the idle clock, status.lastExecutionCompletedAt.
+		// editor_idle_clock.go: the idle clock, status.lastExecutionCompletedAt.
 		// It runs first so a pass that fails later still records it.
 		{Name: "ExecutionClock", Handler: reconcilex.ActFunc[*environmentPass](recordExecutionClock)},
-		// runtime_resolved.go: OS, placement, and image.
+		// runtime_platform.go: OS, placement, and image.
 		{Owns: condRuntimeResolved, Handler: reconcilex.ObserveFunc[*environmentPass](observeRuntimeResolved)},
-		// built.go: replays spec.envSpec in the build Pod and promotes the
+		// build_envspec.go: replays spec.envSpec in the build Pod and promotes the
 		// result into a revision. Owns status.build (except during a commit
 		// capture), the build PVC, and the build ConfigMap.
 		{Owns: condBuilt, Needs: []string{condRuntimeResolved}, Handler: built},
-		// committed.go: promotes the draft into a revision on spec.commit,
+		// revision_commit.go: promotes the draft into a revision on spec.commit,
 		// capturing its system part first when the Environment distributes an
 		// image. Owns status.committedRequest, clears status.draftVolumeClaimName
 		// and status.editorPodName on promotion, and status.build during a
 		// capture.
 		{Owns: condCommitted, Needs: []string{condRuntimeResolved}, Handler: committed},
-		// revision_ready.go: an EnvSpec Environment has a built revision; records
+		// revision_current.go: an EnvSpec Environment has a built revision; records
 		// an activation-only revision when spec activation fields change.
 		{Owns: condRevisionReady, Handler: revisionReady},
-		// storage_ready.go: the current PVC. Owns status.currentRevision,
+		// storage_current.go: the current PVC. Owns status.currentRevision,
 		// status.currentImage, and status.currentVolumeClaimName for the blank
 		// revision.
 		{Owns: condStorageReady, Needs: []string{condRuntimeResolved}, Handler: storageReady},
-		// system_changes_need_image.go: warns that Workspaces refuse the current
+		// revision_system_changes.go: warns that Workspaces refuse the current
 		// revision.
 		{Owns: condSystemChangesNeedImage, Handler: reconcilex.ObserveFunc[*environmentPass](observeSystemChangesNeedImage)},
-		// draft_ready.go: the draft PVC, Workspace access, and the editor Pod for
+		// editor_draft.go: the draft PVC, Workspace access, and the editor Pod for
 		// active processes. Owns status.draftVolumeClaimName and
 		// status.editorPodName.
 		{Owns: condDraftReady, Needs: []string{condStorageReady}, Handler: draftReady},
-		// resize_storage.go: expands the current and draft PVCs. Owns
+		// storage_resize.go: expands the current and draft PVCs. Owns
 		// status.storageCapacity and the StorageResizing condition.
 		{Name: "ResizeStorage", Needs: []string{condStorageReady}, Handler: reconcilex.ActFunc[*environmentPass](resizeStorage)},
-		// resize_editor.go: resizes the editor Pod in place. Owns
+		// editor_resize.go: resizes the editor Pod in place. Owns
 		// status.allocatedResources and the ResourcesResizing condition.
 		{Name: "ResizeEditor", Handler: reconcilex.ActFunc[*environmentPass](resizeEditor)},
-		// stop_idle_editor.go: stops the editor after spec.editorIdleTimeout.
+		// editor_idle_stop.go: stops the editor after spec.editorIdleTimeout.
 		{Name: "StopIdleEditor", Handler: reconcilex.ActFunc[*environmentPass](stopIdleEditor)},
-		// prune_revisions.go: collects unpinned revisions beyond the newest
+		// revision_prune.go: collects unpinned revisions beyond the newest
 		// three. Owns status.revisions removals.
 		{Name: "PruneRevisions", Handler: reconcilex.ActFunc[*environmentPass](pruneRevisions)},
-		// prune_history.go: applies spec.executionRetention to the editor's
+		// exec_history.go: applies spec.executionRetention to the editor's
 		// supervisor.
 		{Name: "PruneHistory", Handler: pruneHistory},
 	}, nil

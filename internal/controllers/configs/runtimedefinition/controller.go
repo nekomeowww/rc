@@ -58,7 +58,7 @@ func New(kube *reconcilex.Kube, opts ...reconcilex.Option) (*reconcilex.Reconcil
 		},
 		func(p *pass) (*pass, error) { return p, nil },
 		[]*reconcilex.Phase[*pass]{
-			// accepted.go: validates the definition. Owns Accepted.
+			// spec_validation.go: validates the definition. Owns Accepted.
 			{Owns: configsv1alpha1.RuntimeDefinitionConditionAccepted, Handler: reconcilex.ObserveFunc[*pass](observeAccepted)},
 		},
 	), opts...)

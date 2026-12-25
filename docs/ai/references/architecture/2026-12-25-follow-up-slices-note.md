@@ -149,7 +149,7 @@ during that work and were left open:
   `grpc.ConnectionTimeout`. A half-open connection delays the background
   `Stop` by up to 120 s.
 - **One Module failure check:** WorkspaceWarmPool (`requiredModuleFailed` in
-  `internal/controllers/workspaces/warmpool/recycle.go`) checks every
+  `internal/controllers/workspaces/warmpool/replica_recycle.go`) checks every
   container. DeviceWarmPool (`deviceobj.DescribeModuleFailure`) checks only
   the Device container. One function in `internal/common/podmanifest` would
   remove the copy.
@@ -177,7 +177,7 @@ during that work and were left open:
 | Release builds carry no version. | `.goreleaser.yaml` builds `rcctl` without `-ldflags -X github.com/nekomeowww/rc/internal/version.Version=...`. The `Makefile` Windows targets build `rcctl.exe` and `rc-kube.exe` without it. The container images set it in their Dockerfiles. | Add the same `-X` flag to both. |
 | A runtime Pod stuck before it starts (for example an init container in `ImagePullBackOff`) reports only "Workspace runtime Pod is starting" until a timeout. | `internal/controllers/workspaces/workspace/runtime_pod.go` (`startingMessage`); `RuntimePodDiagnosis` in `internal/objects/workspaces/runtime_plan.go` reads container waiting reasons but runs only for a terminal Pod. Same on `main`. | Append waiting reasons such as `ImagePullBackOff`, `ErrImagePull`, and `CreateContainerConfigError` to the starting message. |
 | A PodCertificate Workspace on a node whose kubelet cannot project `ClusterTrustBundle` volumes never starts. | The Pod stays in `PodInitializing` with `FailedMount ... ClusterTrustBundle projection is not supported`. | The Workspace Plan cannot see node kubelet support. Consider a node label or Runtime Definition capability, or a clear Workspace condition for this mount error. |
-| A WorkspaceWarmPool can leave an orphan Home or Docker PVC after a crash. The PVC names come from a new Pod name that is not recorded until the Pod exists. | `internal/controllers/workspaces/warmpool/replicas_ready.go` (`createReplica`). Same shape on `main`. | Record the replica name before the first create, or derive PVC names from a stable key so the next pass adopts or deletes them. |
+| A WorkspaceWarmPool can leave an orphan Home or Docker PVC after a crash. The PVC names come from a new Pod name that is not recorded until the Pod exists. | `internal/controllers/workspaces/warmpool/replica_create.go` (`createReplica`). Same shape on `main`. | Record the replica name before the first create, or derive PVC names from a stable key so the next pass adopts or deletes them. |
 
 ## Debt
 

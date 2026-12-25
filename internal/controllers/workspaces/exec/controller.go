@@ -226,23 +226,23 @@ func (r *WorkspaceExecReconciler) controller() (*reconcilex.Controller[*workspac
 		func(e *workspacesv1alpha1.WorkspaceExec) *[]metav1.Condition { return &e.Status.Conditions },
 		r.newPass,
 		[]*reconcilex.Phase[*execPass]{
-			// target_ready.go: the target before the claim, the claimed Pod
+			// target_readiness.go: the target before the claim, the claimed Pod
 			// after it. Owns no status field.
 			{
 				Owns:    ConditionTargetReady,
 				Handler: reconcilex.ObserveFunc[*execPass](observeTargetReady),
 			},
-			// process_running.go: starts, follows, stops, or loses the
+			// process_lifecycle.go: starts, follows, stops, or loses the
 			// command. It has no Needs on purpose: it follows a started
 			// command while the target reports not ready, and it checks
-			// TargetReady itself before a start (start.go). Owns phase,
+			// TargetReady itself before a start (process_start.go). Owns phase,
 			// runtimePodName, runtimePodUID, transcriptPath, startedAt,
 			// completedAt, exitCode, terminationReason, attachedClients.
 			{
 				Owns:    ConditionProcessRunning,
 				Handler: processRunning,
 			},
-			// env_secret.go: deletes the caller's environment Secret once
+			// process_env_secret.go: deletes the caller's environment Secret once
 			// a persisted phase shows rc-kube owns the process.
 			{
 				Name:    "ReleaseEnvSecret",

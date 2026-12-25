@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package actorctrl reconciles Actors: one needy run per Actor, on an
-// ephemeral actor runner Pod, with commands routed to executor Workspaces or
-// per-Actor bridge Pods. See ADR 0013.
 package actorctrl
 
 import (
@@ -113,18 +110,18 @@ func newPhases() ([]*reconcilex.Phase[*pass], error) {
 	}
 
 	return []*reconcilex.Phase[*pass]{
-		// daemon_ready.go: the namespace's daemon Deployment and client token.
+		// daemon_deployment.go: the namespace's daemon Deployment and client token.
 		{
 			Owns:    workspacesv1alpha1.ActorConditionDaemonReady,
 			Handler: reconcilex.ObserveFunc[*pass]((*pass).observeDaemon),
 		},
-		// executors_ready.go: executor Workspaces, leases, and bridge Pods.
+		// executor_workspaces.go: executor Workspaces, leases, and bridge Pods.
 		{
 			Owns:    workspacesv1alpha1.ActorConditionExecutorsReady,
 			Needs:   []string{workspacesv1alpha1.ActorConditionDaemonReady},
 			Handler: executors,
 		},
-		// runner_ready.go: the runner credential, proxy policy, and runner Pod.
+		// runner_pod.go: the runner credential, proxy policy, and runner Pod.
 		// Owns status.runnerName and status.podName.
 		{
 			Owns: workspacesv1alpha1.ActorConditionRunnerReady,
@@ -134,7 +131,7 @@ func newPhases() ([]*reconcilex.Phase[*pass], error) {
 			},
 			Handler: runner,
 		},
-		// run_created.go: the needy run. Owns status.runID and status.startedAt.
+		// run_create.go: the needy run. Owns status.runID and status.startedAt.
 		{
 			Owns: workspacesv1alpha1.ActorConditionRunCreated,
 			Needs: []string{
@@ -144,7 +141,7 @@ func newPhases() ([]*reconcilex.Phase[*pass], error) {
 			},
 			Handler: runCreated,
 		},
-		// running.go: follows the run, stops it at its deadlines, and ends the
+		// run_follow.go: follows the run, stops it at its deadlines, and ends the
 		// Actor. It needs nothing so that it can end the Actor whatever blocks
 		// the start. Owns status.phase, message, completedAt, runState,
 		// actorState, exitCode, lastActivityTime, and stopReason.
@@ -152,7 +149,7 @@ func newPhases() ([]*reconcilex.Phase[*pass], error) {
 			Owns:    workspacesv1alpha1.ActorConditionRunning,
 			Handler: running,
 		},
-		// cleanup.go: what an ended Actor still holds, and its own deletion.
+		// finalizer.go: what an ended Actor still holds, and its own deletion.
 		{
 			Name:    "CleanUp",
 			Handler: reconcilex.ActFunc[*pass]((*pass).cleanUp),

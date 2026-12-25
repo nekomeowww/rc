@@ -14,10 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package worktreectrl reconciles Worktree: one independent child volume
-// cloned from its Repository's parent volume, the isolated Git checkout in
-// it, and the hold set mirror that tells which Workspaces and WorktreeExecs
-// use it.
 package worktreectrl
 
 import (
@@ -106,22 +102,22 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 			return newPass(p), nil
 		},
 		[]*reconcilex.Phase[*pass]{
-			// sweep.go: removes holders whose owner was force-deleted.
+			// holdset_sweep.go: removes holders whose owner was force-deleted.
 			{Name: "SweepHolders", Handler: reconcilex.ActFunc[*pass](func(req *pass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, sweepHolders(req.Pass)
 			})},
-			// volume.go: the child volume, cloned once from the Repository.
+			// storage_volume.go: the child volume, cloned once from the Repository.
 			// Owns status.volumeClaimName, status.sourceVolumeClaimName, and
 			// status.worktreePath until the checkout records its own path.
 			{Owns: repositoriesv1alpha1.WorktreeConditionVolumeReady, Handler: volume},
-			// checkout.go: the Git checkout in the child volume. Owns
+			// checkout_job.go: the Git checkout in the child volume. Owns
 			// status.jobName.
 			{Owns: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Needs: []string{repositoriesv1alpha1.WorktreeConditionVolumeReady}, Handler: checkout},
-			// pods.go: labels the Pods that mount the child volume.
+			// storage_pod_labels.go: labels the Pods that mount the child volume.
 			{Name: "LabelPods", Needs: []string{repositoriesv1alpha1.WorktreeConditionVolumeReady}, Handler: reconcilex.ActFunc[*pass](labelPods)},
-			// usage.go: mirrors the hold set. Owns status.usedBy.
+			// holdset_usage.go: mirrors the hold set. Owns status.usedBy.
 			{Owns: repositoriesv1alpha1.WorktreeConditionInUse, Handler: usage},
-			// checkout.go: expires the bootstrap Job once its result is
+			// checkout_job.go: expires the bootstrap Job once its result is
 			// recorded.
 			{Name: "ExpireBootstrapJob", Handler: reconcilex.ActFunc[*pass](expireBootstrapJob)},
 		},

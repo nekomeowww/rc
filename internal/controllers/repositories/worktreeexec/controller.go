@@ -68,11 +68,11 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(e *repositoriesv1alpha1.WorktreeExec) *[]metav1.Condition { return &e.Status.Conditions },
 		newPass,
 		[]*reconcilex.Phase[*pass]{
-			// succeeded.go: admits the writer, runs the Job once, and stops
+			// job_run.go: admits the writer, runs the Job once, and stops
 			// it when the writer is lost. Owns status.jobName and
 			// status.completedAt.
 			{Owns: oneshot.ConditionSucceeded, Handler: succeeded},
-			// release.go: releases the writer after a terminal result.
+			// holdset_release.go: releases the writer after a terminal result.
 			{Name: "ReleaseWriter", Handler: reconcilex.ActFunc[*pass](releaseWriter)},
 		},
 	), opts...)

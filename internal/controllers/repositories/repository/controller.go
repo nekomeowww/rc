@@ -94,19 +94,19 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(r *repositoriesv1alpha1.Repository) *[]metav1.Condition { return &r.Status.Conditions },
 		newPass,
 		[]*reconcilex.Phase[*pass]{
-			// sweep.go: removes reservations whose owner was force-deleted.
+			// holdset_sweep.go: removes reservations whose owner was force-deleted.
 			{Name: "SweepHolders", Handler: reconcilex.ActFunc[*pass](sweepHolders)},
-			// storage.go: the parent volume, its bootstrap checkout, and the
-			// RepositorySync that resets it (sync.go). Owns
+			// storage_volume.go: the parent volume, its bootstrap checkout, and the
+			// RepositorySync that resets it (storage_sync.go). Owns
 			// status.volumeClaimName and status.lastUpdatedAt.
 			{Owns: repositoriesv1alpha1.RepositoryConditionStorageReady, Handler: storage},
-			// release.go: releases the bootstrap reservation once its result
+			// storage_bootstrap.go: releases the bootstrap reservation once its result
 			// is recorded.
 			{Name: "ReleaseBootstrap", Handler: reconcilex.ActFunc[*pass](releaseBootstrap)},
-			// sync.go: releases the reservation of an ended RepositorySync
+			// storage_sync.go: releases the reservation of an ended RepositorySync
 			// once its outcome is recorded.
 			{Name: "ReleaseSync", Handler: reconcilex.ActFunc[*pass](releaseSync)},
-			// access.go: mirrors the reservations in status.access.
+			// holdset_access.go: mirrors the reservations in status.access.
 			{Name: "PublishAccess", Handler: reconcilex.ActFunc[*pass](publishAccess)},
 		},
 		reconcilex.WithObservedGeneration(func(r *repositoriesv1alpha1.Repository) *int64 { return &r.Status.ObservedGeneration }),

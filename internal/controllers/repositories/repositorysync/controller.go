@@ -81,13 +81,13 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		func(req *repositoriesv1alpha1.RepositorySync) *[]metav1.Condition { return &req.Status.Conditions },
 		newPass,
 		[]*reconcilex.Phase[*pass]{
-			// succeeded.go: admits the writer, runs the checkout Job once, and
+			// job_run.go: admits the writer, runs the checkout Job once, and
 			// records its result on the sync. The Repository controller
 			// derives the Repository status from it. Owns status.jobName,
 			// repositoryUID, repositoryGeneration, commit, submoduleFailures,
 			// and completedAt.
 			{Owns: oneshot.ConditionSucceeded, Handler: succeeded},
-			// retire.go: waits for the Repository controller to release the
+			// job_retire.go: waits for the Repository controller to release the
 			// sync after a terminal result, then deletes the sync when its
 			// retention ends.
 			{Name: "Retire", Handler: reconcilex.ActFunc[*pass](retire)},

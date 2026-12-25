@@ -32,8 +32,9 @@ import (
 )
 
 // recycle deletes the idle warm Pods the pool should no longer keep:
-// terminal ones, ones whose pool key or Pod Manifest drifted from the current
-// plan, and the surplus over spec.replicas, newest first. While the runtime is rejected
+// terminal ones, ones whose required device Module failed, ones whose pool
+// key or Pod Manifest drifted from the current plan, and the surplus over
+// spec.replicas, newest first. While the runtime is rejected
 // there is no current plan, so healthy idle Pods are kept unless they are
 // surplus.
 //
@@ -52,6 +53,11 @@ func recycle(run *pass) (reconcilex.Observation, error) {
 		switch {
 		case conditions.IsPodTerminal(pod):
 			reason = "terminal"
+		case deviceobj.DescribeModuleFailure(pod) != "":
+			// The required device Module that failed its Start fails again
+			// on the next container restart; a new replica may land on a
+			// node that has what the Module needs (design decision R10).
+			reason = "module-failed"
 		case run.plan != nil && !deviceobj.WarmPodMatchesPlan(pod, run.plan):
 			reason = "outdated"
 		}

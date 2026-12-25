@@ -688,6 +688,9 @@ Nothing else changes. Given `--features` (the JSON of
   - A failed guest auto-start is not a Module failure. It is written to the
     container output, and DeviceLifecycleService reports the guest state, as
     before; the controller can start the guest again.
+  - A DeviceWarmPool replaces a warm Pod whose Device container last exited
+    with a Module table that names a `cause`, as the WorkspaceWarmPool does
+    (R10).
   - The Device controller has no Pod failure diagnosis like
     `RuntimePodDiagnosis`. While the Device Pod is not Ready, RuntimeReady now
     appends the one line of `podmanifest.DescribeTermination`, which

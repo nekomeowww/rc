@@ -104,6 +104,69 @@ case "$1" in
 esac
 `
 
+const (
+	testRuntimeModel = "iPhone 17"
+	testRuntimeBuild = "24B8117"
+)
+
+// fakeX86SimRuntimeListBody returns a fake x86sim script whose
+// `runtime list ios --json` reports build 24B8117 with the given downloaded
+// flag until `runtime fetch` unpacks it, and whose `device create` fails like
+// x86sim does while no runtime is unpacked.
+func fakeX86SimRuntimeListBody(downloaded bool) string {
+	return `
+listed=` + strconv.FormatBool(downloaded) + `
+if [ -d "$X86SIM_DATA/runtimes/ios-27.2-24B8117-arm64/RuntimeRoot" ]; then
+  listed=true
+fi
+case "$1 $2" in
+  "runtime list")
+    printf '{"schema":1,"runtimes":[{"version":"27.2","build":"24B8117","name":"iOS 27.2 Simulator Runtime","gb":8.3,"platform":"ios","beta":false,"alt_of":"","downloaded":%s}]}\n' "$listed"
+    exit 0
+    ;;
+  "runtime fetch")
+    mkdir -p "$X86SIM_DATA/runtimes/ios-27.2-$3-arm64/RuntimeRoot"
+    exit 0
+    ;;
+  "device create")
+    if [ "$listed" != true ] && ! ls -d "$X86SIM_DATA"/runtimes/*/RuntimeRoot >/dev/null 2>&1; then
+      echo "needs a iOS runtime that supports it in runtimes/" >&2
+      exit 1
+    fi
+    ;;
+esac
+` + defaultFakeX86SimBody
+}
+
+func readInvocations(t *testing.T, logPath string) string {
+	t.Helper()
+
+	logBytes, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+
+	return string(logBytes)
+}
+
+// lockedBuffer serializes writes from the driver and its child process copiers.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
+}
+
 // WORKAROUND: Run TestX86SimDriver and its subtests serially (no t.Parallel).
 // Root cause: On Linux, writing a temporary executable script with os.WriteFile
 // while a sibling parallel test concurrently calls fork() leaks the write FD
@@ -446,6 +509,127 @@ fi
 		state, err = drv.Stop(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_STOPPED, state)
+	})
+
+	// ROOT CAUSE:
+	//
+	// An interrupted `x86sim runtime fetch` leaves
+	// <dataDir>/runtimes/<runtime>/download/runtime.aar on the persistent
+	// volume. provisionDevice asked only x86sim.HasInstalledRuntime, which
+	// counted that directory as an installed runtime, so it skipped the fetch
+	// and `x86sim device create` failed on every later Start.
+	//
+	// When runtimeBuild is configured, provisionDevice now asks
+	// `x86sim runtime list ios --json` and fetches again (x86sim resumes the
+	// download) when the build is missing or not downloaded.
+	t.Run("fetches runtimeBuild again after an interrupted download", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		dataDir := filepath.Join(t.TempDir(), "x86sim")
+		downloadDir := filepath.Join(dataDir, "runtimes", "ios-27.2-24B8117-arm64", "download")
+		require.NoError(t, os.MkdirAll(downloadDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(downloadDir, "runtime.aar"), []byte("partial"), 0o600))
+
+		bin, logPath := writeFakeX86Sim(t, fakeX86SimRuntimeListBody(false))
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:        testRuntimeModel,
+			BinaryPath:   bin,
+			DataDir:      dataDir,
+			RuntimeBuild: testRuntimeBuild,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		state, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, devicev1alpha1.GuestState_GUEST_STATE_RUNNING, state)
+
+		logText := readInvocations(t, logPath)
+		fetchAt := strings.Index(logText, "runtime fetch 24B8117")
+		createAt := strings.Index(logText, "device create --model iPhone 17")
+		require.NotEqual(t, -1, fetchAt, "runtime fetch was not called:\n%s", logText)
+		require.NotEqual(t, -1, createAt, "device create was not called:\n%s", logText)
+		assert.Less(t, fetchAt, createAt)
+	})
+
+	t.Run("skips runtime fetch when x86sim lists runtimeBuild as downloaded", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		dataDir := filepath.Join(t.TempDir(), "x86sim")
+		bin, logPath := writeFakeX86Sim(t, fakeX86SimRuntimeListBody(true))
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:        testRuntimeModel,
+			BinaryPath:   bin,
+			DataDir:      dataDir,
+			RuntimeBuild: testRuntimeBuild,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		logText := readInvocations(t, logPath)
+		assert.Contains(t, logText, "runtime list ios --json")
+		assert.NotContains(t, logText, "runtime fetch")
+		assert.Contains(t, logText, "device create --model iPhone 17")
+	})
+
+	t.Run("fetches runtimeBuild when x86sim does not list it", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		dataDir := filepath.Join(t.TempDir(), "x86sim")
+		// An unrelated runtime directory does not stand in for the configured build.
+		require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "runtimes", "ios-26.0-23A0000-arm64", "RuntimeRoot"), 0o755))
+
+		bin, logPath := writeFakeX86Sim(t, strings.Replace(
+			fakeX86SimRuntimeListBody(true),
+			`"build":"24B8117"`,
+			`"build":"23A0000"`,
+			1,
+		))
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:        testRuntimeModel,
+			BinaryPath:   bin,
+			DataDir:      dataDir,
+			RuntimeBuild: testRuntimeBuild,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+		assert.Contains(t, readInvocations(t, logPath), "runtime fetch 24B8117")
+	})
+
+	t.Run("falls back to the runtimes directory when runtime list fails", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)
+		dataDir := filepath.Join(t.TempDir(), "x86sim")
+		require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "runtimes", "ios-27.2-24B8117-arm64", "RuntimeRoot"), 0o755))
+
+		output := &lockedBuffer{}
+
+		bin, logPath := writeFakeX86Sim(t, `
+if [ "$1" = "runtime" ] && [ "$2" = "list" ]; then
+  echo "unknown flag: --json" >&2
+  exit 2
+fi
+`+defaultFakeX86SimBody)
+		drv := NewX86SimDriver(X86SimDriverConfig{
+			Model:        testRuntimeModel,
+			BinaryPath:   bin,
+			DataDir:      dataDir,
+			RuntimeBuild: testRuntimeBuild,
+			Output:       output,
+		})
+		t.Cleanup(func() {
+			_, _ = drv.Stop(context.Background(), WithForce())
+		})
+
+		_, err := drv.Start(context.Background())
+		require.NoError(t, err)
+
+		logText := readInvocations(t, logPath)
+		assert.Contains(t, logText, "runtime list ios --json")
+		assert.NotContains(t, logText, "runtime fetch")
+		assert.Contains(t, logText, "device create --model iPhone 17")
+		assert.Contains(t, output.String(), "unknown flag: --json")
 	})
 
 	t.Run("rejects cold provisioning when no runtime is installed and runtimeBuild is unset", func(t *testing.T) { //nolint:paralleltest // serial: temp script write+exec (golang/go#22315)

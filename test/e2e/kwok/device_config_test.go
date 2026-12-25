@@ -28,7 +28,7 @@ import (
 )
 
 var _ = Describe("Device configuration on kwok Nodes", func() {
-	It("applies CEL placement and inherits storage class independently of requested size", func() {
+	It("applies CEL placement, inherits storage class independently of requested size, and runs the device Module", func() {
 		const (
 			namespace  = "rc-e2e-device-config"
 			definition = "example-device"
@@ -102,6 +102,10 @@ spec:
 
 		Eventually(func(g Gomega) {
 			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.nodeName}")).To(Equal(fakeNodeName))
+			// The x86sim Device container runs the device Module from the
+			// Pod Manifest.
+			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.containers[?(@.name=='device')].command[1]}")).To(Equal("run"))
+			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.containers[?(@.name=='device')].args[0]}")).To(Equal("--container=device"))
 			g.Expect(utils.Field(g, namespace, "pvc", "rc-device-probe-state", "{.spec.storageClassName}")).To(Equal(storageClassName))
 			g.Expect(utils.Field(g, namespace, "pvc", "rc-device-probe-state", "{.spec.resources.requests.storage}")).To(Equal("1Gi"))
 			g.Expect(utils.Field(g, namespace, "device", "probe", "{.status.conditions[?(@.type=='StorageReady')].status}")).To(Equal("True"))

@@ -46,7 +46,7 @@ func retire(req *pass) (reconcilex.Observation, error) {
 // controller to release the reservation. That controller reports a sync
 // deleted while it ran as SyncFailed first.
 func finalize(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (bool, error) {
-	req, err := newPass(p, "")
+	req, err := newPass(p)
 	if err != nil {
 		return false, err
 	}

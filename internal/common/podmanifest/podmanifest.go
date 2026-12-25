@@ -29,6 +29,10 @@ const RuntimeContainerName = "rc-kube"
 // that runs rc-kube run with the Docker Modules and dockerd.
 const DockerContainerName = "docker"
 
+// DeviceContainerName is the name of the Device Pod container that runs
+// rc-kube run with the device Module.
+const DeviceContainerName = "device"
+
 // RunSubcommand is the rc-kube subcommand that runs the Modules of one
 // container from the Pod Manifest. ContainerFlag names the container.
 const (
@@ -42,7 +46,7 @@ const (
 const DefaultInternalLifecyclePort = 44774
 
 // DefaultHardwarePort is the gRPC port of the DeviceHardwareService that
-// rc-kube serve-device listens on inside Device Pods and that rcctl reaches
+// the device Module listens on inside Device Pods and that rcctl reaches
 // through a port-forward.
 const DefaultHardwarePort = 44775
 
@@ -50,8 +54,8 @@ const (
 	// InternalTokenDirectory is where the manager mounts the Device lifecycle
 	// token Secret in Device Pods.
 	InternalTokenDirectory = "/run/rc-internal"
-	// InternalTokenFile is the lifecycle bearer token file rc-kube
-	// serve-device reads by default: the "token" key of the Secret mounted at
+	// InternalTokenFile is the lifecycle bearer token file of the device
+	// Module: the "token" key of the Secret mounted at
 	// InternalTokenDirectory.
 	InternalTokenFile = InternalTokenDirectory + "/token"
 )

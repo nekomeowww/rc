@@ -126,3 +126,65 @@ func TestDecodeTerminationMessage(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotModuleReport, message)
 	}
 }
+
+func TestDescribeTermination(t *testing.T) {
+	t.Parallel()
+
+	failed := `{"v":1,"cause":"device","modules":[["device","Failed","StartFailed","read lifecycle token file: open /run/rc-internal/token: no such file or directory"]]}`
+
+	for _, tc := range []struct {
+		name     string
+		exitCode int32
+		message  string
+		want     string
+		table    bool
+	}{
+		{
+			name:     "names the required Module that ended the run",
+			exitCode: 1,
+			message:  failed,
+			want:     "Module device is Failed (StartFailed): read lifecycle token file: open /run/rc-internal/token: no such file or directory",
+			table:    true,
+		},
+		{
+			name:     "names a cause that has no row",
+			exitCode: 1,
+			message:  `{"v":1,"cause":"device","trunc":true,"modules":[]}`,
+			want:     "Module device ended the run",
+			table:    true,
+		},
+		{
+			name:    "drops the table of a clean exit",
+			message: failed,
+			table:   true,
+		},
+		{
+			name:     "drops a table without a cause",
+			exitCode: 2,
+			message:  `{"v":1,"modules":[["device","Running"]]}`,
+			table:    true,
+		},
+		{
+			name:     "leaves a message that is not a Module table to the caller",
+			exitCode: 1,
+			message:  "panic: runtime error",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			line, table := DescribeTermination(tc.exitCode, tc.message)
+			assert.Equal(t, tc.want, line)
+			assert.Equal(t, tc.table, table)
+		})
+	}
+
+	t.Run("cuts a long Module message", func(t *testing.T) {
+		t.Parallel()
+
+		message := fmt.Sprintf(`{"v":1,"cause":"device","modules":[["device","Failed","StartFailed",%q]]}`, strings.Repeat("é", 400))
+		line, _ := DescribeTermination(1, message)
+		assert.True(t, strings.HasSuffix(line, "..."))
+		assert.Equal(t, len([]rune("Module device is Failed (StartFailed): "))+256, utf8.RuneCountInString(line))
+	})
+}

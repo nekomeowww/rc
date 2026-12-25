@@ -73,7 +73,6 @@ func NewCommand() *cobra.Command {
 	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
 	root.AddCommand(
 		newServeCommand(),
-		newServeDeviceCommand(),
 		newProcessCommand(),
 		newLifecycleCommand(),
 		newHealthCommand(),

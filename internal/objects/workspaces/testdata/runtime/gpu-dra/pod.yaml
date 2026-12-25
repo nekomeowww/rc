@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: 860144db033a752255ae5203e9e7d19828daa10e567b1c1c00200fc40e0651f9
+    workspaces.rc.ayaka.io/plan-fingerprint: cb82723f26c07f83384ec5e67834f7ca6f18462aa9c34514e6900adca85c64a9
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden

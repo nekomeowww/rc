@@ -29,10 +29,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/datad/deviceserver"
 	"github.com/nekomeowww/rc/internal/rckube/dockerd"
 	"github.com/nekomeowww/rc/internal/rckube/gpucdi"
 	"github.com/nekomeowww/rc/internal/rckube/module"
 	"github.com/nekomeowww/rc/internal/rckube/module/moduletest"
+	"github.com/nekomeowww/rc/internal/testutil/nettest"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -165,6 +167,98 @@ func TestDockerRunner(t *testing.T) {
 	})
 }
 
+// deviceManifest is a Device entry that serves only DeviceLifecycleService on
+// a leased loopback socket.
+func deviceManifest(t *testing.T, listeners *nettest.Listeners) *podmanifest.Manifest {
+	t.Helper()
+
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("internal-secret\n"), 0o600))
+
+	return &podmanifest.Manifest{
+		APIVersion:  podmanifest.APIVersion,
+		Fingerprint: "3f2a9c",
+		Device: &podmanifest.Device{
+			InternalListen:    listeners.Bind(t),
+			InternalTokenFile: token,
+			X86Sim:            &podmanifest.DeviceX86Sim{Model: "iPhone 17"},
+		},
+	}
+}
+
+func TestDeviceRunner(t *testing.T) {
+	t.Parallel()
+
+	t.Run("lists the device Module as Running", func(t *testing.T) {
+		t.Parallel()
+
+		listeners := nettest.New(t)
+		manifest := deviceManifest(t, listeners)
+		messagePath := filepath.Join(t.TempDir(), "termination-log")
+		require.NoError(t, os.WriteFile(messagePath, nil, 0o600))
+
+		runner, err := newDeviceRunner(manifest, nil, deviceDependencies{
+			listen:                 listeners.Listen,
+			output:                 io.Discard,
+			terminationMessagePath: messagePath,
+		})
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(ctx) }()
+
+		require.Eventually(t, runner.Ready, 10*time.Second, 10*time.Millisecond)
+
+		report := runner.Report()
+		assert.Equal(t, "3f2a9c", report.Fingerprint)
+		require.Len(t, report.Modules, 1)
+		assert.Equal(t, string(deviceserver.ModuleName), report.Modules[0].Name)
+		assert.Equal(t, podmanifest.DeviceContainerName, report.Modules[0].Container)
+		assert.True(t, report.Modules[0].Required)
+		assert.Equal(t, podmanifest.ModuleRunning, report.Modules[0].State)
+
+		cancel()
+		require.NoError(t, <-done)
+	})
+
+	t.Run("writes the failed device Module to the termination message", func(t *testing.T) {
+		t.Parallel()
+
+		manifest := deviceManifest(t, nettest.New(t))
+		manifest.Device.InternalTokenFile = filepath.Join(t.TempDir(), "missing-token")
+		messagePath := filepath.Join(t.TempDir(), "termination-log")
+		require.NoError(t, os.WriteFile(messagePath, nil, 0o600))
+
+		runner, err := newDeviceRunner(manifest, nil, deviceDependencies{
+			output:                 io.Discard,
+			terminationMessagePath: messagePath,
+		})
+		require.NoError(t, err)
+
+		var required *module.RequiredModuleError
+		require.ErrorAs(t, runner.Run(t.Context()), &required)
+
+		message, err := os.ReadFile(messagePath)
+		require.NoError(t, err)
+
+		line, table := podmanifest.DescribeTermination(1, string(message))
+		assert.True(t, table)
+		assert.Contains(t, line, "Module device is Failed (StartFailed): read lifecycle token file")
+	})
+
+	t.Run("needs a device entry and no arguments", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := newDeviceRunner(&podmanifest.Manifest{APIVersion: podmanifest.APIVersion}, nil, deviceDependencies{})
+		require.ErrorContains(t, err, "no device entry")
+
+		_, err = newDeviceRunner(deviceManifest(t, nettest.New(t)), []string{"x86sim"}, deviceDependencies{})
+		require.ErrorContains(t, err, "takes no arguments")
+	})
+}
+
 func TestRunCommand(t *testing.T) {
 	t.Parallel()
 
@@ -176,7 +270,8 @@ func TestRunCommand(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "serves only the Docker sidecar", args: []string{"--container=rc-kube", "--manifest=" + encoded}, want: "serves only --container=docker"},
+		{name: "serves only the Docker sidecar and the Device container", args: []string{"--container=rc-kube", "--manifest=" + encoded}, want: "serves only --container=docker or --container=device"},
+		{name: "needs a device entry for the Device container", args: []string{"--container=device", "--manifest=" + encoded}, want: "no device entry"},
 		{name: "rejects an invalid manifest", args: []string{"--container=docker", "--manifest=e30", "--", testDaemon}, want: "Pod Manifest"},
 		{name: "needs a manifest", args: []string{"--container=docker"}, want: `"manifest" not set`},
 	} {

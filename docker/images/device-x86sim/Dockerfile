@@ -4,7 +4,7 @@
 #
 # License boundary: x86sim is GPLv3 while rc is Apache-2.0. This image packages
 # the upstream x86sim release as an external container runtime crossed only via
-# the process boundary (rc-kube serve-device -> /opt/x86sim/AppRun). Apple
+# the process boundary (the rc-kube device Module -> /opt/x86sim/AppRun). Apple
 # simulator runtime assets (applesim / devicemodels) are NOT bundled here; mount
 # them at runtime as read-only OCI ImageVolumes via DeviceDefinition.spec.assets.
 

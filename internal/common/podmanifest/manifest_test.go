@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -32,16 +33,22 @@ const (
 	dataPlaneSocketField = "m.dataPlane.spiffeSocket"
 )
 
+const testFingerprint = "3f2a9c"
+
 const testGatewayID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
 
 // daemonSocketField is the field path Docker validation reports for the
 // daemon socket.
 const daemonSocketField = "m.docker.daemonSocket"
 
+// hardwareTokenField is the field path Device validation reports for the
+// hardware token file.
+const hardwareTokenField = "m.device.hardwareTokenFile"
+
 func csiManifest() *Manifest {
 	return &Manifest{
 		APIVersion:  APIVersion,
-		Fingerprint: "3f2a9c",
+		Fingerprint: testFingerprint,
 		DataPlane: &DataPlane{
 			Mode:         runtimedef.SPIFFEModeCSI,
 			ExecdListen:  ":44772",
@@ -78,6 +85,11 @@ func TestEncode(t *testing.T) {
 			"lazy Docker with a Block volume and a GPU": {
 				APIVersion: APIVersion,
 				Docker:     lazyDocker(),
+			},
+			"Device with a hardware listener": {
+				APIVersion:  APIVersion,
+				Fingerprint: testFingerprint,
+				Device:      hardwareDevice(),
 			},
 			"eager unprivileged Docker": {
 				APIVersion: APIVersion,
@@ -126,8 +138,9 @@ func TestDecode(t *testing.T) {
 	}{
 		{name: "rejects plain JSON", arg: `{"apiVersion":"podmanifest.rc/v1alpha1"}`, want: "decode Pod Manifest"},
 		{name: "rejects another apiVersion", arg: encode(`{"apiVersion":"podmanifest.rc/v0"}`), want: `apiVersion "podmanifest.rc/v0"`},
-		{name: "rejects a Module this rc-kube does not know", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","device":{}}`), want: `unknown field "device"`},
+		{name: "rejects a Module this rc-kube does not know", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","android":{}}`), want: `unknown field "android"`},
 		{name: "validates the Docker entry", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","docker":{"mode":"Unprivileged"}}`), want: "manifest.docker.socket: Required value"},
+		{name: "validates the Device entry", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","device":{"internalListen":":44774","internalTokenFile":"/run/rc-internal/token"}}`), want: "manifest.device.x86Sim: Required value"},
 		{name: "rejects trailing data", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1"} {}`), want: "trailing data"},
 		{name: "validates after decoding", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","dataPlane":{"mode":"CSI"}}`), want: "manifest.dataPlane: Required value"},
 	} {
@@ -308,6 +321,126 @@ func TestDockerValidate(t *testing.T) {
 
 			manifest := &Manifest{APIVersion: APIVersion, Docker: lazyDocker()}
 			tc.mutate(manifest.Docker)
+
+			errs := manifest.Validate(field.NewPath("m"))
+
+			fields := make([]string, 0, len(errs))
+			for _, err := range errs {
+				fields = append(fields, err.Field)
+			}
+
+			assert.Equal(t, tc.want, nilIfEmpty(fields))
+		})
+	}
+}
+
+func hardwareDevice() *Device {
+	return &Device{
+		InternalListen:    ":44774",
+		InternalTokenFile: "/run/rc-internal/token",
+		HardwareListen:    ":44775",
+		HardwareTokenFile: "/run/rc-access/token",
+		AutoStart:         true,
+		X86Sim: &DeviceX86Sim{
+			Model:        "iPhone 17",
+			RuntimeBuild: "24B91016s",
+			Fidelity:     devicedef.FidelityFast,
+			DisplayPort:  7380,
+			Foldable:     true,
+			AssetLinks: []DeviceAssetLink{
+				{
+					Source: "/mnt/applesim",
+					Target: "/var/lib/rc-device/applesim",
+				},
+			},
+		},
+	}
+}
+
+func TestDeviceValidate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(d *Device)
+		want   []string
+	}{
+		{
+			name:   "accepts a Device with a hardware listener",
+			mutate: func(*Device) {},
+		},
+		{
+			name: "accepts a warm Device without a hardware listener that pauses when ready",
+			mutate: func(d *Device) {
+				d.HardwareListen, d.HardwareTokenFile, d.PauseWhenReady = "", "", true
+			},
+		},
+		{
+			name:   "needs the lifecycle listener",
+			mutate: func(d *Device) { d.InternalListen = "" },
+			want:   []string{"m.device.internalListen"},
+		},
+		{
+			name:   "rejects a listen address without a port",
+			mutate: func(d *Device) { d.InternalListen = "0.0.0.0" },
+			want:   []string{"m.device.internalListen"},
+		},
+		{
+			name:   "rejects a listen address with port zero",
+			mutate: func(d *Device) { d.HardwareListen = ":0" },
+			want:   []string{"m.device.hardwareListen"},
+		},
+		{
+			name:   "needs the lifecycle token file",
+			mutate: func(d *Device) { d.InternalTokenFile = "" },
+			want:   []string{"m.device.internalTokenFile"},
+		},
+		{
+			name:   "needs the hardware token file of a hardware listener",
+			mutate: func(d *Device) { d.HardwareTokenFile = "" },
+			want:   []string{hardwareTokenField},
+		},
+		{
+			name:   "rejects a hardware token file without a hardware listener",
+			mutate: func(d *Device) { d.HardwareListen = "" },
+			want:   []string{hardwareTokenField},
+		},
+		{
+			name:   "rejects pausing a guest that does not start by itself",
+			mutate: func(d *Device) { d.AutoStart, d.PauseWhenReady = false, true },
+			want:   []string{"m.device.pauseWhenReady"},
+		},
+		{
+			name:   "needs the x86sim driver",
+			mutate: func(d *Device) { d.X86Sim = nil },
+			want:   []string{"m.device.x86Sim"},
+		},
+		{
+			name:   "needs a model",
+			mutate: func(d *Device) { d.X86Sim.Model = " " },
+			want:   []string{"m.device.x86Sim.model"},
+		},
+		{
+			name:   "rejects an unknown fidelity",
+			mutate: func(d *Device) { d.X86Sim.Fidelity = "Ultra" },
+			want:   []string{"m.device.x86Sim.fidelity"},
+		},
+		{
+			name:   "rejects a display port out of range",
+			mutate: func(d *Device) { d.X86Sim.DisplayPort = 70000 },
+			want:   []string{"m.device.x86Sim.displayPort"},
+		},
+		{
+			name:   "rejects a relative asset link",
+			mutate: func(d *Device) { d.X86Sim.AssetLinks[0].Target = "applesim" },
+			want:   []string{"m.device.x86Sim.assetLinks[0].target"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			manifest := &Manifest{APIVersion: APIVersion, Device: hardwareDevice()}
+			tc.mutate(manifest.Device)
 
 			errs := manifest.Validate(field.NewPath("m"))
 

@@ -21,9 +21,12 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -40,7 +43,7 @@ import (
 const DeviceModelEnv = "RC_DEVICE_MODEL"
 
 const (
-	DeviceRuntimeContainerName = "device"
+	DeviceRuntimeContainerName = podmanifest.DeviceContainerName
 	stateVolumeName            = "device-state"
 	stateVolumeMountPath       = "/var/lib/rc-device"
 	internalTokenVolumeName    = "internal-lifecycle-token"
@@ -54,6 +57,16 @@ const (
 	rcKubeBinSubPath           = "usr/local/bin"
 	DefaultHardwarePort        = podmanifest.DefaultHardwarePort
 	defaultX86SimDisplayPort   = x86sim.DefaultDisplayPort
+)
+
+// rcKubeRunMountPath is the Linux podlayout Run directory, where rc-kube run
+// serves the Module table on rc-kube.sock.
+//
+// NOTICE: the x86sim image runs as a non-root user that cannot create
+// /run/rc, so the Device Pod mounts the EmptyDir rcKubeRunVolumeName there.
+const (
+	rcKubeRunVolumeName = "rc-kube-run"
+	rcKubeRunMountPath  = "/run/rc"
 )
 
 func BuildPVC(namespace, name string, plan *RuntimePlan, labels map[string]string) *corev1.PersistentVolumeClaim {
@@ -155,6 +168,9 @@ func BuildPod(
 		resolvedModel = plan.Driver.X86Sim.Model
 	}
 
+	// NOTICE: serve-device read the RC_DEVICE_* variables; the device Module
+	// reads only the Pod Manifest. They stay for Device images that run
+	// their own entrypoint.
 	env := make([]corev1.EnvVar, 0, len(plan.Env)+7)
 	env = append(env,
 		corev1.EnvVar{
@@ -200,6 +216,16 @@ func BuildPod(
 
 	env = append(env, plan.Env...)
 
+	manifestArg, err := renderManifestArg(plan, accessTokenSecretName != "", pauseWhenReady)
+	if err != nil {
+		return nil, fmt.Errorf("build Device Pod %s/%s: %w", namespace, name, err)
+	}
+
+	if manifestArg != "" {
+		runVol := podspec.EmptyDir(rcKubeRunVolumeName)
+		attachments = append(attachments, runVol.Mount(rcKubeRunMountPath))
+	}
+
 	sidecarSpecs := make([]podspec.ContainerSpec, 0, len(plan.Sidecars))
 	for i := range plan.Sidecars {
 		sidecarSpecs = append(sidecarSpecs, podspec.FromContainer(plan.Sidecars[i]))
@@ -237,8 +263,12 @@ func BuildPod(
 		}
 
 		podSpec.Container(DeviceRuntimeContainerName, plan.Image, func(container *podspec.Container) {
-			if plan.RCKubeImage != "" && plan.Driver.X86Sim != nil {
-				container.Command(buildServeDeviceCommand(plan, accessTokenSecretName, pauseWhenReady)...)
+			if manifestArg != "" {
+				container.Command(RcKubeMountPath+"/rc-kube", podmanifest.RunSubcommand)
+				container.Args(
+					"--"+podmanifest.ContainerFlag+"="+podmanifest.DeviceContainerName,
+					manifestArg,
+				)
 			}
 
 			container.Ports(ports...)
@@ -281,62 +311,155 @@ func BuildPod(
 	return pod, nil
 }
 
-func buildServeDeviceCommand(plan *RuntimePlan, accessTokenSecretName string, pauseWhenReady bool) []string {
-	displayPort := plan.Driver.X86Sim.DisplayPort
+// runsDeviceModule reports whether the Device Pod of plan runs rc-kube run
+// with the device Module. Other Pods run their image entrypoint.
+func runsDeviceModule(plan *RuntimePlan) bool {
+	return plan.RCKubeImage != "" && plan.Driver.X86Sim != nil
+}
+
+// NewManifest returns the Pod Manifest of the Device Pod that plan decides,
+// or nil when the Pod runs its image entrypoint instead of the device
+// Module. hardware serves DeviceHardwareService with the access token the Pod
+// mounts; warm Pods have none. pauseWhenReady pauses the auto-started guest
+// once it is ready, for warm Pods.
+func NewManifest(plan *RuntimePlan, hardware bool, pauseWhenReady bool) *podmanifest.Manifest {
+	if !runsDeviceModule(plan) {
+		return nil
+	}
+
+	x86 := plan.Driver.X86Sim
+
+	displayPort := x86.DisplayPort
 	if displayPort <= 0 {
 		displayPort = defaultX86SimDisplayPort
 	}
 
-	model := cmp.Or(plan.Driver.X86Sim.Model, plan.Model)
-	runtimeBuild := cmp.Or(plan.Driver.X86Sim.RuntimeBuild, plan.OSBuild)
-
-	cmd := []string{
-		RcKubeMountPath + "/rc-kube",
-		"serve-device",
-		"--internal-listen",
-		fmt.Sprintf(":%d", podmanifest.DefaultInternalLifecyclePort),
-		"--internal-token-file",
-		internalTokenMountPath + "/" + InternalTokenSecretKey,
-		"--model",
-		model,
-		"--display-port",
-		strconv.Itoa(int(displayPort)),
-		"--auto-start",
-	}
-	if accessTokenSecretName != "" {
-		cmd = append(cmd,
-			"--hardware-listen",
-			fmt.Sprintf(":%d", DefaultHardwarePort),
-			"--token-file",
-			accessTokenMountPath+"/"+DeviceTokenSecretKey,
-		)
-	} else {
-		cmd = append(cmd, "--hardware-listen", "")
+	entry := &podmanifest.Device{
+		InternalListen:    ":" + strconv.Itoa(int(podmanifest.DefaultInternalLifecyclePort)),
+		InternalTokenFile: internalTokenMountPath + "/" + InternalTokenSecretKey,
+		AutoStart:         true,
+		PauseWhenReady:    pauseWhenReady,
+		X86Sim: &podmanifest.DeviceX86Sim{
+			Model:        cmp.Or(x86.Model, plan.Model),
+			RuntimeBuild: cmp.Or(x86.RuntimeBuild, plan.OSBuild),
+			Fidelity:     x86.Fidelity,
+			DisplayPort:  displayPort,
+			Foldable:     plan.Foldable,
+		},
 	}
 
-	if runtimeBuild != "" {
-		cmd = append(cmd, "--runtime-build", runtimeBuild)
-	}
-
-	if plan.Driver.X86Sim.Fidelity != "" {
-		cmd = append(cmd, "--fidelity", string(plan.Driver.X86Sim.Fidelity))
-	}
-
-	if plan.Foldable {
-		cmd = append(cmd, "--foldable")
-	}
-
-	if pauseWhenReady {
-		cmd = append(cmd, "--pause-when-ready")
+	if hardware {
+		entry.HardwareListen = ":" + strconv.Itoa(int(DefaultHardwarePort))
+		entry.HardwareTokenFile = accessTokenMountPath + "/" + DeviceTokenSecretKey
 	}
 
 	for _, asset := range plan.Assets {
 		if asset.MountPath != "" && asset.TargetPath != "" {
-			cmd = append(cmd, "--asset-link", asset.MountPath+"="+asset.TargetPath)
+			entry.X86Sim.AssetLinks = append(entry.X86Sim.AssetLinks, podmanifest.DeviceAssetLink{
+				Source: asset.MountPath,
+				Target: asset.TargetPath,
+			})
 		}
 	}
 
-	return cmd
+	return &podmanifest.Manifest{
+		APIVersion:  podmanifest.APIVersion,
+		Fingerprint: plan.Resolution.Plan.Fingerprint,
+		Device:      entry,
+	}
+}
+
+// renderManifestArg returns the --manifest argument of the Device container,
+// or "" when the Pod runs its image entrypoint.
+func renderManifestArg(plan *RuntimePlan, hardware bool, pauseWhenReady bool) (string, error) {
+	manifest := NewManifest(plan, hardware, pauseWhenReady)
+	if manifest == nil {
+		return "", nil
+	}
+
+	encoded, err := podmanifest.Encode(manifest)
+	if err != nil {
+		return "", fmt.Errorf("render the Device Pod Manifest: %w", err)
+	}
+
+	return "--" + podmanifest.ManifestFlag + "=" + encoded, nil
+}
+
+// DecodeManifest returns the Pod Manifest the Device container of pod runs
+// with. It returns nil without an error when the container has no
+// --manifest argument, as a Pod that runs its image entrypoint.
+func DecodeManifest(pod *corev1.Pod) (*podmanifest.Manifest, error) {
+	i := slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == DeviceRuntimeContainerName })
+	if i < 0 {
+		return nil, fmt.Errorf("pod %s has no %s container", pod.Name, DeviceRuntimeContainerName)
+	}
+
+	prefix := "--" + podmanifest.ManifestFlag + "="
+
+	for _, arg := range pod.Spec.Containers[i].Args {
+		encoded, ok := strings.CutPrefix(arg, prefix)
+		if ok {
+			return podmanifest.Decode(encoded)
+		}
+	}
+
+	return nil, nil
+}
+
+// DescribeModuleFailure returns one line naming the required Module that
+// ended the last run of the Device container of pod, from the Module table
+// rc-kube writes to the termination message, or "" when the container did
+// not end that way. It reads only the Pod the caller already has.
+func DescribeModuleFailure(pod *corev1.Pod) string {
+	i := slices.IndexFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == DeviceRuntimeContainerName
+	})
+	if i < 0 {
+		return ""
+	}
+
+	status := pod.Status.ContainerStatuses[i]
+
+	terminated := status.State.Terminated
+	if terminated == nil {
+		terminated = status.LastTerminationState.Terminated
+	}
+
+	if terminated == nil {
+		return ""
+	}
+
+	line, _ := podmanifest.DescribeTermination(terminated.ExitCode, terminated.Message)
+
+	return line
+}
+
+// WarmPodMatchesPlan reports whether the warm Pod runs what plan decides:
+// its pool key is the plan's, and its Pod Manifest carries the plan
+// fingerprint and the x86sim driver settings a Device Pod of plan gets. The
+// hardware listener and pause-when-ready are settings of the warm Pod, not of
+// the plan, so they are not compared. A Pod rendered before the device
+// Module has no manifest and does not match a plan that renders one.
+func WarmPodMatchesPlan(pod *corev1.Pod, plan *RuntimePlan) bool {
+	if pod.Annotations[AnnotationPoolKeyDigest] != plan.PoolKeyDigest {
+		return false
+	}
+
+	got, err := DecodeManifest(pod)
+	if err != nil {
+		return false
+	}
+
+	want := NewManifest(plan, false, false)
+
+	switch {
+	case want == nil || got == nil:
+		return want == nil && got == nil
+	case got.Device == nil:
+		return false
+	default:
+		return got.Fingerprint == want.Fingerprint && equality.Semantic.DeepEqual(got.Device.X86Sim, want.Device.X86Sim)
+	}
 }
 
 // BuildService builds the ClusterIP Service exposing ONLY the Device's

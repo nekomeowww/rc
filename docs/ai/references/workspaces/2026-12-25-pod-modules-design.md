@@ -657,6 +657,55 @@ Nothing else changes. Given `--features` (the JSON of
 - Tests: the current `serve_device` tests move with it; kind or kwok e2e for
   a Device Pod.
 - Done when: Device Pods report through the same table.
+- As built:
+  - The x86sim Device container runs `rc-kube run --container=device
+    --manifest=...`. `serve-device` is removed, not wrapped. Device Pods of
+    other drivers, or without an rc-kube image, still run their image
+    entrypoint and have no manifest.
+  - The `device` Module lives in `internal/datad/deviceserver`, next to the
+    gRPC servers and the x86sim driver it serves. The boundaries test allows
+    `datad` to import `internal/rckube/module` (rule P4), and `rckube` must
+    not import `datad` (rule P3), so the Module cannot move under
+    `internal/rckube`. The registration is in `cmd/rc-kube/run.go`: one core,
+    required Module with the default `FailureEndsRun`.
+  - The Device entry of the Pod Manifest carries the lifecycle listener and
+    token path, the hardware listener and token path (only when the Pod
+    mounts an access token), `autoStart`, `pauseWhenReady` (warm Pods), and
+    the `x86Sim` settings: model, runtime build, fidelity, display port,
+    foldable, and asset links. `x86Sim` is required, as x86sim is the only
+    driver with a Module. Device Pods set the manifest fingerprint to the
+    plan fingerprint, because one manifest covers their only rc-kube
+    container. The manifest has no unauthenticated mode, so the
+    `--allow-unauthenticated` flag and the `RC_DEVICE_*` and `RC_X86SIM_BIN`
+    fallbacks of `serve-device` are gone. The manager still sets the
+    `RC_DEVICE_*` variables for images that run their own entrypoint.
+  - The Device container keeps the `RC_KUBE_INIT` and image wrapper hooks of
+    `ensureContainerInit`, as `serve-device` did. The Docker sidecar keeps
+    plain tini.
+  - The x86sim image runs as a non-root user that cannot create `/run/rc`,
+    so the Device Pod mounts an EmptyDir there, and `rc-kube modules` works
+    with its default socket.
+  - A failed guest auto-start is not a Module failure. It is written to the
+    container output, and DeviceLifecycleService reports the guest state, as
+    before; the controller can start the guest again.
+  - The Device controller has no Pod failure diagnosis like
+    `RuntimePodDiagnosis`. While the Device Pod is not Ready, RuntimeReady now
+    appends the one line of `podmanifest.DescribeTermination`, which
+    `RuntimePodDiagnosis` also uses.
+  - A Device claims, and a DeviceWarmPool keeps, only a warm Pod whose pool
+    key and Pod Manifest match the plan (`WarmPodMatchesPlan`): equal
+    fingerprint and `x86Sim` settings. The hardware listener and
+    `pauseWhenReady` are settings of the warm Pod, not of the plan, so they
+    are not compared.
+  - RendererVersion is 3, so running Device Pods follow the update policy and
+    version 2 warm Device Pods are recycled. The fingerprint is shared, so
+    Workspace Pods move once too; the golden files change only in their
+    fingerprints.
+  - The kind e2e runs the Device on the e2e runner image, as Kind has no
+    x86sim image: the `device` Module is Running and only the guest boot
+    fails. The kwok e2e checks the rendered `rc-kube run` command.
+  - The kwok lifecycle bench is unchanged: 6.8 REST per Workspace operation,
+    sequential and concurrent, the same as M2 and M3.
 
 ### M5: Feature renderers write the manifest
 

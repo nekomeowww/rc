@@ -23,11 +23,13 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -46,21 +48,19 @@ const ManifestFlag = "manifest"
 //
 // See docs/ai/references/workspaces/2026-12-25-pod-modules-design.md,
 // section 2.
-//
-// TODO: Device (slice M4) joins here with its Module. Until then a manifest
-// that names it fails decoding, because an entry no Module reads would run
-// with less than it asked for.
 type Manifest struct {
 	APIVersion string `json:"apiVersion"`
 	// Fingerprint is the Workspace Plan fingerprint the manifest was
 	// rendered from. It is empty when rc-kube built the manifest from the
-	// legacy serve flags.
+	// legacy serve flags, and in the Docker sidecar manifest.
 	//
-	// TODO: required once the manager renders the manifest (slice M5).
+	// TODO: required once the manager renders the manifest for every
+	// container (slice M5). Device Pods already carry it.
 	Fingerprint string `json:"fingerprint,omitempty"`
 
 	DataPlane *DataPlane `json:"dataPlane,omitempty"`
 	Docker    *Docker    `json:"docker,omitempty"`
+	Device    *Device    `json:"device,omitempty"`
 	// Development holds settings outside Features that only development and
 	// test setups use.
 	Development *Development `json:"development,omitempty"`
@@ -125,6 +125,63 @@ type Docker struct {
 	GPU runtimedef.GPUMode `json:"gpu,omitempty"`
 }
 
+// Device configures the device Module of a Device Pod: the controller-only
+// DeviceLifecycleService listener, the optional DeviceHardwareService
+// listener, and the guest driver. Tokens stay in the mounted Secrets; the
+// entry holds only their file paths.
+type Device struct {
+	// InternalListen is the TCP address of the controller-only
+	// DeviceLifecycleService, for example ":44774".
+	InternalListen string `json:"internalListen"`
+	// InternalTokenFile is the bearer token file of DeviceLifecycleService.
+	InternalTokenFile string `json:"internalTokenFile"`
+	// HardwareListen is the TCP address of DeviceHardwareService. Empty
+	// leaves the listener out, as in a warm Pod that has no access token.
+	HardwareListen string `json:"hardwareListen,omitempty"`
+	// HardwareTokenFile is the bearer token file of DeviceHardwareService.
+	// It is set exactly when HardwareListen is.
+	HardwareTokenFile string `json:"hardwareTokenFile,omitempty"`
+	// AutoStart boots the guest when the Module starts.
+	AutoStart bool `json:"autoStart,omitempty"`
+	// PauseWhenReady pauses the auto-started guest once its home screen is
+	// ready, unless a client started it first. It needs AutoStart.
+	PauseWhenReady bool `json:"pauseWhenReady,omitempty"`
+	// X86Sim configures the x86sim driver.
+	//
+	// NOTICE: x86sim is the only driver rc-kube runs. Device Pods of other
+	// drivers run their image entrypoint and have no Pod Manifest, so the
+	// field is required until a second driver gets a Module.
+	X86Sim *DeviceX86Sim `json:"x86Sim"`
+}
+
+// DeviceX86Sim configures the x86sim driver of the device Module. Every value
+// comes from the resolved DeviceDefinition and Device, which the Device pool
+// key covers, so a warm Pod and the Device that claims it agree on it.
+type DeviceX86Sim struct {
+	// Model is the x86sim device model, for example "iPhone 17".
+	Model string `json:"model"`
+	// RuntimeBuild is the simulator runtime build x86sim fetches. Empty
+	// lets x86sim choose.
+	RuntimeBuild string `json:"runtimeBuild,omitempty"`
+	// Fidelity is the rendering quality. Empty keeps the x86sim default.
+	Fidelity devicedef.Fidelity `json:"fidelity,omitempty"`
+	// DisplayPort is the TCP port of the display and input stream proxy.
+	// Zero runs no display server.
+	DisplayPort int32 `json:"displayPort,omitempty"`
+	// Foldable turns on the hinge hardware controls.
+	Foldable bool `json:"foldable,omitempty"`
+	// AssetLinks are symlinks to mounted asset images that the driver makes
+	// before the guest boots.
+	AssetLinks []DeviceAssetLink `json:"assetLinks,omitempty"`
+}
+
+// DeviceAssetLink is one symlink at Target that points to the mounted asset
+// directory Source.
+type DeviceAssetLink struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
 // Development holds development-only settings. They are not Features, so the
 // manager never derives them from a Workspace Plan.
 type Development struct {
@@ -154,6 +211,10 @@ func (m *Manifest) Validate(fldPath *field.Path) field.ErrorList {
 
 	if m.Docker != nil {
 		errs = append(errs, m.Docker.validate(fldPath.Child("docker"))...)
+	}
+
+	if m.Device != nil {
+		errs = append(errs, m.Device.validate(fldPath.Child("device"))...)
 	}
 
 	if m.InsecureDataPlane() && m.DataPlane == nil {
@@ -270,6 +331,87 @@ func (d *Docker) validate(fldPath *field.Path) field.ErrorList {
 	}
 
 	return errs
+}
+
+func (d *Device) validate(fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
+	errs = append(errs, validateListenAddress(fldPath.Child("internalListen"), d.InternalListen, true)...)
+	errs = append(errs, requireAbsolute(fldPath.Child("internalTokenFile"), d.InternalTokenFile, true)...)
+	errs = append(errs, validateListenAddress(fldPath.Child("hardwareListen"), d.HardwareListen, false)...)
+
+	switch {
+	case d.HardwareListen != "":
+		errs = append(errs, requireAbsolute(fldPath.Child("hardwareTokenFile"), d.HardwareTokenFile, true)...)
+	case d.HardwareTokenFile != "":
+		errs = append(errs, field.Forbidden(fldPath.Child("hardwareTokenFile"), "needs hardwareListen"))
+	}
+
+	if d.PauseWhenReady && !d.AutoStart {
+		errs = append(errs, field.Forbidden(fldPath.Child("pauseWhenReady"), "needs autoStart"))
+	}
+
+	if d.X86Sim == nil {
+		return append(errs, field.Required(fldPath.Child("x86Sim"), "the only driver rc-kube runs"))
+	}
+
+	x86SimPath := fldPath.Child("x86Sim")
+
+	if strings.TrimSpace(d.X86Sim.Model) == "" {
+		errs = append(errs, field.Required(x86SimPath.Child("model"), "the x86sim device model"))
+	}
+
+	switch d.X86Sim.Fidelity {
+	case "", devicedef.FidelityFast, devicedef.FidelityHigh:
+	default:
+		errs = append(errs, field.NotSupported(x86SimPath.Child("fidelity"), d.X86Sim.Fidelity, []devicedef.Fidelity{
+			devicedef.FidelityFast,
+			devicedef.FidelityHigh,
+		}))
+	}
+
+	if d.X86Sim.DisplayPort < 0 || d.X86Sim.DisplayPort > maxPort {
+		errs = append(errs, field.Invalid(x86SimPath.Child("displayPort"), d.X86Sim.DisplayPort, "must be 0 or a TCP port"))
+	}
+
+	for i, link := range d.X86Sim.AssetLinks {
+		linkPath := x86SimPath.Child("assetLinks").Index(i)
+		errs = append(errs, requireAbsolute(linkPath.Child("source"), link.Source, true)...)
+		errs = append(errs, requireAbsolute(linkPath.Child("target"), link.Target, true)...)
+	}
+
+	return errs
+}
+
+// maxPort is the highest TCP port number.
+const maxPort = 65535
+
+// validateListenAddress checks a "host:port" TCP listen address with a
+// numeric port; the host may be empty. An empty value is an error only when
+// required.
+//
+// NOTICE: this package must not import net (test/arch rule P2), so the
+// address is split by hand like net.SplitHostPort for the forms rc renders.
+func validateListenAddress(fldPath *field.Path, value string, required bool) field.ErrorList {
+	if value == "" {
+		if required {
+			return field.ErrorList{field.Required(fldPath, "a host:port listen address")}
+		}
+
+		return nil
+	}
+
+	_, rawPort, found := strings.CutLast(value, ":")
+	if !found {
+		return field.ErrorList{field.Invalid(fldPath, value, "must be host:port")}
+	}
+
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > maxPort {
+		return field.ErrorList{field.Invalid(fldPath, value, "must end in a TCP port")}
+	}
+
+	return nil
 }
 
 // requireAbsolute checks that value is a clean absolute path; an empty value

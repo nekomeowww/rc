@@ -416,7 +416,7 @@ func (d *X86SimDriver) runPostBootBootstrap(ctx context.Context, swcd *swcdBoots
 func (d *X86SimDriver) ensureSWCDWithWarning(ctx context.Context, swcd *swcdBootstrap) {
 	err := d.ensureSWCDOnce(ctx, swcd)
 	if err != nil && ctx.Err() == nil && d.cfg.Output != nil {
-		_, _ = fmt.Fprintf(d.cfg.Output, "rc-kube serve-device: warning: bootstrap %s failed: %v\n", x86sim.SWCDLabel, err)
+		_, _ = fmt.Fprintf(d.cfg.Output, "device Module: warning: bootstrap %s failed: %v\n", x86sim.SWCDLabel, err)
 	}
 }
 

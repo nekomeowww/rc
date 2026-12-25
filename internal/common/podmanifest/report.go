@@ -263,3 +263,43 @@ func DecodeTerminationMessage(data string) (*ModuleReport, error) {
 
 	return report, nil
 }
+
+// causeMessageLimit bounds the Module message in one DescribeTermination
+// line.
+const causeMessageLimit = 256
+
+// DescribeTermination renders the termination message of a container that
+// exited with exitCode as one line for a status condition. rc-kube writes its
+// Module table there: a non-zero exit with a cause becomes one line naming
+// the required Module that ended the run, and any other table says nothing
+// worth keeping, so it renders "". The second result is false when message is
+// not a Module table; the caller keeps such a message as it is.
+func DescribeTermination(exitCode int32, message string) (string, bool) {
+	report, err := DecodeTerminationMessage(message)
+	if err != nil {
+		return "", false
+	}
+
+	if exitCode == 0 || report.Cause == "" {
+		return "", true
+	}
+
+	i := slices.IndexFunc(report.Modules, func(status ModuleStatus) bool { return status.Name == report.Cause })
+	if i < 0 {
+		return "Module " + report.Cause + " ended the run", true
+	}
+
+	cause := report.Modules[i]
+
+	line := fmt.Sprintf("Module %s is %s (%s)", cause.Name, cause.State, cause.Reason)
+	if cause.Message == "" {
+		return line, true
+	}
+
+	runes := []rune(cause.Message)
+	if len(runes) > causeMessageLimit {
+		runes = append(runes[:causeMessageLimit-3], []rune("...")...)
+	}
+
+	return line + ": " + string(runes), true
+}

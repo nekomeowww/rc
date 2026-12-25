@@ -28,8 +28,12 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
+
+// testRCKubeImage makes the Device Pods run the device Module.
+const testRCKubeImage = "registry.example.com/rc/rc-kube:latest"
 
 func TestBuildDevicePod(t *testing.T) {
 	t.Parallel()
@@ -134,7 +138,7 @@ func TestBuildDevicePod(t *testing.T) {
 					CoresCapacityKey:  "cores",
 				},
 			},
-			Runtime: managerconfig.RuntimeConfig{RCKubeImage: "registry.example.com/rc/rc-kube:latest"},
+			Runtime: managerconfig.RuntimeConfig{RCKubeImage: testRCKubeImage},
 		}, nil, "")
 		require.NoError(t, err)
 		plan, err := PlanRuntime(store.Current(), managerconfig.DeviceInput{
@@ -184,15 +188,28 @@ func TestBuildDevicePod(t *testing.T) {
 		assert.Equal(t, plan.DesiredGPUTemplate.Name, *pod.Spec.ResourceClaims[0].ResourceClaimTemplateName)
 
 		main := pod.Spec.Containers[0]
-		assert.Contains(t, main.Command, RcKubeMountPath+"/rc-kube")
-		assert.Contains(t, main.Command, "serve-device")
-		assert.Contains(t, main.Command, "--token-file")
-		assert.Contains(t, main.Command, "--foldable")
-		assert.Contains(t, main.Command, "--auto-start")
-		assert.Contains(t, main.Command, "--display-port")
-		assert.Contains(t, main.Command, "7380")
-		assert.Contains(t, main.Command, "--runtime-build")
-		assert.Contains(t, main.Command, "24B91016s")
+		assert.Equal(t, []string{RcKubeMountPath + "/rc-kube", podmanifest.RunSubcommand}, main.Command)
+		require.Len(t, main.Args, 2)
+		assert.Equal(t, "--container="+podmanifest.DeviceContainerName, main.Args[0])
+
+		manifest, err := DecodeManifest(pod)
+		require.NoError(t, err)
+		require.NotNil(t, manifest)
+		assert.Equal(t, plan.Resolution.Plan.Fingerprint, manifest.Fingerprint)
+		assert.Equal(t, &podmanifest.Device{
+			InternalListen:    ":44774",
+			InternalTokenFile: "/run/rc-internal/token",
+			HardwareListen:    ":44775",
+			HardwareTokenFile: "/run/rc-access/token",
+			AutoStart:         true,
+			X86Sim: &podmanifest.DeviceX86Sim{
+				Model:        "iphone-duo",
+				RuntimeBuild: "24B91016s",
+				Fidelity:     devicedef.FidelityFast,
+				DisplayPort:  7380,
+				Foldable:     true,
+			},
+		}, manifest.Device)
 
 		// Verify explicit driver.x86Sim.model and runtimeBuild override spec.model and spec.os.build.
 		planWithDriverFields := *plan
@@ -213,31 +230,132 @@ func TestBuildDevicePod(t *testing.T) {
 			true,
 		)
 		require.NoError(t, overrideErr)
-		assert.Contains(t, overridePod.Spec.Containers[0].Command, "iPhone Duo")
-		assert.Contains(t, overridePod.Spec.Containers[0].Command, "24C9999")
-		assert.Contains(t, overridePod.Spec.Containers[0].Command, "--pause-when-ready")
-		assert.NotContains(t, overridePod.Spec.Containers[0].Command, "--token-file")
 
-		hwIdx := -1
-		for i, arg := range overridePod.Spec.Containers[0].Command {
-			if arg == "--hardware-listen" {
-				hwIdx = i
+		overrideManifest, err := DecodeManifest(overridePod)
+		require.NoError(t, err)
+		assert.Equal(t, "iPhone Duo", overrideManifest.Device.X86Sim.Model)
+		assert.Equal(t, "24C9999", overrideManifest.Device.X86Sim.RuntimeBuild)
+		assert.True(t, overrideManifest.Device.PauseWhenReady)
+		assert.Empty(t, overrideManifest.Device.HardwareListen, "a Pod without an access token serves no hardware listener")
+		assert.Empty(t, overrideManifest.Device.HardwareTokenFile)
 
-				break
+		var hasRunVol bool
+		for _, mount := range main.VolumeMounts {
+			if mount.Name == rcKubeRunVolumeName && mount.MountPath == "/run/rc" {
+				hasRunVol = true
 			}
 		}
 
-		require.GreaterOrEqual(t, hwIdx, 0)
-		require.Less(t, hwIdx+1, len(overridePod.Spec.Containers[0].Command))
-		assert.Empty(t, overridePod.Spec.Containers[0].Command[hwIdx+1])
+		assert.True(t, hasRunVol, "expected an rc-kube-run EmptyDir at the rc-kube local socket directory")
 
 		var hasRCKubeVol bool
 		for _, vol := range pod.Spec.Volumes {
-			if vol.Name == RcKubeVolumeName && vol.Image != nil && vol.Image.Reference == "registry.example.com/rc/rc-kube:latest" {
+			if vol.Name == RcKubeVolumeName && vol.Image != nil && vol.Image.Reference == testRCKubeImage {
 				hasRCKubeVol = true
 			}
 		}
 
 		assert.True(t, hasRCKubeVol, "expected rc-kube-bin OCI ImageVolume to be attached")
+	})
+}
+
+// rcKubePlan plans the sample Device with an rc-kube image, so its Pod runs
+// the device Module.
+func rcKubePlan(t *testing.T) *RuntimePlan {
+	t.Helper()
+
+	store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+		Runtime: managerconfig.RuntimeConfig{RCKubeImage: testRCKubeImage},
+	}, nil, "")
+	require.NoError(t, err)
+
+	plan, err := PlanRuntime(store.Current(), managerconfig.DeviceInput{
+		Definition: sampleDeviceDefinition(),
+		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
+	})
+	require.NoError(t, err)
+
+	return plan
+}
+
+func buildWarmPod(t *testing.T, plan *RuntimePlan) *corev1.Pod {
+	t.Helper()
+
+	pod, err := BuildPod(
+		testNamespace,
+		"rc-device-warm",
+		"rc-device-warm-state",
+		"rc-device-warm-internal-token",
+		"",
+		plan,
+		nil,
+		map[string]string{
+			AnnotationPoolKeyDigest: plan.PoolKeyDigest,
+		},
+		true,
+	)
+	require.NoError(t, err)
+
+	return pod
+}
+
+func TestWarmPodMatchesPlan(t *testing.T) {
+	t.Parallel()
+
+	t.Run("matches a warm Pod rendered from the plan", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+		assert.True(t, WarmPodMatchesPlan(buildWarmPod(t, plan), plan))
+	})
+
+	t.Run("rejects a warm Pod of another pool key", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+		pod := buildWarmPod(t, plan)
+		pod.Annotations[AnnotationPoolKeyDigest] = "older"
+
+		assert.False(t, WarmPodMatchesPlan(pod, plan))
+	})
+
+	t.Run("rejects a warm Pod rendered before the device Module", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+		pod := buildWarmPod(t, plan)
+		pod.Spec.Containers[0].Command = []string{RcKubeMountPath + "/rc-kube", "serve-device", "--auto-start"}
+		pod.Spec.Containers[0].Args = nil
+
+		assert.False(t, WarmPodMatchesPlan(pod, plan))
+	})
+
+	t.Run("rejects a warm Pod whose x86sim settings differ", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+		// RuntimePlan embeds its config by pointer, so copy it too.
+		cfg := *plan.ResolvedDeviceConfig
+		x86 := *cfg.Driver.X86Sim
+		x86.Model = "iPhone Duo"
+		cfg.Driver.X86Sim = &x86
+		other := *plan
+		other.ResolvedDeviceConfig = &cfg
+
+		assert.False(t, WarmPodMatchesPlan(buildWarmPod(t, &other), plan))
+	})
+
+	t.Run("matches a Pod without a manifest when the plan renders none", func(t *testing.T) {
+		t.Parallel()
+
+		plan, err := PlanRuntime(nil, managerconfig.DeviceInput{
+			Definition: sampleDeviceDefinition(),
+			WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
+		})
+		require.NoError(t, err)
+
+		pod := buildWarmPod(t, plan)
+		assert.Empty(t, pod.Spec.Containers[0].Command, "a Pod without rc-kube runs its image entrypoint")
+		assert.True(t, WarmPodMatchesPlan(pod, plan))
 	})
 }

@@ -21,7 +21,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
@@ -56,40 +55,16 @@ func PlanTerminalRuntime(pod *corev1.Pod, boundActiveExec bool) *TerminalRuntime
 	return plan
 }
 
-// moduleDiagnosisMessageLimit bounds the Module message in one diagnosis
-// line.
-const moduleDiagnosisMessageLimit = 256
-
 // terminationDiagnosis renders a container's termination message for the
-// diagnosis. rc-kube writes its Module table there: a non-zero exit with a
-// cause becomes one line naming the required Module that ended the run, and
-// any other table says nothing worth keeping. Other messages pass unchanged.
+// diagnosis: a Module table becomes the one line of
+// podmanifest.DescribeTermination, and other messages pass unchanged.
 func terminationDiagnosis(terminated *corev1.ContainerStateTerminated) string {
-	report, err := podmanifest.DecodeTerminationMessage(terminated.Message)
-	if err != nil {
+	line, ok := podmanifest.DescribeTermination(terminated.ExitCode, terminated.Message)
+	if !ok {
 		return terminated.Message
 	}
 
-	if terminated.ExitCode == 0 || report.Cause == "" {
-		return ""
-	}
-
-	cause, found := lo.Find(report.Modules, func(status podmanifest.ModuleStatus) bool { return status.Name == report.Cause })
-	if !found {
-		return "Module " + report.Cause + " ended the run"
-	}
-
-	line := fmt.Sprintf("Module %s is %s (%s)", cause.Name, cause.State, cause.Reason)
-	if cause.Message == "" {
-		return line
-	}
-
-	message := []rune(cause.Message)
-	if len(message) > moduleDiagnosisMessageLimit {
-		message = append(message[:moduleDiagnosisMessageLimit-3], []rune("...")...)
-	}
-
-	return line + ": " + string(message)
+	return line
 }
 
 // RuntimePodDiagnosis retains node disruptions even when a graceful supervisor

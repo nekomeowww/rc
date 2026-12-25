@@ -35,7 +35,7 @@ resolution:
     features:
     - mode: HostDevice
       name: gpu
-    fingerprint: b7deb324b90d052c25e16bfb7e62fa5184e34ba6fa154394f7ed88ce82e5872e
+    fingerprint: 6760fa0a3fa01d2373063d738c2dac50da69f58f62af3fbe70fdb14db19157ed
 resourcePlan:
   claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
   containerClaims:

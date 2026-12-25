@@ -404,6 +404,12 @@ func dockerSidecarWiring(
 		// unauthenticated tcp://0.0.0.0:2375 listener when DOCKER_TLS_CERTDIR is
 		// empty. Starting dockerd under docker-init (tini) preserves zombie
 		// reaping while cutting first-activation boot from ~18.5s to ~2.1s.
+		// Skipping the script also skips the cgroup v2 nesting step of its
+		// dind script, so the docker Module of rc-kube runs that step itself
+		// before it starts dockerd (see nestCgroup in
+		// internal/rckube/dockerd/cgroup.go).
+		// Remove when: dockerd-entrypoint.sh no longer adds seconds to the
+		// first activation in a Kata guest.
 		daemon = []string{
 			"docker-init",
 			"--",
@@ -424,7 +430,9 @@ func dockerSidecarWiring(
 	} else {
 		// NOTICE: dockerd-entrypoint.sh is the ENTRYPOINT of the docker:dind
 		// images, which the sidecar ran before rc-kube run. Running it keeps
-		// the cgroup v2 nesting setup of its dind script in eager mode.
+		// the cgroup v2 nesting setup of its dind script in eager mode; the
+		// docker Module nests the cgroup before it, so the script then finds
+		// nothing left to move or enable.
 		// Reference: `docker image inspect docker:28-dind --format
 		// '{{json .Config.Entrypoint}}'` prints ["dockerd-entrypoint.sh"]
 		// (checked 2026-12-25).

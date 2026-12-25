@@ -41,7 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
-	"github.com/nekomeowww/rc/internal/models/dockerclaims"
+	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
@@ -2538,7 +2538,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 				Scheme:    scheme,
 			}
 
-			require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), ws))
+			require.NoError(t, dockerpvcs.DeleteEphemeralOf(ctx, reconciler.kube().Client(), ws))
 
 			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(warmDockerPVC), new(corev1.PersistentVolumeClaim))
 			assert.True(t, apierrors.IsNotFound(err), "adopted warm docker PVC must be deleted even after RuntimePodName is cleared")
@@ -2865,7 +2865,7 @@ func TestDockerVolumeClaim(t *testing.T) {
 
 		claimName := workspaceobj.WorkspaceDockerClaimName(ws.Name)
 
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(ctx, reconciler.kube().Client(), ws))
+		require.NoError(t, dockerpvcs.DeleteEphemeralOf(ctx, reconciler.kube().Client(), ws))
 
 		claim := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{

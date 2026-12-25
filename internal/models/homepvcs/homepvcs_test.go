@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package homeclaims_test
+package homepvcs_test
 
 import (
 	"context"
@@ -33,7 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -68,7 +68,7 @@ func TestFindOneLiveOf(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		name, claim, err := homeclaims.FindOneLiveOf(context.Background(), cl, ws)
+		name, claim, err := homepvcs.FindOneLiveOf(context.Background(), cl, ws)
 		require.NoError(t, err)
 		assert.Equal(t, volumeclaim.Name(volumeclaim.WorkspaceHome, ws.Name, 0), name)
 		assert.Nil(t, claim)
@@ -92,20 +92,20 @@ func TestFindOneLiveOf(t *testing.T) {
 		cached := fake.NewClientBuilder().WithScheme(scheme).Build()
 		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
 
-		name, claim, err := homeclaims.FindOneLiveOf(context.Background(), live, recorded)
+		name, claim, err := homepvcs.FindOneLiveOf(context.Background(), live, recorded)
 		require.NoError(t, err)
 		assert.Equal(t, testHomeClaim1, name)
 		require.NotNil(t, claim)
 		assert.Equal(t, types.UID("pvc-uid-1"), claim.UID)
 
 		// Cached reader still sees nil until cache catches up.
-		cachedName, cachedClaim, err := homeclaims.FindOneOf(context.Background(), cached, recorded)
+		cachedName, cachedClaim, err := homepvcs.FindOneOf(context.Background(), cached, recorded)
 		require.NoError(t, err)
 		assert.Equal(t, testHomeClaim1, cachedName)
 		assert.Nil(t, cachedClaim)
 
 		// When present in cache, FindOneOf returns it without hitting live reader.
-		cachedName, cachedClaim, err = homeclaims.FindOneOf(context.Background(), live, recorded)
+		cachedName, cachedClaim, err = homepvcs.FindOneOf(context.Background(), live, recorded)
 		require.NoError(t, err)
 		assert.Equal(t, testHomeClaim1, cachedName)
 		require.NotNil(t, cachedClaim)
@@ -122,7 +122,7 @@ func TestFindOneLiveOf(t *testing.T) {
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
 
-		_, _, err := homeclaims.FindOneLiveOf(context.Background(), cl, ws)
+		_, _, err := homepvcs.FindOneLiveOf(context.Background(), cl, ws)
 		require.Error(t, err)
 		assert.True(t, volumeclaim.IsConflict(err))
 	})
@@ -141,7 +141,7 @@ func TestNewAndCreate(t *testing.T) {
 		t.Parallel()
 
 		block := corev1.PersistentVolumeBlock
-		claim := homeclaims.New(ws, homeclaims.Inputs{
+		claim := homepvcs.New(ws, homepvcs.Inputs{
 			Name: testHomeClaim1,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{
 				Size:             resource.MustParse("20Gi"),
@@ -158,26 +158,26 @@ func TestNewAndCreate(t *testing.T) {
 		assert.Equal(t, testHomeClaim1, claim.Name)
 		assert.Equal(t, testNamespace, claim.Namespace)
 		assert.Equal(t, "ws-1", claim.Labels[workspacesv1alpha1.WorkspaceManagedByLabel])
-		assert.Equal(t, "runner:v1", homeclaims.Image(claim))
+		assert.Equal(t, "runner:v1", homepvcs.Image(claim))
 
-		rev, ok := homeclaims.Revision(claim)
+		rev, ok := homepvcs.Revision(claim)
 		assert.True(t, ok)
 		assert.Equal(t, int64(3), rev)
-		assert.Equal(t, "dev-env", homeclaims.SourceEnvironment(claim))
+		assert.Equal(t, "dev-env", homepvcs.SourceEnvironment(claim))
 		assert.Equal(t, "fast-ssd", ptr.Deref(claim.Spec.StorageClassName, ""))
-		assert.True(t, homeclaims.IsBlockVolume(claim))
-		assert.True(t, homeclaims.IsReadWriteOncePod(claim))
+		assert.True(t, homepvcs.IsBlockVolume(claim))
+		assert.True(t, homepvcs.IsReadWriteOncePod(claim))
 		require.NotNil(t, claim.Spec.DataSource)
 		assert.Equal(t, "PersistentVolumeClaim", claim.Spec.DataSource.Kind)
 		assert.Equal(t, "environment-dev-env-current-3", claim.Spec.DataSource.Name)
-		_, isSnap := homeclaims.SourceSnapshot(claim)
+		_, isSnap := homepvcs.SourceSnapshot(claim)
 		assert.False(t, isSnap)
 	})
 
 	t.Run("builds claim restoring from VolumeSnapshot DataSource", func(t *testing.T) {
 		t.Parallel()
 
-		claim := homeclaims.New(ws, homeclaims.Inputs{
+		claim := homepvcs.New(ws, homepvcs.Inputs{
 			Name: testHomeClaim1,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{
 				Size:             resource.MustParse("20Gi"),
@@ -192,7 +192,7 @@ func TestNewAndCreate(t *testing.T) {
 		assert.Equal(t, "VolumeSnapshot", claim.Spec.DataSource.Kind)
 		assert.Equal(t, "ws-1-snap-1234", claim.Spec.DataSource.Name)
 
-		snapName, ok := homeclaims.SourceSnapshot(claim)
+		snapName, ok := homepvcs.SourceSnapshot(claim)
 		assert.True(t, ok)
 		assert.Equal(t, "ws-1-snap-1234", snapName)
 	})
@@ -203,7 +203,7 @@ func TestNewAndCreate(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		claim := homeclaims.New(ws, homeclaims.Inputs{
+		claim := homepvcs.New(ws, homepvcs.Inputs{
 			Name: testHomeClaim1,
 			Storage: workspacesv1alpha1.PersistentStorageSpec{
 				Size: resource.MustParse("10Gi"),
@@ -211,14 +211,14 @@ func TestNewAndCreate(t *testing.T) {
 			Image: "runner:v1",
 		})
 
-		require.NoError(t, homeclaims.Create(context.Background(), cl, ws, claim))
+		require.NoError(t, homepvcs.Create(context.Background(), cl, ws, claim))
 
 		stored := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(claim), stored))
 		assert.True(t, metav1.IsControlledBy(stored, ws))
 		assert.Nil(t, stored.Spec.StorageClassName)
 		assert.Nil(t, stored.Spec.DataSource)
-		assert.Empty(t, homeclaims.SourceEnvironment(stored))
+		assert.Empty(t, homepvcs.SourceEnvironment(stored))
 	})
 }
 
@@ -256,7 +256,7 @@ func TestDeleteWithUID(t *testing.T) {
 			}).
 			Build()
 
-		deleted, err := homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, testHomeClaim1, "pvc-uid-1")
+		deleted, err := homepvcs.DeleteWithUID(context.Background(), cl, testNamespace, testHomeClaim1, "pvc-uid-1")
 		require.NoError(t, err)
 		assert.True(t, deleted)
 		assert.Equal(t, types.UID("pvc-uid-1"), gotUID)
@@ -268,7 +268,7 @@ func TestDeleteWithUID(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		_, err := homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, testHomeClaim1, "")
+		_, err := homepvcs.DeleteWithUID(context.Background(), cl, testNamespace, testHomeClaim1, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "missing observed UID")
 	})
@@ -279,11 +279,11 @@ func TestDeleteWithUID(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		deleted, err := homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, "", "")
+		deleted, err := homepvcs.DeleteWithUID(context.Background(), cl, testNamespace, "", "")
 		require.NoError(t, err)
 		assert.False(t, deleted)
 
-		deleted, err = homeclaims.DeleteWithUID(context.Background(), cl, testNamespace, "missing", "pvc-uid-1")
+		deleted, err = homepvcs.DeleteWithUID(context.Background(), cl, testNamespace, "missing", "pvc-uid-1")
 		require.NoError(t, err)
 		assert.False(t, deleted)
 	})
@@ -296,8 +296,8 @@ func TestArchiveAndProvisioningPredicates(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{Name: "ws"}
-		assert.False(t, homeclaims.RecoverableFromArchive(ws))
-		assert.True(t, homeclaims.NeedsProvisioning(ws))
+		assert.False(t, homepvcs.RecoverableFromArchive(ws))
+		assert.True(t, homepvcs.NeedsProvisioning(ws))
 	})
 
 	t.Run("recorded home without archive does not need provisioning", func(t *testing.T) {
@@ -309,8 +309,8 @@ func TestArchiveAndProvisioningPredicates(t *testing.T) {
 				HomeVolumeClaimName: testHomeClaimWS,
 			},
 		}
-		assert.False(t, homeclaims.RecoverableFromArchive(ws))
-		assert.False(t, homeclaims.NeedsProvisioning(ws))
+		assert.False(t, homepvcs.RecoverableFromArchive(ws))
+		assert.False(t, homepvcs.NeedsProvisioning(ws))
 	})
 
 	t.Run("archived workspace provisions only when not suspended", func(t *testing.T) {
@@ -328,11 +328,11 @@ func TestArchiveAndProvisioningPredicates(t *testing.T) {
 				},
 			},
 		}
-		assert.True(t, homeclaims.RecoverableFromArchive(ws))
-		assert.False(t, homeclaims.NeedsProvisioning(ws))
+		assert.True(t, homepvcs.RecoverableFromArchive(ws))
+		assert.False(t, homepvcs.NeedsProvisioning(ws))
 
 		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateRunning
-		assert.True(t, homeclaims.NeedsProvisioning(ws))
+		assert.True(t, homepvcs.NeedsProvisioning(ws))
 	})
 
 	t.Run("restoring workspace is recoverable only when snapshot ID is recorded", func(t *testing.T) {
@@ -347,25 +347,25 @@ func TestArchiveAndProvisioningPredicates(t *testing.T) {
 				},
 			},
 		}
-		assert.False(t, homeclaims.RecoverableFromArchive(ws))
-		assert.False(t, homeclaims.NeedsProvisioning(ws))
+		assert.False(t, homepvcs.RecoverableFromArchive(ws))
+		assert.False(t, homepvcs.NeedsProvisioning(ws))
 
 		ws.Status.StorageArchive.SnapshotID = "snap-1"
-		assert.True(t, homeclaims.RecoverableFromArchive(ws))
-		assert.True(t, homeclaims.NeedsProvisioning(ws))
+		assert.True(t, homepvcs.RecoverableFromArchive(ws))
+		assert.True(t, homepvcs.NeedsProvisioning(ws))
 	})
 }
 
 func TestClaimGetters(t *testing.T) {
 	t.Parallel()
 
-	assert.False(t, homeclaims.IsBound(nil))
-	assert.False(t, homeclaims.IsBlockVolume(nil))
-	assert.False(t, homeclaims.IsReadWriteOncePod(nil))
-	assert.Empty(t, homeclaims.Image(nil))
-	assert.Empty(t, homeclaims.SourceEnvironment(nil))
+	assert.False(t, homepvcs.IsBound(nil))
+	assert.False(t, homepvcs.IsBlockVolume(nil))
+	assert.False(t, homepvcs.IsReadWriteOncePod(nil))
+	assert.Empty(t, homepvcs.Image(nil))
+	assert.Empty(t, homepvcs.SourceEnvironment(nil))
 
-	_, ok := homeclaims.Revision(nil)
+	_, ok := homepvcs.Revision(nil)
 	assert.False(t, ok)
 
 	bound := &corev1.PersistentVolumeClaim{
@@ -374,8 +374,8 @@ func TestClaimGetters(t *testing.T) {
 		},
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
-	assert.True(t, homeclaims.IsBound(bound))
+	assert.True(t, homepvcs.IsBound(bound))
 
-	_, ok = homeclaims.Revision(bound)
+	_, ok = homepvcs.Revision(bound)
 	assert.False(t, ok)
 }

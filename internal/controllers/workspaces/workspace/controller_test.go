@@ -58,7 +58,7 @@ import (
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
@@ -2301,7 +2301,7 @@ rollouts:
 			}
 			resolved.Storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
-			claim := homeclaims.New(ws, homeclaims.Inputs{
+			claim := homepvcs.New(ws, homepvcs.Inputs{
 				Name:    resolved.HomeClaimName,
 				Storage: resolved.Storage,
 				Image:   resolved.Image,
@@ -2345,7 +2345,7 @@ rollouts:
 			}
 			resolved.Storage.VolumeMode = cfg.HomeVolumeMode().ToPtr()
 
-			claim := homeclaims.New(ws, homeclaims.Inputs{
+			claim := homepvcs.New(ws, homepvcs.Inputs{
 				Name:    resolved.HomeClaimName,
 				Storage: resolved.Storage,
 				Image:   resolved.Image,
@@ -2429,7 +2429,7 @@ rollouts:
 			require.NoError(t, err)
 			assert.Equal(t, podBefore.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], fingerprintAfter, "existing running Pod keeps its plan on homeVolumeMode rollout")
 
-			newClaim := homeclaims.New(ws, homeclaims.Inputs{
+			newClaim := homepvcs.New(ws, homepvcs.Inputs{
 				Name:    "ws-home-mode-home-new",
 				Storage: workspacesv1alpha1.PersistentStorageSpec{VolumeMode: cfgAfter.HomeVolumeMode().ToPtr()},
 				Image:   cfgAfter.RunnerImage().ToValue(),

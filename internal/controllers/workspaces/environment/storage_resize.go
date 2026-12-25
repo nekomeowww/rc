@@ -20,7 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -48,7 +48,7 @@ func resizeStorage(pass *environmentPass) (reconcilex.Observation, error) {
 	}
 
 	draft, err := pass.Get[corev1.PersistentVolumeClaim](pass.key(env.Status.DraftVolumeClaimName))
-	if err != nil || !environmentclaims.IsBound(draft) {
+	if err != nil || !environmentpvcs.IsBound(draft) {
 		return reconcilex.Observation{}, err
 	}
 

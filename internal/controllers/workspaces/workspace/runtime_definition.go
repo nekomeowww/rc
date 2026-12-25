@@ -29,7 +29,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -144,7 +144,7 @@ func (s *workspaceState) loadHome() error {
 		return nil
 	}
 
-	name, _, err := homeclaims.FindOneOf(s, s.Kube().Client(), ws.Raw)
+	name, _, err := homepvcs.FindOneOf(s, s.Kube().Client(), ws.Raw)
 	if err != nil {
 		if volumeclaim.IsConflict(err) {
 			s.homeErr = err

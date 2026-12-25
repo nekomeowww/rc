@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package gpuclaimtemplates provides stateless Kubernetes data access and
+// Package gpuresourceclaims provides stateless Kubernetes data access and
 // ownership validation for Workspace-owned DRA ResourceClaimTemplates.
-package gpuclaimtemplates
+package gpuresourceclaims
 
 import (
 	"context"

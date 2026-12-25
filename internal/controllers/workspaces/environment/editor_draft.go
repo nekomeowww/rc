@@ -24,7 +24,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmenteditor"
@@ -97,7 +97,7 @@ func observeDraftClaim(pass *environmentPass, draft *corev1.PersistentVolumeClai
 		return reconcilex.Unhealthy(reasonDraftVolumeMismatch, "Environment draft volume does not clone current"), nil
 	}
 
-	if !environmentclaims.IsBound(draft) {
+	if !environmentpvcs.IsBound(draft) {
 		return observeUnboundClaim(pass, draft, "Environment draft volume is provisioning")
 	}
 
@@ -172,7 +172,7 @@ func (p *DraftReadyPhase) Act(pass *environmentPass) (reconcilex.Observation, er
 		draft.Name,
 		pass.cfg.EditorImage().ToValue(),
 		pass.cfg.RCKubeImage().ToValue(),
-		workspaceobj.WithEditorBlockVolume(environmentclaims.VolumeMode(draft) == corev1.PersistentVolumeBlock),
+		workspaceobj.WithEditorBlockVolume(environmentpvcs.VolumeMode(draft) == corev1.PersistentVolumeBlock),
 	)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("build WorkspaceEnvironment editor Pod: %w", err)
@@ -263,7 +263,7 @@ func createDraft(pass *environmentPass, name string) (reconcilex.Observation, er
 		}
 	}
 
-	mode, err := environmentclaims.ValidateCloneSource(env, source, sourceClaim)
+	mode, err := environmentpvcs.ValidateCloneSource(env, source, sourceClaim)
 	if rejection, ok := conditions.AsBlockedError(err); ok {
 		return reconcilex.Unhealthy(rejection.Reason, "%s", rejection.Message), nil
 	}
@@ -272,7 +272,7 @@ func createDraft(pass *environmentPass, name string) (reconcilex.Observation, er
 		return reconcilex.Observation{}, err
 	}
 
-	draft := environmentclaims.New(env, environmentclaims.Inputs{
+	draft := environmentpvcs.New(env, environmentpvcs.Inputs{
 		Name:             name,
 		SourceClaimName:  source,
 		VolumeMode:       mode,

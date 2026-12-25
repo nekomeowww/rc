@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package gpuclaimtemplates_test
+package gpuresourceclaims_test
 
 import (
 	"context"
@@ -33,7 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/gpuclaimtemplates"
+	"github.com/nekomeowww/rc/internal/models/gpuresourceclaims"
 )
 
 const testNamespace = "default"
@@ -81,12 +81,12 @@ func TestUpsert(t *testing.T) {
 			Labels:          map[string]string{workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name},
 		}
 
-		require.NoError(t, gpuclaimtemplates.Upsert(context.Background(), cl, ws, desired))
+		require.NoError(t, gpuresourceclaims.Upsert(context.Background(), cl, ws, desired))
 		assert.Equal(t, 1, writes)
 
 		writes = 0
 
-		require.NoError(t, gpuclaimtemplates.Upsert(context.Background(), cl, ws, desired.DeepCopy()))
+		require.NoError(t, gpuresourceclaims.Upsert(context.Background(), cl, ws, desired.DeepCopy()))
 		assert.Zero(t, writes, "steady-state Upsert must emit zero writes")
 	})
 
@@ -109,21 +109,21 @@ func TestUpsert(t *testing.T) {
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, foreign, terminating).Build()
 
-		err := gpuclaimtemplates.Upsert(context.Background(), cl, ws, &resourcev1.ResourceClaimTemplate{
+		err := gpuresourceclaims.Upsert(context.Background(), cl, ws, &resourcev1.ResourceClaimTemplate{
 			Name:      foreign.Name,
 			Namespace: testNamespace,
 		})
 		ce, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
-		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
+		assert.Equal(t, gpuresourceclaims.ReasonConflict, ce.Reason)
 
-		err = gpuclaimtemplates.Upsert(context.Background(), cl, ws, &resourcev1.ResourceClaimTemplate{
+		err = gpuresourceclaims.Upsert(context.Background(), cl, ws, &resourcev1.ResourceClaimTemplate{
 			Name:      terminating.Name,
 			Namespace: testNamespace,
 		})
 		ce, ok = stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
-		assert.Equal(t, gpuclaimtemplates.ReasonConflict, ce.Reason)
+		assert.Equal(t, gpuresourceclaims.ReasonConflict, ce.Reason)
 	})
 }
 
@@ -161,17 +161,17 @@ func TestDeleteSupersededOf(t *testing.T) {
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, active, stale, foreign).Build()
 
-		require.NoError(t, gpuclaimtemplates.DeleteSupersededOf(context.Background(), cl, ws, active.Name))
+		require.NoError(t, gpuresourceclaims.DeleteSupersededOf(context.Background(), cl, ws, active.Name))
 
-		gotActive, err := gpuclaimtemplates.FindOne(context.Background(), cl, testNamespace, active.Name)
+		gotActive, err := gpuresourceclaims.FindOne(context.Background(), cl, testNamespace, active.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotActive)
 
-		gotStale, err := gpuclaimtemplates.FindOne(context.Background(), cl, testNamespace, stale.Name)
+		gotStale, err := gpuresourceclaims.FindOne(context.Background(), cl, testNamespace, stale.Name)
 		require.NoError(t, err)
 		assert.Nil(t, gotStale)
 
-		gotForeign, err := gpuclaimtemplates.FindOne(context.Background(), cl, testNamespace, foreign.Name)
+		gotForeign, err := gpuresourceclaims.FindOne(context.Background(), cl, testNamespace, foreign.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotForeign)
 	})
@@ -184,6 +184,6 @@ func TestDeleteSupersededOf(t *testing.T) {
 		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
 
-		require.NoError(t, gpuclaimtemplates.DeleteSupersededOf(context.Background(), cl, ws, ""))
+		require.NoError(t, gpuresourceclaims.DeleteSupersededOf(context.Background(), cl, ws, ""))
 	})
 }

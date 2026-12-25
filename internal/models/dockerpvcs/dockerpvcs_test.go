@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package dockerclaims_test
+package dockerpvcs_test
 
 import (
 	"context"
@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/dockerclaims"
+	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
 )
 
 const testNamespace = "default"
@@ -54,14 +54,14 @@ func TestNamesAndBuilders(t *testing.T) {
 		UID:       "ws-docker-uid",
 	}
 
-	assert.Equal(t, "ws-docker-docker", dockerclaims.PersistentName(ws))
-	assert.Equal(t, "ws-docker-docker-ephemeral", dockerclaims.EphemeralName(ws.Name))
+	assert.Equal(t, "ws-docker-docker", dockerpvcs.PersistentName(ws))
+	assert.Equal(t, "ws-docker-docker-ephemeral", dockerpvcs.EphemeralName(ws.Name))
 
 	recorded := ws.DeepCopy()
 	recorded.Status.DockerVolumeClaimName = "custom-docker-pvc"
-	assert.Equal(t, "custom-docker-pvc", dockerclaims.PersistentName(recorded))
+	assert.Equal(t, "custom-docker-pvc", dockerpvcs.PersistentName(recorded))
 
-	persistent := dockerclaims.NewPersistent(ws, "ws-docker-docker", workspacesv1alpha1.PersistentStorageSpec{
+	persistent := dockerpvcs.NewPersistent(ws, "ws-docker-docker", workspacesv1alpha1.PersistentStorageSpec{
 		StorageClassName: "gp3",
 		Size:             resource.MustParse("30Gi"),
 	})
@@ -70,10 +70,10 @@ func TestNamesAndBuilders(t *testing.T) {
 	assert.Equal(t, "gp3", ptr.Deref(persistent.Spec.StorageClassName, ""))
 	assert.Equal(t, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, persistent.Spec.AccessModes)
 
-	ephemeral := dockerclaims.NewEphemeral(ws, "topolvm", resource.MustParse("20Gi"), true)
-	assert.Equal(t, dockerclaims.EphemeralName(ws.Name), ephemeral.Name)
+	ephemeral := dockerpvcs.NewEphemeral(ws, "topolvm", resource.MustParse("20Gi"), true)
+	assert.Equal(t, dockerpvcs.EphemeralName(ws.Name), ephemeral.Name)
 	assert.Equal(t, workspacesv1alpha1.WorkspaceVolumeRoleEphemeralDocker, ephemeral.Labels[workspacesv1alpha1.WorkspaceVolumeRoleLabel])
-	assert.True(t, dockerclaims.IsBlockVolume(ephemeral))
+	assert.True(t, dockerpvcs.IsBlockVolume(ephemeral))
 }
 
 func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
@@ -105,33 +105,33 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{VolumeMode: &block},
 		}
-		regular := dockerclaims.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
+		regular := dockerpvcs.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
 		regular.OwnerReferences = []metav1.OwnerReference{ownerRef}
 
-		persistent := dockerclaims.NewPersistent(ws, dockerclaims.PersistentName(ws), workspacesv1alpha1.PersistentStorageSpec{
+		persistent := dockerpvcs.NewPersistent(ws, dockerpvcs.PersistentName(ws), workspacesv1alpha1.PersistentStorageSpec{
 			Size: resource.MustParse("30Gi"),
 		})
 		persistent.OwnerReferences = []metav1.OwnerReference{ownerRef}
 
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, adopted, regular, persistent).Build()
 
-		found, err := dockerclaims.FindAdoptedWarmLiveOf(context.Background(), cl, ws)
+		found, err := dockerpvcs.FindAdoptedWarmLiveOf(context.Background(), cl, ws)
 		require.NoError(t, err)
 		require.NotNil(t, found)
 		assert.Equal(t, "warm-pod-1-docker", found.Name)
-		assert.True(t, dockerclaims.IsBlockVolume(found))
+		assert.True(t, dockerpvcs.IsBlockVolume(found))
 
-		require.NoError(t, dockerclaims.DeleteEphemeralOf(context.Background(), cl, ws))
+		require.NoError(t, dockerpvcs.DeleteEphemeralOf(context.Background(), cl, ws))
 
-		gotAdopted, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, adopted.Name)
+		gotAdopted, err := dockerpvcs.FindOneLive(context.Background(), cl, testNamespace, adopted.Name)
 		require.NoError(t, err)
 		assert.Nil(t, gotAdopted)
 
-		gotRegular, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, regular.Name)
+		gotRegular, err := dockerpvcs.FindOneLive(context.Background(), cl, testNamespace, regular.Name)
 		require.NoError(t, err)
 		assert.Nil(t, gotRegular)
 
-		gotPersistent, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, persistent.Name)
+		gotPersistent, err := dockerpvcs.FindOneLive(context.Background(), cl, testNamespace, persistent.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotPersistent, "persistent Docker PVC must not be deleted by DeleteEphemeralOf")
 	})
@@ -143,22 +143,22 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
 
-		claim := dockerclaims.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
-		require.NoError(t, dockerclaims.Create(context.Background(), cl, ws, claim))
+		claim := dockerpvcs.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
+		require.NoError(t, dockerpvcs.Create(context.Background(), cl, ws, claim))
 
-		stored, err := dockerclaims.FindOneLive(context.Background(), cl, testNamespace, claim.Name)
+		stored, err := dockerpvcs.FindOneLive(context.Background(), cl, testNamespace, claim.Name)
 		require.NoError(t, err)
 		require.NotNil(t, stored)
-		assert.True(t, dockerclaims.IsOwnedBy(stored, ws))
-		assert.False(t, dockerclaims.IsBound(stored))
+		assert.True(t, dockerpvcs.IsOwnedBy(stored, ws))
+		assert.False(t, dockerpvcs.IsBound(stored))
 	})
 }
 
 func TestGettersOnNil(t *testing.T) {
 	t.Parallel()
 
-	assert.False(t, dockerclaims.IsOwnedBy(nil, nil))
-	assert.False(t, dockerclaims.IsBound(nil))
-	assert.False(t, dockerclaims.IsTerminating(nil))
-	assert.False(t, dockerclaims.IsBlockVolume(nil))
+	assert.False(t, dockerpvcs.IsOwnedBy(nil, nil))
+	assert.False(t, dockerpvcs.IsBound(nil))
+	assert.False(t, dockerpvcs.IsTerminating(nil))
+	assert.False(t, dockerpvcs.IsBlockVolume(nil))
 }

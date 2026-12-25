@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package homeclaims provides stateless Kubernetes data access, pure getters,
+// Package homepvcs provides stateless Kubernetes data access, pure getters,
 // and PVC builders for Workspace home PersistentVolumeClaims.
-package homeclaims
+package homepvcs
 
 import (
 	"context"

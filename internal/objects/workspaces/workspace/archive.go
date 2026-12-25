@@ -37,8 +37,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/archiveartifacts"
-	"github.com/nekomeowww/rc/internal/models/dockerclaims"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
@@ -131,7 +131,7 @@ func snapshotSourceMode(ctx context.Context, live client.Reader, raw *workspaces
 // StorageClass override (empty if the Workspace's default StorageClass should
 // be used) when ws is waking from a CSI VolumeSnapshot archive.
 func (a *Archiver) ResolveVolumeSnapshotRestore(ws *Workspace) (string, string) {
-	if !homeclaims.RecoverableFromArchive(ws.Raw) {
+	if !homepvcs.RecoverableFromArchive(ws.Raw) {
 		return "", ""
 	}
 
@@ -155,7 +155,7 @@ func (a *Archiver) ResolveVolumeSnapshotRestore(ws *Workspace) (string, string) 
 // the Home PVC live and guards deletion with UID+ResourceVersion preconditions
 // so a PVC that concurrently transitioned to Bound is never deleted.
 func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) (bool, error) {
-	snapName, ok := homeclaims.SourceSnapshot(ws.Home)
+	snapName, ok := homepvcs.SourceSnapshot(ws.Home)
 	if !ok {
 		return false, nil
 	}
@@ -171,7 +171,7 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 		return false, err
 	}
 
-	_, liveHome, err := homeclaims.FindOneLiveOf(ctx, live, ws.Raw)
+	_, liveHome, err := homepvcs.FindOneLiveOf(ctx, live, ws.Raw)
 	if err != nil {
 		if volumeclaim.IsTerminating(err) {
 			msg := "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry"
@@ -182,7 +182,7 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 
 		return true, fmt.Errorf("re-fetch Workspace home PVC for VolumeSnapshot fallback: %w", err)
 	}
-	if liveHome == nil || homeclaims.IsBound(liveHome) || liveHome.UID != ws.Home.UID {
+	if liveHome == nil || homepvcs.IsBound(liveHome) || liveHome.UID != ws.Home.UID {
 		a.ClearSnapshotFallback(ws.Raw.UID)
 
 		// The PVC event of the change wakes the next pass.
@@ -263,7 +263,7 @@ func (a *Archiver) NeedsVolumeSnapshotFallback(ws *Workspace) bool {
 		return false
 	}
 
-	_, isSnap := homeclaims.SourceSnapshot(ws.Home)
+	_, isSnap := homepvcs.SourceSnapshot(ws.Home)
 
 	return isSnap && ws.Plan.ManagerConfig.StorageArchive.ResolveVolumeSnapshot(ws.Raw).FallbackStorageClassName != ""
 }
@@ -279,8 +279,8 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 			err = cleanupSuspended(ctx, kube, live, ws, false)
 		} else {
 			// REVIEW: raw deletes with no UID precondition; see
-			// dockerclaims.DeleteEphemeralOf.
-			err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
+			// dockerpvcs.DeleteEphemeralOf.
+			err = dockerpvcs.DeleteEphemeralOf(ctx, kube, raw)
 		}
 		if err != nil {
 			return err
@@ -289,7 +289,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		return conditions.Block(workspaceobj.ReasonSuspended, "Workspace runtime is suspended")
 	}
 
-	if homeclaims.RecoverableFromArchive(raw) && (plan.HomeClaimUnbound || (plan.HomeClaimMissing && archiveobj.IsRestoring(raw))) {
+	if homepvcs.RecoverableFromArchive(raw) && (plan.HomeClaimUnbound || (plan.HomeClaimMissing && archiveobj.IsRestoring(raw))) {
 		if name, ok := archiveobj.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
 			return a.cancelSnapshotRestore(ctx, kube, live, ws, name)
 		}
@@ -859,7 +859,7 @@ func (a *Archiver) cancelSnapshotRestore(ctx context.Context, kube client.Client
 	}
 
 	if ws.Home != nil {
-		source, ok := homeclaims.SourceSnapshot(ws.Home)
+		source, ok := homepvcs.SourceSnapshot(ws.Home)
 		if !ok || source != name || !metav1.IsControlledBy(ws.Home, ws.Raw) {
 			return conditions.Block(workspacesv1alpha1.WorkspaceReasonRestoreConflict, "Home PVC does not match the Workspace restore snapshot")
 		}
@@ -1126,8 +1126,8 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 	}
 
 	// REVIEW: raw deletes with no UID precondition; see
-	// dockerclaims.DeleteEphemeralOf.
-	err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
+	// dockerpvcs.DeleteEphemeralOf.
+	err = dockerpvcs.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err
 	}
@@ -1174,7 +1174,7 @@ func deletePendingSnapshotRestoreHome(ctx context.Context, kube client.Client, l
 		return false, fmt.Errorf("get Workspace home PVC %s during deletion cleanup: %w", claimName, err)
 	}
 
-	if !metav1.IsControlledBy(&homePVC, ws) || homeclaims.IsBound(&homePVC) {
+	if !metav1.IsControlledBy(&homePVC, ws) || homepvcs.IsBound(&homePVC) {
 		return true, nil
 	}
 
@@ -1182,7 +1182,7 @@ func deletePendingSnapshotRestoreHome(ctx context.Context, kube client.Client, l
 	// (which blocks snapshot deletion via volumesnapshot-bound-protection). A
 	// terminating snapshot source PVC may be held by pvc-as-source-protection
 	// and requires deleting the VolumeSnapshot first.
-	if _, isSnapRestore := homeclaims.SourceSnapshot(&homePVC); !isSnapRestore {
+	if _, isSnapRestore := homepvcs.SourceSnapshot(&homePVC); !isSnapRestore {
 		return true, nil
 	}
 	if !homePVC.DeletionTimestamp.IsZero() {
@@ -1197,7 +1197,7 @@ func deletePendingSnapshotRestoreHome(ctx context.Context, kube client.Client, l
 	// An API server always sets the UID; decide whether to refuse the delete
 	// instead.
 	if homePVC.UID != "" {
-		_, err = homeclaims.DeleteWithUID(ctx, kube, ws.Namespace, homePVC.Name, homePVC.UID)
+		_, err = homepvcs.DeleteWithUID(ctx, kube, ws.Namespace, homePVC.Name, homePVC.UID)
 	} else {
 		err = client.IgnoreNotFound(kube.Delete(ctx, &homePVC))
 	}
@@ -1630,8 +1630,8 @@ func cleanupSuspended(ctx context.Context, kube client.Client, live client.Reade
 	}
 
 	// REVIEW: raw deletes with no UID precondition; see
-	// dockerclaims.DeleteEphemeralOf.
-	return dockerclaims.DeleteEphemeralOf(ctx, kube, ws.Raw)
+	// dockerpvcs.DeleteEphemeralOf.
+	return dockerpvcs.DeleteEphemeralOf(ctx, kube, ws.Raw)
 }
 
 func deletePushAndRestoreJobs(ctx context.Context, kube client.Client, live client.Reader, raw *workspacesv1alpha1.Workspace, job *batchv1.Job) error {
@@ -1695,7 +1695,7 @@ func deleteArchivedHome(ctx context.Context, kube client.Client, ws *Workspace) 
 
 	// NOTICE: raw delete with a UID precondition on the claim the plan
 	// observed, so a replacement Home PVC is never deleted.
-	deleted, err := homeclaims.DeleteWithUID(ctx, kube, ws.Raw.Namespace, plan.HomeClaimName, plan.HomeClaimUID)
+	deleted, err := homepvcs.DeleteWithUID(ctx, kube, ws.Raw.Namespace, plan.HomeClaimName, plan.HomeClaimUID)
 	if err != nil {
 		return fmt.Errorf("delete archived home PVC: %w", err)
 	}
@@ -1761,8 +1761,8 @@ func (a *Archiver) completePushJob(
 	}
 
 	// REVIEW: raw deletes with no UID precondition; see
-	// dockerclaims.DeleteEphemeralOf.
-	err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
+	// dockerpvcs.DeleteEphemeralOf.
+	err = dockerpvcs.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err
 	}

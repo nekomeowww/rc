@@ -91,7 +91,7 @@ flowchart TD
 All workspace packages enforce strict top-down dependencies with no upward imports and no lateral imports between sibling controller packages:
 
 - **`models` layer (`internal/models/*`, atomic per-resource data access)**:
-  - Organized by plural single-resource role (`runtimepods`, `homeclaims`, `environmentclaims`, `dockerclaims`, `dataplanesecrets`, `gpuclaimtemplates`, `workspaceaccess`, `hotmountpods`, `warmpods`, `archiveartifacts`, `workspaceexecs`, `runtimedefinitions`).
+  - Organized by plural single-resource role (`runtimepods`, `homepvcs`, `environmentpvcs`, `dockerpvcs`, `dataplanesecrets`, `gpuresourceclaims`, `workspaceaccess`, `hotmountpods`, `warmpods`, `archiveartifacts`, `workspaceexecs`, `runtimedefinitions`).
   - Exposes stateless package-level functions only: cached reads (`Find*Of`), live reads (`Find*Live*`), owner-referenced writes (`Create`, `Upsert`, `Patch`, `PatchWithOptimisticLock`), UID-preconditioned deletes (`Delete`), and lightweight read-only attribute accessors (`IsBound`, `Revision`, `Image`).
   - Must not import `objects` or `controllers`, and must not orchestrate multi-object workflows.
 - **`objects` layer (`internal/objects/workspaces/*`, domain objects and multi-model orchestration)**:

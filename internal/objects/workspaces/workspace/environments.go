@@ -41,8 +41,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -95,7 +95,7 @@ func (ws *Workspace) ResolveEnvironments(ctx context.Context, kube client.Reader
 		return conditions.Block(workspaceobj.ReasonImageRequired, "Workspace runtime image is empty")
 	}
 
-	if resolved.SourceClaimName != "" && resolved.SourceEnvironment != nil && !homeclaims.RecoverableFromArchive(raw) {
+	if resolved.SourceClaimName != "" && resolved.SourceEnvironment != nil && !homepvcs.RecoverableFromArchive(raw) {
 		sourceClaim, findErr := getCachedClaim(ctx, kube, resolved.SourceEnvironment.Namespace, resolved.SourceClaimName)
 		if findErr != nil {
 			return fmt.Errorf("get source PVC %s: %w", resolved.SourceClaimName, findErr)
@@ -143,7 +143,7 @@ func (ws *Workspace) resolvePrefixEnvironment(
 			return nil, fmt.Errorf("get Workspace environment PersistentVolumeClaim: %w", err)
 		}
 		if claim != nil && metav1.IsControlledBy(claim, raw) {
-			if revision, ok := environmentclaims.Revision(claim); ok {
+			if revision, ok := environmentpvcs.Revision(claim); ok {
 				pinned.Revision = revision
 			}
 		}
@@ -199,7 +199,7 @@ func (ws *Workspace) resolvePrefixEnvironment(
 			return nil, err
 		}
 		if existing != nil {
-			mode := environmentclaims.VolumeMode(existing)
+			mode := environmentpvcs.VolumeMode(existing)
 			storage.VolumeMode = &mode
 		}
 	case workspacesv1alpha1.EnvironmentMaterializationImage:
@@ -236,7 +236,7 @@ func (ws *Workspace) resolvePrefixCloneMode(
 
 	switch {
 	case existing != nil:
-		mode = environmentclaims.VolumeMode(existing)
+		mode = environmentpvcs.VolumeMode(existing)
 		if revision.VolumeClaimName != "" {
 			sourceClaim, err = getCachedClaim(ctx, kube, environment.Namespace, revision.VolumeClaimName)
 			if err != nil {
@@ -251,7 +251,7 @@ func (ws *Workspace) resolvePrefixCloneMode(
 			return "", fmt.Errorf("get source PVC %s: %w", revision.VolumeClaimName, err)
 		}
 
-		mode, err = environmentclaims.ValidateCloneSource(environment, revision.VolumeClaimName, sourceClaim)
+		mode, err = environmentpvcs.ValidateCloneSource(environment, revision.VolumeClaimName, sourceClaim)
 		if err != nil {
 			return "", err
 		}
@@ -437,7 +437,7 @@ func (ws *Workspace) CheckEnvironmentClaims(ctx context.Context, kube client.Cli
 			continue
 		}
 
-		if environmentclaims.IsBound(claim) {
+		if environmentpvcs.IsBound(claim) {
 			continue
 		}
 
@@ -480,10 +480,10 @@ func (ws *Workspace) resolveHomeOrBlankEnvironment(ctx context.Context, kube cli
 		// spec.environmentRef whose home PVC carries revision/image annotations
 		// without WorkspaceEnvironmentAnnotation.
 		if raw.Status.HomeVolumeClaimName != "" && ws.Home != nil && ws.Home.Name == raw.Status.HomeVolumeClaimName && metav1.IsControlledBy(ws.Home, raw) {
-			if revision, hasRev := homeclaims.Revision(ws.Home); hasRev && revision != 0 {
+			if revision, hasRev := homepvcs.Revision(ws.Home); hasRev && revision != 0 {
 				resolved.Revision = revision
 				if resolved.Image == "" {
-					resolved.Image = homeclaims.Image(ws.Home)
+					resolved.Image = homepvcs.Image(ws.Home)
 				}
 
 				return nil
@@ -532,7 +532,7 @@ func (ws *Workspace) resolveHomeOrBlankEnvironment(ctx context.Context, kube cli
 }
 
 func createPrefixClaim(ctx context.Context, kube client.Client, raw *workspacesv1alpha1.Workspace, prefix workspaceobj.PrefixEnvironment) error {
-	claim := environmentclaims.NewPrefix(raw, environmentclaims.PrefixInputs{
+	claim := environmentpvcs.NewPrefix(raw, environmentpvcs.PrefixInputs{
 		Name:            prefix.Pinned.VolumeClaimName,
 		Revision:        prefix.Pinned.Revision,
 		Materialization: prefix.Pinned.Materialization,
@@ -543,7 +543,7 @@ func createPrefixClaim(ctx context.Context, kube client.Client, raw *workspacesv
 	// NOTICE: raw create, with no expectation. The name is deterministic and
 	// AlreadyExists counts as success, so a stale cache cannot create it twice.
 	// Candidate to move to Pass.Create.
-	err := environmentclaims.Create(ctx, kube, raw, claim)
+	err := environmentpvcs.Create(ctx, kube, raw, claim)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
@@ -578,7 +578,7 @@ func (ws *Workspace) pinCloneSourceNode(
 	envName string,
 	sourceClaim *corev1.PersistentVolumeClaim,
 ) error {
-	if sourceClaim == nil || !environmentclaims.IsBound(sourceClaim) {
+	if sourceClaim == nil || !environmentpvcs.IsBound(sourceClaim) {
 		return nil
 	}
 

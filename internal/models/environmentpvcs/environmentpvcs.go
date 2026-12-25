@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package environmentclaims provides stateless Kubernetes data access, pure
+// Package environmentpvcs provides stateless Kubernetes data access, pure
 // validation/getters, and PVC builders for WorkspaceEnvironment-owned claims
 // (current, draft, build) and Workspace-owned Prefix environment claims.
-package environmentclaims
+package environmentpvcs
 
 import (
 	"context"

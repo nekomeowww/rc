@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package environmentclaims_test
+package environmentpvcs_test
 
 import (
 	"context"
@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -63,11 +63,11 @@ func TestFindOneLive(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		claim, err := environmentclaims.FindOneLive(context.Background(), cl, testNamespace, "missing")
+		claim, err := environmentpvcs.FindOneLive(context.Background(), cl, testNamespace, "missing")
 		require.NoError(t, err)
 		assert.Nil(t, claim)
 
-		claim, err = environmentclaims.FindOneLive(context.Background(), cl, testNamespace, "")
+		claim, err = environmentpvcs.FindOneLive(context.Background(), cl, testNamespace, "")
 		require.NoError(t, err)
 		assert.Nil(t, claim)
 	})
@@ -83,10 +83,10 @@ func TestFindOneLive(t *testing.T) {
 		}
 		live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
 
-		claim, err := environmentclaims.FindOneLive(context.Background(), live, testNamespace, testSourceClaim)
+		claim, err := environmentpvcs.FindOneLive(context.Background(), live, testNamespace, testSourceClaim)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
-		assert.True(t, environmentclaims.IsBound(claim))
+		assert.True(t, environmentpvcs.IsBound(claim))
 	})
 }
 
@@ -112,12 +112,12 @@ func TestFindOnePrefixLiveOf(t *testing.T) {
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
 
-		name, claim, err := environmentclaims.FindOnePrefixLiveOf(context.Background(), cl, ws, "tools", claimName)
+		name, claim, err := environmentpvcs.FindOnePrefixLiveOf(context.Background(), cl, ws, "tools", claimName)
 		require.NoError(t, err)
 		assert.Equal(t, claimName, name)
 		require.NotNil(t, claim)
 
-		rev, ok := environmentclaims.Revision(claim)
+		rev, ok := environmentpvcs.Revision(claim)
 		assert.True(t, ok)
 		assert.Equal(t, int64(4), rev)
 	})
@@ -141,7 +141,7 @@ func TestValidateCloneSource(t *testing.T) {
 	t.Run("rejects empty source name permanently", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := environmentclaims.ValidateCloneSource(env, "", nil)
+		_, err := environmentpvcs.ValidateCloneSource(env, "", nil)
 		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, condErr.Reason)
@@ -150,7 +150,7 @@ func TestValidateCloneSource(t *testing.T) {
 	t.Run("requeues when source claim does not exist yet", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, nil)
+		_, err := environmentpvcs.ValidateCloneSource(env, testSourceClaim, nil)
 		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, "EnvironmentNotReady", condErr.Reason)
@@ -163,7 +163,7 @@ func TestValidateCloneSource(t *testing.T) {
 			Name:      testSourceClaim,
 			Namespace: testNamespace,
 		}
-		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, foreign)
+		_, err := environmentpvcs.ValidateCloneSource(env, testSourceClaim, foreign)
 		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, condErr.Reason)
@@ -178,7 +178,7 @@ func TestValidateCloneSource(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{ownerRef},
 			Status:          corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimLost},
 		}
-		_, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, lost)
+		_, err := environmentpvcs.ValidateCloneSource(env, testSourceClaim, lost)
 		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimLost, condErr.Reason)
@@ -196,7 +196,7 @@ func TestValidateCloneSource(t *testing.T) {
 			Namespace:       testNamespace,
 			OwnerReferences: []metav1.OwnerReference{ownerRef},
 		}
-		_, err := environmentclaims.ValidateCloneSource(strictEnv, testSourceClaim, fsClaim)
+		_, err := environmentpvcs.ValidateCloneSource(strictEnv, testSourceClaim, fsClaim)
 		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.ReasonVolumeClaimConflict, condErr.Reason)
@@ -212,7 +212,7 @@ func TestValidateCloneSource(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{ownerRef},
 			Spec:            corev1.PersistentVolumeClaimSpec{VolumeMode: &block},
 		}
-		mode, err := environmentclaims.ValidateCloneSource(env, testSourceClaim, blockClaim)
+		mode, err := environmentpvcs.ValidateCloneSource(env, testSourceClaim, blockClaim)
 		require.NoError(t, err)
 		assert.Equal(t, corev1.PersistentVolumeBlock, mode)
 	})
@@ -244,7 +244,7 @@ func TestBuildersAndCreate(t *testing.T) {
 		scheme := newTestScheme(t)
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-		claim := environmentclaims.New(env, environmentclaims.Inputs{
+		claim := environmentpvcs.New(env, environmentpvcs.Inputs{
 			Name:             "environment-dev-draft-2",
 			SourceClaimName:  "environment-dev-current-1",
 			VolumeMode:       corev1.PersistentVolumeBlock,
@@ -252,7 +252,7 @@ func TestBuildersAndCreate(t *testing.T) {
 			Annotations:      map[string]string{"example.io/digest": "abc"},
 		})
 
-		require.NoError(t, environmentclaims.Create(context.Background(), cl, env, claim))
+		require.NoError(t, environmentpvcs.Create(context.Background(), cl, env, claim))
 
 		stored := new(corev1.PersistentVolumeClaim)
 		require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(claim), stored))
@@ -260,17 +260,17 @@ func TestBuildersAndCreate(t *testing.T) {
 		assert.Equal(t, "dev", stored.Labels[workspacesv1alpha1.EnvironmentLabel])
 		assert.Equal(t, "abc", stored.Annotations["example.io/digest"])
 		assert.Equal(t, "topolvm", ptr.Deref(stored.Spec.StorageClassName, ""))
-		assert.Equal(t, corev1.PersistentVolumeBlock, environmentclaims.VolumeMode(stored))
+		assert.Equal(t, corev1.PersistentVolumeBlock, environmentpvcs.VolumeMode(stored))
 		require.NotNil(t, stored.Spec.DataSource)
 		assert.Equal(t, "environment-dev-current-1", stored.Spec.DataSource.Name)
 
-		duplicate := environmentclaims.New(env, environmentclaims.Inputs{
+		duplicate := environmentpvcs.New(env, environmentpvcs.Inputs{
 			Name:             "environment-dev-draft-2",
 			SourceClaimName:  "environment-dev-current-1",
 			VolumeMode:       corev1.PersistentVolumeBlock,
 			StorageClassName: "topolvm",
 		})
-		err := environmentclaims.Create(context.Background(), cl, env, duplicate)
+		err := environmentpvcs.Create(context.Background(), cl, env, duplicate)
 		require.Error(t, err)
 		assert.True(t, apierrors.IsAlreadyExists(err))
 	})
@@ -279,7 +279,7 @@ func TestBuildersAndCreate(t *testing.T) {
 		t.Parallel()
 
 		block := corev1.PersistentVolumeBlock
-		claim := environmentclaims.NewPrefix(ws, environmentclaims.PrefixInputs{
+		claim := environmentpvcs.NewPrefix(ws, environmentpvcs.PrefixInputs{
 			Name:            "ws-1-env-tools",
 			Revision:        2,
 			Materialization: workspacesv1alpha1.EnvironmentMaterializationClone,
@@ -297,7 +297,7 @@ func TestBuildersAndCreate(t *testing.T) {
 		require.NotNil(t, claim.Spec.DataSource)
 		assert.Equal(t, "environment-tools-current-2", claim.Spec.DataSource.Name)
 
-		rev, ok := environmentclaims.Revision(claim)
+		rev, ok := environmentpvcs.Revision(claim)
 		assert.True(t, ok)
 		assert.Equal(t, int64(2), rev)
 	})
@@ -305,7 +305,7 @@ func TestBuildersAndCreate(t *testing.T) {
 	t.Run("builds prefix replay claim without dataSource", func(t *testing.T) {
 		t.Parallel()
 
-		claim := environmentclaims.NewPrefix(ws, environmentclaims.PrefixInputs{
+		claim := environmentpvcs.NewPrefix(ws, environmentpvcs.PrefixInputs{
 			Name:            "ws-1-env-tools",
 			Revision:        5,
 			Materialization: workspacesv1alpha1.EnvironmentMaterializationReplay,
@@ -322,10 +322,10 @@ func TestBuildersAndCreate(t *testing.T) {
 func TestGettersOnNil(t *testing.T) {
 	t.Parallel()
 
-	assert.False(t, environmentclaims.IsBound(nil))
-	assert.False(t, environmentclaims.IsLost(nil))
-	assert.Equal(t, corev1.PersistentVolumeFilesystem, environmentclaims.VolumeMode(nil))
+	assert.False(t, environmentpvcs.IsBound(nil))
+	assert.False(t, environmentpvcs.IsLost(nil))
+	assert.Equal(t, corev1.PersistentVolumeFilesystem, environmentpvcs.VolumeMode(nil))
 
-	_, ok := environmentclaims.Revision(nil)
+	_, ok := environmentpvcs.Revision(nil)
 	assert.False(t, ok)
 }

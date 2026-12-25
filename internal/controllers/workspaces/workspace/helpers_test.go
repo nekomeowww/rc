@@ -44,7 +44,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -112,7 +112,7 @@ func environmentEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, 
 }
 
 func environmentVolumeClaim(environment *workspacesv1alpha1.WorkspaceEnvironment, name string, source string) *corev1.PersistentVolumeClaim {
-	return environmentclaims.New(environment, environmentclaims.Inputs{
+	return environmentpvcs.New(environment, environmentpvcs.Inputs{
 		Name:             name,
 		SourceClaimName:  source,
 		VolumeMode:       environment.Spec.Storage.VolumeModeOrDefault(),

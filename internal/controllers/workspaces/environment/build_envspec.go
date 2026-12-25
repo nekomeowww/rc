@@ -32,7 +32,7 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/report"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentbuild"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentrevision"
@@ -195,7 +195,7 @@ func startBuild(pass *environmentPass, prepared environmentbuild.Source) (reconc
 		return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonBuilding, "Deleting PVC %s, which an interrupted build left", claimName), pass.Delete(existing)
 	}
 
-	claim := environmentclaims.New(env, environmentclaims.Inputs{
+	claim := environmentpvcs.New(env, environmentpvcs.Inputs{
 		Name:             claimName,
 		VolumeMode:       pass.cfg.VolumeMode().ToValue(),
 		StorageClassName: pass.cfg.StorageClass().ToValue(),

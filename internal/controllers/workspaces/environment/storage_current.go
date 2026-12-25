@@ -24,7 +24,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
@@ -82,7 +82,7 @@ func observeCurrentClaim(pass *environmentPass, name string, claim *corev1.Persi
 		return reconcilex.Unhealthy(reasonVolumeClaimSpecChanged, "Changing committed Environment storage is not supported"), nil
 	}
 
-	if !environmentclaims.IsBound(claim) {
+	if !environmentpvcs.IsBound(claim) {
 		return observeUnboundClaim(pass, claim, "Current volume is provisioning")
 	}
 
@@ -136,7 +136,7 @@ func (p *StorageReadyPhase) Act(pass *environmentPass) (reconcilex.Observation, 
 	}
 
 	if claim == nil {
-		claim = environmentclaims.New(env, environmentclaims.Inputs{
+		claim = environmentpvcs.New(env, environmentpvcs.Inputs{
 			Name:             name,
 			VolumeMode:       pass.cfg.VolumeMode().ToValue(),
 			StorageClassName: pass.cfg.StorageClass().ToValue(),

@@ -33,8 +33,8 @@ import (
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
-	"github.com/nekomeowww/rc/internal/models/dockerclaims"
-	"github.com/nekomeowww/rc/internal/models/gpuclaimtemplates"
+	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
+	"github.com/nekomeowww/rc/internal/models/gpuresourceclaims"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
@@ -167,14 +167,14 @@ func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 		resolved.DockerClaimName = claimName
 
 	case dockerCfg.StorageClass != "":
-		adopted, err := dockerclaims.FindAdoptedWarmOf(ctx, kube, raw)
+		adopted, err := dockerpvcs.FindAdoptedWarmOf(ctx, kube, raw)
 		if err != nil {
 			return err
 		}
 
 		if adopted != nil {
 			podCfg.DataClaimName = adopted.Name
-			podCfg.BlockVolume = dockerclaims.IsBlockVolume(adopted)
+			podCfg.BlockVolume = dockerpvcs.IsBlockVolume(adopted)
 
 			break
 		}
@@ -214,7 +214,7 @@ func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live
 		// deterministic, and AlreadyExists reads the template again and checks its
 		// owner, so a stale cache cannot create it twice. Candidate to move to
 		// Pass.Create.
-		err := gpuclaimtemplates.Upsert(ctx, kube, raw, tmpl)
+		err := gpuresourceclaims.Upsert(ctx, kube, raw, tmpl)
 		if err != nil {
 			return err
 		}
@@ -224,7 +224,7 @@ func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live
 
 	// Without a superseded template there is nothing to collect, so the
 	// runtime Pod is not read live.
-	superseded, err := gpuclaimtemplates.FindSupersededOf(ctx, kube, raw, activeTemplateName)
+	superseded, err := gpuresourceclaims.FindSupersededOf(ctx, kube, raw, activeTemplateName)
 	if err != nil || len(superseded) == 0 {
 		return err
 	}
@@ -248,7 +248,7 @@ func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live
 		// Workspace controls whose name is not the active one are deleted, so any
 		// template of such a name is superseded, even one recreated after the cache
 		// read.
-		return gpuclaimtemplates.DeleteSupersededOf(ctx, kube, raw, activeTemplateName)
+		return gpuresourceclaims.DeleteSupersededOf(ctx, kube, raw, activeTemplateName)
 	}
 
 	return nil
@@ -260,7 +260,7 @@ func syncPersistentDockerPVC(
 	spec workspacesv1alpha1.PersistentStorageSpec,
 	dockerCfg workspaceobj.DockerConfig,
 ) (string, error) {
-	claimName := dockerclaims.PersistentName(ws)
+	claimName := dockerpvcs.PersistentName(ws)
 	if spec.StorageClassName == "" && dockerCfg.StorageClass != "" {
 		spec.StorageClassName = dockerCfg.StorageClass
 	}
@@ -277,7 +277,7 @@ func syncPersistentDockerPVC(
 		// NOTICE: raw create, with no expectation. The name is deterministic and
 		// AlreadyExists counts as success, so a stale cache cannot create it twice.
 		// Candidate to move to Pass.Create.
-		err = dockerclaims.Create(ctx, kube, ws, dockerclaims.NewPersistent(ws, claimName, spec))
+		err = dockerpvcs.Create(ctx, kube, ws, dockerpvcs.NewPersistent(ws, claimName, spec))
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return "", err
 		}
@@ -292,7 +292,7 @@ func syncPersistentDockerPVC(
 	if err != nil {
 		return "", err
 	}
-	if dockerclaims.IsBound(claim) {
+	if dockerpvcs.IsBound(claim) {
 		// NOTICE: raw resize patch of a spec field, which no Pass method writes. It
 		// patches to the target value, so a patch from a stale copy is idempotent.
 		_, _, err = workspaceobj.SyncPVCSize(ctx, kube, claim, spec.Size)
@@ -311,7 +311,7 @@ func syncEphemeralDockerPVC(
 	dockerCfg workspaceobj.DockerConfig,
 	podCfg *podspec.WorkspaceDockerPodConfig,
 ) error {
-	claimName := dockerclaims.EphemeralName(ws.Name)
+	claimName := dockerpvcs.EphemeralName(ws.Name)
 
 	claim, err := getCachedClaim(ctx, kube, ws.Namespace, claimName)
 	if err != nil {
@@ -319,14 +319,14 @@ func syncEphemeralDockerPVC(
 	}
 
 	if claim == nil {
-		claim = dockerclaims.NewEphemeral(ws, dockerCfg.StorageClass, dockerCfg.DefaultStorage, useBlockVolume)
+		claim = dockerpvcs.NewEphemeral(ws, dockerCfg.StorageClass, dockerCfg.DefaultStorage, useBlockVolume)
 
 		// NOTICE: raw create, with no expectation. The name is deterministic and
 		// AlreadyExists counts as success, so a stale cache cannot create it twice.
 		// Candidate to move to Pass.Create.
 		//
 		// A claim created by the last pass may not be in the cache yet.
-		err = dockerclaims.Create(ctx, kube, ws, claim)
+		err = dockerpvcs.Create(ctx, kube, ws, claim)
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
@@ -348,7 +348,7 @@ func syncEphemeralDockerPVC(
 	}
 
 	podCfg.DataClaimName = claimName
-	podCfg.BlockVolume = dockerclaims.IsBlockVolume(claim)
+	podCfg.BlockVolume = dockerpvcs.IsBlockVolume(claim)
 
 	return nil
 }
@@ -360,13 +360,13 @@ func ensureDockerPVCReady(
 	rejectTerminating bool,
 	waitMsg string,
 ) error {
-	if !dockerclaims.IsOwnedBy(claim, ws) {
+	if !dockerpvcs.IsOwnedBy(claim, ws) {
 		return conditions.Block(reasonDockerVolumeConflict, "PersistentVolumeClaim "+claim.Name+" exists but is not owned by this Workspace")
 	}
-	if rejectTerminating && dockerclaims.IsTerminating(claim) {
+	if rejectTerminating && dockerpvcs.IsTerminating(claim) {
 		return conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, "Previous ephemeral Docker PVC "+claim.Name+" is terminating")
 	}
-	if dockerclaims.IsBound(claim) {
+	if dockerpvcs.IsBound(claim) {
 		return nil
 	}
 

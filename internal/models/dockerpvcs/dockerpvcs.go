@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package dockerclaims provides stateless Kubernetes data access, pure getters,
+// Package dockerpvcs provides stateless Kubernetes data access, pure getters,
 // and PVC builders for Workspace persistent and ephemeral /var/lib/docker PVCs.
-package dockerclaims
+package dockerpvcs
 
 import (
 	"context"

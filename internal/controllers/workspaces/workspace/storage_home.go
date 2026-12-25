@@ -27,7 +27,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -119,11 +119,11 @@ func (p *StoragePhase) Observe(state *workspaceState) (reconcilex.Observation, e
 	}
 
 	switch {
-	case ws.Home == nil && homeclaims.NeedsProvisioning(raw):
+	case ws.Home == nil && homepvcs.NeedsProvisioning(raw):
 		state.home = homeToCreate
 		return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, homeProvisioningMessage), nil
 
-	case ws.Home == nil && homeclaims.RecoverableFromArchive(raw):
+	case ws.Home == nil && homepvcs.RecoverableFromArchive(raw):
 		state.home = homeArchived
 		ws.Plan.HomeClaimMissing = true
 
@@ -149,7 +149,7 @@ func (s *workspaceState) observeUnboundHome() (reconcilex.Observation, error) {
 
 	// Cancel the restore through the normal suspend path, which stops
 	// consumers before dropping the unbound PVC. Never initiate fallback.
-	if ws.DesiredSuspended() && homeclaims.RecoverableFromArchive(raw) &&
+	if ws.DesiredSuspended() && homepvcs.RecoverableFromArchive(raw) &&
 		archiveobj.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID) {
 		s.home = homeRestoreCancelled
 		return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, "Workspace home volume restore waits for the Workspace to run"), nil
@@ -299,7 +299,7 @@ func (p *StoragePhase) createHome(state *workspaceState) (reconcilex.Observation
 	sourceClaimName := ws.Plan.SourceClaimName
 	sourceSnapshotName := ""
 
-	if homeclaims.RecoverableFromArchive(raw) {
+	if homepvcs.RecoverableFromArchive(raw) {
 		sourceClaimName = ""
 
 		snapName, restoreSC := p.archiver.ResolveVolumeSnapshotRestore(ws)
@@ -311,7 +311,7 @@ func (p *StoragePhase) createHome(state *workspaceState) (reconcilex.Observation
 		}
 	}
 
-	claim := homeclaims.New(raw, homeclaims.Inputs{
+	claim := homepvcs.New(raw, homepvcs.Inputs{
 		Name:               claimName,
 		Storage:            storageSpec,
 		Image:              ws.Plan.Image,

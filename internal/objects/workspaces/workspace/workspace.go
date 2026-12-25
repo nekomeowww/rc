@@ -35,8 +35,8 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
-	"github.com/nekomeowww/rc/internal/models/homeclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
+	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	"github.com/nekomeowww/rc/internal/models/runtimedefinitions"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
@@ -101,7 +101,7 @@ func (ws *Workspace) RunnerImage() string {
 }
 
 func (ws *Workspace) HomeBound() bool {
-	return ws.Home != nil && homeclaims.IsBound(ws.Home)
+	return ws.Home != nil && homepvcs.IsBound(ws.Home)
 }
 
 func (ws *Workspace) PodOwned() bool {
@@ -145,13 +145,13 @@ func (ws *Workspace) ResolveRuntime(ctx context.Context, kube client.Reader, liv
 	// lost-volume or archived-volume handling without requiring the original
 	// Environment PVC to still exist.
 	if ws.Home == nil && ws.Plan.SourceClaimName != "" &&
-		homeclaims.NeedsProvisioning(ws.Raw) && !homeclaims.RecoverableFromArchive(ws.Raw) {
+		homepvcs.NeedsProvisioning(ws.Raw) && !homepvcs.RecoverableFromArchive(ws.Raw) {
 		sourceClaim, err := getCachedClaim(ctx, kube, ws.Plan.SourceEnvironment.Namespace, ws.Plan.SourceClaimName)
 		if err != nil {
 			return fmt.Errorf("get source PVC %s: %w", ws.Plan.SourceClaimName, err)
 		}
 
-		mode, err := environmentclaims.ValidateCloneSource(ws.Plan.SourceEnvironment, ws.Plan.SourceClaimName, sourceClaim)
+		mode, err := environmentpvcs.ValidateCloneSource(ws.Plan.SourceEnvironment, ws.Plan.SourceClaimName, sourceClaim)
 		if err != nil {
 			return err
 		}
@@ -159,13 +159,13 @@ func (ws *Workspace) ResolveRuntime(ctx context.Context, kube client.Reader, liv
 		ws.Plan.HomeVolume.CloneFrom = cfval.Inherited(mode)
 	}
 
-	if !ws.DesiredSuspended() && !ws.HomeBound() && homeclaims.RecoverableFromArchive(ws.Raw) {
+	if !ws.DesiredSuspended() && !ws.HomeBound() && homepvcs.RecoverableFromArchive(ws.Raw) {
 		mode, err := snapshotSourceMode(ctx, live, ws.Raw)
 		if err != nil {
 			return err
 		}
 		if mode != "" {
-			if ws.Home != nil && homeclaims.IsBlockVolume(ws.Home) != (mode == corev1.PersistentVolumeBlock) {
+			if ws.Home != nil && homepvcs.IsBlockVolume(ws.Home) != (mode == corev1.PersistentVolumeBlock) {
 				return conditions.Block(workspaceobj.ReasonIncompatibleRuntimeCapabilities,
 					fmt.Sprintf("Pending home PVC conflicts with snapshot volumeMode=%s", mode))
 			}
@@ -194,7 +194,7 @@ func (ws *Workspace) ApplyObservedHome() error {
 	ws.Plan.HomeClaimUID = ws.Home.UID
 	ws.Plan.HomeClaimUnbound = !ws.HomeBound()
 	ws.Plan.HomeBlockVolume = ws.Plan.RuntimeDef.HomeVolume.Effective == corev1.PersistentVolumeBlock
-	ws.Plan.HomeReadWriteOncePod = homeclaims.IsReadWriteOncePod(ws.Home)
+	ws.Plan.HomeReadWriteOncePod = homepvcs.IsReadWriteOncePod(ws.Home)
 
 	err := workspaceobj.PlanHomeEnvironmentMatch(ws.Home, ws.Plan)
 	if err != nil {

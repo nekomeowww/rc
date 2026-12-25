@@ -242,7 +242,7 @@ func TestVolumeClaimExpansion(t *testing.T) {
 
 		// ROOT CAUSE:
 		//
-		// loadHome checked the Home PVC's owner through homeclaims.FindOneOf,
+		// loadHome checked the Home PVC's owner through homepvcs.FindOneOf,
 		// dropped the checked object, and read the claim again by name. When
 		// the cache delivered a same-name replacement between the two reads,
 		// the second object was never checked, so a foreign PVC became the

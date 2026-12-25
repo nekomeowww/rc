@@ -46,7 +46,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/models/environmentclaims"
+	"github.com/nekomeowww/rc/internal/models/environmentpvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
@@ -223,7 +223,7 @@ func environmentVolumeClaim(
 	name string,
 	source string,
 ) *corev1.PersistentVolumeClaim {
-	return environmentclaims.New(environment, environmentclaims.Inputs{
+	return environmentpvcs.New(environment, environmentpvcs.Inputs{
 		Name:             name,
 		SourceClaimName:  source,
 		VolumeMode:       environment.Spec.Storage.VolumeModeOrDefault(),

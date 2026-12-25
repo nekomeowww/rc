@@ -571,6 +571,61 @@ func TestRunner(t *testing.T) {
 		require.NoError(t, <-stopErr, "the early Module did not get its own stop share")
 	})
 
+	// ROOT CAUSE:
+	//
+	// stopEntry bounded the waits for a pending start and for Serve but
+	// called Stop synchronously. A Stop that ignored its context, such as
+	// dataplane.IdentityModule closing its X.509 source, blocked stopAll:
+	// the Modules stopped after it never got their share and Run did not
+	// return.
+	//
+	// stopEntry now waits for Stop only within the Module's share and moves
+	// on when it overruns.
+	t.Run("moves on when a Module's Stop ignores its deadline", func(t *testing.T) {
+		t.Parallel()
+
+		const earlyName Name = "early"
+
+		log := new(eventLog)
+		release := make(chan struct{})
+
+		t.Cleanup(func() { close(release) })
+
+		stopErr := make(chan error, 1)
+
+		early := reg(log, earlyName, nil, func(m *fakeModule) {
+			m.stop = func(ctx context.Context) error {
+				stopErr <- ctx.Err()
+
+				return nil
+			}
+		})
+		early.StopTimeout = time.Second
+
+		blocking := reg(log, "blocking", []Name{earlyName}, func(m *fakeModule) {
+			m.stop = func(context.Context) error {
+				<-release
+
+				return nil
+			}
+		})
+		blocking.StopTimeout = 50 * time.Millisecond
+
+		runner := newTestRunner(t, []Registration{early, blocking}, WithStopTimeout(2*time.Second))
+		done := make(chan error, 1)
+
+		go func() { done <- runUntilSettled(t, runner) }()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run waited for a Stop that ignores its context past its stop share")
+		}
+
+		require.NoError(t, <-stopErr, "the early Module did not get its own stop share")
+	})
+
 	t.Run("ends the run when a required Module fails after Running", func(t *testing.T) {
 		t.Parallel()
 

@@ -67,7 +67,7 @@ func TestBlockMountProbe(t *testing.T) {
 	t.Run("reports a mount without a block device", func(t *testing.T) {
 		t.Parallel()
 
-		result := run(t, mountInfoRoot+"41 22 0:50 / "+dataRoot+" rw - tmpfs tmpfs rw\n")
+		result := run(t, mountInfoRoot+"41 22 0:50 / "+dataRoot+" rw - tmpfs none rw\n")
 
 		assert.Equal(t, ReasonCapabilityMissing, result.Reason)
 		assert.Contains(t, result.Message, "tmpfs mount on anonymous device 0:50")
@@ -76,7 +76,7 @@ func TestBlockMountProbe(t *testing.T) {
 	t.Run("reads the mount on top", func(t *testing.T) {
 		t.Parallel()
 
-		result := run(t, mountInfoRoot+mountInfoDockerData+"41 40 0:50 / "+dataRoot+" rw - tmpfs tmpfs rw\n")
+		result := run(t, mountInfoRoot+mountInfoDockerData+"41 40 0:50 / "+dataRoot+" rw - tmpfs none rw\n")
 
 		assert.Equal(t, ReasonCapabilityMissing, result.Reason)
 	})

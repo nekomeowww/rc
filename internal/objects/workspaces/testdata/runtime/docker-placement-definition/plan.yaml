@@ -56,7 +56,7 @@ resolution:
     features:
     - mode: Unprivileged
       name: docker
-    fingerprint: eb38a0c873a041199efcb6ad0cc6feb4e341c60b29c6df9bb2a5ab9ea481de43
+    fingerprint: d3e1bb436721e49a14541384bef01b33bd2b8661d08a8171161c3d63618bede7
 resourcePlan:
   resources: {}
 runtimeClassName: sysbox-runc

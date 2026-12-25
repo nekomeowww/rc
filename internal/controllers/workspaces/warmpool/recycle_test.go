@@ -87,19 +87,28 @@ func TestWorkspaceWarmPoolRecycleCompanions(t *testing.T) {
 	})
 }
 
-// failContainer records a terminated rc-kube container run on the warm Pod,
-// as the kubelet does after rc-kube wrote message and exited with exitCode.
-func (h *poolHarness) failContainer(pod *corev1.Pod, exitCode int32, message string) {
+// failContainer records a terminated rc-kube run of container on the warm
+// Pod, as the kubelet does after rc-kube wrote message and exited with
+// exitCode. The Docker sidecar is a restartable init container, so the kubelet
+// reports it in InitContainerStatuses.
+func (h *poolHarness) failContainer(pod *corev1.Pod, container string, exitCode int32, message string) {
 	h.t.Helper()
 
-	pod.Status.Phase = corev1.PodRunning
-	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:         podmanifest.RuntimeContainerName,
+	status := corev1.ContainerStatus{
+		Name:         container,
 		RestartCount: 1,
 		LastTerminationState: corev1.ContainerState{
 			Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode, Message: message},
 		},
-	}}
+	}
+
+	pod.Status.Phase = corev1.PodRunning
+	if container == podmanifest.DockerContainerName {
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{status}
+	} else {
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{status}
+	}
+
 	require.NoError(h.t, h.server.Status().Update(h.t.Context(), pod))
 }
 
@@ -113,31 +122,56 @@ func TestWorkspaceWarmPoolRecycleModuleFailure(t *testing.T) {
 			{Name: "supervisor", State: podmanifest.ModuleUnavailable, Reason: podmanifest.ReasonDependencyUnavailable},
 		},
 	}
+	dockerFailure := &podmanifest.ModuleReport{
+		Cause: "docker",
+		Modules: []podmanifest.ModuleStatus{
+			{Name: "docker", State: podmanifest.ModuleFailed, Reason: podmanifest.ReasonStartFailed, Message: "dockerd exited"},
+		},
+	}
 	clean := &podmanifest.ModuleReport{
 		Modules: []podmanifest.ModuleStatus{{Name: "supervisor", State: podmanifest.ModuleRunning}},
 	}
 
+	// ROOT CAUSE:
+	//
+	// requiredModuleFailed read only pod.Status.ContainerStatuses. The Docker
+	// sidecar is a restartable init container, so the kubelet reports its
+	// termination in InitContainerStatuses. A warm Pod whose docker Module
+	// failed its Probe or Start was kept and counted as capacity forever.
+	//
+	// The check now reads init container statuses too.
 	for _, tc := range []struct {
-		name     string
-		exitCode int32
-		message  string
-		replaced bool
+		name      string
+		container string
+		exitCode  int32
+		message   string
+		replaced  bool
 	}{
 		{
-			name:     "replaces a warm Pod whose rc-kube reports a required Module failure",
-			exitCode: 2,
-			message:  string(failure.EncodeTerminationMessage()),
-			replaced: true,
+			name:      "replaces a warm Pod whose rc-kube reports a required Module failure",
+			container: podmanifest.RuntimeContainerName,
+			exitCode:  2,
+			message:   string(failure.EncodeTerminationMessage()),
+			replaced:  true,
 		},
 		{
-			name:     "keeps a warm Pod whose rc-kube stopped cleanly",
-			exitCode: 0,
-			message:  string(clean.EncodeTerminationMessage()),
+			name:      "replaces a warm Pod whose Docker sidecar reports a required Module failure",
+			container: podmanifest.DockerContainerName,
+			exitCode:  2,
+			message:   string(dockerFailure.EncodeTerminationMessage()),
+			replaced:  true,
 		},
 		{
-			name:     "keeps a warm Pod whose termination message is a log tail",
-			exitCode: 1,
-			message:  "panic: runtime error",
+			name:      "keeps a warm Pod whose rc-kube stopped cleanly",
+			container: podmanifest.RuntimeContainerName,
+			exitCode:  0,
+			message:   string(clean.EncodeTerminationMessage()),
+		},
+		{
+			name:      "keeps a warm Pod whose termination message is a log tail",
+			container: podmanifest.RuntimeContainerName,
+			exitCode:  1,
+			message:   "panic: runtime error",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,7 +184,7 @@ func TestWorkspaceWarmPoolRecycleModuleFailure(t *testing.T) {
 			require.Len(t, pods, 1)
 
 			first := pods[0]
-			h.failContainer(&first, tc.exitCode, tc.message)
+			h.failContainer(&first, tc.container, tc.exitCode, tc.message)
 			h.reconcile()
 
 			pods = h.availablePods()

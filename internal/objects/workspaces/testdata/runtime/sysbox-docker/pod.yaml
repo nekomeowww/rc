@@ -11,7 +11,7 @@ spec:
   containers:
   - args:
     - --container=rc-kube
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjA5ODFkMmU0ZmQxY2EwY2IwNDgyYzNkODgzYmE5NDI3MjMwN2M4MDQ5NTIwNDUxZTc1MDNlNTczN2NhYTFmODEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjRhNjYxZTg2YzQ1MDU0NDc3ZDU0ZWQxMzg1N2Y4MTVhYjA4NDlmOTAxMjI5NzZiMmFkNzdhNTdhYTk2Y2I3MGEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
     - --socket
     - /run/rc/rc-kube.sock
     - --state-dir
@@ -82,7 +82,7 @@ spec:
   initContainers:
   - args:
     - --container=docker
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjA5ODFkMmU0ZmQxY2EwY2IwNDgyYzNkODgzYmE5NDI3MjMwN2M4MDQ5NTIwNDUxZTc1MDNlNTczN2NhYTFmODEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjRhNjYxZTg2YzQ1MDU0NDc3ZDU0ZWQxMzg1N2Y4MTVhYjA4NDlmOTAxMjI5NzZiMmFkNzdhNTdhYTk2Y2I3MGEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
     - --
     - docker-init
     - --

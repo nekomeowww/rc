@@ -19,6 +19,7 @@ package workspacectrl
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1240,6 +1241,68 @@ func TestRuntimeDecision(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeDefinitionAdvanced, outdated.Reason)
 		assert.Contains(t, outdated.Message, "keeps running")
 		assert.Empty(t, drainEvents(recorder))
+	})
+
+	// ROOT CAUSE:
+	//
+	// Decision R1 of the Pod Modules design added docker.lazy, a manager
+	// config setting of the Pod Manifest, to the Pod plan fingerprint
+	// (ComputePlanFingerprint) only. The Resolved Runtime fingerprint that
+	// decides the update policy did not cover it, so a lazy-only change
+	// resolved to Keep while the Pod plan fingerprint changed, and
+	// replaceOutdatedPod replaced the idle Pod although its RuntimeDefinition
+	// says Pin.
+	//
+	// The Resolved Runtime fingerprint now covers the manager config settings
+	// the Pod Manifest carries, so the change is Outdated and Pin keeps the
+	// Pod.
+	t.Run("keeps a pinned Pod when a manager config setting of the Pod Manifest changes", func(t *testing.T) {
+		t.Parallel()
+
+		docker := func(lazy bool) func(*managerconfig.ManagerConfig) {
+			return func(cfg *managerconfig.ManagerConfig) {
+				cfg.Docker.RuntimeClass = "sysbox-runc"
+				cfg.Docker.Lazy = new(lazy)
+				cfg.Defaults.Workspace.Docker = &managerconfig.DockerDefaults{Enabled: new(true)}
+			}
+		}
+
+		fixture := newRuntimeRecoveryFixture(t, docker(false))
+		require.NoError(t, fixture.client.Create(fixture.ctx, k8stest.AcceptRuntimeDefinition(&configsv1alpha1.RuntimeDefinition{
+			Name:       "pinned",
+			Generation: 1,
+			Spec: configsv1alpha1.RuntimeDefinitionSpec{
+				UpdatePolicy: configsv1alpha1.RuntimeDefinitionUpdatePolicyPin,
+			},
+		})))
+		fixture.setPodReady(t, "pinned-runtime")
+		fixture.reconcile(t)
+
+		require.NotNil(t, fixture.workspace.Status.Runtime)
+		require.NotNil(t, fixture.workspace.Status.Runtime.Definition, "the pinned definition is recorded")
+		require.Equal(t, "pinned", fixture.workspace.Status.Runtime.Definition.Name)
+		require.Equal(t, metav1.ConditionFalse, condition(t, fixture, workspacesv1alpha1.WorkspaceConditionOutdated).Status)
+		require.True(t, slices.ContainsFunc(fixture.pod.Spec.InitContainers, func(c corev1.Container) bool {
+			return c.Name == podspec.DockerContainerName
+		}), "the Pod runs the Docker sidecar")
+
+		recorded := fixture.workspace.Status.Runtime.DeepCopy()
+		fixture.reconciler.Config = newTestManagerConfigStore(t, docker(true))
+		fixture.restart()
+
+		for range 2 {
+			fixture.reconcile(t)
+		}
+
+		pod, found := currentPod(t, fixture)
+		require.True(t, found, "a pinned Pod keeps running")
+		assert.Equal(t, fixture.pod.UID, pod.UID)
+		assert.Equal(t, recorded, fixture.workspace.Status.Runtime, "a pinned Pod keeps its recorded runtime")
+
+		outdated := condition(t, fixture, workspacesv1alpha1.WorkspaceConditionOutdated)
+		assert.Equal(t, metav1.ConditionTrue, outdated.Status)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeDefinitionAdvanced, outdated.Reason)
+		assert.Contains(t, outdated.Message, "keeps running")
 	})
 
 	t.Run("holds a running Pod when resolution fails", func(t *testing.T) {

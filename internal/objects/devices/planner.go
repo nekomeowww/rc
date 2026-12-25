@@ -179,7 +179,6 @@ func resolveRuntimeDefinition(
 		HasResourceClaims: ctx.HasResourceClaims,
 		Scheduling:        cfg.Pod,
 		SchedulingPath:    spec.Child("pod"),
-		SettingsDigest:    settingsDigest,
 	}
 
 	if ctx.HasGPU {
@@ -190,11 +189,21 @@ func resolveRuntimeDefinition(
 		})
 	}
 
+	// The Device entry joins the plan fingerprint, so a change to its
+	// settings follows the update policy (decision R1 of the Pod Modules
+	// design). A nil Settings leaves the fingerprint of a Pod that runs its
+	// image entrypoint unchanged.
+	var settings any
+	if settingsDigest != "" {
+		settings = settingsDigest
+	}
+
 	return runtimedefinition.Resolve(runtimedefinition.Input{
 		Workload:    workload,
 		Preset:      runtimedef.ResolveDefault(ctx.RuntimeClass),
 		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
 		Current:     current,
+		Settings:    settings,
 	})
 }
 

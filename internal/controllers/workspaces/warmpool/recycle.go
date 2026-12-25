@@ -107,10 +107,13 @@ func recycle(run *pass) (reconcilex.Observation, error) {
 
 // requiredModuleFailed reports whether a container of pod last exited
 // non-zero with a Module table that names the required Module that ended the
-// run. Termination messages that are not a Module table, such as a log tail,
-// are ignored.
+// run. Init container statuses count too, because the Docker sidecar is a
+// restartable init container. Termination messages that are not a Module
+// table, such as a log tail, are ignored.
 func requiredModuleFailed(pod *corev1.Pod) bool {
-	return slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+	statuses := slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses)
+
+	return slices.ContainsFunc(statuses, func(status corev1.ContainerStatus) bool {
 		terminated := status.State.Terminated
 		if terminated == nil {
 			terminated = status.LastTerminationState.Terminated

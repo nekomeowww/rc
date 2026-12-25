@@ -564,21 +564,6 @@ func TestResolveFingerprint(t *testing.T) {
 		assert.NotEqual(t, first.Plan.Fingerprint, changed.Plan.Fingerprint)
 	})
 
-	t.Run("changes with the workload settings digest", func(t *testing.T) {
-		t.Parallel()
-
-		first := resolve(workspace(""), newDef("pool", withPod(placement)))
-
-		settings := workspace("")
-		settings.SettingsDigest = "settings-a"
-		withSettings := resolve(settings, newDef("pool", withPod(placement)))
-
-		settings.SettingsDigest = "settings-b"
-		otherSettings := resolve(settings, newDef("pool", withPod(placement)))
-
-		assert.NotEqual(t, first.Plan.Fingerprint, withSettings.Plan.Fingerprint)
-		assert.NotEqual(t, withSettings.Plan.Fingerprint, otherSettings.Plan.Fingerprint)
-	})
 }
 
 func TestResolveChangeSafety(t *testing.T) {
@@ -653,6 +638,37 @@ func TestResolveChangeSafety(t *testing.T) {
 
 		assert.Equal(t, runtimedefinition.ActionPin, decision.Action)
 		assert.True(t, decision.Outdated())
+	})
+
+	t.Run("applies the update policy when a setting outside the definition changes", func(t *testing.T) {
+		t.Parallel()
+
+		type settings struct{ Lazy bool }
+
+		for policy, want := range map[configsv1alpha1.RuntimeDefinitionUpdatePolicy]runtimedefinition.Action{
+			configsv1alpha1.RuntimeDefinitionUpdatePolicyPin:             runtimedefinition.ActionPin,
+			configsv1alpha1.RuntimeDefinitionUpdatePolicyReplaceWhenIdle: runtimedefinition.ActionReplaceWhenIdle,
+		} {
+			def := newDef("pool", placement("a"), withPolicy(policy))
+			resolveSettings := func(current runtimedefinition.Current, settings any) runtimedefinition.Decision {
+				return runtimedefinition.Resolve(runtimedefinition.Input{
+					Workload:    workspace(""),
+					Preset:      runtimedef.ResolveDefault(""),
+					Definitions: runtimedefinition.NewDefinitions([]configsv1alpha1.RuntimeDefinition{def}),
+					Current:     current,
+					Settings:    settings,
+				})
+			}
+
+			recorded := resolveSettings(runtimedefinition.Current{}, settings{Lazy: false}).Runtime()
+			current := runtimedefinition.Current{HasPod: true, Recorded: recorded}
+
+			assert.Equal(t, runtimedefinition.ActionKeep, resolveSettings(current, settings{Lazy: false}).Action, policy)
+
+			decision := resolveSettings(current, settings{Lazy: true})
+			assert.Equal(t, want, decision.Action, policy)
+			assert.True(t, decision.Outdated(), policy)
+		}
 	})
 
 	t.Run("pins when the winner changes and either side pins", func(t *testing.T) {

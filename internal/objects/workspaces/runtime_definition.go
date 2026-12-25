@@ -47,16 +47,18 @@ type runtimeDefinitionInput struct {
 	// Kind names the workload in rejection messages.
 	Kind string
 
-	OS                   corev1.OSName
-	NodeSelector         map[string]string
-	Tolerations          []corev1.Toleration
-	Affinity             *corev1.Affinity
-	Docker               *DockerConfig // nil when the target does not request Docker.
-	GPU                  managerconfig.GPUConfig
-	PodCertificateSigner string
-	HomeVolume           homeVolumeInput
-	DataPlaneEnabled     bool
-	RuntimeDefinitions   []configsv1alpha1.RuntimeDefinition
+	OS           corev1.OSName
+	NodeSelector map[string]string
+	Tolerations  []corev1.Toleration
+	Affinity     *corev1.Affinity
+	Docker       *DockerConfig // nil when the target does not request Docker.
+	GPU          managerconfig.GPUConfig
+	// DataPlane is the manager config of the Data Plane. Its signer selects
+	// the dataPlane Feature mode when DataPlaneEnabled is set.
+	DataPlane          managerconfig.DataPlaneConfig
+	HomeVolume         homeVolumeInput
+	DataPlaneEnabled   bool
+	RuntimeDefinitions []configsv1alpha1.RuntimeDefinition
 	// Current is what the workload has now: whether it has a Pod and the
 	// Resolved Runtime it recorded. Warm pools leave it empty.
 	Current runtimedefinition.Current
@@ -221,7 +223,63 @@ func (in runtimeDefinitionInput) decide() runtimedefinition.Decision {
 		Definitions: runtimedefinition.NewDefinitions(in.RuntimeDefinitions),
 		Gates:       in.gates(),
 		Current:     in.Current,
+		Settings:    in.manifestSettings(),
 	})
+}
+
+// manifestSettings returns the manager config settings that the Feature
+// renderers write into the Pod Manifest of the workload, or nil when it
+// requests neither Docker nor the Data Plane. Decision R1 of the Pod Modules
+// design makes them plan fingerprint inputs, so a change to them follows the
+// RuntimeDefinition update policy: Pin keeps the Pod and reports Outdated.
+// Settings that the Workspace spec decides, such as the SSH listener, are not
+// here; a spec change replaces an idle Pod under any policy.
+//
+// NOTICE: a warm pool and the Workspaces that claim its Pods must return
+// equal settings, because the manifest fingerprint is the plan fingerprint.
+// Only the Docker part applies to warm pools: a Workspace with a Data Plane
+// is not eligible for one.
+//
+//nolint:tagliatelle // the fingerprint keeps its Go field names
+func (in runtimeDefinitionInput) manifestSettings() any {
+	type dockerSettings struct {
+		Lazy              bool   `json:",omitempty"`
+		RegistryMirror    string `json:",omitempty"`
+		StorageVolumeMode string `json:",omitempty"`
+	}
+
+	type dataPlaneSettings struct {
+		GatewaySPIFFEID      string `json:",omitempty"`
+		SPIFFESocketDir      string `json:",omitempty"`
+		PodCertificateSigner string `json:",omitempty"`
+	}
+
+	settings := struct {
+		Docker    *dockerSettings    `json:",omitempty"`
+		DataPlane *dataPlaneSettings `json:",omitempty"`
+	}{}
+
+	if in.Docker != nil {
+		settings.Docker = &dockerSettings{
+			Lazy:              in.Docker.Lazy,
+			RegistryMirror:    in.Docker.RegistryMirror,
+			StorageVolumeMode: in.Docker.StorageVolumeMode,
+		}
+	}
+
+	if in.DataPlaneEnabled {
+		settings.DataPlane = &dataPlaneSettings{
+			GatewaySPIFFEID:      strings.TrimSpace(in.DataPlane.GatewaySPIFFEID),
+			SPIFFESocketDir:      strings.TrimSpace(in.DataPlane.SPIFFESocketDir),
+			PodCertificateSigner: strings.TrimSpace(in.DataPlane.PodCertificateSigner),
+		}
+	}
+
+	if settings.Docker == nil && settings.DataPlane == nil {
+		return nil
+	}
+
+	return settings
 }
 
 // workload builds the resolver's view of the Workspace or warm pool.
@@ -264,7 +322,7 @@ func (in runtimeDefinitionInput) workload() runtimedefinition.Workload {
 		// The Pod mounts a PodCertificate projection when a signer is
 		// configured and the SPIFFE CSI driver otherwise.
 		mode := runtimedef.SPIFFEModeCSI
-		if strings.TrimSpace(in.PodCertificateSigner) != "" {
+		if strings.TrimSpace(in.DataPlane.PodCertificateSigner) != "" {
 			mode = runtimedef.SPIFFEModePodCertificate
 		}
 
@@ -334,13 +392,13 @@ func RuntimeDefinitionMatchesAnyNamespace(namespace string, defs ...*configsv1al
 // placement requirements and constraints from existing or cloned homes.
 func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDefinition) runtimeDefinitionInput {
 	in := runtimeDefinitionInput{
-		Kind:                 "WorkspaceWarmPool",
-		OS:                   corev1.Linux,
-		EvalContext:          cfg.RuntimeContext(),
-		HomeVolume:           homeVolumeInput{Requested: cfg.HomeVolumeMode()},
-		RuntimeDefinitions:   defs,
-		GPU:                  cfg.Effective.GPU,
-		PodCertificateSigner: cfg.Effective.DataPlane.PodCertificateSigner,
+		Kind:               "WorkspaceWarmPool",
+		OS:                 corev1.Linux,
+		EvalContext:        cfg.RuntimeContext(),
+		HomeVolume:         homeVolumeInput{Requested: cfg.HomeVolumeMode()},
+		RuntimeDefinitions: defs,
+		GPU:                cfg.Effective.GPU,
+		DataPlane:          cfg.Effective.DataPlane,
 	}
 	if cfg.DockerEnabled().ToValue() {
 		in.Docker = &cfg.Docker

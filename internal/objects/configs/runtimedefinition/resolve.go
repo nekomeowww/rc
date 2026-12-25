@@ -84,6 +84,13 @@ type Input struct {
 	Gates []Gate
 	// Current is what the workload has now.
 	Current Current
+	// Settings are the JSON-encodable workload settings outside the
+	// definition that its Pod still carries, such as the manager config
+	// values the Feature renderers write into the Pod Manifest. They join
+	// the plan fingerprint, so a change to them follows the update policy
+	// like a definition change (decision R1 of the Pod Modules design). Nil
+	// adds nothing to the fingerprint.
+	Settings any
 }
 
 // Current is the workload's state that the change-safety rules read.
@@ -330,15 +337,15 @@ func resolvePlan(in Input, candidates []*Definition) (*Plan, *Rejection) {
 		RuntimeClassName string
 		Definition       runtimedef.Definition
 		Features         []runtimedef.EnabledFeature
-		// Settings is omitted when empty, so a workload without manifest
-		// settings keeps its fingerprint.
-		Settings string `json:",omitempty"` //nolint:tagliatelle // the fingerprint keeps its Go field names
+		// Settings is omitted when nil, so workloads without settings keep
+		// their fingerprint.
+		Settings any `json:",omitempty"` //nolint:tagliatelle // the fingerprint keeps its Go field names
 	}{
 		RendererVersion:  RendererVersion,
 		RuntimeClassName: plan.RuntimeClassName,
 		Definition:       plan.Definition,
 		Features:         plan.Features,
-		Settings:         in.Workload.SettingsDigest,
+		Settings:         in.Settings,
 	})
 	if err != nil {
 		// NOTICE: the plan holds only JSON-safe Kubernetes value types, so

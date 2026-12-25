@@ -17,4 +17,7 @@ Do not report:
 - Values meant for a field whose type an external framework or API owns and declares as a primitive, where a named type would only add conversions at every use.
 - Uses of a set declared in another file. Report the declaration instead.
 - Generated code and tests.
+- Kubernetes condition type, condition reason, and event reason constants. `metav1.Condition` and Events take plain strings by convention.
+- Value sets used inside one package only, or only by tests.
+- A change that needs a field to change type when that field is a plain `string` in an API type.
 """

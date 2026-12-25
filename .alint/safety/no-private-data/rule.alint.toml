@@ -24,6 +24,7 @@ Do not report:
 - Generic, reproducible names that the repository's own scripts or manifests create, such as a kind cluster name in a Makefile target, a default namespace like `<project>-system`, or `$PWD/bin/...` tool paths.
 - Users, paths, and directories that the product itself defines inside its own runtime images and Pods.
 - Generic role descriptions that name no specific environment, and hardware or software versions without a machine name.
+- The path of the reviewed file itself as the linter receives it, such as a checkout location under a home directory. Judge only what the file contains.
 
 Synthetic values that tests and examples make up, such as short sequential or descriptive names, are not findings. If you cannot tell whether a value is real, report it only when it looks copied from a real environment, and say that you are unsure.
 """

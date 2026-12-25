@@ -25,4 +25,6 @@ Do not report:
 - Errors, messages, or logs that only might contain a secret: an error returned by an API call, a wrapped error, a command's exit message, or a status message built from non-secret fields. Speculation that a value could hold a secret is not a finding.
 - Writing a secret value into a Kubernetes Secret, a secret mount, or a private runtime file: that is the intended channel.
 - Tests with fake values.
+- Text that could hold a secret only in theory. Report only when a named secret source (Secret data, a token, a password, a key, or an environment variable read from a Secret) visibly reaches the sink.
+- A secret handed to the component that needs it, such as a volume mount, a process environment, a dial credential, or the caller that requested it.
 """

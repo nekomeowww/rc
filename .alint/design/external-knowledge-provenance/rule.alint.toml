@@ -18,4 +18,6 @@ Do not report:
 - Explanatory prose comments (`NOTICE:`, `WORKAROUND:`) describing runtime behavior rather than defining hard-coded external constants, binary layouts, or copied tables.
 - Constants or blocks that already have a pinned permalink or specification/man-page citation directly above them.
 - Generated code and tests.
+- The project's own constants, condition reasons, labels, and metric names.
+- Kubernetes and standard library typed values and well-known limits, such as `corev1` constants, signal numbers, or the 65535 port limit.
 """

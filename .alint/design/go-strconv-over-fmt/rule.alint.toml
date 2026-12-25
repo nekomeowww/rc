@@ -21,5 +21,7 @@ Do not report (these stay in `fmt`):
 - A constant message with no verbs at all, such as `fmt.Errorf("name must not be empty")`; perfsprint reports those.
 - `fmt.Fprintf`, `fmt.Printf`, `fmt.Fprintln`, and other writer or print functions; logging calls; `t.Errorf` and other test helpers.
 - Generated code and tests.
+- Calls whose callee is not in package `fmt`, such as printf-style wrappers like `Unhealthy(reason, format, args...)`.
+- Format strings with text around the verb, several verbs, or `%q`, `%v`, or `%w`.
 Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "no finding applies", no explanations of why a call is allowed.
 """

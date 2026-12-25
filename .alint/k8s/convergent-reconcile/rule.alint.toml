@@ -26,4 +26,7 @@ Do not report:
 - A status field set in memory and written at the end of the pass, unless you can name a side effect after it in the same pass whose crash would lose a fact the cluster cannot give back.
 - When the reviewed file is a controller or helper: the framework's end-of-pass status write and expectation bookkeeping, which you judge only when you review the framework's own files. Choices explained by a nearby `NOTICE:` comment.
 - Generated code and tests.
+- An `Update` of an object read in the same pass. It sends the resourceVersion, which is an optimistic lock.
+- A return right after `Pass.Delete`. The next pass reads the object as terminating.
+- A write whose name is deterministic, or whose effect the next pass reads and repeats safely.
 """

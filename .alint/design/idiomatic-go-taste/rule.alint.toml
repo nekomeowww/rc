@@ -25,4 +25,7 @@ Do not report:
 - Standard observability, transport, or request-identity metadata in `context.Context` (loggers, OpenTelemetry spans/baggage, request/trace IDs, auth principals, HTTP/gRPC metadata).
 - Hand-written collection loops and `lo` replacements: a separate rule owns them.
 - Generated code and tests.
+- Small single-use helpers that name a step or a domain value. Extracting them is a readability choice.
+- Factory shapes that a framework in this repository requires, such as reconcilex phase constructors and module builders that return a constructor function.
+- A value returned together with an error on purpose, when the doc comment says the partial value is meaningful.
 """

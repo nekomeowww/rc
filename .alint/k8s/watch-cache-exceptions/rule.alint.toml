@@ -21,4 +21,6 @@ Do not report:
 - Patches of the reconciled object's metadata or spec (annotations, finalizers, holder sets), and calls to helpers defined in another file whose kind of write you cannot see.
 - Returning an error so that the framework retries with backoff.
 - The reconcile framework's own implementation of these primitives, generated code, and tests.
+- A helper named `...Live`, or one that takes the reader as a parameter. Its signature states the uncached read, and its caller carries the reason.
+- A cached read through the manager client, `Pass.Get`, or `Pass.List`.
 """

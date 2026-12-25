@@ -177,6 +177,7 @@ during that work and were left open:
 | Release builds carry no version. | `.goreleaser.yaml` builds `rcctl` without `-ldflags -X github.com/nekomeowww/rc/internal/version.Version=...`. The `Makefile` Windows targets build `rcctl.exe` and `rc-kube.exe` without it. The container images set it in their Dockerfiles. | Add the same `-X` flag to both. |
 | A runtime Pod stuck before it starts (for example an init container in `ImagePullBackOff`) reports only "Workspace runtime Pod is starting" until a timeout. | `internal/controllers/workspaces/workspace/phase_runtime.go` (`startingMessage`); `RuntimePodDiagnosis` in `internal/objects/workspaces/runtime_plan.go` reads container waiting reasons but runs only for a terminal Pod. Same on `main`. | Append waiting reasons such as `ImagePullBackOff`, `ErrImagePull`, and `CreateContainerConfigError` to the starting message. |
 | A PodCertificate Workspace on a node whose kubelet cannot project `ClusterTrustBundle` volumes never starts. | The Pod stays in `PodInitializing` with `FailedMount ... ClusterTrustBundle projection is not supported`. | The Workspace Plan cannot see node kubelet support. Consider a node label or Runtime Definition capability, or a clear Workspace condition for this mount error. |
+| A WorkspaceWarmPool can leave an orphan Home or Docker PVC after a crash. The PVC names come from a new Pod name that is not recorded until the Pod exists. | `internal/controllers/workspaces/warmpool/replicas_ready.go` (`createReplica`). Same shape on `main`. | Record the replica name before the first create, or derive PVC names from a stable key so the next pass adopts or deletes them. |
 
 ## Debt
 
@@ -188,3 +189,8 @@ during that work and were left open:
 | The strconv alint rule is a model-based check and is noisy. A deterministic analyzer would be exact. | `.alint/design/go-strconv-over-fmt`. |
 | Six test functions use underscore names. `AGENTS.md` asks for the case in `t.Run`. | `grep -rn 'func Test[A-Za-z0-9]*_' --include='*_test.go'` (metrics tests). |
 | The golden runtime tests have no NVProxy or HAMi vGPU case. | `internal/objects/workspaces/testdata/runtime/`. |
+| `SyncPVCSize` repeats the resize logic of `volumeclaim.EnsureSize`. | `internal/objects/workspaces/resize_sync.go`, `pkg/k8s/volumeclaim/resize.go`. |
+| The Workspace aggregate parses the devices manifest with an anonymous struct, while `internal/objects/devices` already owns that shape. | `internal/objects/workspaces/workspace/workspace.go`. |
+| The device and Workspace WarmPool helpers each have a private Pod volume to PVC name lookup. | `internal/objects/devices/warmpool.go`, `internal/objects/workspaces/warmpool.go`. |
+| The reconcilex Hook wiring is proven by unit tests and a source scan of `cmd/rc-manager`, not on a running manager. Staging sets no `OTEL_*` exporter. | `cmd/rc-manager/main_test.go`, `internal/metrics/reconcile.go`. A Kind run with `OTEL_METRICS_EXPORTER=prometheus` would show `rc.reconcile.phase.*`. |
+| The alint scan suggested `lo.Map` and `lo.Filter` in about ten loops. They were left as loops; each is short and some return early. | `.agents/polish-repo/2026-12-25/alint-scan-triage.md`. |

@@ -389,6 +389,72 @@ func TestWarmPodMatchesPlan(t *testing.T) {
 		assert.False(t, WarmPodMatchesPlan(buildWarmPod(t, &other), plan))
 	})
 
+	// ROOT CAUSE:
+	//
+	// WarmPodMatchesPlan compared only the manifest fingerprint and the
+	// x86sim settings. A warm Pod whose manifest served the lifecycle
+	// listener on another port, read another token file, or did not
+	// auto-start matched, and the Device that claimed it then failed its
+	// lifecycle RPCs against the expected port.
+	//
+	// The matcher now compares the whole manifest, without the settings of a
+	// warm Pod (hardware listener and pause-when-ready).
+	t.Run("rejects a warm Pod whose lifecycle settings differ", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+
+		changes := map[string]func(device *podmanifest.Device){
+			"lifecycle listener": func(device *podmanifest.Device) {
+				device.InternalListen = ":44000"
+			},
+			"lifecycle token file": func(device *podmanifest.Device) {
+				device.InternalTokenFile = "/run/other/token"
+			},
+			"auto-start": func(device *podmanifest.Device) {
+				device.AutoStart = false
+				device.PauseWhenReady = false
+			},
+		}
+
+		for name, change := range changes {
+			pod := buildWarmPod(t, plan)
+			manifest, err := DecodeManifest(pod)
+			require.NoError(t, err)
+
+			change(manifest.Device)
+
+			encoded, err := podmanifest.Encode(manifest)
+			require.NoError(t, err)
+
+			pod.Spec.Containers[0].Args[1] = "--" + podmanifest.ManifestFlag + "=" + encoded
+
+			assert.False(t, WarmPodMatchesPlan(pod, plan), name)
+		}
+	})
+
+	t.Run("matches a warm Pod with its own hardware listener and pause-when-ready", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+		pod, err := BuildPod(
+			testNamespace,
+			"rc-device-claimed",
+			"rc-device-claimed-state",
+			"rc-device-claimed-internal-token",
+			"rc-device-claimed-token",
+			plan,
+			nil,
+			map[string]string{
+				AnnotationPoolKeyDigest: plan.PoolKeyDigest,
+			},
+			false,
+		)
+		require.NoError(t, err)
+
+		assert.True(t, WarmPodMatchesPlan(pod, plan))
+	})
+
 	t.Run("matches a Pod without a manifest when the plan renders none", func(t *testing.T) {
 		t.Parallel()
 

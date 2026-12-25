@@ -693,8 +693,9 @@ Nothing else changes. Given `--features` (the JSON of
     appends the one line of `podmanifest.DescribeTermination`, which
     `RuntimePodDiagnosis` also uses.
   - A Device claims, and a DeviceWarmPool keeps, only a warm Pod whose pool
-    key and Pod Manifest match the plan (`WarmPodMatchesPlan`): equal
-    fingerprint and `x86Sim` settings. The hardware listener and
+    key and Pod Manifest match the plan (`WarmPodMatchesPlan`): an equal
+    manifest, lifecycle listener and token path included. The hardware
+    listener and
     `pauseWhenReady` are settings of the warm Pod, not of the plan, so they
     are not compared.
   - A Device whose plan enables the gpu Feature also gets a `gpu` entry with

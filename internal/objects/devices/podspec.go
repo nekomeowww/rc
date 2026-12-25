@@ -476,10 +476,9 @@ func DescribeModuleFailure(pod *corev1.Pod) string {
 }
 
 // WarmPodMatchesPlan reports whether the warm Pod runs what plan decides:
-// its pool key is the plan's, and its Pod Manifest carries the plan
-// fingerprint and the x86sim driver settings a Device Pod of plan gets. The
-// hardware listener and pause-when-ready are settings of the warm Pod, not of
-// the plan, so they are not compared. A Pod rendered before the device
+// its pool key is the plan's, and its Pod Manifest is the one a Device Pod of
+// plan gets. The hardware listener and pause-when-ready are settings of the
+// warm Pod, not of the plan, so they are not compared. A Pod rendered before the device
 // Module has no manifest and does not match a plan that renders one.
 func WarmPodMatchesPlan(pod *corev1.Pod, plan *RuntimePlan) bool {
 	if pod.Annotations[AnnotationPoolKeyDigest] != plan.PoolKeyDigest {
@@ -498,9 +497,17 @@ func WarmPodMatchesPlan(pod *corev1.Pod, plan *RuntimePlan) bool {
 		return want == nil && got == nil
 	case got.Device == nil:
 		return false
-	default:
-		return got.Fingerprint == want.Fingerprint && equality.Semantic.DeepEqual(got.Device.X86Sim, want.Device.X86Sim)
 	}
+
+	device := *got.Device
+	device.HardwareListen = ""
+	device.HardwareTokenFile = ""
+	device.PauseWhenReady = false
+
+	normalized := *got
+	normalized.Device = &device
+
+	return equality.Semantic.DeepEqual(&normalized, want)
 }
 
 // BuildService builds the ClusterIP Service exposing ONLY the Device's

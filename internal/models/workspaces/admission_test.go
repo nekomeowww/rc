@@ -22,7 +22,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +54,17 @@ func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Worksp
 	}
 
 	return scheme, workspace, process
+}
+
+// closeAdmissionFence persists a closed execution admission fence the way the
+// Workspace controller's write-ahead does, leaving workspace at the returned
+// resourceVersion.
+func closeAdmissionFence(t *testing.T, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace) {
+	t.Helper()
+
+	before := workspace.DeepCopy()
+	workspace.Status.ExecutionAdmissionClosed = true
+	require.NoError(t, kubeClient.Status().Patch(context.Background(), workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 }
 
 func TestAdmission(t *testing.T) {
@@ -109,25 +119,9 @@ func TestAdmission(t *testing.T) {
 
 		stale := workspace.DeepCopy()
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
-		require.NoError(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace))
+		closeAdmissionFence(t, kubeClient, workspace)
 
 		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, stale, process), workspacesmodel.ErrAdmissionClosed, "the live read wins over a stale copy")
-	})
-
-	t.Run("reopening cancels prepared delete and survives restart", func(t *testing.T) {
-		t.Parallel()
-
-		scheme, workspace, process := admissionObjects(t)
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace, process).Build()
-		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
-
-		require.NoError(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace))
-
-		preparedDelete := client.Preconditions{UID: &workspace.UID, ResourceVersion: &workspace.ResourceVersion}
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process), workspacesmodel.ErrAdmissionClosed)
-		require.NoError(t, workspacesmodel.ReopenAdmission(context.Background(), kubeClient, kubeClient, workspace))
-		require.NoError(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process))
-		require.True(t, apierrors.IsConflict(kubeClient.Delete(context.Background(), workspace, preparedDelete)))
 	})
 
 	t.Run("cannot retarget recreated owner", func(t *testing.T) {
@@ -151,7 +145,7 @@ func TestAdmission(t *testing.T) {
 		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, replacement, process), workspacesmodel.ErrAdmissionOwnerChanged)
 	})
 
-	t.Run("close fails when server does not persist fence", func(t *testing.T) {
+	t.Run("confirmation rejects a fence the server pruned", func(t *testing.T) {
 		t.Parallel()
 
 		scheme, workspace, _ := admissionObjects(t)
@@ -160,10 +154,17 @@ func TestAdmission(t *testing.T) {
 				persisted := object.DeepCopyObject().(*workspacesv1alpha1.Workspace)
 				persisted.Status.ExecutionAdmissionClosed = false
 
-				return kubeClient.SubResource(subResource).Update(ctx, persisted)
+				err := kubeClient.SubResource(subResource).Update(ctx, persisted)
+				// Keep the closed fence in memory at the new resourceVersion, as
+				// a response decoded into the request object can.
+				object.SetResourceVersion(persisted.ResourceVersion)
+
+				return err
 			},
 		}).Build()
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
-		require.Error(t, workspacesmodel.CloseAdmission(context.Background(), kubeClient, kubeClient, workspace), "pruned fences must never authorize automatic deletion")
+		closeAdmissionFence(t, kubeClient, workspace)
+
+		require.Error(t, workspacesmodel.ConfirmAdmissionClosed(context.Background(), kubeClient, workspace), "pruned fences must never authorize automatic deletion")
 	})
 }

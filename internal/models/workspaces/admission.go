@@ -87,25 +87,6 @@ func AdmitExecution(
 	return CheckAdmission(current)
 }
 
-// CloseAdmission prevents further admission before the final active-execution
-// scan. The caller keeps the returned resourceVersion through DELETE;
-// refreshing it after that scan would lose protection against a concurrent
-// reopening.
-func CloseAdmission(ctx context.Context, kube client.Client, live client.Reader, workspace *workspacesv1alpha1.Workspace) error {
-	if !workspace.Status.ExecutionAdmissionClosed {
-		before := workspace.DeepCopy()
-
-		workspace.Status.ExecutionAdmissionClosed = true
-
-		err := kube.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-		if err != nil {
-			return fmt.Errorf("close Workspace execution admission: %w", err)
-		}
-	}
-
-	return ConfirmAdmissionClosed(ctx, live, workspace)
-}
-
 // ConfirmAdmissionClosed checks through the live APIReader that the closed
 // execution admission fence of workspace is persisted at its
 // resourceVersion.
@@ -122,34 +103,6 @@ func ConfirmAdmissionClosed(ctx context.Context, live client.Reader, workspace *
 
 	if !confirmed.Status.ExecutionAdmissionClosed || confirmed.UID != workspace.UID || confirmed.ResourceVersion != workspace.ResourceVersion {
 		return errors.New("workspace execution fence was not persisted or changed before confirmation; verify the installed CRD")
-	}
-
-	return nil
-}
-
-// ReopenAdmission cancels an unsuccessful deletion or recovers a persisted
-// fence after controller restart. A successful DELETE leaves deletionTimestamp
-// set, so it cannot reopen. Reopening itself changes resourceVersion,
-// invalidating any concurrent DELETE prepared under the old closed state.
-func ReopenAdmission(ctx context.Context, kube client.Client, live client.Reader, expected *workspacesv1alpha1.Workspace) error {
-	current := new(workspacesv1alpha1.Workspace)
-
-	err := live.Get(ctx, client.ObjectKeyFromObject(expected), current)
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-
-	if current.UID != expected.UID || !current.DeletionTimestamp.IsZero() || !current.Status.ExecutionAdmissionClosed {
-		return nil
-	}
-
-	before := current.DeepCopy()
-
-	current.Status.ExecutionAdmissionClosed = false
-
-	err = kube.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil {
-		return fmt.Errorf("reopen Workspace execution admission: %w", err)
 	}
 
 	return nil

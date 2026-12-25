@@ -44,7 +44,6 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
@@ -566,17 +565,6 @@ func StorageClassNamePointer(name string) *string {
 	}
 
 	return &name
-}
-
-func ApplyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace, generation int64) {
-	if resolved.ResourcesResizingChecked {
-		current.Status.AllocatedResources = resolved.AllocatedResources
-		conditions.Sync(&current.Status.Conditions, generation, workspacesv1alpha1.WorkspaceConditionResourcesResizing, resolved.ResourcesResizing)
-	}
-
-	if resolved.StorageResizingEvaluated {
-		conditions.Sync(&current.Status.Conditions, generation, workspacesv1alpha1.WorkspaceConditionStorageResizing, resolved.StorageResizing)
-	}
 }
 
 // ImageChangePending reports whether the runtime uses an image other than the

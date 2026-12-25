@@ -170,26 +170,35 @@ var _ = Describe("Workspace lifecycle API", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
+		// setFence writes the fence the way the Workspace controller's
+		// write-ahead does: a status merge patch under optimistic locking. It
+		// leaves workspace at the persisted resourceVersion.
+		setFence := func(workspace *workspacesv1alpha1.Workspace, closed bool) {
+			before := workspace.DeepCopy()
+			workspace.Status.ExecutionAdmissionClosed = closed
+			Expect(k8sClient.Status().Patch(ctx, workspace, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))).To(Succeed())
+		}
 		Expect(workspacesmodel.AdmitExecution(ctx, k8sClient, workspace, process)).To(Succeed())
 		// Admission writes nothing. Closing must still find the committed
 		// execution in its authoritative scan.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
-		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
+		setFence(workspace, true)
+		// The installed CRD keeps the field, so the fence is confirmed.
+		Expect(workspacesmodel.ConfirmAdmissionClosed(ctx, k8sClient, workspace)).To(Succeed())
 
 		summary, stateErr := workspaceexecs.SummarizeLiveForWorkspace(ctx, k8sClient, workspace)
 		Expect(stateErr).NotTo(HaveOccurred())
 		Expect(summary.Active).To(BeNumerically(">", 0))
-		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
+		setFence(workspace, false)
 
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
-		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
+		setFence(workspace, true)
 		// A live read after the closure rejects the execution.
 		Expect(workspacesmodel.AdmitExecution(ctx, k8sClient, workspace, process)).To(MatchError(workspacesmodel.ErrAdmissionClosed))
-		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		setFence(workspace, false)
 		closedSnapshot := workspace.DeepCopy()
-		Expect(workspacesmodel.CloseAdmission(ctx, k8sClient, k8sClient, closedSnapshot)).To(Succeed())
-		Expect(workspacesmodel.ReopenAdmission(ctx, k8sClient, k8sClient, workspace)).To(Succeed())
+		setFence(closedSnapshot, true)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), workspace)).To(Succeed())
+		setFence(workspace, false)
 
 		err := k8sClient.Delete(ctx, closedSnapshot, client.Preconditions{UID: &closedSnapshot.UID, ResourceVersion: &closedSnapshot.ResourceVersion})
 		Expect(apierrors.IsConflict(err)).To(BeTrue())

@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -374,6 +375,137 @@ func TestStorageArchiveTerminatingHomeDeadlock(t *testing.T) {
 
 		err = baseClient.Get(ctx, client.ObjectKeyFromObject(holdPod), new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "archive hold Pod must be deleted")
+	})
+}
+
+func TestStorageArchivePushCompletion(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// FindJobTerminatedStatusLive returned nil when listing the push Job Pods
+	// failed, which looked the same as "no termination message".
+	// completePushJob then recorded the fallback snapshot ID "latest" as the
+	// permanent Archived result and deleted the Home PVC, so a transient API
+	// error lost the real snapshot ID.
+	//
+	// The List error now fails the pass, which retries before anything is
+	// recorded or deleted.
+	t.Run("retries a succeeded push Job when its Pods cannot be read", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newArchiveTestScheme(t)
+		clk := testingclock.NewFakeClock(time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC))
+
+		ws := &workspacesv1alpha1.Workspace{
+			Name:       "pod-list-error-ws",
+			Namespace:  testNamespace,
+			UID:        types.UID("uid-pod-list-error-ws"),
+			Finalizers: []string{workspaceFinalizer},
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+				Image:        testRuntimeImage,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Size: resource.MustParse("10Gi"),
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						Enabled: true,
+					},
+				},
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				HomeVolumeClaimName: "workspace-pod-list-error-ws-home",
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+				},
+			},
+		}
+
+		homePVC := &corev1.PersistentVolumeClaim{
+			Name:      "workspace-pod-list-error-ws-home",
+			Namespace: testNamespace,
+			UID:       types.UID("uid-pod-list-error-home"),
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{
+					corev1.ReadWriteOnce,
+				},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("10Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
+
+		pushJob := &batchv1.Job{
+			Name:      archiveobj.PushJobName(ws),
+			Namespace: testNamespace,
+			UID:       types.UID("uid-pod-list-error-push-job"),
+			Status: batchv1.JobStatus{
+				Succeeded: 1,
+				Conditions: []batchv1.JobCondition{
+					{
+						Type:   batchv1.JobComplete,
+						Status: corev1.ConditionTrue,
+					},
+				},
+			},
+		}
+		require.NoError(t, controllerutil.SetControllerReference(ws, pushJob, scheme))
+
+		baseClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(ws, homePVC, pushJob).
+			WithObjects(ws, homePVC, pushJob).
+			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
+			Build()
+
+		errPodList := errors.New("pod list unavailable")
+		live := interceptor.NewClient(baseClient, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				listOptions := new(client.ListOptions).ApplyOptions(opts)
+				if _, ok := list.(*corev1.PodList); ok && listOptions.LabelSelector != nil && listOptions.LabelSelector.Matches(labels.Set{"job-name": pushJob.Name}) {
+					return errPodList
+				}
+
+				return c.List(ctx, list, opts...)
+			},
+		})
+
+		reconciler := &WorkspaceReconciler{
+			Client:    baseClient,
+			APIReader: live,
+			Scheme:    scheme,
+			Clock:     clk,
+			Config: newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+				cfg.StorageArchive.ClusterName = testArchiveCluster
+				cfg.StorageArchive.Bucket = auditTestArchiveBucket
+				cfg.StorageArchive.Region = testArchiveRegion
+			}),
+			StorageArchive: archiveobj.Config{
+				RepoPasswordSecret: testArchiveHMACSecret,
+			},
+			StorageArchiveClient: &fakeStorageArchiveClient{},
+		}
+
+		for range 2 {
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)})
+			require.ErrorIs(t, err, errPodList)
+		}
+
+		updated := new(workspacesv1alpha1.Workspace)
+		require.NoError(t, baseClient.Get(ctx, client.ObjectKeyFromObject(ws), updated))
+		require.NotNil(t, updated.Status.StorageArchive)
+		assert.Equal(t, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, updated.Status.StorageArchive.State)
+		assert.Empty(t, updated.Status.StorageArchive.SnapshotID, "no fallback snapshot ID is recorded")
+
+		current := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, baseClient.Get(ctx, client.ObjectKeyFromObject(homePVC), current), "the Home PVC is kept")
+		assert.True(t, current.DeletionTimestamp.IsZero(), "the Home PVC is not deleted")
 	})
 }
 

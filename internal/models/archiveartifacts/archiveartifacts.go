@@ -167,12 +167,14 @@ func DeleteOwnedSecretLive(
 }
 
 // FindJobTerminatedStatusLive lists Pods belonging to job via the live
-// APIReader and returns the first terminated container state matching match.
+// APIReader and returns the first terminated container state matching match,
+// or nil when none matches. A List error is returned, so a caller never
+// mistakes an unreadable Job for one without a matching termination.
 func FindJobTerminatedStatusLive(
 	ctx context.Context, live client.Reader,
 	job *batchv1.Job,
 	match func(*corev1.ContainerStateTerminated) bool,
-) *corev1.ContainerStateTerminated {
+) (*corev1.ContainerStateTerminated, error) {
 	pods := new(corev1.PodList)
 
 	err := live.List(
@@ -182,17 +184,17 @@ func FindJobTerminatedStatusLive(
 		client.MatchingLabels{"job-name": job.Name},
 	)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("list Pods of Job %s: %w", job.Name, err)
 	}
 
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		for _, cs := range pod.Status.ContainerStatuses {
 			if cs.State.Terminated != nil && match(cs.State.Terminated) {
-				return cs.State.Terminated
+				return cs.State.Terminated, nil
 			}
 		}
 	}
 
-	return nil
+	return nil, nil
 }

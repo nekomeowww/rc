@@ -1714,7 +1714,14 @@ func (a *Archiver) completePushJob(
 	now time.Time,
 ) error {
 	raw, plan := ws.Raw, ws.Plan
-	snapshotID := readArchiveJobSnapshotID(ctx, live, job)
+
+	// The snapshot ID becomes the permanent Archived result before the Home
+	// PVC is deleted, so a read error fails the pass instead of recording the
+	// fallback ID.
+	snapshotID, err := readArchiveJobSnapshotID(ctx, live, job)
+	if err != nil {
+		return err
+	}
 
 	// Persist Archived BEFORE deleting the local PVC and hold Pod so a crash
 	// or node disruption cannot leave the Workspace in VolumeClaimLost with
@@ -1726,7 +1733,7 @@ func (a *Archiver) completePushJob(
 	}
 	plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
 
-	err := ws.requireRecorded(workspaceobj.ReasonSuspended, archivedHomeMessage)
+	err = ws.requireRecorded(workspaceobj.ReasonSuspended, archivedHomeMessage)
 	if err != nil {
 		return err
 	}
@@ -1768,30 +1775,36 @@ func (a *Archiver) completePushJob(
 	return err
 }
 
-func readArchiveJobSnapshotID(ctx context.Context, live client.Reader, job *batchv1.Job) string {
-	term := archiveartifacts.FindJobTerminatedStatusLive(ctx, live, job, func(t *corev1.ContainerStateTerminated) bool {
+func readArchiveJobSnapshotID(ctx context.Context, live client.Reader, job *batchv1.Job) (string, error) {
+	term, err := archiveartifacts.FindJobTerminatedStatusLive(ctx, live, job, func(t *corev1.ContainerStateTerminated) bool {
 		return t.ExitCode == 0 && strings.TrimSpace(t.Message) != ""
 	})
+	if err != nil {
+		return "", fmt.Errorf("read snapshot ID of archive Job: %w", err)
+	}
+
 	if term != nil {
 		if candidate := strings.TrimSpace(term.Message); archiveobj.IsValidSnapshotID(candidate) {
-			return candidate
+			return candidate, nil
 		}
 	}
 
 	if archiveobj.IsBlockPushJob(job) {
-		return archiveobj.Ext4BlockSnapshotPrefix + "latest"
+		return archiveobj.Ext4BlockSnapshotPrefix + "latest", nil
 	}
 
-	return "latest"
+	return "latest", nil
 }
 
 // formatJobFailureReason reports only exit code and container Reason (never
 // raw termination message text) so credentials cannot leak into status.
 func formatJobFailureReason(ctx context.Context, live client.Reader, job *batchv1.Job, subject, tail string) string {
-	term := archiveartifacts.FindJobTerminatedStatusLive(ctx, live, job, func(t *corev1.ContainerStateTerminated) bool {
+	// The reason is diagnostic only, so a read error falls back to the
+	// generic message instead of failing the pass.
+	term, err := archiveartifacts.FindJobTerminatedStatusLive(ctx, live, job, func(t *corev1.ContainerStateTerminated) bool {
 		return t.ExitCode != 0
 	})
-	if term == nil {
+	if err != nil || term == nil {
 		return subject + " failed; " + tail
 	}
 	if term.Reason != "" {

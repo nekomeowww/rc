@@ -162,9 +162,10 @@ func TestArchiveArtifacts(t *testing.T) {
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job, pod).Build()
 
-		term := archiveartifacts.FindJobTerminatedStatusLive(context.Background(), cl, job, func(s *corev1.ContainerStateTerminated) bool {
+		term, err := archiveartifacts.FindJobTerminatedStatusLive(context.Background(), cl, job, func(s *corev1.ContainerStateTerminated) bool {
 			return s.ExitCode == 0
 		})
+		require.NoError(t, err)
 		require.NotNil(t, term)
 		assert.Equal(t, "snap-abc", term.Message)
 	})

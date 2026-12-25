@@ -76,7 +76,11 @@ func (r *WorkspaceExecReconciler) stopDeletingProcess(pass *reconcilex.Pass[*wor
 		return true, nil
 	}
 
-	pod, err := pass.Get[corev1.Pod](originalPodKey(process))
+	// NOTICE: uncached read before an irreversible outcome. A cache that has
+	// not seen the claimed Pod would finalize the WorkspaceExec without
+	// stopping its command, and a stale one would send the stop to a Pod
+	// that replaced it under the same name.
+	pod, err := pass.GetLive[corev1.Pod](originalPodKey(process))
 	if err != nil {
 		return false, fmt.Errorf("get original runtime Pod: %w", err)
 	}

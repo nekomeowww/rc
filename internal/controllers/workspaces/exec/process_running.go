@@ -120,7 +120,7 @@ func (p *ProcessRunningPhase) Act(pass *execPass) (reconcilex.Observation, error
 
 		return p.startProcess(pass)
 	case desiredState(process) == workspacesv1alpha1.WorkspaceExecDesiredStateStopped:
-		return p.followProcess(pass, "stop", p.runtime.Stop)
+		return p.stopProcess(pass)
 	default:
 		return p.followProcess(pass, "inspect", p.runtime.Inspect)
 	}
@@ -148,6 +148,28 @@ func (p *ProcessRunningPhase) loseRuntime(pass *execPass) (reconcilex.Observatio
 	}
 
 	return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseLost, loss.reason, loss.message), nil
+}
+
+// stopProcess stops the command after a live check of the claimed Pod.
+//
+// NOTICE: the Stop RPC addresses the Pod by name, not by UID. A cached Pod
+// that a same-name replacement has not reached yet still matches the claim,
+// so only a live read keeps the stop away from the replacement.
+func (p *ProcessRunningPhase) stopProcess(pass *execPass) (reconcilex.Observation, error) {
+	process := pass.Object()
+
+	pod, err := pass.GetLive[corev1.Pod](originalPodKey(process))
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if loss := checkOriginalPod(process, pod); loss != nil {
+		return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseLost, loss.reason, loss.message), nil
+	}
+
+	pass.originalPod = pod
+
+	return p.followProcess(pass, "stop", p.runtime.Stop)
 }
 
 // followProcess calls rc-kube on the claimed runtime Pod and records the

@@ -61,19 +61,22 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("worktree exec runner image must not be empty")
 	}
 
+	succeeded, err := NewSucceededPhase()(NewSucceededPhaseParams{RunnerImage: runnerImage})
+	if err != nil {
+		return nil, err
+	}
+
 	reconciler, err := reconcilex.New("worktreeexec", kube, reconcilex.NewController[*repositoriesv1alpha1.WorktreeExec, *pass](
 		oneshot.Conditions,
 		func(e *repositoriesv1alpha1.WorktreeExec) *[]metav1.Condition { return &e.Status.Conditions },
-		func(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]) (*pass, error) {
-			return newPass(p, runnerImage)
-		},
+		newPass,
 		[]*reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the Job once, and stops
 			// it when the writer is lost. Owns status.jobName and
 			// status.completedAt.
-			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},
+			{Owns: oneshot.ConditionSucceeded, Handler: succeeded},
 			// release.go: releases the writer after a terminal result.
-			{Name: "ReleaseWriter", Act: releaseWriter},
+			{Name: "ReleaseWriter", Handler: reconcilex.ActFunc[*pass](releaseWriter)},
 		},
 	), opts...)
 	if err != nil {
@@ -116,14 +119,13 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 type pass struct {
 	*reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]
 
-	runnerImage string
-	record      oneshot.Record
-	holder      holdset.Holder
+	record oneshot.Record
+	holder holdset.Holder
 	// worktree is the referenced Worktree from the cache, or nil.
 	worktree *repositoriesv1alpha1.Worktree
 }
 
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec], runnerImage string) (*pass, error) {
+func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec]) (*pass, error) {
 	exec := p.Object()
 
 	worktree, err := p.Get[repositoriesv1alpha1.Worktree](client.ObjectKey{Namespace: exec.Namespace, Name: exec.Spec.WorktreeRef.Name})
@@ -132,8 +134,7 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.WorktreeExec], runnerImage
 	}
 
 	return &pass{
-		Pass:        p,
-		runnerImage: runnerImage,
+		Pass: p,
 		record: oneshot.Record{
 			JobName:     &exec.Status.JobName,
 			CompletedAt: &exec.Status.CompletedAt,

@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: 995c032a2f001e2380084cd7db52f08018249faf53a2b9476cc30d108640f30c
+    workspaces.rc.ayaka.io/plan-fingerprint: 0b8e1e59824680ed996fc31e59f467569307b56ef78f797c42c4edc0f08ad8c3
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -11,7 +11,7 @@ spec:
   containers:
   - args:
     - --container=rc-kube
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjljMDQyZGNlNDA0NmYzNzA3NDEyZGI0YzFiNzc1MWJjMDA2ZjNhNjFjZTc2YmFhMTQzZDgwNTk5MjVmYTk0NTQifQ
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjdjMDk2NWVhOWY2NzU0Y2NkMDNiYTM2ZmE3NzdiN2E4ZGU5YmRjMjQwM2FmMWM0MDgyMDNmNzJkZTE3MTEyYmQifQ
     - --socket
     - /run/rc/rc-kube.sock
     - --state-dir

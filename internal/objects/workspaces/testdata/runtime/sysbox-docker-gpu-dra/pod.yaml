@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: 06e1bdf71daeef2ba4aac159b40d9417c723c7af4a0121ce1e6604f1e17fd4f5
+    workspaces.rc.ayaka.io/plan-fingerprint: 851793ceceebda062ea85bee0900312fc90250607fe713da07a3e149423d5ac8
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -11,7 +11,7 @@ spec:
   containers:
   - args:
     - --container=rc-kube
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImZiMDNkZDMyZjhkODdjYzRiYzg4ZmVhMWY4MTljYjBjM2RlMWY2ZmE4Zjg2NjIyMjQ5N2QzMjFmNTM2NjFiYzEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImMyN2MwNTg4YThkNTU1NmZiMjQ1MzQzNjM2NGQ2ZGVlNTE0ZmI0NTE4MWNkMmYwODI1MDdjYzQ2ZTc1MjBmYzkiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
     - --socket
     - /run/rc/rc-kube.sock
     - --state-dir
@@ -84,9 +84,11 @@ spec:
   initContainers:
   - args:
     - --container=docker
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImZiMDNkZDMyZjhkODdjYzRiYzg4ZmVhMWY4MTljYjBjM2RlMWY2ZmE4Zjg2NjIyMjQ5N2QzMjFmNTM2NjFiYzEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImMyN2MwNTg4YThkNTU1NmZiMjQ1MzQzNjM2NGQ2ZGVlNTE0ZmI0NTE4MWNkMmYwODI1MDdjYzQ2ZTc1MjBmYzkiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn0sImdwdSI6eyJtb2RlIjoiSG9zdERldmljZSIsImRvY2tlckNkaSI6dHJ1ZX19
     - --
-    - dockerd-entrypoint.sh
+    - docker-init
+    - --
+    - dockerd
     - --host=unix:///run/rc/docker/docker.sock
     - --group=1000
     command:

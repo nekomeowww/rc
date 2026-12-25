@@ -31,7 +31,7 @@ placement:
 resolution:
   action: Create
   runtime:
-    fingerprint: a1423de4ee5a2bfb7984a7caf816afece7ef50be135c4978c5961714b94392b4
+    fingerprint: e19b9139d3977b2aa84a1a0e2f13cdeeafa87547484e4b934c338cbe72eca3fb
 resourcePlan:
   resources: {}
 runtimeClassName: gvisor

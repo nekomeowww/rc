@@ -47,7 +47,7 @@ resolution:
   runtime:
     definition:
       name: aa-high-priority
-    fingerprint: 52001bf60c2656371e470acb971412ef5779eae35d8c2b8d49c2b1810b32ce0d
+    fingerprint: 1726f3f09ef07187be91dffefb2c862ff363f0429a925c3a049bee54db7bf639
 resourcePlan:
   resources: {}
 useBlockDocker: false

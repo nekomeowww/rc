@@ -33,7 +33,7 @@ resolution:
   runtime:
     definition:
       name: kata-in-place-resize
-    fingerprint: 9080ecc60cd762d091d09ff18e89467badb9c3539efeafce5a1f2616a3536ac0
+    fingerprint: bf21ca3eb3c3f4461dcb26bb7dd94a3228169637731804bd5f54f2f16a34305f
 resourcePlan:
   resources:
     limits:

@@ -55,7 +55,12 @@ import (
 // runtime container runs rc-kube run --container=rc-kube instead of serve
 // (Pod Modules slice M5), so running Workspace Pods follow the update policy
 // and warm Pods of version 3, which carry no runtime manifest, are recycled.
-const RendererVersion = 4
+//
+// Version 5: the eager Docker sidecar runs `docker-init -- dockerd` instead
+// of dockerd-entrypoint.sh, whose dind script can retry the cgroup v2
+// nesting step forever, so running eager Docker Pods follow the update
+// policy and warm Pods of version 4 are recycled.
+const RendererVersion = 5
 
 // Rejection reasons.
 const (

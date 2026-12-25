@@ -18,6 +18,7 @@ package docker
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,7 +32,11 @@ import (
 const (
 	testDataRoot = "/run/rc/docker-storage/data"
 	testMirror   = "https://mirror.example.com"
+	testGroupArg = "--group=1000"
 )
+
+// testInit is the start of the dockerd command line in every mode.
+var testInit = []string{"docker-init", "--", "dockerd"}
 
 func TestRender(t *testing.T) {
 	t.Parallel()
@@ -69,12 +74,12 @@ func TestRender(t *testing.T) {
 						Lazy:   lazy,
 						Socket: SocketPath,
 					}
-					wantDaemon := []string{"dockerd-entrypoint.sh", "--host=" + HostEnvValue, "--group=1000"}
+					wantDaemon := slices.Concat(testInit, []string{"--host=" + HostEnvValue, testGroupArg})
 
 					if lazy {
 						want.DaemonSocket = DaemonSocketPath
 						want.Group = 1000
-						wantDaemon = []string{"docker-init", "--", "dockerd", "--host=unix://" + DaemonSocketPath, "--group=1000"}
+						wantDaemon = slices.Concat(testInit, []string{"--host=unix://" + DaemonSocketPath, testGroupArg})
 					}
 
 					if block {
@@ -95,6 +100,30 @@ func TestRender(t *testing.T) {
 			}
 		}
 	}
+
+	// ROOT CAUSE:
+	//
+	// Eager mode ran dockerd through dockerd-entrypoint.sh, the ENTRYPOINT
+	// of the docker:dind images. Its dind script retries the cgroup v2
+	// nesting step forever when a controller cannot be enabled, so dockerd
+	// never started, the startup probe failed, and the sidecar restarted
+	// into the same loop. The script also bound an unauthenticated
+	// tcp://0.0.0.0:2375 listener, because the sidecar sets
+	// DOCKER_TLS_CERTDIR empty.
+	//
+	// Eager mode now runs `docker-init -- dockerd` like lazy mode, and the
+	// docker Module nests the cgroup itself with bounded retries before it
+	// starts dockerd.
+	t.Run("runs dockerd without dockerd-entrypoint.sh in eager mode", func(t *testing.T) {
+		t.Parallel()
+
+		patch, _, err := Render(runtimedef.EnabledFeature{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)}, Intent{Group: 1000})
+		require.NoError(t, err)
+
+		assert.Equal(t, slices.Concat(testInit, []string{"--host=" + HostEnvValue, testGroupArg}), patch.Daemon)
+		assert.NotContains(t, patch.Daemon, "dockerd-entrypoint.sh")
+		assert.NotNil(t, patch.StartupProbe, "eager Docker still waits for dockerd before rc-kube starts")
+	})
 
 	t.Run("rejects a mode it does not render", func(t *testing.T) {
 		t.Parallel()

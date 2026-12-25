@@ -636,6 +636,13 @@ func (out *RolloutsConfig) apply(src RolloutsConfig, record func(string)) {
 	}
 }
 
+// HasGlob reports whether pattern uses path.Match syntax, including the
+// backslash escape, so a caller cannot look it up as a literal value. It
+// matches the patterns MatchesAnyGlob accepts.
+func HasGlob(pattern string) bool {
+	return strings.ContainsAny(pattern, `*?[\`)
+}
+
 // MatchesAnyGlob reports whether value matches any path.Match glob in patterns.
 // An empty pattern list matches all values.
 func MatchesAnyGlob(value string, patterns []string) bool {

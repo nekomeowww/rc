@@ -19,7 +19,6 @@ package devicectrl
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"golang.org/x/exp/collection/set"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -106,7 +105,7 @@ func runtimeDefinitionMapper(reader client.Reader) func(context.Context, ...*con
 			add(all, runtimeDefinitionIndex.Matching(def.Name))
 
 			namespaces := def.Spec.Match.Namespaces
-			if len(namespaces) > 0 && !slices.ContainsFunc(namespaces, hasGlob) {
+			if len(namespaces) > 0 && !slices.ContainsFunc(namespaces, managerconfig.HasGlob) {
 				for _, ns := range namespaces {
 					add(all, client.InNamespace(ns))
 				}
@@ -203,10 +202,4 @@ func workspaceDevicesMapper(reader client.Reader) handler.MapFunc {
 
 		return requests
 	}
-}
-
-// hasGlob reports whether pattern uses path.Match syntax, including the
-// backslash escape, so it cannot be looked up as a literal namespace.
-func hasGlob(pattern string) bool {
-	return strings.ContainsAny(pattern, `*?[\`)
 }

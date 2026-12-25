@@ -19,7 +19,7 @@ package workspacectrl
 import (
 	"context"
 	stderrors "errors"
-	"strings"
+	"slices"
 
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
@@ -43,6 +43,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
@@ -556,7 +557,7 @@ func selectedNamespaces(defs []*configsv1alpha1.RuntimeDefinition) ([]string, bo
 
 	for _, def := range defs {
 		patterns := def.Spec.Match.Namespaces
-		if len(patterns) == 0 || lo.SomeBy(patterns, func(pattern string) bool { return strings.ContainsAny(pattern, `*?[\`) }) {
+		if len(patterns) == 0 || slices.ContainsFunc(patterns, managerconfig.HasGlob) {
 			return nil, true
 		}
 

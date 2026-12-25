@@ -14,16 +14,15 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	toolscache "k8s.io/client-go/tools/cache"
+
+	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 )
 
-// Labels the manager sets on the Pods it creates for a Workspace. The
-// benchmark keeps its own copies so it does not import the controller.
-// Source: apis/kubernetes/metadata/zz_generated.metadata.go (LabelWorkspace,
-// LabelHotMountHelper, LabelHotMountCleanup).
+// Labels the manager sets on the Pods it creates for a Workspace.
 const (
-	workspaceLabel        = "workspaces.rc.ayaka.io/workspace"
-	hotMountHelperLabel   = "workspaces.rc.ayaka.io/hot-mount-helper"
-	hotMountCleanupLabel  = "workspaces.rc.ayaka.io/hot-mount-cleanup"
+	workspaceLabel        = metadata.LabelWorkspace
+	hotMountHelperLabel   = metadata.LabelHotMountHelper
+	hotMountCleanupLabel  = metadata.LabelHotMountCleanup
 	workspaceOwnerKind    = "Workspace"
 	workspaceOwnerGroupV1 = "workspaces.rc.ayaka.io/v1alpha1"
 )

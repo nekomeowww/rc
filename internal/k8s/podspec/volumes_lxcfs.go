@@ -12,6 +12,12 @@ const LXCFSVolumePrefix = "lxcfs-"
 
 // lxcfsFiles are the files LXCFS virtualizes, as container paths. Each one is
 // served at the same path under the LXCFS directory on the host.
+//
+// Source: https://github.com/lxc/lxcfs/blob/v7.0.0/README.md#L8-L23
+// Source: https://github.com/lxc/lxcfs/blob/v7.0.0/src/lxcfs.c#L799
+// NOTICE: a subset of the README list. /proc/slabinfo and /proc/pressure/*
+// are left out. /proc/loadavg is not in the README; LXCFS virtualizes it only
+// when it runs with --enable-loadavg (-l).
 var lxcfsFiles = []string{
 	"/proc/cpuinfo",
 	"/proc/meminfo",

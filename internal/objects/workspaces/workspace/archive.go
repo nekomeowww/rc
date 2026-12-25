@@ -352,6 +352,9 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 
 			plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "")
 
+			// NOTICE: waits out the warm-suspend grace window (archive
+			// afterSuspended); nothing in the cluster changes when it ends, so no
+			// watch reports it.
 			return conditions.BlockFor(workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before VolumeSnapshot archive", after-elapsed)
 		}
 
@@ -362,6 +365,9 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "")
 
+		// NOTICE: waits out the warm-suspend grace window (archive
+		// afterSuspended); nothing in the cluster changes when it ends, so no
+		// watch reports it.
 		return conditions.BlockFor(workspaceobj.ReasonSuspended, "Workspace runtime is warm-suspended before S3 archive", after-elapsed)
 	}
 
@@ -498,6 +504,9 @@ func (a *Archiver) FinalizeSucceededPushWithMissingHome(
 
 	job := new(batchv1.Job)
 
+	// NOTICE: read live because a succeeded push Job found here is recorded as
+	// the permanent Archived result, and the Job, its only record, is deleted
+	// after; a cached copy of a Job that is already gone must not be recorded.
 	found, err := archiveartifacts.FindOneLive(ctx, live, client.ObjectKey{Namespace: raw.Namespace, Name: archiveobj.PushJobName(raw)}, job)
 	if err != nil {
 		return false, fmt.Errorf("get Workspace archive Job: %w", err)
@@ -517,6 +526,9 @@ func (a *Archiver) FinalizeSucceededPushWithMissingHome(
 		return false, nil
 	}
 
+	// NOTICE: listed live because a ready snapshot found here is promoted to
+	// the permanent Archived result while the Home PVC is missing; a cached
+	// list could promote a snapshot that is already deleted.
 	snaps, err := volumesnapshots.ListOwnedLive(ctx, live, raw)
 	if err != nil {
 		return false, err
@@ -782,6 +794,9 @@ func (a *Archiver) syncArchived(ctx context.Context, kube client.Client, live cl
 	}
 
 	if snapName, ok := archiveobj.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
+		// NOTICE: listed live because PruneOldReady deletes the older ready
+		// snapshots; a cached list that misses a newer snapshot would count the
+		// kept ones wrong and delete one that should stay.
 		snaps, err := volumesnapshots.ListOwnedLive(ctx, live, raw)
 		if err != nil {
 			return err
@@ -848,6 +863,10 @@ func (a *Archiver) settleRestoreBeforeWake(ctx context.Context, kube client.Clie
 func (a *Archiver) cancelSnapshotRestore(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace, name string) error {
 	snap := new(unstructured.Unstructured)
 	snap.SetGroupVersionKind(volumesnapshots.GVK)
+
+	// NOTICE: read live because the Home PVC restored from this snapshot is
+	// deleted below on the strength of the snapshot being ready; a cached copy
+	// of a deleted snapshot would drop the only restorable copy.
 	err := live.Get(ctx, client.ObjectKey{Namespace: ws.Raw.Namespace, Name: name}, snap)
 	if err != nil {
 		return fmt.Errorf("check restore snapshot %s: %w", name, err)
@@ -1351,8 +1370,8 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 		return conditions.BlockFor("RestoreFailed", ws.Plan.StorageArchiveStatus.LastError, a.recordFailureBackoff(raw.UID, archiveRetryPhaseRestore))
 
 	default:
-		// The Job watch reports completion; only the credentials expire on a
-		// clock.
+		// NOTICE: the Job watch reports completion; only the credentials expire
+		// on a clock.
 		requeue, err := a.refreshRestoreCredsSecret(ctx, kube, live, raw, archiveCfg)
 		if err != nil {
 			return err
@@ -1463,6 +1482,10 @@ func (a *Archiver) refreshRestoreCredsSecret(ctx context.Context, kube client.Cl
 	key := client.ObjectKey{Namespace: ws.Namespace, Name: archiveobj.CredsSecretName(ws)}
 
 	secret := new(corev1.Secret)
+
+	// NOTICE: read live because the manager caches only Secrets that carry the
+	// Secret-consumer label (configobj.SecretCacheSelector), and the archive
+	// credentials Secret does not.
 	err := live.Get(ctx, key, secret)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return 0, fmt.Errorf("get archive creds Secret: %w", err)

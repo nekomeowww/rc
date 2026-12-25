@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -34,6 +35,10 @@ import (
 
 // ModuleName names the device Module, the core of a Device Pod.
 const ModuleName module.Name = "device"
+
+// shutdownTimeout bounds each step of the Module stop: the gRPC servers,
+// then the guest.
+const shutdownTimeout = 5 * time.Second
 
 // NewModuleParams configures the device Module.
 type NewModuleParams struct {
@@ -273,4 +278,26 @@ func describeServeError(err error) error {
 	}
 
 	return err
+}
+
+func stopGRPCServer(srv *grpc.Server) {
+	if srv == nil {
+		return
+	}
+
+	done := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(done)
+	}()
+
+	timer := time.NewTimer(shutdownTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+		srv.Stop()
+		<-done
+	}
 }

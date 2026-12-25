@@ -16,12 +16,6 @@ limitations under the License.
 
 package deviceserver
 
-import "github.com/nekomeowww/rc/internal/common/podmanifest"
-
-// DefaultInternalLifecyclePort is the dedicated controller-only internal gRPC
-// port served by rc-kube inside Device Pods.
-const DefaultInternalLifecyclePort = podmanifest.DefaultInternalLifecyclePort
-
 type stopOptions struct {
 	force bool
 }

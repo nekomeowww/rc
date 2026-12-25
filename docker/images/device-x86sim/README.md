@@ -7,7 +7,7 @@ runtime image used by `rc` `Device` Pods configured with `driver.x86Sim`.
 
 - **`x86sim` is GPLv3** while `rc` is Apache-2.0. The image downloads and
   unpacks the upstream `x86sim` release at build time so `x86sim` runs strictly
-  across the process boundary (`rc-kube serve-device` -> `/opt/x86sim/AppRun`)
+  across the process boundary (the `rc-kube` `device` Module -> `/opt/x86sim/AppRun`)
   and is never linked into `rc`.
 - **Apple simulator runtime assets are not included.** Mount `applesim` and
   `devicemodels` at runtime as read-only OCI `ImageVolume`s via

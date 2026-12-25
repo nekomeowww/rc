@@ -21,6 +21,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -85,6 +86,19 @@ var _ = Describe("Workspace Docker", func() {
 					"docker", "-H", "unix://"+podspec.DockerSocketPath, "run", "--rm", "hello-world")
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(output).To(ContainSubstring("Hello from Docker!"))
+			}, 3*time.Minute, 10*time.Second).Should(Succeed())
+		})
+
+		// The docker Module nests the sidecar cgroup before dockerd starts,
+		// so dockerd can delegate the memory controller to its containers.
+		It("applies a memory limit to a container", func() {
+			Eventually(func(g Gomega) {
+				pod := workspaceField(g, workspaceNamespace, name, "{.status.podName}")
+				output, err := utils.Kubectl("exec", pod, "-n", workspaceNamespace, "-c", podspec.DockerContainerName, "--",
+					"docker", "-H", "unix://"+podspec.DockerSocketPath, "run", "--rm", "--quiet", "--memory", "64m",
+					"busybox", "cat", "/sys/fs/cgroup/memory.max")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(output)).To(Equal("67108864"))
 			}, 3*time.Minute, 10*time.Second).Should(Succeed())
 		})
 	})

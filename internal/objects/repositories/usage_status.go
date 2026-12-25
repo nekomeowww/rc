@@ -30,9 +30,10 @@ func UsageReferences(holders []holdset.Holder) []repositoriesv1alpha1.UsageRefer
 
 // WorktreeInUse derives the InUse condition from holders, then from Pods
 // that use the volume outside the hold set.
-func WorktreeInUse(holders []holdset.Holder, consumers []string) (metav1.ConditionStatus, string, string) {
+func WorktreeInUse(holders []holdset.Holder, consumers []string) (metav1.ConditionStatus, repositoriesv1alpha1.WorktreeReason, string) {
+	var reason repositoriesv1alpha1.WorktreeReason
+
 	names := make([]string, 0, len(holders))
-	reason := ""
 
 	for _, holder := range holders {
 		names = append(names, fmt.Sprintf("%s/%s (%s)", holder.Kind, holder.Name, holder.Mode))

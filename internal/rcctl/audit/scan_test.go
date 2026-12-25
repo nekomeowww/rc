@@ -60,7 +60,7 @@ func TestWorktreeSafetyExcludesRecentExecLocksHoldersAndMounts(t *testing.T) {
 	}
 	// The controller's published hold set and InUse condition replace Lease parsing.
 	for name, status := range map[string]repositoriesv1alpha1.WorktreeStatus{
-		"in-use":  {Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionInUse, Status: metav1.ConditionTrue, Reason: repositoriesv1alpha1.WorktreeReasonPodConsumer}}},
+		"in-use":  {Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionInUse, Status: metav1.ConditionTrue, Reason: string(repositoriesv1alpha1.WorktreeReasonPodConsumer)}}},
 		"used-by": {UsedBy: []repositoriesv1alpha1.UsageReference{{Kind: worktreeExecKind, Name: "writer", UID: "writer-uid", Mode: "write"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -111,14 +111,14 @@ func TestDataResourcesStayInDoctorOnly(t *testing.T) {
 
 	workspace := &workspacesv1alpha1.Workspace{ObjectMeta: fixtureMeta(testWorkspaceName), Spec: workspacesv1alpha1.WorkspaceSpec{OS: "darwin"}}
 	worktree := &repositoriesv1alpha1.Worktree{ObjectMeta: fixtureMeta(testWorktree), Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: testWorktree, Conditions: []metav1.Condition{
-		{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionFalse, Reason: repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, Message: "PVC is controlled by another object", LastTransitionTime: metav1.NewTime(auditNow)},
+		{Type: repositoriesv1alpha1.WorktreeConditionVolumeReady, Status: metav1.ConditionFalse, Reason: string(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict), Message: "PVC is controlled by another object", LastTransitionTime: metav1.NewTime(auditNow)},
 	}}}
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: fixtureMeta(testWorktree), Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("40Gi")}}}}
 	kube := fixtureClient(t, workspace, worktree, pvc)
 	report := scanReport(t, kube)
 	conflict := requireFinding(t, report, "PVCConflict")
 	assert.Equal(t, worktree.Name, conflict.Resource.Name)
-	assert.Contains(t, conflict.Message, repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict)
+	assert.Contains(t, conflict.Message, string(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict))
 	require.Len(t, conflict.Related, 1)
 	assert.Equal(t, pvc.Name, conflict.Related[0].Name)
 	assert.EqualValues(t, 40*1024*1024*1024, report.Summary.PVCRequestedBytes)

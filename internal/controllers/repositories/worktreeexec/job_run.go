@@ -37,13 +37,9 @@ import (
 // Reasons of the Succeeded condition that this controller adds to the ones
 // of package oneshot.
 const (
-	reasonInvalidCommand           = "InvalidCommand"
-	reasonWorktreeNotReady         = "WorktreeNotReady"
-	reasonWorktreeUnavailable      = "WorktreeUnavailable"
-	reasonWaitingForWorktree       = "WaitingForWorktree"
-	reasonWriterLost               = "WriterLost"
-	reasonWriterVerificationFailed = "WriterVerificationFailed"
-	reasonStoppingAfter            = "StoppingAfter"
+	reasonInvalidCommand     = "InvalidCommand"
+	reasonWorktreeNotReady   = "WorktreeNotReady"
+	reasonWaitingForWorktree = "WaitingForWorktree"
 )
 
 // SucceededPhase owns Succeeded: it admits the writer, runs the command Job once,
@@ -132,7 +128,7 @@ func reflectJob(req *pass, job *batchv1.Job) (reconcilex.Observation, error) {
 	}
 
 	if worktree == nil {
-		return stop(req, job, reasonWorktreeUnavailable, message)
+		return stop(req, job, repositoriesv1alpha1.WorktreeExecReasonStoppingAfterWorktreeUnavailable, message)
 	}
 
 	if !worktreeobj.Holds(worktree, req.holder) {
@@ -141,26 +137,26 @@ func reflectJob(req *pass, job *batchv1.Job) (reconcilex.Observation, error) {
 		// so a running command never writes without one.
 		result, err := req.access().Admit(req, worktree, req.Object(), req.holder)
 		if err != nil {
-			return stop(req, job, reasonWriterVerificationFailed, fmt.Sprintf("Worktree writer could not be verified: %v", err))
+			return stop(req, job, repositoriesv1alpha1.WorktreeExecReasonStoppingAfterWriterVerificationFailed, fmt.Sprintf("Worktree writer could not be verified: %v", err))
 		}
 
 		if !result.Admitted && !result.Held {
-			return stop(req, job, reasonWriterLost, "Worktree is held by another writer")
+			return stop(req, job, repositoriesv1alpha1.WorktreeExecReasonStoppingAfterWriterLost, "Worktree is held by another writer")
 		}
 	}
 
 	return reconcilex.Unknown(oneshot.ReasonRunning, "Command has not completed"), nil
 }
 
-// stop deletes a running Job whose writer is lost and records why, so the
-// exec finishes with that reason once the Job is gone.
-func stop(req *pass, job *batchv1.Job, reason, message string) (reconcilex.Observation, error) {
+// stop deletes a running Job whose writer is lost and records the stopping
+// reason, so the exec finishes with its FinalReason once the Job is gone.
+func stop(req *pass, job *batchv1.Job, reason repositoriesv1alpha1.WorktreeExecReason, message string) (reconcilex.Observation, error) {
 	err := oneshot.StopJob(req.Pass, job)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	return reconcilex.Unknown(reasonStoppingAfter+reason, "%s", message), nil
+	return reconcilex.Unknown(reason, "%s", message), nil
 }
 
 // finishLost stops the Pods of a Job that disappeared, then releases the
@@ -172,7 +168,7 @@ func finishLost(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if !stopped {
-		return reconcilex.Unknown(reasonStoppingAfter+oneshot.ReasonJobLost, "Command Job disappeared; waiting for its Pods to stop"), nil
+		return reconcilex.Unknown(repositoriesv1alpha1.WorktreeExecReasonStoppingAfterJobLost, "Command Job disappeared; waiting for its Pods to stop"), nil
 	}
 
 	err = release(req)
@@ -281,7 +277,7 @@ func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 
 		req.record.Finish(nil, req.Now())
 
-		return reconcilex.Unhealthy(reasonWorktreeUnavailable, "Worktree changed or closed after admitting its writer"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeExecReasonWorktreeUnavailable, "Worktree changed or closed after admitting its writer"), nil
 	}
 
 	job := repoobj.BuildWorktreeExecJob(req.Object(), current, p.runnerImage)
@@ -320,9 +316,9 @@ func confirmUsable(req *pass, notReady bool) (*repositoriesv1alpha1.Worktree, st
 func usable(worktree *repositoriesv1alpha1.Worktree) (*repositoriesv1alpha1.Worktree, string, string) {
 	switch {
 	case worktree == nil:
-		return nil, reasonWorktreeUnavailable, "referenced Worktree does not exist"
+		return nil, string(repositoriesv1alpha1.WorktreeExecReasonWorktreeUnavailable), "referenced Worktree does not exist"
 	case worktreeobj.MountsClosed(worktree):
-		return nil, reasonWorktreeUnavailable, "referenced Worktree is being deleted"
+		return nil, string(repositoriesv1alpha1.WorktreeExecReasonWorktreeUnavailable), "referenced Worktree is being deleted"
 	case !worktreeobj.ReadyAtCurrentGeneration(worktree) || worktree.Status.VolumeClaimName == "":
 		return nil, reasonWorktreeNotReady, "referenced Worktree is not ready"
 	default:

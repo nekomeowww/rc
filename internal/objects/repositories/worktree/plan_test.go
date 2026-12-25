@@ -28,7 +28,8 @@ func TestPlanClone(t *testing.T) {
 		request, capacity, repositorySize string
 		modes                             []corev1.PersistentVolumeAccessMode
 		override                          *repositoriesv1alpha1.WorktreeStorageSpec
-		wantSize, wantClass, wantReason   string
+		wantSize, wantClass               string
+		wantReason                        repositoriesv1alpha1.WorktreeReason
 		wantModes                         []corev1.PersistentVolumeAccessMode
 	}{
 		{name: "RWO source", wantSize: sourceSize},
@@ -38,11 +39,11 @@ func TestPlanClone(t *testing.T) {
 		{name: "larger Repository default", repositorySize: expandedSize, wantSize: expandedSize},
 		{name: "capacity exceeds request", request: "50Gi", capacity: roundedSize, wantSize: roundedSize},
 		{name: "expansion request exceeds capacity", request: expandedSize, capacity: sourceSize, wantSize: expandedSize},
-		{name: "explicit 50Gi cannot clone 60Gi", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("50Gi")}, wantReason: SizeTooSmall},
-		{name: "explicit size must cover capacity", capacity: expandedSize, override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity(roundedSize)}, wantReason: SizeTooSmall},
-		{name: "explicit size must cover expansion request", request: expandedSize, override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity(roundedSize)}, wantReason: SizeTooSmall},
-		{name: "zero explicit size", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("0")}, wantReason: SizeTooSmall},
-		{name: "negative explicit size", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("-1Gi")}, wantReason: SizeTooSmall},
+		{name: "explicit 50Gi cannot clone 60Gi", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("50Gi")}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall},
+		{name: "explicit size must cover capacity", capacity: expandedSize, override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity(roundedSize)}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall},
+		{name: "explicit size must cover expansion request", request: expandedSize, override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity(roundedSize)}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall},
+		{name: "zero explicit size", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("0")}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall},
+		{name: "negative explicit size", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("-1Gi")}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall},
 		{name: "equal explicit size", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity(sourceSize)}, wantSize: sourceSize},
 		{name: "larger explicit size", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity("90Gi")}, wantSize: "90Gi"},
 		{name: "Repository intent is not the explicit size floor", repositorySize: "90Gi", override: &repositoriesv1alpha1.WorktreeStorageSpec{Size: quantity(roundedSize)}, wantSize: roundedSize},
@@ -51,9 +52,9 @@ func TestPlanClone(t *testing.T) {
 		{name: "explicit RWX on capable driver", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, wantModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}, wantSize: sourceSize},
 		{name: "explicit RWO on RWX source", modes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}, override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}, wantModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, wantSize: sourceSize},
 		{name: "multiple writable modes", modes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce, corev1.ReadWriteMany}, wantSize: sourceSize},
-		{name: "unknown explicit mode", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{"unknown"}}, wantReason: StorageInvalid},
-		{name: "read only cannot initialize checkout", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany}}, wantReason: StorageInvalid},
-		{name: "RWOP cannot combine with RWO", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod, corev1.ReadWriteOnce}}, wantReason: StorageInvalid},
+		{name: "unknown explicit mode", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{"unknown"}}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
+		{name: "read only cannot initialize checkout", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany}}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
+		{name: "RWOP cannot combine with RWO", override: &repositoriesv1alpha1.WorktreeStorageSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod, corev1.ReadWriteOnce}}, wantReason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,20 +128,20 @@ func TestPlanCloneRequiresObservedSource(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		change func(*corev1.PersistentVolumeClaim)
-		reason string
+		reason repositoriesv1alpha1.WorktreeReason
 	}{
-		{name: "missing status", change: func(p *corev1.PersistentVolumeClaim) { p.Status = corev1.PersistentVolumeClaimStatus{} }, reason: SourceNotReady},
-		{name: "pending source", change: func(p *corev1.PersistentVolumeClaim) { p.Status.Phase = corev1.ClaimPending }, reason: SourceNotReady},
-		{name: "missing capacity", change: func(p *corev1.PersistentVolumeClaim) { p.Status.Capacity = nil }, reason: SourceNotReady},
-		{name: "missing request", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.Resources.Requests = nil }, reason: SourceNotReady},
+		{name: "missing status", change: func(p *corev1.PersistentVolumeClaim) { p.Status = corev1.PersistentVolumeClaimStatus{} }, reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady},
+		{name: "pending source", change: func(p *corev1.PersistentVolumeClaim) { p.Status.Phase = corev1.ClaimPending }, reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady},
+		{name: "missing capacity", change: func(p *corev1.PersistentVolumeClaim) { p.Status.Capacity = nil }, reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady},
+		{name: "missing request", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.Resources.Requests = nil }, reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady},
 		{name: "zero capacity", change: func(p *corev1.PersistentVolumeClaim) {
 			p.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("0")
-		}, reason: SourceNotReady},
-		{name: "deleting source", change: func(p *corev1.PersistentVolumeClaim) { now := metav1.Now(); p.DeletionTimestamp = &now }, reason: SourceNotReady},
-		{name: "missing class", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.StorageClassName = nil }, reason: StorageInvalid},
-		{name: "empty class", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.StorageClassName = new(string) }, reason: StorageInvalid},
-		{name: "missing access modes", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.AccessModes = nil }, reason: StorageInvalid},
-		{name: "block source cannot host Git", change: func(p *corev1.PersistentVolumeClaim) { mode := corev1.PersistentVolumeBlock; p.Spec.VolumeMode = &mode }, reason: StorageInvalid},
+		}, reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady},
+		{name: "deleting source", change: func(p *corev1.PersistentVolumeClaim) { now := metav1.Now(); p.DeletionTimestamp = &now }, reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady},
+		{name: "missing class", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.StorageClassName = nil }, reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
+		{name: "empty class", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.StorageClassName = new(string) }, reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
+		{name: "missing access modes", change: func(p *corev1.PersistentVolumeClaim) { p.Spec.AccessModes = nil }, reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
+		{name: "block source cannot host Git", change: func(p *corev1.PersistentVolumeClaim) { mode := corev1.PersistentVolumeBlock; p.Spec.VolumeMode = &mode }, reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,8 +151,8 @@ func TestPlanCloneRequiresObservedSource(t *testing.T) {
 			plan, err := PlanClone(source, repository, nil)
 			require.NotNil(t, err)
 			assert.Equal(t, tt.reason, err.Reason)
-			assert.Equal(t, tt.reason == SourceNotReady, err.Retryable())
-			assert.Equal(t, !err.Retryable(), err.Reason == SizeTooSmall || err.Reason == StorageInvalid, "Worktree waiters treat every non-retryable reason as terminal")
+			assert.Equal(t, tt.reason == repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady, err.Retryable())
+			assert.Equal(t, !err.Retryable(), err.Reason.IsTerminal(), "Worktree waiters treat every non-retryable reason as terminal")
 			assert.Equal(t, Plan{}, plan)
 		})
 	}

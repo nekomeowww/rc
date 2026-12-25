@@ -165,7 +165,7 @@ func readyWorktree(t *testing.T) (*repositoriesv1alpha1.Worktree, *corev1.Persis
 		Conditions: []metav1.Condition{
 			condition(repositoriesv1alpha1.WorktreeConditionVolumeReady, metav1.ConditionTrue, reasonVolumeReady, "Child volume is bound and ready to mount"),
 			condition(repositoriesv1alpha1.WorktreeConditionCheckoutReady, metav1.ConditionTrue, reasonCheckoutReady, "Child volume and isolated Git checkout are ready"),
-			condition(repositoriesv1alpha1.WorktreeConditionInUse, metav1.ConditionFalse, repositoriesv1alpha1.WorktreeReasonIdle, "Nothing uses the Worktree"),
+			condition(repositoriesv1alpha1.WorktreeConditionInUse, metav1.ConditionFalse, string(repositoriesv1alpha1.WorktreeReasonIdle), "Nothing uses the Worktree"),
 			condition(repositoriesv1alpha1.WorktreeConditionReady, metav1.ConditionTrue, reasonWorktreeReady, ""),
 		},
 	}

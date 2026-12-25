@@ -27,23 +27,20 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
-func WorktreeExecStoppingFailure(condition *metav1.Condition) (string, string, bool) {
+// WorktreeExecStoppingFailure returns the reason and message with which a
+// WorktreeExec fails once its command Job stopped, and false when condition,
+// its Succeeded condition, does not record a stopping Job.
+func WorktreeExecStoppingFailure(condition *metav1.Condition) (repositoriesv1alpha1.WorktreeExecReason, string, bool) {
 	if condition == nil || condition.Status != metav1.ConditionUnknown {
 		return "", "", false
 	}
 
-	switch condition.Reason {
-	case "StoppingAfterJobLost":
-		return "JobLost", condition.Message, true
-	case "StoppingAfterWorktreeUnavailable":
-		return "WorktreeUnavailable", condition.Message, true
-	case "StoppingAfterWriterLost", "StoppingAfterWriteLeaseLost":
-		return "WriterLost", condition.Message, true
-	case "StoppingAfterWriterVerificationFailed", "StoppingAfterWriteLeaseVerificationFailed":
-		return "WriterVerificationFailed", condition.Message, true
-	default:
+	reason, stopping := repositoriesv1alpha1.WorktreeExecReason(condition.Reason).FinalReason()
+	if !stopping {
 		return "", "", false
 	}
+
+	return reason, condition.Message, true
 }
 
 func ExecHolder(exec *repositoriesv1alpha1.WorktreeExec) holdset.Holder {

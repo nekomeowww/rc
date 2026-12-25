@@ -64,8 +64,8 @@ func TestVolumeReady(t *testing.T) {
 		current := currentWorktree(t, kube, worktree)
 		volume := conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 		assert.Equal(t, metav1.ConditionFalse, volume.Status)
-		assert.Equal(t, reasonRepositoryNotFound, volume.Reason)
-		assert.Equal(t, reasonRepositoryNotFound, conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionReady).Reason, "Ready copies the first unhealthy condition")
+		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonRepositoryNotFound), volume.Reason)
+		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonRepositoryNotFound), conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionReady).Reason, "Ready copies the first unhealthy condition")
 
 		claims := new(corev1.PersistentVolumeClaimList)
 		require.NoError(t, kube.List(t.Context(), claims))
@@ -132,7 +132,7 @@ func TestVolumeReady(t *testing.T) {
 
 		volume := conditionOf(t, currentWorktree(t, kube, worktree), repositoriesv1alpha1.WorktreeConditionVolumeReady)
 		assert.Equal(t, metav1.ConditionFalse, volume.Status)
-		assert.Equal(t, repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, volume.Reason)
+		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict), volume.Reason)
 	})
 
 	t.Run("reports a bound clone ready and releases the clone reservation", func(t *testing.T) {
@@ -374,7 +374,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 		{name: "Repository removed"},
 		{name: "Repository replaced", replaceRepository: true},
 		{name: "malformed source", configure: func(claim *corev1.PersistentVolumeClaim) { claim.Spec.DataSource = nil }, wantReason: cloneStorageTestSpecChangedReason},
-		{name: "owner incarnation mismatch", configure: func(claim *corev1.PersistentVolumeClaim) { claim.OwnerReferences[0].UID = "previous-worktree" }, wantReason: repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict},
+		{name: "owner incarnation mismatch", configure: func(claim *corev1.PersistentVolumeClaim) { claim.OwnerReferences[0].UID = "previous-worktree" }, wantReason: string(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict)},
 		{name: "explicit storage conflict", configure: func(claim *corev1.PersistentVolumeClaim) {
 			class := "unexpected-class"
 			claim.Spec.StorageClassName = &class
@@ -430,7 +430,7 @@ func TestWorktreeCloneRecoveryUsesCommittedClaim(t *testing.T) {
 				assert.Equal(t, tt.wantReason, ready.Reason)
 				assert.Empty(t, jobs.Items, "invalid or unowned storage must not be bootstrapped")
 
-				if tt.wantReason == repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict {
+				if tt.wantReason == string(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict) {
 					volumeReady := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 					require.NotNil(t, volumeReady)
 					assert.Equal(t, metav1.ConditionFalse, volumeReady.Status, "deferred Workspaces must not mount a foreign claim")
@@ -633,7 +633,7 @@ func TestWorktreeClonePlanFailure(t *testing.T) {
 		}
 
 		require.NoError(t, base.Get(t.Context(), key, worktree))
-		assert.Equal(t, worktreeobj.SizeTooSmall, meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady).Reason)
+		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall), meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady).Reason)
 
 		counter.Reset()
 

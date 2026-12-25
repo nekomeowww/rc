@@ -37,11 +37,9 @@ import (
 
 // Reasons of the CheckoutReady condition.
 const (
-	reasonCheckoutReady        = "CheckoutReady"
-	reasonInitializing         = "Initializing"
-	reasonBootstrapFailed      = "BootstrapFailed"
-	reasonBootstrapJobConflict = "BootstrapJobConflict"
-	reasonWaitingForWorkspace  = "WaitingForWorkspace"
+	reasonCheckoutReady       = "CheckoutReady"
+	reasonInitializing        = "Initializing"
+	reasonWaitingForWorkspace = "WaitingForWorkspace"
 )
 
 // NOTICE: a finished bootstrap Job is kept for three days for inspection,
@@ -116,7 +114,7 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if !metav1.IsControlledBy(job, worktree) {
-		return reconcilex.Unhealthy(reasonBootstrapJobConflict, "A bootstrap Job with the expected name is not owned by this Worktree"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonBootstrapJobConflict, "A bootstrap Job with the expected name is not owned by this Worktree"), nil
 	}
 
 	if path := job.Annotations[repoobj.WorktreePathAnnotation]; path != "" {
@@ -129,7 +127,7 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 			message = "Worktree bootstrap Job failed"
 		}
 
-		return reconcilex.Unhealthy(reasonBootstrapFailed, "%s", message), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonBootstrapFailed, "%s", message), nil
 	}
 
 	if complete := repoobj.JobCondition(job, batchv1.JobComplete); complete != nil && complete.Status == corev1.ConditionTrue {
@@ -200,7 +198,7 @@ func expireBootstrapJob(req *pass) (reconcilex.Observation, error) {
 // resultRecorded reports a CheckoutReady condition, as read at the start of
 // the pass, that holds the bootstrap Job's final result.
 func resultRecorded(condition *metav1.Condition) bool {
-	return condition != nil && (condition.Status == metav1.ConditionTrue || condition.Reason == reasonBootstrapFailed)
+	return condition != nil && (condition.Status == metav1.ConditionTrue || condition.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed))
 }
 
 // observeWorkspaceCheckout reads the checkout result of a Temporary
@@ -258,7 +256,7 @@ func observeWorkspaceCheckout(req *pass) (reconcilex.Observation, error) {
 
 	switch {
 	case failedMessage != "":
-		return reconcilex.Unhealthy(reasonBootstrapFailed, "%s", failedMessage), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonBootstrapFailed, "%s", failedMessage), nil
 	case initializing:
 		return reconcilex.Unhealthy(reasonInitializing, "Workspace bootstrap init container is running"), nil
 	default:

@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
@@ -518,5 +519,17 @@ func TestCallBudget(t *testing.T) {
 		assert.Zero(t, cached.Snapshot().ObjectWrites())
 		assert.Zero(t, cached.Snapshot().StatusWrites())
 		assert.Zero(t, live.Snapshot().Reads(), "a running exec reads only the cache")
+	})
+}
+
+func TestWorktreeExecReasonJobLost(t *testing.T) {
+	t.Parallel()
+
+	t.Run("matches the oneshot JobLost reason", func(t *testing.T) {
+		t.Parallel()
+
+		// A stopping exec and an exec whose Job vanished without stopping
+		// must fail with the same reason.
+		assert.Equal(t, oneshot.ReasonJobLost, string(repositoriesv1alpha1.WorktreeExecReasonJobLost))
 	})
 }

@@ -14,15 +14,6 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 )
 
-const (
-	// SourceNotReady means planning must wait for observable source storage.
-	SourceNotReady = "CloneSourceNotReady"
-	// SizeTooSmall means an explicit size cannot contain the source volume.
-	SizeTooSmall = "CloneSizeTooSmall"
-	// StorageInvalid means the requested storage cannot host a Worktree.
-	StorageInvalid = "CloneStorageInvalid"
-)
-
 // Plan describes the storage of one new clone. It owns its quantities and slices.
 type Plan struct {
 	StorageClassName string
@@ -37,7 +28,7 @@ type Plan struct {
 // PlanError describes a rejected plan, suitable for a Worktree Ready Condition.
 type PlanError struct {
 	// Reason is a stable Condition reason shared with CLI waiters.
-	Reason string
+	Reason repositoriesv1alpha1.WorktreeReason
 	// Message explains the observed state and the invalid or missing input.
 	Message string
 }
@@ -46,7 +37,9 @@ type PlanError struct {
 func (e *PlanError) Error() string { return e.Message }
 
 // Retryable reports whether new source observations may complete this plan.
-func (e *PlanError) Retryable() bool { return e.Reason == SourceNotReady }
+func (e *PlanError) Retryable() bool {
+	return e.Reason == repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady
+}
 
 // PlanClone validates a new Worktree clone against the actual source PVC.
 // Defaults inherit the source class and access modes. Repository size is only a
@@ -60,7 +53,7 @@ func (e *PlanError) Retryable() bool { return e.Reason == SourceNotReady }
 // not publish a per-StorageClass clone/access-mode capability matrix.
 func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1alpha1.Repository, override *repositoriesv1alpha1.WorktreeStorageSpec) (Plan, *PlanError) {
 	if source == nil || source.Status.Phase != corev1.ClaimBound || !source.DeletionTimestamp.IsZero() {
-		return Plan{}, &PlanError{Reason: SourceNotReady, Message: "Source PVC must exist, be Bound, and not be deleting before cloning"}
+		return Plan{}, &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady, Message: "Source PVC must exist, be Bound, and not be deleting before cloning"}
 	}
 
 	request := source.Spec.Resources.Requests[corev1.ResourceStorage]
@@ -68,16 +61,16 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 	capacity := source.Status.Capacity[corev1.ResourceStorage]
 
 	if request.Sign() <= 0 || capacity.Sign() <= 0 {
-		return Plan{}, &PlanError{Reason: SourceNotReady, Message: "Source PVC must report a positive storage request and status capacity before cloning"}
+		return Plan{}, &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneSourceNotReady, Message: "Source PVC must report a positive storage request and status capacity before cloning"}
 	}
 
 	if source.Spec.StorageClassName == nil || *source.Spec.StorageClassName == "" {
-		return Plan{}, &PlanError{Reason: StorageInvalid, Message: "Source PVC must have a StorageClass for dynamic CSI cloning"}
+		return Plan{}, &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid, Message: "Source PVC must have a StorageClass for dynamic CSI cloning"}
 	}
 	// rc checks out Git via volumeMounts; a raw block clone cannot host that path.
 	// Nil volumeMode has the Kubernetes Filesystem default.
 	if source.Spec.VolumeMode != nil && *source.Spec.VolumeMode != corev1.PersistentVolumeFilesystem {
-		return Plan{}, &PlanError{Reason: StorageInvalid, Message: "Worktree requires a Filesystem source PVC; block volumes cannot host a Git checkout"}
+		return Plan{}, &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid, Message: "Worktree requires a Filesystem source PVC; block volumes cannot host a Git checkout"}
 	}
 
 	// The provisioner checks request, while the CSI volume may already be larger
@@ -106,7 +99,7 @@ func PlanClone(source *corev1.PersistentVolumeClaim, repository *repositoriesv1a
 
 		if override.Size != nil {
 			if override.Size.Cmp(minimum) < 0 {
-				return Plan{}, &PlanError{Reason: SizeTooSmall, Message: fmt.Sprintf("Requested clone size %s is smaller than source minimum %s (request %s, capacity %s); recreate the Worktree with size at least %s or omit size", override.Size.String(), minimum.String(), request.String(), capacity.String(), minimum.String())}
+				return Plan{}, &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall, Message: fmt.Sprintf("Requested clone size %s is smaller than source minimum %s (request %s, capacity %s); recreate the Worktree with size at least %s or omit size", override.Size.String(), minimum.String(), request.String(), capacity.String(), minimum.String())}
 			}
 
 			plan.Size = override.Size.DeepCopy()
@@ -136,16 +129,16 @@ func validateAccessModes(modes []corev1.PersistentVolumeAccessMode) *PlanError {
 			writable = true
 		case corev1.ReadOnlyMany:
 		default:
-			return &PlanError{Reason: StorageInvalid, Message: fmt.Sprintf("Unsupported PVC access mode %q", mode)}
+			return &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid, Message: fmt.Sprintf("Unsupported PVC access mode %q", mode)}
 		}
 	}
 
 	if !writable {
-		return &PlanError{Reason: StorageInvalid, Message: "Worktree requires a writable access mode to initialize its Git checkout"}
+		return &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid, Message: "Worktree requires a writable access mode to initialize its Git checkout"}
 	}
 
 	if slices.Contains(modes, corev1.ReadWriteOncePod) && len(modes) > 1 {
-		return &PlanError{Reason: StorageInvalid, Message: "ReadWriteOncePod cannot be combined with other PVC access modes"}
+		return &PlanError{Reason: repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid, Message: "ReadWriteOncePod cannot be combined with other PVC access modes"}
 	}
 
 	return nil

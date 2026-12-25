@@ -51,31 +51,6 @@ const (
 	WorktreeConditionInUse = "InUse"
 )
 
-// Reasons of the InUse condition.
-const (
-	// WorktreeReasonMountedByWorkspace means a Workspace holds a mount.
-	WorktreeReasonMountedByWorkspace = "MountedByWorkspace"
-	// WorktreeReasonWriterExec means a WorktreeExec holds the Worktree writer.
-	WorktreeReasonWriterExec = "WriterExec"
-	// WorktreeReasonPodConsumer means only a Pod outside rc's hold set uses
-	// the volume.
-	WorktreeReasonPodConsumer = "PodConsumer"
-	// WorktreeReasonIdle means nothing uses the Worktree.
-	WorktreeReasonIdle = "Idle"
-)
-
-// Storage failure reasons. Both VolumeReady and Ready are False with these
-// reasons. Other storage-owning kinds use the same reason names on their
-// storage condition (for example StorageReady).
-const (
-	// WorktreeReasonVolumeClaimLost means the recorded child PVC is missing.
-	// The controller does not create a replacement checkout.
-	WorktreeReasonVolumeClaimLost = "VolumeClaimLost"
-	// WorktreeReasonVolumeClaimConflict means the PVC selected for this
-	// Worktree is not controlled by this Worktree incarnation.
-	WorktreeReasonVolumeClaimConflict = "VolumeClaimConflict"
-)
-
 // WorktreeStorageSpec optionally overrides the storage inherited from the
 // actual source PVC, with the Repository size as a desired default.
 type WorktreeStorageSpec struct {

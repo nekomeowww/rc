@@ -18,13 +18,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
-	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
-
-// bootstrapFailedReason is the Ready reason of a Worktree whose bootstrap
-// checkout failed.
-const bootstrapFailedReason = "BootstrapFailed"
 
 // WorktreeAddRequest describes one independent child volume and Git checkout
 // request.
@@ -124,10 +119,9 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 		}
 
 		if condition.Status == metav1.ConditionFalse {
-			switch condition.Reason {
-			// Planner rejections of immutable Worktree input cannot recover.
-			case worktreeobj.SizeTooSmall, worktreeobj.StorageInvalid,
-				"RepositoryNotFound", volumeaccess.FailedReason, "VolumeClaimConflict", "VolumeClaimSpecChanged", "VolumeClaimLost", bootstrapFailedReason, "BootstrapJobConflict":
+			// A Repository that waits for a user action fails its consumers
+			// with the volumeaccess reason, which is not a Worktree reason.
+			if repositoriesv1alpha1.WorktreeReason(condition.Reason).IsTerminal() || condition.Reason == volumeaccess.FailedReason {
 				result = current
 				return true, nil
 			}
@@ -150,7 +144,7 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 	condition := meta.FindStatusCondition(result.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 	if condition.Status == metav1.ConditionFalse {
 		baseErr := fmt.Errorf("worktree %q failed: %s", result.Name, condition.Message)
-		if condition.Reason != bootstrapFailedReason || result.Status.JobName == "" || (c.Kubernetes == nil && c.writeLogs == nil) {
+		if condition.Reason != string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) || result.Status.JobName == "" || (c.Kubernetes == nil && c.writeLogs == nil) {
 			return baseErr
 		}
 

@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.T) {
@@ -28,7 +27,7 @@ func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.
 			JobName: "feature-bootstrap",
 			Conditions: []metav1.Condition{{
 				Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionFalse,
-				Reason: bootstrapFailedReason, Message: "Job reached its backoff limit",
+				Reason: string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed), Message: "Job reached its backoff limit",
 			}},
 		},
 	}
@@ -182,7 +181,11 @@ func TestWorktreeExecClientWaitPreservesJobLostConditionWhenLogsAreGone(t *testi
 func TestWorktreeClientWaitReturnsStorageFailure(t *testing.T) {
 	t.Parallel()
 
-	for _, reason := range []string{worktreeobj.SizeTooSmall, worktreeobj.StorageInvalid, "VolumeClaimLost"} {
+	for _, reason := range []string{
+		string(repositoriesv1alpha1.WorktreeReasonCloneSizeTooSmall),
+		string(repositoriesv1alpha1.WorktreeReasonCloneStorageInvalid),
+		string(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost),
+	} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
 

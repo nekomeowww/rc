@@ -122,7 +122,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	condition := inUse()
 	require.NotNil(t, condition)
 	assert.Equal(t, metav1.ConditionFalse, condition.Status)
-	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonIdle, condition.Reason)
+	assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonIdle), condition.Reason)
 	assert.Empty(t, worktree.Status.UsedBy)
 	version := worktree.ResourceVersion
 
@@ -137,7 +137,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 
 	condition = inUse()
 	assert.Equal(t, metav1.ConditionTrue, condition.Status)
-	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonMountedByWorkspace, condition.Reason)
+	assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonMountedByWorkspace), condition.Reason)
 	require.Len(t, worktree.Status.UsedBy, 1)
 	assert.Equal(t, repositoriesv1alpha1.UsageReference{Kind: worktreeobj.KindWorkspace, Name: workspace.Name, UID: workspace.UID, Mode: string(worktreeobj.Write), Since: worktree.Status.UsedBy[0].Since}, worktree.Status.UsedBy[0])
 	assert.NotNil(t, worktree.Status.UsedBy[0].Since)
@@ -153,7 +153,7 @@ func TestWorktreeStatusMirrorsHolders(t *testing.T) {
 	reconcile()
 
 	condition = inUse()
-	assert.Equal(t, repositoriesv1alpha1.WorktreeReasonPodConsumer, condition.Reason)
+	assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonPodConsumer), condition.Reason)
 	assert.Contains(t, condition.Message, pod.Name)
 	assert.Empty(t, worktree.Status.UsedBy)
 }

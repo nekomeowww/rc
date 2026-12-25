@@ -38,16 +38,14 @@ import (
 // Ready through it: deferred Workspaces mount on VolumeReady alone and must
 // not mount a lost or foreign claim.
 const (
-	reasonPending                = "Pending"
-	reasonVolumeReady            = "VolumeReady"
-	reasonProvisioning           = "Provisioning"
-	reasonExpanding              = "Expanding"
-	reasonRepositoryNotFound     = "RepositoryNotFound"
-	reasonRepositoryNotReady     = "RepositoryNotReady"
-	reasonVolumeClaimSpecChanged = "VolumeClaimSpecChanged"
-	reasonVolumeDeleting         = "VolumeDeleting"
-	reasonVolumeDeletionFenced   = "VolumeDeletionFenced"
-	reasonVolumeDeleted          = "VolumeDeleted"
+	reasonPending              = "Pending"
+	reasonVolumeReady          = "VolumeReady"
+	reasonProvisioning         = "Provisioning"
+	reasonExpanding            = "Expanding"
+	reasonRepositoryNotReady   = "RepositoryNotReady"
+	reasonVolumeDeleting       = "VolumeDeleting"
+	reasonVolumeDeletionFenced = "VolumeDeletionFenced"
+	reasonVolumeDeleted        = "VolumeDeleted"
 )
 
 // VolumePhase owns VolumeReady: the child volume, cloned once from the
@@ -135,7 +133,7 @@ func (p *VolumePhase) Act(req *pass) (reconcilex.Observation, error) {
 	sourceClaimName, sourceErr := worktreeobj.CloneSourceName(claim)
 	if sourceErr != nil {
 		recordVolume(worktree, claim.Name, "")
-		return reconcilex.Unhealthy(reasonVolumeClaimSpecChanged, "%s", sourceErr.Error()), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonVolumeClaimSpecChanged, "%s", sourceErr.Error()), nil
 	}
 
 	recordVolume(worktree, claim.Name, sourceClaimName)
@@ -151,7 +149,7 @@ func (p *VolumePhase) Act(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if !repoobj.WorktreeClaimMatches(claim, worktree.Spec.Storage) {
-		return reconcilex.Unhealthy(reasonVolumeClaimSpecChanged, "Changing the Worktree child volume specification is not supported"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonVolumeClaimSpecChanged, "Changing the Worktree child volume specification is not supported"), nil
 	}
 
 	if claim.Status.Phase != corev1.ClaimBound {
@@ -245,7 +243,7 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 
 	if repository == nil {
 		worktree.Status.SourceVolumeClaimName = ""
-		return reconcilex.Unhealthy(reasonRepositoryNotFound, "Referenced Repository does not exist"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonRepositoryNotFound, "Referenced Repository does not exist"), nil
 	}
 
 	worktree.Status.SourceVolumeClaimName = repository.Status.VolumeClaimName

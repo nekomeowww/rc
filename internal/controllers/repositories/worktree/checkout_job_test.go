@@ -69,7 +69,7 @@ func TestCheckoutReady(t *testing.T) {
 		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
 
 		checkout := conditionOf(t, currentWorktree(t, kube, worktree), repositoriesv1alpha1.WorktreeConditionCheckoutReady)
-		assert.Equal(t, reasonBootstrapJobConflict, checkout.Reason)
+		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonBootstrapJobConflict), checkout.Reason)
 	})
 
 	t.Run("blocks while the volume is not ready", func(t *testing.T) {
@@ -137,7 +137,7 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 		reason  string
 	}{
 		{name: "preserves a successful checkout", outcome: batchv1.JobComplete, reason: "WorktreeReady"},
-		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: reasonBootstrapFailed},
+		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

@@ -65,7 +65,7 @@ func scanInventory(ctx context.Context, reader client.Reader, namespace string, 
 	for _, list := range evidenceLists() {
 		err := ctx.Err()
 		if err != nil {
-			return Inventory{}, fmt.Errorf("err: %w", err)
+			return Inventory{}, fmt.Errorf("scan Inventory of namespace %s: %w", namespace, err)
 		}
 
 		gvk := list.GetObjectKind().GroupVersionKind()

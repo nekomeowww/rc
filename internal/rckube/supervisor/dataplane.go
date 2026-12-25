@@ -313,7 +313,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 
 	err := ctx.Err()
 	if err != nil {
-		return DataPlaneProcessInfo{}, nil, fmt.Errorf("err: %w", err)
+		return DataPlaneProcessInfo{}, nil, fmt.Errorf("start data plane process: %w", err)
 	}
 
 	seq := supervisor.dataPlaneSeq.Add(1)
@@ -344,7 +344,7 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 
 	err = ctx.Err()
 	if err != nil {
-		return DataPlaneProcessInfo{}, nil, fmt.Errorf("err: %w", err)
+		return DataPlaneProcessInfo{}, nil, fmt.Errorf("start data plane process: %w", err)
 	}
 
 	stateDirectory := supervisor.stateDir + "/" + request.ID

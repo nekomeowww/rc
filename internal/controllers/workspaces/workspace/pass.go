@@ -87,7 +87,7 @@ func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, er
 
 	cfg, err := r.resolveManagerConfig(pass, raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve manager config of Workspace: %w", err)
 	}
 
 	ws := workspace.New(raw)
@@ -105,7 +105,7 @@ func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, er
 
 	processes, err := workspaceexecs.SummarizeForWorkspace(pass, pass.Kube().Client(), raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("summarize Workspace processes: %w", err)
 	}
 
 	return &workspaceState{

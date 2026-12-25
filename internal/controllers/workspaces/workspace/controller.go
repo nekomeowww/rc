@@ -352,7 +352,6 @@ func (r *WorkspaceReconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha
 
 		ctl, r.buildErr = r.workspaceController(kube)
 		if r.buildErr != nil {
-			r.buildErr = fmt.Errorf("build Workspace phase handlers: %w", r.buildErr)
 			return
 		}
 

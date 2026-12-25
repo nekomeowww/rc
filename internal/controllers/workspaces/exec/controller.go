@@ -239,7 +239,11 @@ func (r *WorkspaceExecReconciler) controller() (*reconcilex.Controller[*workspac
 			// runtimePodName, runtimePodUID, transcriptPath, startedAt,
 			// completedAt, exitCode, terminationReason, attachedClients.
 			{
-				Owns:    ConditionProcessRunning,
+				Owns: ConditionProcessRunning,
+				// target, lost, and targetMoved from TargetReady, which
+				// needs nothing, so it always observes first. A nil target
+				// means the target is not ready and holds the start.
+				After:   []string{ConditionTargetReady},
 				Handler: processRunning,
 			},
 			// process_env_secret.go: deletes the caller's environment Secret once

@@ -66,8 +66,12 @@ phase waits. When the needs are not True and the observation is not healthy,
 the condition reports that it is blocked on the named condition. A phase owns
 at most one condition. Housekeeping phases, such as history pruning, own none.
 A wait in one phase therefore does not stop phases that
-do not depend on it. The table is checked when the controller starts: every
-owned condition has one owner, and every need names a condition that exists.
+do not depend on it. A phase that reads a value an earlier phase left in the
+pass state names that phase in `After`. `After` only orders the table: it never
+stops a step, so the value must be safe to read when the earlier phase did not
+write it. The table is checked when the controller starts: every owned
+condition has one owner, every need names a condition that exists, and every
+`After` entry names an earlier phase.
 
 `Ready` is derived from the other conditions. It copies the reason and message
 of the first one that is not satisfied, and it is True only when the pass

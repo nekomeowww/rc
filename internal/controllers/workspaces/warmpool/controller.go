@@ -96,14 +96,22 @@ func newController(r *WorkspaceWarmPoolReconciler) (*reconcilex.Controller[*work
 			// Pods with their pool-owned PVCs. It runs while the runtime is
 			// rejected, so a pool scaled to zero still drains.
 			{
-				Name:    "Recycle",
+				Name: "Recycle",
+				// templateHash from RuntimeResolved. "" means there is
+				// no current plan, so no idle Pod counts as outdated.
+				After:   []string{workspacesv1alpha1.WorkspaceWarmPoolConditionRuntimeResolved},
 				Handler: reconcilex.ActFunc[*pass](recycle),
 			},
 			// replica_create.go: creates missing warm Pods. Owns
 			// status.totalReplicas and status.readyReplicas.
 			{
-				Owns:    workspacesv1alpha1.WorkspaceWarmPoolConditionReplicasReady,
-				Needs:   []string{workspacesv1alpha1.WorkspaceWarmPoolConditionRuntimeResolved},
+				Owns:  workspacesv1alpha1.WorkspaceWarmPoolConditionReplicasReady,
+				Needs: []string{workspacesv1alpha1.WorkspaceWarmPoolConditionRuntimeResolved},
+				// available from Recycle, which drops the Pods it deleted.
+				// newPass fills it first, and Recycle needs nothing, so it
+				// always runs, and its error ends the pass before this
+				// phase counts Pods it may have deleted.
+				After:   []string{"Recycle"},
 				Handler: replicas,
 			},
 		},

@@ -30,8 +30,8 @@ import (
 )
 
 // Phase is one row of a controller's phase table. It owns at most one
-// condition, names the conditions it needs, and names the Handler that runs
-// its steps:
+// condition, names the conditions it needs and the earlier phases whose pass
+// state it reads, and names the Handler that runs its steps:
 //
 //   - Observe always runs and reads only from the cache. Its Observation
 //     becomes the owned condition, so a healthy child keeps a healthy
@@ -65,10 +65,20 @@ type Phase[S any] struct {
 	// Owns is the condition type this phase sets, or empty.
 	Owns string
 	// Needs lists the conditions that must be healthy before Act runs. Each
-	// must be owned by an earlier phase of the table. A value that an earlier
-	// Act writes into the pass state and this phase reads must be declared
-	// here too, so the table shows the dependency.
+	// must be owned by an earlier phase of the table.
 	Needs []string
+	// After names the earlier phases, by their Name or, when Name is empty,
+	// by their Owns, that write a value into the pass state that this phase
+	// reads. It declares that order, so the table shows the dependency and a
+	// reordered table fails Validate. After only orders: it never gates Act
+	// and never changes an observation. Use Needs to wait for a condition.
+	// The owner of a condition in Needs already runs earlier, so After need
+	// not name it again.
+	//
+	// A writer that is skipped, blocked, or that does not write in this pass
+	// leaves the value as newState built it, so every value passed through
+	// After must have a zero value that is safe to read.
+	After []string
 	// Handler runs the steps of the phase. When Owns is set, it is a
 	// PhaseHandler[S], and it may also be an Actor[S] and a Blocker[S]. A
 	// housekeeping phase, with Owns empty, has an Actor[S] that is neither a
@@ -265,10 +275,10 @@ func WithStatusWritten[T client.Object](written func(p *Pass[T], before, after T
 
 // Validate checks the phase table against the condition set: every declared
 // condition has exactly one owner, every owner and need names a declared
-// condition, a need is owned by an earlier phase (which also rules out
-// cycles), phase names are unique, and every Handler has the steps its row
-// needs. New calls it, so a bad table fails
-// when the controller starts.
+// condition, a need is owned by an earlier phase and an After entry names an
+// earlier phase (which also rules out cycles), phase names are unique, and
+// every Handler has the steps its row needs. New calls it, so a bad table
+// fails when the controller starts.
 func (c *Controller[T, S]) Validate() error {
 	errs := []error{c.conditions.validate()}
 
@@ -291,6 +301,9 @@ func (c *Controller[T, S]) Validate() error {
 	// owners maps each owned condition to the phase that owns it.
 	owners := make(map[string]string, len(c.phases))
 	names := make(set.Set[string], len(c.phases))
+	// all holds every phase name, so an After entry that points down the
+	// table is told apart from one that names no phase.
+	all := set.Of(lo.Map(c.phases, func(phase *Phase[S], _ int) string { return phase.name() })...)
 
 	for i, phase := range c.phases {
 		name := phase.name()
@@ -304,6 +317,7 @@ func (c *Controller[T, S]) Validate() error {
 		}
 
 		errs = append(errs, c.validatePhase(name, phase, owners)...)
+		errs = append(errs, validateAfter(name, phase.After, names, all)...)
 
 		if phase.Owns == "" {
 			continue
@@ -372,6 +386,29 @@ func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners ma
 			errs = append(errs, errors.New(prefix+"needs unknown condition "+need))
 		case !earlier:
 			errs = append(errs, errors.New(prefix+"needs "+need+", which no earlier phase owns (needs must point up the table, so cycles are impossible)"))
+		}
+	}
+
+	return errs
+}
+
+// validateAfter checks the After entries of the phase name. earlier holds the
+// names of the phases above it and the phase itself; all holds every name.
+func validateAfter(name string, after []string, earlier, all set.Set[string]) []error {
+	prefix := "phase " + name + ": "
+	errs := make([]error, 0)
+
+	for i, entry := range after {
+		switch {
+		case slices.Contains(after[:i], entry):
+			errs = append(errs, errors.New(prefix+"runs after "+entry+" twice"))
+		case entry == name:
+			errs = append(errs, errors.New(prefix+"runs after its own phase"))
+		case earlier.Contains(entry):
+		case all.Contains(entry):
+			errs = append(errs, errors.New(prefix+"runs after "+entry+", which is a later phase (After must point up the table, so cycles are impossible)"))
+		default:
+			errs = append(errs, errors.New(prefix+"runs after unknown phase "+entry))
 		}
 	}
 

@@ -170,6 +170,11 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		mountsReady       = workspacesv1alpha1.WorkspaceConditionMountsReady
 		runtimeResolved   = workspacesv1alpha1.WorkspaceConditionRuntimeResolved
 		dependenciesReady = workspacesv1alpha1.WorkspaceConditionDependenciesReady
+
+		// Housekeeping phases that later phases name in After.
+		executorUseLeases      = "ExecutorUseLeases"
+		recoverTerminalRuntime = "RecoverTerminalRuntime"
+		claimWarmPod           = "ClaimWarmPod"
 	)
 
 	// Each handler is built in its row, and may collects the constructor
@@ -185,7 +190,7 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		// Sweeps executor leases and wakes an idle-suspended Workspace a
 		// lease needs, before any phase acts on desiredState.
 		{
-			Name:    "ExecutorUseLeases",
+			Name:    executorUseLeases,
 			Handler: may.May(NewExecutorUseLeasesPhase()(NewExecutorUseLeasesPhaseParams{})),
 		},
 		// Plans the platform, Environments, and the RuntimeDefinition.
@@ -205,14 +210,14 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		// Deletes a finished or failed runtime Pod once its diagnosis is
 		// recorded, whatever the dependencies report.
 		{
-			Name:    "RecoverTerminalRuntime",
+			Name:    recoverTerminalRuntime,
 			Handler: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})),
 		},
 		// Adopts a warm pool Pod before provisioning a new Home PVC. It
 		// writes no status field: the Observe steps of StorageReady and
 		// RuntimeReady publish the claim.
 		{
-			Name:    "ClaimWarmPod",
+			Name:    claimWarmPod,
 			Needs:   []string{runtimeResolved},
 			Handler: may.May(NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})),
 		},
@@ -223,6 +228,8 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		{
 			Owns:  storageReady,
 			Needs: []string{runtimeResolved},
+			// warmClaim: nil when ClaimWarmPod adopted nothing.
+			After: []string{claimWarmPod},
 			Handler: may.May(NewStoragePhase()(NewStoragePhaseParams{
 				Archiver:         r.storageArchiver,
 				AdmissionRetries: r.admissionRetries,
@@ -234,6 +241,11 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		// a stopped runtime clears status.podName and allocatedResources.
 		{
 			Owns: suspended,
+			// ws.Plan, ws.Home, and homeErr from RuntimeResolved; ws.Home
+			// and ws.Plan.HomeClaimMissing from StorageReady; the in-memory
+			// deletion of a terminal Pod from RecoverTerminalRuntime. Before
+			// RuntimeResolved plans, ws.Plan is nil and Act does nothing.
+			After: []string{runtimeResolved, recoverTerminalRuntime, storageReady},
 			Handler: may.May(NewSuspendedPhase()(NewSuspendedPhaseParams{
 				Archiver:   r.storageArchiver,
 				HotMounter: r.hotMounter,
@@ -248,6 +260,10 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		{
 			Owns:  runtimeReady,
 			Needs: []string{runtimeResolved, dependenciesReady, storageReady, suspended},
+			// warmClaim from ClaimWarmPod, and terminal and the in-memory
+			// deletion of a terminal Pod from RecoverTerminalRuntime. Both
+			// are nil when their writer found nothing to do.
+			After: []string{recoverTerminalRuntime, claimWarmPod},
 			Handler: may.May(NewRuntimePhase()(NewRuntimePhaseParams{
 				Archiver:         r.storageArchiver,
 				HotMounter:       r.hotMounter,
@@ -273,7 +289,12 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 			Handler: may.May(NewStorageResizingPhase()(NewStorageResizingPhaseParams{})),
 		},
 		{
-			Owns:    workspacesv1alpha1.WorkspaceConditionOutdated,
+			Owns: workspacesv1alpha1.WorkspaceConditionOutdated,
+			// planned and ws.Plan from RuntimeResolved, and
+			// pendingReplacement from RuntimeReady. Unplanned, Outdated
+			// keeps its recorded condition; an empty pendingReplacement
+			// means RuntimeReady kept no busy Pod to replace.
+			After:   []string{runtimeResolved, runtimeReady},
 			Handler: may.May(NewOutdatedPhase()(NewOutdatedPhaseParams{})),
 		},
 		// Retention: activity clocks and automatic suspension and
@@ -281,7 +302,12 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		// runningSince, suspendedAt, and executionAdmissionClosed belong
 		// here.
 		{
-			Name:    "Retention",
+			Name: "Retention",
+			// leaseExpiry and woken from ExecutorUseLeases, which needs
+			// nothing and ends the pass on an error, so their zero values
+			// mean no lease and no wake. ws.Pod and its in-memory deletion
+			// from RecoverTerminalRuntime, Suspended, and RuntimeReady.
+			After:   []string{executorUseLeases, recoverTerminalRuntime, suspended, runtimeReady},
 			Handler: may.May(NewRetentionPhase()(NewRetentionPhaseParams{Activity: r.Activity})),
 		},
 		{

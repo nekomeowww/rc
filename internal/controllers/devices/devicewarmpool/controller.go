@@ -102,15 +102,23 @@ func newController(reconciler *DeviceWarmPoolReconciler) (*reconcilex.Controller
 			// while the runtime is rejected, so a pool scaled to zero still
 			// drains.
 			{
-				Name:    "Recycle",
+				Name: "Recycle",
+				// plan from RuntimeResolved. nil means there is
+				// no current plan, so no idle Pod counts as outdated.
+				After:   []string{devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved},
 				Handler: reconcilex.ActFunc[*pass](recycle),
 			},
 			// replica_create.go: the GPU ResourceClaimTemplate and the
 			// missing warm replicas. Owns status.totalReplicas and
 			// status.readyReplicas.
 			{
-				Owns:    devicesv1alpha1.DeviceWarmPoolConditionReplicasReady,
-				Needs:   []string{devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved},
+				Owns:  devicesv1alpha1.DeviceWarmPoolConditionReplicasReady,
+				Needs: []string{devicesv1alpha1.DeviceWarmPoolConditionRuntimeResolved},
+				// available from Recycle, which drops the Pods it deleted.
+				// newPass fills it first, and Recycle needs nothing, so it
+				// always runs, and its error ends the pass before this
+				// phase counts Pods it may have deleted.
+				After:   []string{"Recycle"},
 				Handler: replicas,
 			},
 		},

@@ -146,12 +146,23 @@ func newPhases() ([]*reconcilex.Phase[*pass], error) {
 		// the start. Owns status.phase, message, completedAt, runState,
 		// actorState, exitCode, lastActivityTime, and stopReason.
 		{
-			Owns:    workspacesv1alpha1.ActorConditionRunning,
+			Owns: workspacesv1alpha1.ActorConditionRunning,
+			// abort from ExecutorsReady and RunCreated, and
+			// executorFailure from ExecutorsReady. nil and "" mean the
+			// pass found no permanent failure, also when a writer was
+			// blocked.
+			After: []string{
+				workspacesv1alpha1.ActorConditionExecutorsReady,
+				workspacesv1alpha1.ActorConditionRunCreated,
+			},
 			Handler: running,
 		},
 		// finalizer.go: what an ended Actor still holds, and its own deletion.
 		{
-			Name:    "CleanUp",
+			Name: "CleanUp",
+			// runnerPod from RunnerReady, which leaves it as newPass read
+			// it when it creates no Pod.
+			After:   []string{workspacesv1alpha1.ActorConditionRunnerReady},
 			Handler: reconcilex.ActFunc[*pass]((*pass).cleanUp),
 		},
 	}, nil

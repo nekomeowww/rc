@@ -170,6 +170,62 @@ func TestControllerValidate(t *testing.T) {
 			require.ErrorContains(t, validate(set, image, pod), "phase ImageResolved: needs PodReady, which no earlier phase owns")
 		})
 
+		t.Run("rejects After that names a later phase", func(t *testing.T) {
+			t.Parallel()
+
+			image := resolveImage()
+			image.After = []string{phasePrune}
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, Handler: reconcilex.ActFunc[*widgetPass](noop)}
+
+			require.ErrorContains(t, validate(imageSet(), image, prune), "phase ImageResolved: runs after Prune, which is a later phase")
+		})
+
+		t.Run("rejects After that names an unknown phase", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, After: []string{"Recycle"}, Handler: reconcilex.ActFunc[*widgetPass](noop)}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune), "phase Prune: runs after unknown phase Recycle")
+		})
+
+		t.Run("rejects After that names its own phase", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, After: []string{phasePrune}, Handler: reconcilex.ActFunc[*widgetPass](noop)}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune), "phase Prune: runs after its own phase")
+		})
+
+		t.Run("rejects After that names a phase twice", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{
+				Name:    phasePrune,
+				After:   []string{condImageResolved, condImageResolved},
+				Handler: reconcilex.ActFunc[*widgetPass](noop),
+			}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune), "phase Prune: runs after ImageResolved twice")
+		})
+
+		t.Run("accepts After that names an earlier housekeeping phase", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, Handler: reconcilex.ActFunc[*widgetPass](noop)}
+			image := resolveImage()
+			image.After = []string{phasePrune}
+
+			require.NoError(t, validate(imageSet(), prune, image))
+		})
+
+		t.Run("accepts After that names a condition phase by its Owns", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, After: []string{condImageResolved}, Handler: reconcilex.ActFunc[*widgetPass](noop)}
+
+			require.NoError(t, validate(imageSet(), resolveImage(), prune))
+		})
+
 		t.Run("rejects a phase that owns an undeclared condition", func(t *testing.T) {
 			t.Parallel()
 

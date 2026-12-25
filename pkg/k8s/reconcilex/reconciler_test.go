@@ -165,6 +165,39 @@ func TestReconcilerPass(t *testing.T) {
 		assert.Zero(t, ran)
 	})
 
+	t.Run("runs Act when an After phase was blocked", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", ""))
+
+		var seenPod *corev1.Pod
+
+		ran := 0
+		outdated := outdatedPhase()
+		outdated.After = []string{condPodReady}
+		report := &reconcilex.Phase[*widgetPass]{
+			Name:  "Report",
+			After: []string{condPodReady},
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
+				ran++
+				seenPod = s.pod
+
+				return reconcilex.Observation{}, nil
+			}),
+		}
+		ctl := newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReadyPhase(), outdated, report})
+		r := h.reconciler(ctl)
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, ran, "After orders the phases and never gates Act")
+		assert.Nil(t, seenPod, "a blocked writer leaves the zero value")
+
+		w := h.widget()
+		require.Equal(t, reconcilex.ReasonBlocked, condition(t, w, condPodReady).Reason)
+		assert.Equal(t, reasonUpToDate, condition(t, w, condOutdated).Reason, "After never turns an observation into Blocked")
+	})
+
 	t.Run("returns the earliest future deadline as the requeue", func(t *testing.T) {
 		t.Parallel()
 

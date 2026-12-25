@@ -111,6 +111,9 @@ var conditionSet = &reconcilex.ConditionSet{
 // newController returns the Device phase table. Each row names the file of
 // the phase and the status fields it owns.
 func newController(reconciler *DeviceReconciler) (*reconcilex.Controller[*devicesv1alpha1.Device, *pass], error) {
+	// credentials names the housekeeping phase that later phases name in After.
+	const credentials = "Credentials"
+
 	runtimeResolved, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{Config: reconciler.Config, RCKubeImage: reconciler.RCKubeImage})
 	if err != nil {
 		return nil, err
@@ -158,7 +161,7 @@ func newController(reconciler *DeviceReconciler) (*reconcilex.Controller[*device
 			// access_tokens.go: the access and internal token Secrets. Owns
 			// status.accessTokenSecretName.
 			{
-				Name:    "Credentials",
+				Name:    credentials,
 				Handler: reconcilex.ActFunc[*pass](ensureCredentials),
 			},
 			// storage_state.go: claims a warm replica or creates the state PVC.
@@ -175,27 +178,49 @@ func newController(reconciler *DeviceReconciler) (*reconcilex.Controller[*device
 			// StorageReady, checked in RuntimePhase.Act, because suspending must
 			// not: a terminating state PVC waits for the Pod to go.
 			{
-				Owns:    devicesv1alpha1.DeviceConditionRuntimeReady,
-				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
+				Owns:  devicesv1alpha1.DeviceConditionRuntimeReady,
+				Needs: []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
+				// pod, pvc, and claimedWarmPod from StorageReady, and
+				// internalToken from Credentials. A blocked StorageReady
+				// leaves pod as newPass read it and claimedWarmPod false;
+				// an empty internalToken makes podToken read the Secret.
+				After:   []string{credentials, devicesv1alpha1.DeviceConditionStorageReady},
 				Handler: runtimeReady,
 			},
 			// endpoint_service.go: the Service. Owns status.serviceName and
 			// status.endpoints.
 			{
-				Owns:    devicesv1alpha1.DeviceConditionEndpointsReady,
-				Needs:   []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
+				Owns:  devicesv1alpha1.DeviceConditionEndpointsReady,
+				Needs: []string{devicesv1alpha1.DeviceConditionRuntimeResolved},
+				// pod from RuntimeReady, which leaves it as StorageReady or
+				// newPass found it when it does not start one.
+				After:   []string{devicesv1alpha1.DeviceConditionRuntimeReady},
 				Handler: endpoints,
 			},
 			// runtime_update.go: drift between the Device Pod and the resolved
 			// runtime, and its replacement under ReplaceWhenIdle.
 			{
-				Owns:    devicesv1alpha1.DeviceConditionOutdated,
+				Owns: devicesv1alpha1.DeviceConditionOutdated,
+				// plan from RuntimeResolved, and pod and guest from
+				// RuntimeReady. A nil plan reports the runtime unresolved,
+				// a nil pod reports no drift, and a nil guest, when the
+				// pass did not ask, replaces no Pod.
+				After: []string{
+					devicesv1alpha1.DeviceConditionRuntimeResolved,
+					devicesv1alpha1.DeviceConditionRuntimeReady,
+				},
 				Handler: outdated,
 			},
 			// workspace_attachments.go: entries in Workspace devices Secrets. Owns
 			// status.attachedWorkspaces.
 			{
-				Name:    "WorkspaceAttachments",
+				Name: "WorkspaceAttachments",
+				// accessToken from Credentials. Its zero value "" would
+				// write an empty token into the Workspace manifests; that
+				// cannot happen only because Credentials needs nothing, so
+				// it always runs, and its error ends the pass before this
+				// phase.
+				After:   []string{credentials},
 				Handler: reconcilex.ActFunc[*pass](syncAttachments),
 			},
 		},

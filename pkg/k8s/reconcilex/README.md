@@ -144,7 +144,7 @@ A Ready object with nothing to do makes no writes and no requeue.
 
 ### A phase: Observe and Act
 
-A phase is one row of the table: `{Owns, Needs, Handler}`. It owns at most one
+A phase is one row of the table: `{Owns, Needs, After, Handler}`. It owns at most one
 condition, and its `Handler` runs its steps. The runner finds the steps by
 type assertion:
 
@@ -192,9 +192,15 @@ of the phases after the error are therefore not written yet.
 
 **The pass state.** `newState` builds the state `S` once per pass, and every
 phase reads and writes it. Handlers keep no data of a pass in their fields. A
-value that an `Act` writes into `S` and a later `Observe` reads must be
-declared through `Needs` on that later phase, so the table shows the
-dependency. Values that `newState` fills before any phase runs,
+phase that reads a value an earlier phase writes into `S` names that phase in
+`After`, by its `Name`, or by its `Owns` when `Name` is empty, so the table
+shows the dependency and `Validate` rejects a table that moves the reader
+above the writer. `After` only orders: it never gates `Act` and never turns an
+observation into `ReasonBlocked`. That is why `Needs` cannot declare it: a
+healthy condition does not mean the writer's `Act` ran, and a housekeeping
+writer owns no condition to need. A writer that is skipped or blocked leaves
+the value as `newState` built it, so every value passed through `After` must
+have a safe zero value. Values that `newState` fills before any phase runs,
 such as the cached Pod above, need no declaration.
 
 ### Condition ownership and the derived Ready

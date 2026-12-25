@@ -52,13 +52,35 @@ var failureReasons = set.Of[string](
 	"BootstrapJobConflict",
 )
 
-func observeSucceeded(req *pass) (reconcilex.Observation, error) {
+// SucceededPhase owns Succeeded: it admits the writer, runs the checkout Job once,
+// and records its result on the sync.
+type SucceededPhase struct {
+	runnerImage string
+}
+
+// NewSucceededPhaseParams are the dependencies of SucceededPhase.
+type NewSucceededPhaseParams struct {
+	// RunnerImage runs the checkout.
+	RunnerImage string
+}
+
+// NewSucceededPhase returns the constructor of SucceededPhase.
+func NewSucceededPhase() func(params NewSucceededPhaseParams) (*SucceededPhase, error) {
+	return func(params NewSucceededPhaseParams) (*SucceededPhase, error) {
+		return &SucceededPhase{
+			runnerImage: params.RunnerImage,
+		}, nil
+	}
+}
+
+// Observe reports the recorded result.
+func (p *SucceededPhase) Observe(req *pass) (reconcilex.Observation, error) {
 	return req.record.Observe(), nil
 }
 
-// run reflects the Job of an accepted sync, or admits the writer and creates
+// Act reflects the Job of an accepted sync, or admits the writer and creates
 // the Job. A terminal result is never rewritten.
-func run(req *pass) (reconcilex.Observation, error) {
+func (p *SucceededPhase) Act(req *pass) (reconcilex.Observation, error) {
 	if req.record.Terminal() != nil {
 		req.record.Backfill()
 		return reconcilex.Observation{}, nil
@@ -99,13 +121,13 @@ func run(req *pass) (reconcilex.Observation, error) {
 		req.record.Finish(nil, req.Now())
 		return reconcilex.Unhealthy(oneshot.ReasonJobConflict, "A Job with this request name already exists"), nil
 	default:
-		return start(req)
+		return p.start(req)
 	}
 }
 
 // start admits the sync as the Repository's writer, records the Repository
 // incarnation it syncs, marks the parent as syncing, and creates the Job.
-func start(req *pass) (reconcilex.Observation, error) {
+func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 	request, repository := req.Object(), req.repository
 
 	// Bootstrap must have completed for the current spec. A failed sync stays
@@ -154,7 +176,7 @@ func start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Unhealthy(reasonCredentialNotFound, "Referenced Credential does not exist"), nil
 	}
 
-	job := repoobj.BuildCheckoutJob(repository, request.Name, req.runnerImage, credential)
+	job := repoobj.BuildCheckoutJob(repository, request.Name, p.runnerImage, credential)
 	request.Status.RepositoryGeneration = repository.Generation
 	request.Status.RepositoryUID = string(repository.UID)
 

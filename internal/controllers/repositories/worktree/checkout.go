@@ -48,8 +48,28 @@ const (
 // then Kubernetes deletes it. CheckoutReady stays True without it.
 const bootstrapJobTTLSeconds = int32(3 * 24 * 60 * 60)
 
-// observeCheckout reports the recorded CheckoutReady.
-func observeCheckout(req *pass) (reconcilex.Observation, error) {
+// CheckoutPhase owns CheckoutReady: the Git checkout in the child volume.
+type CheckoutPhase struct {
+	runnerImage string
+}
+
+// NewCheckoutPhaseParams are the dependencies of CheckoutPhase.
+type NewCheckoutPhaseParams struct {
+	// RunnerImage runs the bootstrap checkout.
+	RunnerImage string
+}
+
+// NewCheckoutPhase returns the constructor of CheckoutPhase.
+func NewCheckoutPhase() func(params NewCheckoutPhaseParams) (*CheckoutPhase, error) {
+	return func(params NewCheckoutPhaseParams) (*CheckoutPhase, error) {
+		return &CheckoutPhase{
+			runnerImage: params.RunnerImage,
+		}, nil
+	}
+}
+
+// Observe reports the recorded CheckoutReady.
+func (p *CheckoutPhase) Observe(req *pass) (reconcilex.Observation, error) {
 	worktree := req.Object()
 	if req.recordedCheckout == nil && checkedOut(worktree) {
 		return reconcilex.Healthy(reasonCheckoutReady, "Child volume and isolated Git checkout are ready"), nil
@@ -66,10 +86,10 @@ func checkedOut(worktree *repositoriesv1alpha1.Worktree) bool {
 	return meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
 }
 
-// reconcileCheckout runs the bootstrap Job once and records its result. A
+// Act runs the bootstrap Job once and records its result. A
 // Worktree of a Temporary Workspace is checked out by the Workspace runtime
 // instead, and this reads the result from its Pods.
-func reconcileCheckout(req *pass) (reconcilex.Observation, error) {
+func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 	worktree := req.Object()
 	deferred := worktreeobj.Deferred(worktree)
 
@@ -92,7 +112,7 @@ func reconcileCheckout(req *pass) (reconcilex.Observation, error) {
 			return observeWorkspaceCheckout(req)
 		}
 
-		return startBootstrap(req)
+		return p.startBootstrap(req)
 	}
 
 	if !metav1.IsControlledBy(job, worktree) {
@@ -122,10 +142,10 @@ func reconcileCheckout(req *pass) (reconcilex.Observation, error) {
 // startBootstrap creates the bootstrap Job. A new Job always checks out in
 // the cloned Repository root, so it records that path, even for a Worktree
 // whose status still names the legacy nested path.
-func startBootstrap(req *pass) (reconcilex.Observation, error) {
+func (p *CheckoutPhase) startBootstrap(req *pass) (reconcilex.Observation, error) {
 	worktree := req.Object()
 
-	job := repoobj.BuildWorktreeBootstrapJob(worktree, req.claim.Name, req.runnerImage)
+	job := repoobj.BuildWorktreeBootstrapJob(worktree, req.claim.Name, p.runnerImage)
 
 	err := oneshot.CreateJob(req.Pass, job)
 	if err != nil {

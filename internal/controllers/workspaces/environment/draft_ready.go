@@ -43,10 +43,24 @@ const (
 	reasonDraftVolumeMismatch  = "DraftVolumeMismatch"
 )
 
-// observeDraftReady reports whether the draft can run edit processes: a
+// DraftReadyPhase owns DraftReady: the draft PVC, Workspace access, and the editor
+// Pod for active processes.
+type DraftReadyPhase struct{}
+
+// NewDraftReadyPhaseParams are the dependencies of DraftReadyPhase: it has none.
+type NewDraftReadyPhaseParams struct{}
+
+// NewDraftReadyPhase returns the constructor of DraftReadyPhase.
+func NewDraftReadyPhase() func(NewDraftReadyPhaseParams) (*DraftReadyPhase, error) {
+	return func(NewDraftReadyPhaseParams) (*DraftReadyPhase, error) {
+		return &DraftReadyPhase{}, nil
+	}
+}
+
+// Observe reports whether the draft can run edit processes: a
 // bound draft PVC, owned by the Environment and cloned from the current
 // revision, mounted by a ready editor Pod.
-func observeDraftReady(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *DraftReadyPhase) Observe(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	if env.Status.DraftVolumeClaimName == "" {
 		return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonNoDraft, "Environment has no draft"), nil
@@ -108,10 +122,10 @@ func observeEditor(pass *environmentPass) reconcilex.Observation {
 	}
 }
 
-// actDraftReady replaces an editor rendered for an earlier spec, and, while
+// Act replaces an editor rendered for an earlier spec, and, while
 // a WorkspaceExec targets the Environment, provisions the draft PVC, the
 // namespace's Workspace access, and the editor Pod.
-func actDraftReady(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *DraftReadyPhase) Act(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	if pass.commitPending() {
 		// The commit owns the draft and stops the editor.

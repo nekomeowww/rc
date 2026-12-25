@@ -46,14 +46,36 @@ const (
 	reasonStoppingAfter            = "StoppingAfter"
 )
 
-func observeSucceeded(req *pass) (reconcilex.Observation, error) {
+// SucceededPhase owns Succeeded: it admits the writer, runs the command Job once,
+// and stops it when the writer is lost.
+type SucceededPhase struct {
+	runnerImage string
+}
+
+// NewSucceededPhaseParams are the dependencies of SucceededPhase.
+type NewSucceededPhaseParams struct {
+	// RunnerImage runs the command.
+	RunnerImage string
+}
+
+// NewSucceededPhase returns the constructor of SucceededPhase.
+func NewSucceededPhase() func(params NewSucceededPhaseParams) (*SucceededPhase, error) {
+	return func(params NewSucceededPhaseParams) (*SucceededPhase, error) {
+		return &SucceededPhase{
+			runnerImage: params.RunnerImage,
+		}, nil
+	}
+}
+
+// Observe reports the recorded result.
+func (p *SucceededPhase) Observe(req *pass) (reconcilex.Observation, error) {
 	return req.record.Observe(), nil
 }
 
-// run reflects the Job of an accepted exec, stops it when its writer is lost,
+// Act reflects the Job of an accepted exec, stops it when its writer is lost,
 // or admits the writer and creates the Job. A terminal result is never
 // rewritten.
-func run(req *pass) (reconcilex.Observation, error) {
+func (p *SucceededPhase) Act(req *pass) (reconcilex.Observation, error) {
 	if req.record.Terminal() != nil {
 		req.record.Backfill()
 		return reconcilex.Observation{}, nil
@@ -79,7 +101,7 @@ func run(req *pass) (reconcilex.Observation, error) {
 		req.record.Finish(nil, req.Now())
 		return reconcilex.Unhealthy(oneshot.ReasonJobConflict, "A Job with this request name already exists"), nil
 	default:
-		return start(req)
+		return p.start(req)
 	}
 }
 
@@ -207,7 +229,7 @@ func stopLostJobPods(req *pass) (bool, error) {
 // Admission compares and swaps against the deletion fence, so a Close that
 // commits first refuses this exec, and an admitted exec keeps cleanup
 // waiting.
-func start(req *pass) (reconcilex.Observation, error) {
+func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 	// NOTICE: an unavailable Worktree fails the exec for good, so a cache
 	// that has not seen a new Worktree yet must not cause it.
 	worktree, reason, message, err := confirmUsable(req, false)
@@ -262,7 +284,7 @@ func start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Unhealthy(reasonWorktreeUnavailable, "Worktree changed or closed after admitting its writer"), nil
 	}
 
-	job := repoobj.BuildWorktreeExecJob(req.Object(), current, req.runnerImage)
+	job := repoobj.BuildWorktreeExecJob(req.Object(), current, p.runnerImage)
 
 	err = oneshot.Schedule(req.Pass, req.record, job, "Command Job is scheduled for creation")
 	if err != nil {

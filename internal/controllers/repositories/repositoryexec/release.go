@@ -37,7 +37,7 @@ func release(req *pass) (reconcilex.Observation, error) {
 // finalize stops the Job of a deleted exec and releases the Repository once
 // its Pods have stopped.
 func finalize(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) (bool, error) {
-	req := newPass(p, "")
+	req := newPass(p)
 
 	return oneshot.ReleaseRepository(p, p.Object().Spec.RepositoryRef.Name, req.holder, p.Object().Status.JobName)
 }

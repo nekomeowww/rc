@@ -29,19 +29,33 @@ import (
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
-// observeRunning reports the run as the Actor recorded it. Before the run
+// RunningPhase owns Running: it follows the run, stops it at its deadlines,
+// and ends the Actor.
+type RunningPhase struct{}
+
+// NewRunningPhaseParams are the dependencies of RunningPhase: it has none.
+type NewRunningPhaseParams struct{}
+
+// NewRunningPhase returns the constructor of RunningPhase.
+func NewRunningPhase() func(NewRunningPhaseParams) (*RunningPhase, error) {
+	return func(NewRunningPhaseParams) (*RunningPhase, error) {
+		return &RunningPhase{}, nil
+	}
+}
+
+// Observe reports the run as the Actor recorded it. Before the run
 // exists, it repeats why RunCreated waits, so Ready names the first cause.
-func (s *pass) observeRunning() (reconcilex.Observation, error) {
+func (p *RunningPhase) Observe(state *pass) (reconcilex.Observation, error) {
 	switch {
-	case s.ended():
-		return s.recorded(workspacesv1alpha1.ActorConditionRunning), nil
-	case s.abort != nil:
-		return reconcilex.Unhealthy(s.abort.reason, "%s", s.abort.message), nil
-	case s.started():
+	case state.ended():
+		return state.recorded(workspacesv1alpha1.ActorConditionRunning), nil
+	case state.abort != nil:
+		return reconcilex.Unhealthy(state.abort.reason, "%s", state.abort.message), nil
+	case state.started():
 		return reconcilex.Healthy(workspacesv1alpha1.ActorReasonRunning, "The needy run is live"), nil
 	}
 
-	created := meta.FindStatusCondition(s.Object().Status.Conditions, workspacesv1alpha1.ActorConditionRunCreated)
+	created := meta.FindStatusCondition(state.Object().Status.Conditions, workspacesv1alpha1.ActorConditionRunCreated)
 	if created == nil || created.Reason == "" {
 		return reconcilex.Unhealthy(workspacesv1alpha1.ActorReasonCreatingRun, "Creating the needy run"), nil
 	}
@@ -49,17 +63,17 @@ func (s *pass) observeRunning() (reconcilex.Observation, error) {
 	return reconcilex.Unhealthy(created.Reason, "%s", created.Message), nil
 }
 
-// followRun ends an Actor with a permanent failure found in this pass,
+// Act ends an Actor with a permanent failure found in this pass,
 // publishes the run of a started one, and stops the run at its deadlines.
-func (s *pass) followRun() (reconcilex.Observation, error) {
-	actor := s.Object()
+func (p *RunningPhase) Act(state *pass) (reconcilex.Observation, error) {
+	actor := state.Object()
 
 	switch {
-	case s.ended():
+	case state.ended():
 		return reconcilex.Observation{}, nil
-	case s.abort != nil:
-		return s.endWithFailure(s.abort.reason, s.abort.message)
-	case !s.started():
+	case state.abort != nil:
+		return state.endWithFailure(state.abort.reason, state.abort.message)
+	case !state.started():
 		actor.Status.Phase = workspacesv1alpha1.ActorPhasePending
 		if actor.Status.PodName != "" {
 			actor.Status.Phase = workspacesv1alpha1.ActorPhaseStarting
@@ -68,7 +82,7 @@ func (s *pass) followRun() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	daemon, err := s.daemon()
+	daemon, err := state.daemon()
 	if errors.Is(err, errDaemonNotReady) {
 		return reconcilex.Unknown(workspacesv1alpha1.ActorReasonWaitingForDaemon, "Waiting for the namespace's needy daemon"), nil
 	}
@@ -77,49 +91,49 @@ func (s *pass) followRun() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	refusal, err := s.admitExecutors(false)
+	refusal, err := state.admitExecutors(false)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
 	if refusal != "" {
-		return s.endWithFailure(workspacesv1alpha1.ActorReasonExecutorNotReady, refusal)
+		return state.endWithFailure(workspacesv1alpha1.ActorReasonExecutorNotReady, refusal)
 	}
 
-	run, err := daemon.GetRun(s, actor.Status.RunID)
+	run, err := daemon.GetRun(state, actor.Status.RunID)
 	if err != nil {
 		if errors.Is(err, needy.ErrNotFound) {
 			// The daemon lost its state: the run cannot be followed or resumed.
-			return s.endWithFailure(workspacesv1alpha1.ActorReasonRunLost, "The needy daemon has no record of the run")
+			return state.endWithFailure(workspacesv1alpha1.ActorReasonRunLost, "The needy daemon has no record of the run")
 		}
 
-		return s.daemonError(err)
+		return state.daemonError(err)
 	}
 
-	if !run.IsTerminal() && s.executorFailure != "" {
-		logf.FromContext(s).Info("Stopping needy run after bridge Pod terminated", "run", run.ID, "message", s.executorFailure)
+	if !run.IsTerminal() && state.executorFailure != "" {
+		logf.FromContext(state).Info("Stopping needy run after bridge Pod terminated", "run", run.ID, "message", state.executorFailure)
 
-		return s.endWithFailure(workspacesv1alpha1.ActorReasonExecutorNotReady, s.executorFailure)
+		return state.endWithFailure(workspacesv1alpha1.ActorReasonExecutorNotReady, state.executorFailure)
 	}
 
 	if !run.IsTerminal() && actor.Status.StopReason == "" {
-		if reason := needyobj.ActorStopReason(actor, *run, s.Now()); reason != "" {
-			err = daemon.StopRunIfPresent(s, run.ID)
+		if reason := needyobj.ActorStopReason(actor, *run, state.Now()); reason != "" {
+			err = daemon.StopRunIfPresent(state, run.ID)
 			if err != nil {
-				return s.daemonError(err)
+				return state.daemonError(err)
 			}
 
-			logf.FromContext(s).Info("Stopped needy run", "run", run.ID, "reason", reason)
+			logf.FromContext(state).Info("Stopped needy run", "run", run.ID, "reason", reason)
 			actor.Status.StopReason = reason
 		}
 	}
 
-	outcome := s.publishRun(*run)
+	outcome := state.publishRun(*run)
 	if !run.IsTerminal() {
 		// NOTICE: the run record lives in the daemon, which rc cannot
 		// watch. It is read again at runPoll; the idle and maximum run
 		// deadlines are checked on each read.
-		s.RequeueAt(s.Now().Add(runPoll))
+		state.RequeueAt(state.Now().Add(runPoll))
 
 		return reconcilex.Healthy(outcome.Reason, "%s", outcome.Message), nil
 	}

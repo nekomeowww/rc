@@ -42,9 +42,23 @@ const (
 	reasonDraftNotReady     = "DraftNotReady"
 )
 
-// observeCommitted reports the latest spec.commit request. A request in
-// flight is observed by actCommitted.
-func observeCommitted(pass *environmentPass) (reconcilex.Observation, error) {
+// CommittedPhase owns Committed: it promotes the draft into a revision on
+// spec.commit.
+type CommittedPhase struct{}
+
+// NewCommittedPhaseParams are the dependencies of CommittedPhase: it has none.
+type NewCommittedPhaseParams struct{}
+
+// NewCommittedPhase returns the constructor of CommittedPhase.
+func NewCommittedPhase() func(NewCommittedPhaseParams) (*CommittedPhase, error) {
+	return func(NewCommittedPhaseParams) (*CommittedPhase, error) {
+		return &CommittedPhase{}, nil
+	}
+}
+
+// Observe reports the latest spec.commit request. A request in
+// flight is observed by Act.
+func (p *CommittedPhase) Observe(pass *environmentPass) (reconcilex.Observation, error) {
 	if !pass.commitPending() {
 		return committed(pass.Object()), nil
 	}
@@ -82,11 +96,11 @@ type commitSource struct {
 	capturedImage string
 }
 
-// actCommitted promotes the draft into the next revision once spec.commit
+// Act promotes the draft into the next revision once spec.commit
 // asks for it: it stops the editor, waits for processes, captures the system
 // part into an image when the Environment distributes one, writes the
 // committed EnvSpec back to spec.envSpec, and records the revision.
-func actCommitted(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *CommittedPhase) Act(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	if !pass.commitPending() {
 		return committed(env), nil

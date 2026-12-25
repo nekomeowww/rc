@@ -52,9 +52,29 @@ func desiredState(dev *devicesv1alpha1.Device) devicesv1alpha1.DeviceDesiredStat
 	return dev.Spec.DesiredState
 }
 
-// observeRuntime reports the Device Pod from the cache. Only the act step
+// RuntimePhase owns RuntimeReady: the Device Pod and its guest.
+type RuntimePhase struct {
+	newLifecycleClient func(podIP, token string) (LifecycleClient, error)
+}
+
+// NewRuntimePhaseParams are the dependencies of RuntimePhase.
+type NewRuntimePhaseParams struct {
+	// NewLifecycleClient opens the lifecycle client of a Device Pod.
+	NewLifecycleClient func(podIP, token string) (LifecycleClient, error)
+}
+
+// NewRuntimePhase returns the constructor of RuntimePhase.
+func NewRuntimePhase() func(params NewRuntimePhaseParams) (*RuntimePhase, error) {
+	return func(params NewRuntimePhaseParams) (*RuntimePhase, error) {
+		return &RuntimePhase{
+			newLifecycleClient: params.NewLifecycleClient,
+		}, nil
+	}
+}
+
+// Observe reports the Device Pod from the cache. Only the act step
 // asks the guest; until then a Ready Pod keeps what status last recorded.
-func observeRuntime(run *pass) (reconcilex.Observation, error) {
+func (p *RuntimePhase) Observe(run *pass) (reconcilex.Observation, error) {
 	run.runtimeObserved = run.runtimeObservation()
 
 	return run.runtimeObserved, nil
@@ -101,9 +121,15 @@ func (s *pass) runtimeObservation() reconcilex.Observation {
 	}
 }
 
-// runtimeBlocked keeps status.phase meaningful while RuntimeReady cannot act.
-// A Device that has a Pod keeps it as it is (ADR 0016 Hold). A Device without
-// one that cannot be planned is Failed (ADR 0016 Block).
+// Blocked keeps status.phase meaningful while RuntimeReady cannot act; see
+// runtimeBlocked.
+func (p *RuntimePhase) Blocked(s *pass, need metav1.Condition) reconcilex.Observation {
+	return runtimeBlocked(s, need)
+}
+
+// runtimeBlocked keeps status.phase meaningful while RuntimeReady cannot
+// act. A Device that has a Pod keeps it as it is (ADR 0016 Hold). A Device
+// without one that cannot be planned is Failed (ADR 0016 Block).
 func runtimeBlocked(s *pass, need metav1.Condition) reconcilex.Observation {
 	dev := s.Object()
 
@@ -126,15 +152,15 @@ func runtimeBlocked(s *pass, need metav1.Condition) reconcilex.Observation {
 	return reconcilex.Unhealthy(reconcilex.ReasonBlocked, "Waiting for %s: %s", need.Type, need.Message)
 }
 
-// runRuntime moves the Device Pod and its guest toward spec.desiredState.
-func runRuntime(run *pass) (reconcilex.Observation, error) {
+// Act moves the Device Pod and its guest toward spec.desiredState.
+func (p *RuntimePhase) Act(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 
 	switch {
 	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
 		// Suspension does not need healthy storage: a terminating state PVC
 		// waits for this Pod to go, so waiting for the PVC would deadlock.
-		return run.suspend()
+		return p.suspend(run)
 	case !run.storageReady():
 		return run.waitForStorage(), nil
 	case run.claimInFlight != "":
@@ -159,11 +185,11 @@ func runRuntime(run *pass) (reconcilex.Observation, error) {
 	}
 
 	if desiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused {
-		return run.pause()
+		return p.pause(run)
 	}
 
 	if dev.Status.Phase == devicesv1alpha1.DevicePhasePaused && run.pod.Status.PodIP != "" {
-		err := run.resume()
+		err := p.resume(run)
 		if err != nil {
 			return reconcilex.Unhealthy(reasonBooting, "Resuming Device guest"), err
 		}
@@ -173,7 +199,7 @@ func runRuntime(run *pass) (reconcilex.Observation, error) {
 		return run.running(nil)
 	}
 
-	return run.pollGuest()
+	return p.pollGuest(run)
 }
 
 // storageReady reports whether StorageReady is healthy for the current
@@ -202,26 +228,26 @@ func (s *pass) waitForStorage() reconcilex.Observation {
 
 // suspend stops the guest, deletes the Pod, and reports Suspended once the
 // Pod is gone. The state PVC stays. The Pod deletion wakes the next pass.
-func (s *pass) suspend() (reconcilex.Observation, error) {
-	dev := s.Object()
+func (p *RuntimePhase) suspend(run *pass) (reconcilex.Observation, error) {
+	dev := run.Object()
 
-	if s.pod != nil {
+	if run.pod != nil {
 		dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspending
 
-		s.stopGuest(s.pod)
+		run.stopGuest(run.pod, p.newLifecycleClient)
 
-		err := s.Delete(s.pod)
+		err := run.Delete(run.pod)
 		if err != nil {
-			return reconcilex.Observation{}, fmt.Errorf("delete Device Pod %s: %w", s.pod.Name, err)
+			return reconcilex.Observation{}, fmt.Errorf("delete Device Pod %s: %w", run.pod.Name, err)
 		}
 
 		return reconcilex.Unhealthy(reasonSuspending, "Suspending Device"), nil
 	}
 
-	if s.oldPod != nil {
+	if run.oldPod != nil {
 		dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspending
 
-		return reconcilex.Observation{}, s.deleteTerminal(s.oldPod)
+		return reconcilex.Observation{}, run.deleteTerminal(run.oldPod)
 	}
 
 	dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspended
@@ -230,7 +256,7 @@ func (s *pass) suspend() (reconcilex.Observation, error) {
 	dev.Status.RunningSince = nil
 
 	if dev.Status.SuspendedAt == nil {
-		dev.Status.SuspendedAt = new(metav1.NewTime(s.Now()))
+		dev.Status.SuspendedAt = new(metav1.NewTime(run.Now()))
 	}
 
 	return reconcilex.Unhealthy(reasonSuspended, "Device is suspended"), nil
@@ -238,12 +264,12 @@ func (s *pass) suspend() (reconcilex.Observation, error) {
 
 // stopGuest asks the guest to shut down cleanly before its Pod is deleted.
 // A failure is logged: the Pod is deleted either way.
-func (s *pass) stopGuest(pod *corev1.Pod) {
+func (s *pass) stopGuest(pod *corev1.Pod, open lifecycleOpener) {
 	if pod.Status.PodIP == "" || !conditions.IsPodReady(pod) {
 		return
 	}
 
-	lc, err := s.lifecycle(pod)
+	lc, err := s.lifecycle(pod, open)
 	if err == nil {
 		_, err = lc.Stop(s, new(devicev1alpha1.StopRequest))
 	}
@@ -411,19 +437,19 @@ func describeApplied(def *runtimedef.AppliedDefinition) string {
 	return fmt.Sprintf("RuntimeDefinition %q generation %d", def.Name, def.Generation)
 }
 
-func (s *pass) pause() (reconcilex.Observation, error) {
-	dev := s.Object()
+func (p *RuntimePhase) pause(run *pass) (reconcilex.Observation, error) {
+	dev := run.Object()
 
 	// A just-claimed warm guest is recorded as Paused but runs when its pool
 	// sets pauseWhenReady: false, so it is always asked to pause. Pause is
 	// a no-op for a paused guest.
-	if (dev.Status.Phase != devicesv1alpha1.DevicePhasePaused || s.claimedWarmPod) && s.pod.Status.PodIP != "" {
-		lc, err := s.lifecycle(s.pod)
+	if (dev.Status.Phase != devicesv1alpha1.DevicePhasePaused || run.claimedWarmPod) && run.pod.Status.PodIP != "" {
+		lc, err := run.lifecycle(run.pod, p.newLifecycleClient)
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
 
-		_, err = lc.Pause(s, new(devicev1alpha1.PauseRequest))
+		_, err = lc.Pause(run, new(devicev1alpha1.PauseRequest))
 		if err != nil {
 			return reconcilex.Observation{}, fmt.Errorf("pause Device %s: %w", dev.Name, err)
 		}
@@ -435,15 +461,15 @@ func (s *pass) pause() (reconcilex.Observation, error) {
 	return reconcilex.Healthy(reasonPaused, "Device is paused at ~0%% CPU"), nil
 }
 
-func (s *pass) resume() error {
-	lc, err := s.lifecycle(s.pod)
+func (p *RuntimePhase) resume(run *pass) error {
+	lc, err := run.lifecycle(run.pod, p.newLifecycleClient)
 	if err != nil {
 		return err
 	}
 
-	_, err = lc.Resume(s, new(devicev1alpha1.ResumeRequest))
+	_, err = lc.Resume(run, new(devicev1alpha1.ResumeRequest))
 	if err != nil {
-		return fmt.Errorf("resume Device %s: %w", s.Object().Name, err)
+		return fmt.Errorf("resume Device %s: %w", run.Object().Name, err)
 	}
 
 	return nil
@@ -451,63 +477,63 @@ func (s *pass) resume() error {
 
 // pollGuest asks the lifecycle service for the guest state and drives the
 // guest to Running.
-func (s *pass) pollGuest() (reconcilex.Observation, error) {
-	dev := s.Object()
-	logger := log.FromContext(s)
+func (p *RuntimePhase) pollGuest(run *pass) (reconcilex.Observation, error) {
+	dev := run.Object()
+	logger := log.FromContext(run)
 
-	lifecycleClient, err := s.lifecycle(s.pod)
+	lifecycleClient, err := run.lifecycle(run.pod, p.newLifecycleClient)
 
 	var resp *devicev1alpha1.GetStatusResponse
 	if err == nil {
-		resp, err = lifecycleClient.GetStatus(s, new(devicev1alpha1.GetStatusRequest))
+		resp, err = lifecycleClient.GetStatus(run, new(devicev1alpha1.GetStatusRequest))
 	}
 
 	if err != nil {
 		if dev.Status.RunningSince == nil {
-			return s.booting("Waiting for Device lifecycle service"), nil
+			return run.booting("Waiting for Device lifecycle service"), nil
 		}
 
 		logger.Info("Could not query Device activity; will retry", "error", err.Error())
 		// NOTICE: the in-guest lifecycle service is reached over RPC and has
 		// no Kubernetes object to watch, so poll it at the boot interval.
-		s.RequeueAt(s.Now().Add(bootPollInterval))
+		run.RequeueAt(run.Now().Add(bootPollInterval))
 
 		return reconcilex.Observation{}, nil
 	}
 
 	switch resp.GetState() {
 	case devicev1alpha1.GuestState_GUEST_STATE_STOPPED:
-		started, err := lifecycleClient.Start(s, new(devicev1alpha1.StartRequest))
+		started, err := lifecycleClient.Start(run, new(devicev1alpha1.StartRequest))
 
 		switch {
 		case err != nil && isTransientStartError(err):
 			logger.Info("Could not start Device guest yet; will retry", "error", err.Error())
-			return s.booting("Waiting for Device guest start"), nil
+			return run.booting("Waiting for Device guest start"), nil
 		case err != nil:
-			return s.guestFailed(fmt.Sprintf("Failed to start Device guest: %v", err)), nil
+			return run.guestFailed(fmt.Sprintf("Failed to start Device guest: %v", err)), nil
 		case started.GetState() != devicev1alpha1.GuestState_GUEST_STATE_RUNNING:
-			return s.booting("Booting Device guest"), nil
+			return run.booting("Booting Device guest"), nil
 		}
 	case devicev1alpha1.GuestState_GUEST_STATE_BOOTING:
-		return s.booting(cmp.Or(resp.GetMessage(), "Booting Device guest")), nil
+		return run.booting(cmp.Or(resp.GetMessage(), "Booting Device guest")), nil
 	case devicev1alpha1.GuestState_GUEST_STATE_FAILED:
 		msg := cmp.Or(resp.GetMessage(), "Device guest process failed")
 		logger.Info("Device guest reported failure", "message", msg)
 
-		return s.guestFailed(msg), nil
+		return run.guestFailed(msg), nil
 	case devicev1alpha1.GuestState_GUEST_STATE_PAUSED:
-		err := s.resume()
+		err := p.resume(run)
 		if err != nil {
 			return reconcilex.Unhealthy(reasonBooting, "Resuming Device guest"), err
 		}
 
-		return s.booting("Resuming Device guest"), nil
+		return run.booting("Resuming Device guest"), nil
 	case devicev1alpha1.GuestState_GUEST_STATE_STOPPING:
-		return s.booting("Waiting for Device guest transition"), nil
+		return run.booting("Waiting for Device guest transition"), nil
 	case devicev1alpha1.GuestState_GUEST_STATE_RUNNING, devicev1alpha1.GuestState_GUEST_STATE_UNSPECIFIED:
 	}
 
-	return s.running(resp)
+	return run.running(resp)
 }
 
 // running records a running guest, its activity, and the idle deadline.

@@ -29,12 +29,26 @@ import (
 
 const reasonRevisionBuilt = "Built"
 
-// observeRevisionReady reports whether the current revision holds what the
+// RevisionReadyPhase owns RevisionReady: the current revision holds what the spec
+// defines.
+type RevisionReadyPhase struct{}
+
+// NewRevisionReadyPhaseParams are the dependencies of RevisionReadyPhase: it has none.
+type NewRevisionReadyPhaseParams struct{}
+
+// NewRevisionReadyPhase returns the constructor of RevisionReadyPhase.
+func NewRevisionReadyPhase() func(NewRevisionReadyPhaseParams) (*RevisionReadyPhase, error) {
+	return func(NewRevisionReadyPhaseParams) (*RevisionReadyPhase, error) {
+		return &RevisionReadyPhase{}, nil
+	}
+}
+
+// Observe reports whether the current revision holds what the
 // spec defines. An Environment defined by an EnvSpec starts from its first
 // build rather than a blank volume, and the blank revision of an Environment
 // created before spec.envSpec was added does not count until a build
 // succeeds. While the build failed, the failure is the reason.
-func observeRevisionReady(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *RevisionReadyPhase) Observe(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	if env.Spec.EnvSpec == nil {
 		return reconcilex.Healthy(reasonNoEnvSpec, "The Environment has no EnvSpec; commits make its revisions"), nil
@@ -60,11 +74,11 @@ func observeRevisionReady(pass *environmentPass) (reconcilex.Observation, error)
 	return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonAwaitingBuild, "The first revision is being built from the EnvSpec"), nil
 }
 
-// actRevisionReady records an activation-only revision of the current
+// Act records an activation-only revision of the current
 // volume when the activation the spec composes, from spec.pathPrepend and
 // spec.shellHooks, differs from the current revision's. A Workspace pinned to
 // a revision never reads a later spec.
-func actRevisionReady(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *RevisionReadyPhase) Act(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	if pass.commitPending() {
 		// The commit takes the next revision number.

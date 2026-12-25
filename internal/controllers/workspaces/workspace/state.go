@@ -43,9 +43,11 @@ type workspacePass = reconcilex.Pass[*workspacesv1alpha1.Workspace]
 type workspaceState struct {
 	*workspacePass
 
-	r   *WorkspaceReconciler
 	ws  *workspace.Workspace
 	cfg workspaceobj.ReconciledManagerConfig
+	// timeouts are the lifecycle timeouts of the manager config this pass
+	// read; Retention reads them.
+	timeouts workspaceobj.LifecycleTimeouts
 
 	// execs and processes are the Workspace's WorkspaceExecs from the cache.
 	execs     []workspacesv1alpha1.WorkspaceExec
@@ -106,9 +108,9 @@ func (r *WorkspaceReconciler) newState(pass *workspacePass) (*workspaceState, er
 
 	return &workspaceState{
 		workspacePass: pass,
-		r:             r,
 		ws:            ws,
 		cfg:           cfg,
+		timeouts:      lifecycleTimeouts(r.Config),
 		execs:         execs,
 		processes:     processes,
 	}, nil

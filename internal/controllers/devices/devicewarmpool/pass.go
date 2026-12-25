@@ -33,8 +33,6 @@ import (
 type pass struct {
 	*reconcilex.Pass[*devicesv1alpha1.DeviceWarmPool]
 
-	r *DeviceWarmPoolReconciler
-
 	// available holds the pool's unclaimed warm Pods that are not
 	// terminating, as the cache and this controller's own writes show them.
 	// recycle.go removes what it deletes; replicas_ready.go appends what it
@@ -63,7 +61,6 @@ func (r *DeviceWarmPoolReconciler) newPass(p *reconcilex.Pass[*devicesv1alpha1.D
 
 	s := &pass{
 		Pass: p,
-		r:    r,
 	}
 
 	// A Pod a Device claimed is controlled by the Device and is gone from

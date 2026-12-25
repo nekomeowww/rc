@@ -26,12 +26,38 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// observeRuntimeResolved plans the pool's replicas through the shared
+// RuntimeResolvedPhase owns RuntimeResolved: it plans the warm replicas through
+// the shared RuntimeDefinition resolver.
+type RuntimeResolvedPhase struct {
+	config      *managerconfig.Store
+	rcKubeImage string
+}
+
+// NewRuntimeResolvedPhaseParams are the dependencies of RuntimeResolvedPhase.
+type NewRuntimeResolvedPhaseParams struct {
+	// Config is the hot-reloaded manager config the plan reads.
+	Config *managerconfig.Store
+
+	// RCKubeImage is the static rc-kube image of this manager build.
+	RCKubeImage string
+}
+
+// NewRuntimeResolvedPhase returns the constructor of RuntimeResolvedPhase.
+func NewRuntimeResolvedPhase() func(params NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+	return func(params NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+		return &RuntimeResolvedPhase{
+			config:      params.Config,
+			rcKubeImage: params.RCKubeImage,
+		}, nil
+	}
+}
+
+// Observe plans the pool's replicas through the shared
 // RuntimeDefinition resolver, from the cache. A Device claims a warm Pod only
 // when the Pod's pool key equals the key of its own plan, which carries the
 // same Workspace Plan fingerprint, so the pool and its Devices share one
 // plan.
-func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
+func (p *RuntimeResolvedPhase) Observe(run *pass) (reconcilex.Observation, error) {
 	if run.definition == nil {
 		return reconcilex.Unhealthy(deviceobj.ReasonDefinitionNotFound, "DeviceDefinition %q not found", run.Object().Spec.DefinitionRef.Name), nil
 	}
@@ -41,11 +67,11 @@ func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, fmt.Errorf("list RuntimeDefinitions: %w", err)
 	}
 
-	plan, err := deviceobj.PlanRuntime(run.r.Config.Current(), managerconfig.DeviceInput{
+	plan, err := deviceobj.PlanRuntime(p.config.Current(), managerconfig.DeviceInput{
 		WarmPool:           run.Object(),
 		Definition:         run.definition,
 		RuntimeDefinitions: defs.Items,
-		StaticRCKubeImage:  run.r.RCKubeImage,
+		StaticRCKubeImage:  p.rcKubeImage,
 	})
 	if rejection, ok := errors.AsType[*deviceobj.Rejection](err); ok {
 		return reconcilex.Unhealthy(rejection.Reason, "%s", rejection.Message), nil

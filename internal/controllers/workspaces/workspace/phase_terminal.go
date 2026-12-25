@@ -17,8 +17,11 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -32,7 +35,32 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// recoverTerminalRuntime diagnoses a runtime Pod that finished or failed and
+// RecoverTerminalRuntimePhase is the RecoverTerminalRuntime housekeeping
+// phase: it replaces a runtime Pod that finished or failed.
+type RecoverTerminalRuntimePhase struct {
+	hotMounter *workspace.HotMounter
+}
+
+// NewRecoverTerminalRuntimePhaseParams are the dependencies of RecoverTerminalRuntimePhase.
+type NewRecoverTerminalRuntimePhaseParams struct {
+	// HotMounter runs the Worktree hot-mount helper Pods.
+	HotMounter *workspace.HotMounter
+}
+
+// NewRecoverTerminalRuntimePhase returns the constructor of RecoverTerminalRuntimePhase.
+func NewRecoverTerminalRuntimePhase() func(params NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
+	return func(params NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
+		if params.HotMounter == nil {
+			return nil, errors.New("the RecoverTerminalRuntime phase needs HotMounter")
+		}
+
+		return &RecoverTerminalRuntimePhase{
+			hotMounter: params.HotMounter,
+		}, nil
+	}
+}
+
+// Act diagnoses a runtime Pod that finished or failed and
 // deletes it so RuntimeReady can start a replacement. It runs before the
 // dependency checks matter, so a lost Worktree or Environment never hides a
 // terminal runtime or blocks its cleanup.
@@ -40,7 +68,7 @@ import (
 // The diagnosis is the only record of why the Pod exited, so the deletion is
 // a two-pass protocol: the first pass reports RuntimeReady=False with reason
 // RuntimeTerminal, and a later pass that sees it persisted deletes the Pod.
-func recoverTerminalRuntime(state *workspaceState) (reconcilex.Observation, error) {
+func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	pod := state.ws.Pod
 	if state.ws.DesiredSuspended() || !state.podOwned() || !conditions.IsPodTerminal(pod) {
 		return reconcilex.Observation{}, nil
@@ -57,7 +85,7 @@ func recoverTerminalRuntime(state *workspaceState) (reconcilex.Observation, erro
 	// helper have disappeared. Failed helpers require their existing node
 	// cleanup Pods. Removing the mounts loses no diagnosis, so it starts in
 	// the first pass.
-	removed, err := state.r.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
+	removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -87,9 +115,23 @@ func recoverTerminalRuntime(state *workspaceState) (reconcilex.Observation, erro
 	return reconcilex.Observation{}, nil
 }
 
-// claimWarmPod adopts a warm pool Pod and its Home PVC for a Workspace that
+// ClaimWarmPodPhase is the ClaimWarmPod housekeeping phase: it adopts a
+// warm pool Pod and its Home PVC.
+type ClaimWarmPodPhase struct{}
+
+// NewClaimWarmPodPhaseParams are the dependencies of ClaimWarmPodPhase: it has none.
+type NewClaimWarmPodPhaseParams struct{}
+
+// NewClaimWarmPodPhase returns the constructor of ClaimWarmPodPhase.
+func NewClaimWarmPodPhase() func(NewClaimWarmPodPhaseParams) (*ClaimWarmPodPhase, error) {
+	return func(NewClaimWarmPodPhaseParams) (*ClaimWarmPodPhase, error) {
+		return &ClaimWarmPodPhase{}, nil
+	}
+}
+
+// Act adopts a warm pool Pod and its Home PVC for a Workspace that
 // has neither a runtime Pod nor a Home PVC.
-func claimWarmPod(state *workspaceState) (reconcilex.Observation, error) {
+func (p *ClaimWarmPodPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw := state.raw()
 	if !state.planned || state.ws.DesiredSuspended() || state.ws.Pod != nil || state.ws.Home != nil || raw.Status.PodName != "" {
 		return reconcilex.Observation{}, nil

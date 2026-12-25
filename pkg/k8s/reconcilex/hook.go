@@ -351,16 +351,17 @@ func (p *Pass[T]) reportStep(phase string, step Step, outcome Outcome) {
 	p.endStep(&run, outcome, nil)
 }
 
-// observeStep runs the Observe step of phase and reports it. A step that
-// fails skips the Act step of the phase, which is reported too.
-func observeStep[T client.Object, S any](p *Pass[T], state S, phase *Phase[S]) (Observation, error) {
+// observeStep runs the Observe step of the phase named name and reports it.
+// A step that fails skips the Act step of the phase, when it has one, which
+// is reported too.
+func observeStep[T client.Object, S any](p *Pass[T], state S, name string, observer PhaseHandler[S], acts bool) (Observation, error) {
 	var run stepRun
 
 	if p.hooks != nil {
-		p.beginStep(phase.name(), StepObserve, &run)
+		p.beginStep(name, StepObserve, &run)
 	}
 
-	observed, err := phase.Observe(state)
+	observed, err := observer.Observe(state)
 	if err == nil && observed.IsZero() {
 		err = errZeroObservation
 	}
@@ -368,8 +369,8 @@ func observeStep[T client.Object, S any](p *Pass[T], state S, phase *Phase[S]) (
 	if p.hooks != nil {
 		p.endStep(&run, stepOutcome(observed, err), err)
 
-		if err != nil && phase.Act != nil {
-			p.reportStep(phase.name(), StepAct, OutcomeSkipped)
+		if err != nil && acts {
+			p.reportStep(name, StepAct, OutcomeSkipped)
 		}
 	}
 
@@ -379,11 +380,11 @@ func observeStep[T client.Object, S any](p *Pass[T], state S, phase *Phase[S]) (
 // reportSkipped reports every step of phases as skipped.
 func reportSkipped[T client.Object, S any](p *Pass[T], phases []*Phase[S]) {
 	for _, phase := range phases {
-		if phase.Observe != nil {
+		if phase.observer() != nil {
 			p.reportStep(phase.name(), StepObserve, OutcomeSkipped)
 		}
 
-		if phase.Act != nil {
+		if phase.actor() != nil {
 			p.reportStep(phase.name(), StepAct, OutcomeSkipped)
 		}
 	}

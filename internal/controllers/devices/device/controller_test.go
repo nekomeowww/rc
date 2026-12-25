@@ -50,7 +50,9 @@ import (
 func TestDeviceTable(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, newController(new(DeviceReconciler)).Validate())
+	ctl, err := newController(new(DeviceReconciler))
+	require.NoError(t, err)
+	require.NoError(t, ctl.Validate())
 }
 
 func condition(dev *devicesv1alpha1.Device, condType string) *metav1.Condition {

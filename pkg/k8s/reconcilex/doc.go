@@ -35,9 +35,10 @@ limitations under the License.
 // the phases top to bottom otherwise, derives Ready, writes status once, and
 // returns the earliest RequeueAt deadline or the error.
 //
-// A Phase is one row of the table: Observe always runs and only reads; Act
-// runs when every condition in Needs is healthy and makes the writes. A Phase
-// is a row of code in the controller table, not a status.phase value.
+// A Phase is one row of the table, and its Handler runs the steps: Observe
+// (PhaseHandler) always runs and only reads; Act (Actor) runs when every
+// condition in Needs is healthy and makes the writes. A Phase is a row of
+// code in the controller table, not a status.phase value.
 // reconcilex writes no phase field; it reports state with conditions, as the
 // Kubernetes API conventions ask.
 //
@@ -57,7 +58,8 @@ limitations under the License.
 //
 // # Where to start
 //
-// The package example builds a whole controller. NewController and its
+// The package example builds a whole controller. Package reconcilextest
+// builds a Pass for tests that call a handler's steps directly. NewController and its
 // options have one example each, and README.md explains every Pass method,
 // when to use it, and when not to.
 package reconcilex

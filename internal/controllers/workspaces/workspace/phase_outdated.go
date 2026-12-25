@@ -28,11 +28,24 @@ const (
 	reasonNotResizing         = "NotResizing"
 )
 
-// observeOutdated reports whether the runtime Pod runs an older plan than
+// OutdatedPhase owns Outdated: whether the runtime Pod runs an older plan.
+type OutdatedPhase struct{}
+
+// NewOutdatedPhaseParams are the dependencies of OutdatedPhase: it has none.
+type NewOutdatedPhaseParams struct{}
+
+// NewOutdatedPhase returns the constructor of OutdatedPhase.
+func NewOutdatedPhase() func(NewOutdatedPhaseParams) (*OutdatedPhase, error) {
+	return func(NewOutdatedPhaseParams) (*OutdatedPhase, error) {
+		return &OutdatedPhase{}, nil
+	}
+}
+
+// Observe reports whether the runtime Pod runs an older plan than
 // the Workspace resolves to now. An Outdated Workspace keeps its Pod; the
 // difference applies at its next start, or when the update policy replaces
 // it.
-func observeOutdated(state *workspaceState) (reconcilex.Observation, error) {
+func (p *OutdatedPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.planned {
 		if recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionOutdated); recorded != nil {
 			return observationOf(recorded, false, recorded.Reason, recorded.Message), nil
@@ -72,10 +85,24 @@ func observeOutdated(state *workspaceState) (reconcilex.Observation, error) {
 	}
 }
 
-// observeResourcesResizing reports an in-place resize of the runtime Pod and
+// ResourcesResizingPhase owns ResourcesResizing: an in-place resize of the
+// runtime Pod.
+type ResourcesResizingPhase struct{}
+
+// NewResourcesResizingPhaseParams are the dependencies of ResourcesResizingPhase: it has none.
+type NewResourcesResizingPhaseParams struct{}
+
+// NewResourcesResizingPhase returns the constructor of ResourcesResizingPhase.
+func NewResourcesResizingPhase() func(NewResourcesResizingPhaseParams) (*ResourcesResizingPhase, error) {
+	return func(NewResourcesResizingPhaseParams) (*ResourcesResizingPhase, error) {
+		return &ResourcesResizingPhase{}, nil
+	}
+}
+
+// Observe reports an in-place resize of the runtime Pod and
 // records status.allocatedResources. Only a pass that synced the Pod
 // resources knows them; another pass repeats the recorded condition.
-func observeResourcesResizing(state *workspaceState) (reconcilex.Observation, error) {
+func (p *ResourcesResizingPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	raw, plan := state.raw(), state.ws.Plan
 
 	switch {
@@ -91,8 +118,22 @@ func observeResourcesResizing(state *workspaceState) (reconcilex.Observation, er
 	return state.recordedOrHealthy(workspacesv1alpha1.WorkspaceConditionResourcesResizing, "Workspace runtime Pod resources match the spec"), nil
 }
 
-// observeStorageResizing reports an online expansion of the Home PVC.
-func observeStorageResizing(state *workspaceState) (reconcilex.Observation, error) {
+// StorageResizingPhase owns StorageResizing: an online expansion of the Home
+// PVC.
+type StorageResizingPhase struct{}
+
+// NewStorageResizingPhaseParams are the dependencies of StorageResizingPhase: it has none.
+type NewStorageResizingPhaseParams struct{}
+
+// NewStorageResizingPhase returns the constructor of StorageResizingPhase.
+func NewStorageResizingPhase() func(NewStorageResizingPhaseParams) (*StorageResizingPhase, error) {
+	return func(NewStorageResizingPhaseParams) (*StorageResizingPhase, error) {
+		return &StorageResizingPhase{}, nil
+	}
+}
+
+// Observe reports an online expansion of the Home PVC.
+func (p *StorageResizingPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	plan := state.ws.Plan
 	if plan != nil && plan.StorageResizingEvaluated {
 		return observationOf(plan.StorageResizing, false, reasonNotResizing, "Workspace home volume matches the requested size"), nil

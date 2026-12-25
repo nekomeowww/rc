@@ -2953,3 +2953,40 @@ func TestNodeLocalCloneAffinityPinning(t *testing.T) {
 		assert.Contains(t, ready.Message, nodeB)
 	})
 }
+
+func TestRuntimeResolvedPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("plans a Workspace from the cache", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsHealthy(), observed.Message())
+		assert.Equal(t, reasonRuntimeResolved, observed.Reason())
+		assert.True(t, state.planned, "later phases read the plan from the state")
+		require.NotNil(t, state.ws.Plan)
+	})
+
+	t.Run("reports invalid pod metadata without failing the pass", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})
+		require.NoError(t, err)
+
+		ws := newPhaseTestWorkspace()
+		ws.Spec.PodMetadata = &workspacesv1alpha1.WorkspacePodMetadata{Labels: map[string]string{"bad key!": "value"}}
+		state := newPhaseTestState(t, ws)
+
+		observed, err := phase.Observe(state)
+		require.NoError(t, err)
+		assert.False(t, observed.IsHealthy())
+		assert.False(t, state.planned)
+		require.Error(t, state.planErr)
+	})
+}

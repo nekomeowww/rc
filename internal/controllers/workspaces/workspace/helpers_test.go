@@ -52,6 +52,8 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex/reconcilextest"
 )
 
 const (
@@ -1095,4 +1097,57 @@ func worktreeHolderNames(obj client.Object) []string {
 	}
 
 	return workspace.WorktreeHolderIndexValues(worktree)
+}
+
+// newPhaseTestWorkspace returns a running Workspace for a phase handler test.
+func newPhaseTestWorkspace() *workspacesv1alpha1.Workspace {
+	return &workspacesv1alpha1.Workspace{
+		Namespace:  testNamespace,
+		Name:       testWorkspaceName,
+		UID:        types.UID("phase-test-uid"),
+		Generation: 1,
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			Image:        testRuntimeImage,
+			Storage: &workspacesv1alpha1.PersistentStorageSpec{
+				StorageClassName: testStorageClass,
+				Size:             resource.MustParse("20Gi"),
+			},
+		},
+	}
+}
+
+// newPhaseTestState builds the pass state of ws the way a pass does, over a
+// fake client that holds ws, so a test calls one step of a phase handler
+// directly.
+func newPhaseTestState(t *testing.T, ws *workspacesv1alpha1.Workspace) *workspaceState {
+	t.Helper()
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(newTestScheme(t)).
+		WithObjects(ws.DeepCopy()).
+		WithStatusSubresource(&workspacesv1alpha1.Workspace{}).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
+		Build()
+
+	pass := reconcilextest.NewPassFromClient(t, kubeClient, ws, reconcilex.WithClock(clocktesting.NewFakePassiveClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))))
+
+	r := &WorkspaceReconciler{Config: newTestManagerConfigStore(t)}
+	state, err := r.newState(pass)
+	require.NoError(t, err)
+
+	return state
+}
+
+// newPhaseTestCollaborators returns the long-lived collaborators the phase
+// handlers take, built as the reconciler builds them.
+func newPhaseTestCollaborators(t *testing.T) (*workspace.Archiver, *workspace.HotMounter, *reconcilex.AdmissionRetries) {
+	t.Helper()
+
+	r := &WorkspaceReconciler{}
+	r.ensureCollaborators()
+
+	return r.storageArchiver, r.hotMounter, r.admissionRetries
 }

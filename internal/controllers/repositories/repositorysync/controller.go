@@ -72,23 +72,26 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("repository sync runner image must not be empty")
 	}
 
+	succeeded, err := NewSucceededPhase()(NewSucceededPhaseParams{RunnerImage: runnerImage})
+	if err != nil {
+		return nil, err
+	}
+
 	reconciler, err := reconcilex.New("repositorysync", kube, reconcilex.NewController[*repositoriesv1alpha1.RepositorySync, *pass](
 		oneshot.Conditions,
 		func(req *repositoriesv1alpha1.RepositorySync) *[]metav1.Condition { return &req.Status.Conditions },
-		func(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (*pass, error) {
-			return newPass(p, runnerImage)
-		},
+		newPass,
 		[]*reconcilex.Phase[*pass]{
 			// succeeded.go: admits the writer, runs the checkout Job once, and
 			// records its result on the sync. The Repository controller
 			// derives the Repository status from it. Owns status.jobName,
 			// repositoryUID, repositoryGeneration, commit, submoduleFailures,
 			// and completedAt.
-			{Owns: oneshot.ConditionSucceeded, Observe: observeSucceeded, Act: run},
+			{Owns: oneshot.ConditionSucceeded, Handler: succeeded},
 			// retire.go: waits for the Repository controller to release the
 			// sync after a terminal result, then deletes the sync when its
 			// retention ends.
-			{Name: "Retire", Act: retire},
+			{Name: "Retire", Handler: reconcilex.ActFunc[*pass](retire)},
 		},
 		reconcilex.WithFinalizer(Finalizer, finalize),
 	), opts...)
@@ -135,9 +138,8 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 type pass struct {
 	*reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]
 
-	runnerImage string
-	record      oneshot.Record
-	holder      string
+	record oneshot.Record
+	holder string
 	// repository is the referenced Repository from the cache, or nil.
 	repository *repositoriesv1alpha1.Repository
 	// terminalPersisted reports a terminal result read at the start of the
@@ -145,7 +147,7 @@ type pass struct {
 	terminalPersisted bool
 }
 
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerImage string) (*pass, error) {
+func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (*pass, error) {
 	request := p.Object()
 
 	repository, err := p.Get[repositoriesv1alpha1.Repository](client.ObjectKey{Namespace: request.Namespace, Name: request.Spec.RepositoryRef.Name})
@@ -161,7 +163,6 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync], runnerIma
 
 	return &pass{
 		Pass:              p,
-		runnerImage:       runnerImage,
 		record:            record,
 		holder:            volumeaccess.Holder(volumeaccess.KindRepositorySync, request, volumeaccess.Write).Key(),
 		repository:        repository,

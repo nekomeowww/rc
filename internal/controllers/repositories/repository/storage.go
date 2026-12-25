@@ -56,9 +56,30 @@ const (
 	reasonBootstrapJobConflict          = "BootstrapJobConflict"
 )
 
-// observeStorage reports the recorded StorageReady while it describes the
+// StoragePhase owns StorageReady: the parent volume, its bootstrap checkout,
+// and the RepositorySync that resets it.
+type StoragePhase struct {
+	runnerImage string
+}
+
+// NewStoragePhaseParams are the dependencies of StoragePhase.
+type NewStoragePhaseParams struct {
+	// RunnerImage runs the bootstrap checkout.
+	RunnerImage string
+}
+
+// NewStoragePhase returns the constructor of StoragePhase.
+func NewStoragePhase() func(params NewStoragePhaseParams) (*StoragePhase, error) {
+	return func(params NewStoragePhaseParams) (*StoragePhase, error) {
+		return &StoragePhase{
+			runnerImage: params.RunnerImage,
+		}, nil
+	}
+}
+
+// Observe reports the recorded StorageReady while it describes the
 // current generation. Act re-derives it; a waiting Act keeps this.
-func observeStorage(req *pass) (reconcilex.Observation, error) {
+func (p *StoragePhase) Observe(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 
 	recorded := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
@@ -76,10 +97,10 @@ func observeStorage(req *pass) (reconcilex.Observation, error) {
 	}
 }
 
-// reconcileStorage converges the parent volume, then bootstraps it once per
+// Act converges the parent volume, then bootstraps it once per
 // generation. Each step that must be recorded before the next one returns,
 // and the status write of this pass starts the next.
-func reconcileStorage(req *pass) (reconcilex.Observation, error) {
+func (p *StoragePhase) Act(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 
 	// A RepositorySync that resets the volume decides StorageReady from the
@@ -164,7 +185,7 @@ func reconcileStorage(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, backfillLastUpdated(req)
 	}
 
-	return bootstrap(req)
+	return p.bootstrap(req)
 }
 
 // busy reports a reservation held by a consumer other than the bootstrap.
@@ -229,7 +250,7 @@ func resize(req *pass, claim *corev1.PersistentVolumeClaim) (bool, reconcilex.Ob
 
 // bootstrap runs the checkout Job of this generation once and records its
 // result.
-func bootstrap(req *pass) (reconcilex.Observation, error) {
+func (p *StoragePhase) bootstrap(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 	key := client.ObjectKey{Namespace: repository.Namespace, Name: repoobj.RepositoryBootstrapJobName(repository)}
 
@@ -239,7 +260,7 @@ func bootstrap(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if job == nil {
-		return startBootstrap(req)
+		return p.startBootstrap(req)
 	}
 
 	if !metav1.IsControlledBy(job, repository) {
@@ -300,7 +321,7 @@ func bootstrap(req *pass) (reconcilex.Observation, error) {
 
 // startBootstrap admits the bootstrap as the Repository's writer and
 // creates its checkout Job.
-func startBootstrap(req *pass) (reconcilex.Observation, error) {
+func (p *StoragePhase) startBootstrap(req *pass) (reconcilex.Observation, error) {
 	repository := req.Object()
 
 	// The Credential is checked before the reservation: a missing one would
@@ -325,7 +346,7 @@ func startBootstrap(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, err
 	}
 
-	job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), req.runnerImage, credential)
+	job := repoobj.BuildCheckoutJob(repository, repoobj.RepositoryBootstrapJobName(repository), p.runnerImage, credential)
 
 	err = oneshot.CreateJob(req.Pass, job)
 	if err != nil {

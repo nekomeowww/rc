@@ -18,6 +18,7 @@ package reconcilex
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 
@@ -28,7 +29,8 @@ import (
 )
 
 // Phase is one row of a controller's phase table. It owns at most one
-// condition and runs in two steps:
+// condition, names the conditions it needs, and names the Handler that runs
+// its steps:
 //
 //   - Observe always runs and reads only from the cache. Its Observation
 //     becomes the owned condition, so a healthy child keeps a healthy
@@ -41,10 +43,10 @@ import (
 //
 // When a need is not healthy, Act does not run. If the observation is not
 // healthy either, the condition reports ReasonBlocked and names the need, or
-// Blocked decides what to report.
+// the Handler's Blocked step decides what to report.
 //
 // A housekeeping phase, such as history pruning, owns no condition: it sets
-// Name and Act, and leaves Owns and Observe empty.
+// Name, and its Handler is an Actor only.
 //
 // An error from Observe or Act ends the pass: the later phases do not run,
 // not even their Observe step. Status is still written, and Ready is not True
@@ -65,15 +67,54 @@ type Phase[S any] struct {
 	// Act writes into the pass state and this phase reads must be declared
 	// here too, so the table shows the dependency.
 	Needs []string
-	// Observe reads the cache and reports the owned condition. Required when
-	// Owns is set.
-	Observe func(S) (Observation, error)
-	// Act changes the cluster. Optional for a phase that only reports.
-	Act func(S) (Observation, error)
-	// Blocked, when set, decides the reported observation while a need is not
-	// healthy and the observation is not healthy either. need is the first
-	// need that is not healthy.
-	Blocked func(s S, need metav1.Condition) Observation
+	// Handler runs the steps of the phase. When Owns is set, it is a
+	// PhaseHandler[S], and it may also be an Actor[S] and a Blocker[S]. A
+	// housekeeping phase, with Owns empty, has an Actor[S] that is neither a
+	// PhaseHandler[S] nor a Blocker[S]. Validate checks which steps the
+	// Handler has, so a Handler for another state type fails at startup.
+	//
+	// Handler is shared by every pass, also by concurrent ones, so it holds
+	// only long-lived dependencies, such as clients and clocks. Data of one
+	// pass belongs in S.
+	Handler any
+}
+
+// PhaseHandler is the Observe step of a phase that owns a condition. Observe
+// reads the cache and reports the owned condition. It must not write.
+type PhaseHandler[S any] interface {
+	Observe(s S) (Observation, error)
+}
+
+// Actor is the Act step of a phase. Act runs only when every need of the
+// phase is healthy, and makes the writes.
+type Actor[S any] interface {
+	Act(s S) (Observation, error)
+}
+
+// Blocker decides the observation a phase reports while a need is not
+// healthy and the observation is not healthy either. need is the first need
+// that is not healthy. The zero Observation reports the default
+// ReasonBlocked observation.
+type Blocker[S any] interface {
+	Blocked(s S, need metav1.Condition) Observation
+}
+
+// ObserveFunc adapts a function to a PhaseHandler, for a phase that only
+// reports and needs no dependencies.
+type ObserveFunc[S any] func(s S) (Observation, error)
+
+// Observe calls f(s).
+func (f ObserveFunc[S]) Observe(s S) (Observation, error) {
+	return f(s)
+}
+
+// ActFunc adapts a function to an Actor, for a housekeeping phase that needs
+// no dependencies.
+type ActFunc[S any] func(s S) (Observation, error)
+
+// Act calls f(s).
+func (f ActFunc[S]) Act(s S) (Observation, error) {
+	return f(s)
 }
 
 func (p *Phase[S]) name() string {
@@ -82,6 +123,27 @@ func (p *Phase[S]) name() string {
 	}
 
 	return p.Owns
+}
+
+// observer returns the Observe step of the phase, or nil.
+func (p *Phase[S]) observer() PhaseHandler[S] {
+	h, _ := p.Handler.(PhaseHandler[S])
+
+	return h
+}
+
+// actor returns the Act step of the phase, or nil.
+func (p *Phase[S]) actor() Actor[S] {
+	h, _ := p.Handler.(Actor[S])
+
+	return h
+}
+
+// blocker returns the Blocked step of the phase, or nil.
+func (p *Phase[S]) blocker() Blocker[S] {
+	h, _ := p.Handler.(Blocker[S])
+
+	return h
 }
 
 // Controller describes how to reconcile one object kind: its conditions, its
@@ -200,7 +262,8 @@ func WithStatusWritten[T client.Object](written func(p *Pass[T], before, after T
 // Validate checks the phase table against the condition set: every declared
 // condition has exactly one owner, every owner and need names a declared
 // condition, a need is owned by an earlier phase (which also rules out
-// cycles), and phase names are unique. New calls it, so a bad table fails
+// cycles), phase names are unique, and every Handler has the steps its row
+// needs. New calls it, so a bad table fails
 // when the controller starts.
 func (c *Controller[T, S]) Validate() error {
 	errs := []error{c.conditions.validate()}
@@ -267,21 +330,26 @@ func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners ma
 	prefix := "phase " + name + ": "
 	errs := make([]error, 0)
 
-	if phase.Owns != "" {
-		if _, ok := c.conditions.find(phase.Owns); !ok {
-			errs = append(errs, errors.New(prefix+"owns undeclared condition "+phase.Owns))
+	if _, ok := c.conditions.find(phase.Owns); phase.Owns != "" && !ok {
+		errs = append(errs, errors.New(prefix+"owns undeclared condition "+phase.Owns))
+	}
+
+	observer, actor, blocker := phase.observer(), phase.actor(), phase.blocker()
+
+	switch {
+	case phase.Handler == nil:
+		errs = append(errs, errors.New(prefix+"has no Handler"))
+	case phase.Owns != "":
+		if observer == nil {
+			errs = append(errs, fmt.Errorf("%sowns %s but its Handler %T has no Observe step", prefix, phase.Owns, phase.Handler))
+		}
+	default:
+		if observer != nil || blocker != nil {
+			errs = append(errs, fmt.Errorf("%sowns no condition, so its Handler %T must not have an Observe or Blocked step", prefix, phase.Handler))
 		}
 
-		if phase.Observe == nil {
-			errs = append(errs, errors.New(prefix+"owns "+phase.Owns+" but has no Observe step"))
-		}
-	} else {
-		if phase.Observe != nil || phase.Blocked != nil {
-			errs = append(errs, errors.New(prefix+"owns no condition, so it must not set Observe or Blocked"))
-		}
-
-		if phase.Act == nil {
-			errs = append(errs, errors.New(prefix+"owns no condition and has no Act step"))
+		if actor == nil {
+			errs = append(errs, fmt.Errorf("%sowns no condition and its Handler %T has no Act step", prefix, phase.Handler))
 		}
 	}
 

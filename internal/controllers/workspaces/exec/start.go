@@ -36,7 +36,7 @@ import (
 // startProcess claims the ready target's runtime Pod, crosses the Workspace
 // admission fence, confirms the claim against the API server, and starts the
 // command through rc-kube. It runs only when TargetReady is healthy.
-func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Observation, error) {
+func (p *ProcessRunningPhase) startProcess(pass *execPass) (reconcilex.Observation, error) {
 	process := pass.Object()
 
 	target, err := resolveStartTarget(pass, startReaders{
@@ -76,7 +76,7 @@ func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Obser
 	}
 
 	if target.Workspace != nil {
-		rejected, err := r.admitExecution(pass, target.Workspace, current)
+		rejected, err := p.admitExecution(pass, target.Workspace, current)
 		if err != nil || !rejected.IsZero() {
 			return rejected, err
 		}
@@ -93,7 +93,7 @@ func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Obser
 		return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseLost, loss.reason, loss.message), nil
 	}
 
-	state, err := r.Runtime.Start(pass, target.Runtime, request)
+	state, err := p.runtime.Start(pass, target.Runtime, request)
 	if errors.Is(err, processwire.ErrNotFound) {
 		return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseLost, "ProcessOwnershipLost", "rc-kube retained the process identity but no longer owns the original process"), nil
 	}
@@ -110,7 +110,7 @@ func (r *WorkspaceExecReconciler) startProcess(pass *execPass) (reconcilex.Obser
 // admitExecution crosses the durable Workspace admission fence and then
 // makes the Workspace the controller owner of the WorkspaceExec. A closed
 // fence ends the execution and returns its observation.
-func (r *WorkspaceExecReconciler) admitExecution(pass *execPass, workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (reconcilex.Observation, error) {
+func (p *ProcessRunningPhase) admitExecution(pass *execPass, workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (reconcilex.Observation, error) {
 	err := workspacesmodel.AdmitExecution(pass, pass.Kube().LiveReader(), workspace, current)
 	if err != nil {
 		if errors.Is(err, workspacesmodel.ErrAdmissionClosed) || errors.Is(err, workspacesmodel.ErrAdmissionOwnerChanged) || apierrors.IsNotFound(err) {

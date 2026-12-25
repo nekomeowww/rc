@@ -34,8 +34,6 @@ import (
 type pass struct {
 	*reconcilex.Pass[*workspacesv1alpha1.WorkspaceWarmPool]
 
-	r *WorkspaceWarmPoolReconciler
-
 	// available holds the pool's unclaimed warm Pods that are not
 	// terminating, as the cache and this controller's own writes show them.
 	// recycle.go removes what it deletes; replicas_ready.go appends what it
@@ -51,7 +49,7 @@ type pass struct {
 	templateHash string
 }
 
-func (r *WorkspaceWarmPoolReconciler) newPass(p *reconcilex.Pass[*workspacesv1alpha1.WorkspaceWarmPool]) (*pass, error) {
+func newPass(p *reconcilex.Pass[*workspacesv1alpha1.WorkspaceWarmPool]) (*pass, error) {
 	pool := p.Object()
 
 	pods, err := p.List[corev1.PodList](
@@ -67,7 +65,6 @@ func (r *WorkspaceWarmPoolReconciler) newPass(p *reconcilex.Pass[*workspacesv1al
 
 	s := &pass{
 		Pass: p,
-		r:    r,
 	}
 
 	// A Pod the pool does not control is not the pool's to count or delete,

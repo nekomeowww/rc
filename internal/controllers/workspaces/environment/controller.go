@@ -100,51 +100,84 @@ var environmentConditions = &reconcilex.ConditionSet{
 	},
 }
 
-// phases is the pass of a WorkspaceEnvironment, top to bottom.
-var phases = []*reconcilex.Phase[*environmentPass]{
-	// execution_clock.go: the idle clock, status.lastExecutionCompletedAt.
-	// It runs first so a pass that fails later still records it.
-	{Name: "ExecutionClock", Act: recordExecutionClock},
-	// runtime_resolved.go: OS, placement, and image.
-	{Owns: condRuntimeResolved, Observe: observeRuntimeResolved},
-	// built.go: replays spec.envSpec in the build Pod and promotes the
-	// result into a revision. Owns status.build (except during a commit
-	// capture), the build PVC, and the build ConfigMap.
-	{Owns: condBuilt, Needs: []string{condRuntimeResolved}, Observe: observeBuilt, Act: actBuilt},
-	// committed.go: promotes the draft into a revision on spec.commit,
-	// capturing its system part first when the Environment distributes an
-	// image. Owns status.committedRequest, clears status.draftVolumeClaimName
-	// and status.editorPodName on promotion, and status.build during a
-	// capture.
-	{Owns: condCommitted, Needs: []string{condRuntimeResolved}, Observe: observeCommitted, Act: actCommitted},
-	// revision_ready.go: an EnvSpec Environment has a built revision; records
-	// an activation-only revision when spec activation fields change.
-	{Owns: condRevisionReady, Observe: observeRevisionReady, Act: actRevisionReady},
-	// storage_ready.go: the current PVC. Owns status.currentRevision,
-	// status.currentImage, and status.currentVolumeClaimName for the blank
-	// revision.
-	{Owns: condStorageReady, Needs: []string{condRuntimeResolved}, Observe: observeStorageReady, Act: actStorageReady},
-	// system_changes_need_image.go: warns that Workspaces refuse the current
-	// revision.
-	{Owns: condSystemChangesNeedImage, Observe: observeSystemChangesNeedImage},
-	// draft_ready.go: the draft PVC, Workspace access, and the editor Pod for
-	// active processes. Owns status.draftVolumeClaimName and
-	// status.editorPodName.
-	{Owns: condDraftReady, Needs: []string{condStorageReady}, Observe: observeDraftReady, Act: actDraftReady},
-	// resize_storage.go: expands the current and draft PVCs. Owns
-	// status.storageCapacity and the StorageResizing condition.
-	{Name: "ResizeStorage", Needs: []string{condStorageReady}, Act: resizeStorage},
-	// resize_editor.go: resizes the editor Pod in place. Owns
-	// status.allocatedResources and the ResourcesResizing condition.
-	{Name: "ResizeEditor", Act: resizeEditor},
-	// stop_idle_editor.go: stops the editor after spec.editorIdleTimeout.
-	{Name: "StopIdleEditor", Act: stopIdleEditor},
-	// prune_revisions.go: collects unpinned revisions beyond the newest
-	// three. Owns status.revisions removals.
-	{Name: "PruneRevisions", Act: pruneRevisions},
-	// prune_history.go: applies spec.executionRetention to the editor's
-	// supervisor.
-	{Name: "PruneHistory", Act: pruneHistory},
+// newPhases builds the pass of a WorkspaceEnvironment, top to bottom.
+// history may be nil; see the reconciler field of the same name.
+func newPhases(history workspaceobj.HistoryPruner) ([]*reconcilex.Phase[*environmentPass], error) {
+	built, err := NewBuiltPhase()(NewBuiltPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	committed, err := NewCommittedPhase()(NewCommittedPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	revisionReady, err := NewRevisionReadyPhase()(NewRevisionReadyPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	storageReady, err := NewStorageReadyPhase()(NewStorageReadyPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	draftReady, err := NewDraftReadyPhase()(NewDraftReadyPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	pruneHistory, err := NewPruneHistoryPhase()(NewPruneHistoryPhaseParams{History: history})
+	if err != nil {
+		return nil, err
+	}
+
+	return []*reconcilex.Phase[*environmentPass]{
+		// execution_clock.go: the idle clock, status.lastExecutionCompletedAt.
+		// It runs first so a pass that fails later still records it.
+		{Name: "ExecutionClock", Handler: reconcilex.ActFunc[*environmentPass](recordExecutionClock)},
+		// runtime_resolved.go: OS, placement, and image.
+		{Owns: condRuntimeResolved, Handler: reconcilex.ObserveFunc[*environmentPass](observeRuntimeResolved)},
+		// built.go: replays spec.envSpec in the build Pod and promotes the
+		// result into a revision. Owns status.build (except during a commit
+		// capture), the build PVC, and the build ConfigMap.
+		{Owns: condBuilt, Needs: []string{condRuntimeResolved}, Handler: built},
+		// committed.go: promotes the draft into a revision on spec.commit,
+		// capturing its system part first when the Environment distributes an
+		// image. Owns status.committedRequest, clears status.draftVolumeClaimName
+		// and status.editorPodName on promotion, and status.build during a
+		// capture.
+		{Owns: condCommitted, Needs: []string{condRuntimeResolved}, Handler: committed},
+		// revision_ready.go: an EnvSpec Environment has a built revision; records
+		// an activation-only revision when spec activation fields change.
+		{Owns: condRevisionReady, Handler: revisionReady},
+		// storage_ready.go: the current PVC. Owns status.currentRevision,
+		// status.currentImage, and status.currentVolumeClaimName for the blank
+		// revision.
+		{Owns: condStorageReady, Needs: []string{condRuntimeResolved}, Handler: storageReady},
+		// system_changes_need_image.go: warns that Workspaces refuse the current
+		// revision.
+		{Owns: condSystemChangesNeedImage, Handler: reconcilex.ObserveFunc[*environmentPass](observeSystemChangesNeedImage)},
+		// draft_ready.go: the draft PVC, Workspace access, and the editor Pod for
+		// active processes. Owns status.draftVolumeClaimName and
+		// status.editorPodName.
+		{Owns: condDraftReady, Needs: []string{condStorageReady}, Handler: draftReady},
+		// resize_storage.go: expands the current and draft PVCs. Owns
+		// status.storageCapacity and the StorageResizing condition.
+		{Name: "ResizeStorage", Needs: []string{condStorageReady}, Handler: reconcilex.ActFunc[*environmentPass](resizeStorage)},
+		// resize_editor.go: resizes the editor Pod in place. Owns
+		// status.allocatedResources and the ResourcesResizing condition.
+		{Name: "ResizeEditor", Handler: reconcilex.ActFunc[*environmentPass](resizeEditor)},
+		// stop_idle_editor.go: stops the editor after spec.editorIdleTimeout.
+		{Name: "StopIdleEditor", Handler: reconcilex.ActFunc[*environmentPass](stopIdleEditor)},
+		// prune_revisions.go: collects unpinned revisions beyond the newest
+		// three. Owns status.revisions removals.
+		{Name: "PruneRevisions", Handler: reconcilex.ActFunc[*environmentPass](pruneRevisions)},
+		// prune_history.go: applies spec.executionRetention to the editor's
+		// supervisor.
+		{Name: "PruneHistory", Handler: pruneHistory},
+	}, nil
 }
 
 // WorkspaceEnvironmentReconciler reconciles WorkspaceEnvironments.
@@ -270,6 +303,12 @@ func (r *WorkspaceEnvironmentReconciler) build() error {
 			live = r.Client
 		}
 
+		phases, err := newPhases(r.History)
+		if err != nil {
+			r.buildErr = err
+			return
+		}
+
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(r.Scheme))
 		r.reconciler, r.buildErr = reconcilex.New(controllerName, kube, reconcilex.NewController[*workspacesv1alpha1.WorkspaceEnvironment, *environmentPass](
 			environmentConditions,
@@ -288,8 +327,12 @@ func (r *WorkspaceEnvironmentReconciler) build() error {
 type environmentPass struct {
 	*reconcilex.Pass[*workspacesv1alpha1.WorkspaceEnvironment]
 
-	r   *WorkspaceEnvironmentReconciler
 	cfg managerconfig.ResolvedEnvironmentConfig
+	// podLogs is the reconciler's PodLogs as the pass started, or nil.
+	// NOTICE: it is read per pass, not held by BuiltPhase, because PodLogs
+	// is an exported field that callers, the integration tests among them,
+	// replace after the first Reconcile built the phase table.
+	podLogs PodLogReader
 	// platform is the resolved runtime platform; it is the zero value when
 	// platformErr says why the OS and placement do not resolve.
 	platform    podspec.Runtime
@@ -314,8 +357,8 @@ func (r *WorkspaceEnvironmentReconciler) newPass(base *reconcilex.Pass[*workspac
 	env := base.Object()
 	pass := &environmentPass{
 		Pass:              base,
-		r:                 r,
 		cfg:               snap.Resolved().ForEnvironment(env),
+		podLogs:           r.PodLogs,
 		persistedRevision: env.Status.CurrentRevision,
 	}
 	pass.platform, pass.platformErr = podspec.Resolve(podspec.Target{

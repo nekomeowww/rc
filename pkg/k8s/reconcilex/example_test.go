@@ -61,12 +61,12 @@ func Example() {
 		newWidgetPass,
 		[]*reconcilex.Phase[*widgetPass]{
 			// Reports spec.image. Nothing to act on.
-			{Owns: condImageResolved, Observe: observeImage},
+			{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)},
 			// Creates the Pod, but only once ImageResolved is healthy.
 			// status.podName belongs to this phase.
-			{Owns: condPodReady, Needs: []string{condImageResolved}, Observe: observePod, Act: startPod},
+			{Owns: condPodReady, Needs: []string{condImageResolved}, Handler: podHandler{}},
 			// Reports drift between the Pod and spec.image.
-			{Owns: condOutdated, Observe: observeOutdated},
+			{Owns: condOutdated, Handler: reconcilex.ObserveFunc[*widgetPass](observeOutdated)},
 		},
 		reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
 	)
@@ -150,9 +150,9 @@ func ExampleNewController() {
 		[]*reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			{
 				Owns: "Reachable",
-				Observe: func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+				Handler: reconcilex.ObserveFunc[*reconcilex.Pass[*Widget]](func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 					return reconcilex.Healthy("Answered", "Widget answered"), nil
-				},
+				}),
 			},
 		},
 	)
@@ -192,7 +192,7 @@ func ExampleWithFinalizer() {
 		},
 		func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 		newWidgetPass,
-		[]*reconcilex.Phase[*widgetPass]{{Owns: condImageResolved, Observe: observeImage}},
+		[]*reconcilex.Phase[*widgetPass]{{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)}},
 		reconcilex.WithFinalizer("example.com/cleanup", func(*reconcilex.Pass[*Widget]) (bool, error) {
 			fmt.Println("cleanup ran")
 			return true, nil
@@ -240,7 +240,7 @@ func ExampleWithObservedGeneration() {
 		},
 		func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 		newWidgetPass,
-		[]*reconcilex.Phase[*widgetPass]{{Owns: condImageResolved, Observe: observeImage}},
+		[]*reconcilex.Phase[*widgetPass]{{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)}},
 		reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
 	)
 
@@ -277,7 +277,7 @@ func ExampleWithObserveDeletion() {
 		},
 		func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 		newWidgetPass,
-		[]*reconcilex.Phase[*widgetPass]{{Owns: condImageResolved, Observe: observeImage}},
+		[]*reconcilex.Phase[*widgetPass]{{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)}},
 		reconcilex.WithObserveDeletion(func(p *reconcilex.Pass[*Widget]) error {
 			p.Object().Status.PodName = "held by " + p.Object().Finalizers[0]
 			return nil
@@ -386,6 +386,21 @@ func ExampleHealthy() {
 	// zero: true
 }
 
+// pinHandler reports spec.image and pins it in a registry. Its field stands
+// for a long-lived dependency, such as a registry client: here, the error
+// every call to the registry returns.
+type pinHandler struct {
+	registryErr error
+}
+
+func (pinHandler) Observe(s *widgetPass) (reconcilex.Observation, error) {
+	return observeImage(s)
+}
+
+func (h pinHandler) Act(*widgetPass) (reconcilex.Observation, error) {
+	return reconcilex.Observation{}, reconcilex.Fail("RegistryUnavailable", h.registryErr)
+}
+
 // Fail reports a reason on the phase's condition and still returns the error,
 // so the work queue retries the object with backoff.
 func ExampleFail() {
@@ -402,10 +417,7 @@ func ExampleFail() {
 		[]*reconcilex.Phase[*widgetPass]{
 			{
 				Owns:    condImageResolved,
-				Observe: observeImage,
-				Act: func(*widgetPass) (reconcilex.Observation, error) {
-					return reconcilex.Observation{}, reconcilex.Fail("RegistryUnavailable", errRegistry)
-				},
+				Handler: pinHandler{registryErr: errRegistry},
 			},
 		},
 	)
@@ -449,9 +461,9 @@ func ExamplePhase() {
 		func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
 		newWidgetPass,
 		[]*reconcilex.Phase[*widgetPass]{
-			{Owns: condImageResolved, Observe: observeImage},
-			{Owns: condPodReady, Needs: []string{condImageResolved}, Observe: observePod, Act: startPod},
-			{Owns: condOutdated, Observe: observeOutdated},
+			{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)},
+			{Owns: condPodReady, Needs: []string{condImageResolved}, Handler: podHandler{}},
+			{Owns: condOutdated, Handler: reconcilex.ObserveFunc[*widgetPass](observeOutdated)},
 		},
 	)
 
@@ -497,17 +509,17 @@ func ExamplePass_Get() {
 		[]*reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			{
 				Name: "CreatePod",
-				Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+				Handler: reconcilex.ActFunc[*reconcilex.Pass[*Widget]](func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 					return reconcilex.Observation{}, p.Create(&corev1.Pod{
 						Namespace: podKey.Namespace,
 						Name:      podKey.Name,
 						Spec:      corev1.PodSpec{Containers: []corev1.Container{{Name: containerMain, Image: "busybox:1"}}},
 					})
-				},
+				}),
 			},
 			{
 				Name: "ReadPod",
-				Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+				Handler: reconcilex.ActFunc[*reconcilex.Pass[*Widget]](func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 					cacheErr := p.Kube().Client().Get(p, podKey, &corev1.Pod{})
 					fmt.Println("cache has the Pod:", cacheErr == nil)
 
@@ -515,7 +527,7 @@ func ExamplePass_Get() {
 					fmt.Println("Get returns the Pod:", pod != nil)
 
 					return reconcilex.Observation{}, err
-				},
+				}),
 			},
 		},
 	)
@@ -552,13 +564,13 @@ func ExamplePass_RequeueAt() {
 		[]*reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			{
 				Name: "IdleTimeout",
-				Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+				Handler: reconcilex.ActFunc[*reconcilex.Pass[*Widget]](func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 					// NOTICE: an idle timeout is a deadline no watch reports.
 					p.RequeueAt(p.Now().Add(time.Hour))
 					p.RequeueAt(p.Now().Add(time.Minute))
 
 					return reconcilex.Observation{}, nil
-				},
+				}),
 			},
 		},
 	)
@@ -588,13 +600,13 @@ func ExamplePass_PatchObject() {
 		[]*reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			{
 				Name: "ManagedLabel",
-				Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+				Handler: reconcilex.ActFunc[*reconcilex.Pass[*Widget]](func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 					p.Object().Status.PodName = testDemoName
 
 					return reconcilex.Observation{}, p.PatchObject(func(w *Widget) {
 						w.Labels = map[string]string{"example.com/managed": "true"}
 					})
-				},
+				}),
 			},
 		},
 	)

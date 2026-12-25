@@ -86,27 +86,30 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("repository runner image must not be empty")
 	}
 
+	storage, err := NewStoragePhase()(NewStoragePhaseParams{RunnerImage: runnerImage})
+	if err != nil {
+		return nil, err
+	}
+
 	reconciler, err := reconcilex.New("repository", kube, reconcilex.NewController[*repositoriesv1alpha1.Repository, *pass](
 		Conditions,
 		func(r *repositoriesv1alpha1.Repository) *[]metav1.Condition { return &r.Status.Conditions },
-		func(p *reconcilex.Pass[*repositoriesv1alpha1.Repository]) (*pass, error) {
-			return newPass(p, runnerImage)
-		},
+		newPass,
 		[]*reconcilex.Phase[*pass]{
 			// sweep.go: removes reservations whose owner was force-deleted.
-			{Name: "SweepHolders", Act: sweepHolders},
+			{Name: "SweepHolders", Handler: reconcilex.ActFunc[*pass](sweepHolders)},
 			// storage.go: the parent volume, its bootstrap checkout, and the
 			// RepositorySync that resets it (sync.go). Owns
 			// status.volumeClaimName and status.lastUpdatedAt.
-			{Owns: repositoriesv1alpha1.RepositoryConditionStorageReady, Observe: observeStorage, Act: reconcileStorage},
+			{Owns: repositoriesv1alpha1.RepositoryConditionStorageReady, Handler: storage},
 			// release.go: releases the bootstrap reservation once its result
 			// is recorded.
-			{Name: "ReleaseBootstrap", Act: releaseBootstrap},
+			{Name: "ReleaseBootstrap", Handler: reconcilex.ActFunc[*pass](releaseBootstrap)},
 			// sync.go: releases the reservation of an ended RepositorySync
 			// once its outcome is recorded.
-			{Name: "ReleaseSync", Act: releaseSync},
+			{Name: "ReleaseSync", Handler: reconcilex.ActFunc[*pass](releaseSync)},
 			// access.go: mirrors the reservations in status.access.
-			{Name: "PublishAccess", Act: publishAccess},
+			{Name: "PublishAccess", Handler: reconcilex.ActFunc[*pass](publishAccess)},
 		},
 		reconcilex.WithObservedGeneration(func(r *repositoriesv1alpha1.Repository) *int64 { return &r.Status.ObservedGeneration }),
 		reconcilex.WithObserveDeletion(observeDeletion),
@@ -167,7 +170,6 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 type pass struct {
 	*reconcilex.Pass[*repositoriesv1alpha1.Repository]
 
-	runnerImage string
 	// persisted is the Repository as read at the start of the pass. The
 	// access gate compares it with the API before it admits the bootstrap,
 	// and the release phase reads the recorded result from it.
@@ -177,7 +179,7 @@ type pass struct {
 	holder holdset.Holder
 }
 
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Repository], runnerImage string) (*pass, error) {
+func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Repository]) (*pass, error) {
 	repository := p.Object()
 
 	lease, err := p.Get[coordinationv1.Lease](volumeaccess.LeaseKey(repository))
@@ -186,11 +188,10 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Repository], runnerImage s
 	}
 
 	return &pass{
-		Pass:        p,
-		runnerImage: runnerImage,
-		persisted:   repository.DeepCopy(),
-		lease:       lease,
-		holder:      volumeaccess.Holder(volumeaccess.KindRepository, repository, volumeaccess.Write),
+		Pass:      p,
+		persisted: repository.DeepCopy(),
+		lease:     lease,
+		holder:    volumeaccess.Holder(volumeaccess.KindRepository, repository, volumeaccess.Write),
 	}, nil
 }
 

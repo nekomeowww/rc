@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nekomeowww/rc/internal/managerconfig"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -43,11 +45,25 @@ import (
 // unresponsive runtime cannot hold the Workspace worker.
 const runtimeActivityTimeout = 15 * time.Second
 
-// syncExecutorLeases sweeps expired executor leases and wakes a Workspace
+// ExecutorLeasesPhase is the ExecutorLeases housekeeping phase: it sweeps
+// executor leases and wakes an idle-suspended Workspace a lease needs.
+type ExecutorLeasesPhase struct{}
+
+// NewExecutorLeasesPhaseParams are the dependencies of ExecutorLeasesPhase: it has none.
+type NewExecutorLeasesPhaseParams struct{}
+
+// NewExecutorLeasesPhase returns the constructor of ExecutorLeasesPhase.
+func NewExecutorLeasesPhase() func(NewExecutorLeasesPhaseParams) (*ExecutorLeasesPhase, error) {
+	return func(NewExecutorLeasesPhaseParams) (*ExecutorLeasesPhase, error) {
+		return &ExecutorLeasesPhase{}, nil
+	}
+}
+
+// Act sweeps expired executor leases and wakes a Workspace
 // that an idle suspension stopped and an executor lease now needs. It runs
 // before the Suspended phase, so a pass that wakes the Workspace does not
 // first stop its runtime.
-func (r *WorkspaceReconciler) syncExecutorLeases(state *workspaceState) (reconcilex.Observation, error) {
+func (p *ExecutorLeasesPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw, now := state.raw(), state.Now()
 
 	expired, leaseExpiry, err := workspacesmodel.FindExpiredExecutorLeases(state, state.Kube().Client(), raw, now)
@@ -81,11 +97,33 @@ func (r *WorkspaceReconciler) syncExecutorLeases(state *workspaceState) (reconci
 	return reconcilex.Observation{}, nil
 }
 
-// syncRetention applies the retention policy: it keeps the activity clocks
+// RetentionPhase is the Retention housekeeping phase: the activity clocks
+// and the automatic suspension and deletion of the Workspace.
+type RetentionPhase struct {
+	activity workspaceobj.ActivityReader
+}
+
+// NewRetentionPhaseParams are the dependencies of RetentionPhase.
+type NewRetentionPhaseParams struct {
+	// Activity reads the work a running supervisor recorded. It is asked only
+	// at an idle deadline. Nil disables the check.
+	Activity workspaceobj.ActivityReader
+}
+
+// NewRetentionPhase returns the constructor of RetentionPhase.
+func NewRetentionPhase() func(params NewRetentionPhaseParams) (*RetentionPhase, error) {
+	return func(params NewRetentionPhaseParams) (*RetentionPhase, error) {
+		return &RetentionPhase{
+			activity: params.Activity,
+		}, nil
+	}
+}
+
+// Act applies the retention policy: it keeps the activity clocks
 // in status and suspends or deletes the Workspace at its deadlines. It runs
 // after every condition is observed, so it reads the Ready this pass
 // derives.
-func (r *WorkspaceReconciler) syncRetention(state *workspaceState) (reconcilex.Observation, error) {
+func (p *RetentionPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw, now, leaseExpiry := state.raw(), state.Now(), state.leaseExpiry
 	state.projectReady()
 
@@ -98,7 +136,7 @@ func (r *WorkspaceReconciler) syncRetention(state *workspaceState) (reconcilex.O
 		Any:            state.processes.Any,
 		LastCompletion: state.processes.LastCompletion,
 	}
-	deadlines := r.recordActivity(raw, processes, now, leaseExpiry)
+	deadlines := recordActivity(raw, processes, now, leaseExpiry, state.timeouts)
 
 	// A fence left closed by an interrupted deletion reopens; deleteExpired
 	// closes it again when the deadline still applies.
@@ -116,7 +154,7 @@ func (r *WorkspaceReconciler) syncRetention(state *workspaceState) (reconcilex.O
 		return reconcilex.Observation{}, state.requestSuspension(workspacesv1alpha1.WorkspaceAutomaticSuspendMaxRunDuration)
 
 	case deadlines.IdleSuspendAt != nil && !now.Before(*deadlines.IdleSuspendAt):
-		postponedUntil, err := r.postponeForRuntimeActivity(state)
+		postponedUntil, err := p.postponeForRuntimeActivity(state)
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -151,13 +189,16 @@ func (s *workspaceState) projectReady() {
 	meta.SetStatusCondition(conds, ready)
 }
 
-func (r *WorkspaceReconciler) lifecycleTimeouts() workspaceobj.LifecycleTimeouts {
+// lifecycleTimeouts returns the lifecycle timeouts of the current manager
+// config, or the defaults without one. The config is hot-reloaded, so a pass
+// reads it once, in newState.
+func lifecycleTimeouts(config *managerconfig.Store) workspaceobj.LifecycleTimeouts {
 	timeouts := workspaceobj.DefaultLifecycleTimeouts()
-	if r.Config == nil {
+	if config == nil {
 		return timeouts
 	}
 
-	snap := r.Config.Current()
+	snap := config.Current()
 	if snap == nil {
 		return timeouts
 	}
@@ -181,11 +222,12 @@ func (r *WorkspaceReconciler) lifecycleTimeouts() workspaceobj.LifecycleTimeouts
 // recordActivity keeps the activity clocks in status, so a controller
 // restart does not reset the idle or deletion window, and returns the
 // deadlines they set.
-func (r *WorkspaceReconciler) recordActivity(
+func recordActivity(
 	ws *workspacesv1alpha1.Workspace,
 	processes workspaceobj.WorkspaceProcesses,
 	now time.Time,
 	leaseExpiry time.Time,
+	timeouts workspaceobj.LifecycleTimeouts,
 ) workspaceobj.WorkspaceDeadlines {
 	previousLifecycle := ws.Status.Lifecycle
 	active := processes.Active > 0
@@ -228,7 +270,7 @@ func (r *WorkspaceReconciler) recordActivity(
 		ws.Status.SuspendedAt = &stamp
 	}
 
-	deadlines := workspaceobj.LifecycleDeadlinesWithTimeouts(ws, processes, r.lifecycleTimeouts())
+	deadlines := workspaceobj.LifecycleDeadlinesWithTimeouts(ws, processes, timeouts)
 	if !leaseExpiry.IsZero() && ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
 		deadlines.IdleSuspendAt = nil
 		deadlines.Recheck = leaseExpiry.Sub(now)
@@ -251,9 +293,9 @@ func recordPostponedIdle(ws *workspacesv1alpha1.Workspace, activityTime, deadlin
 // postponeForRuntimeActivity asks the running supervisor, at the idle
 // deadline, for work it recorded since the last activity. It returns the new
 // idle deadline, or zero to suspend now.
-func (r *WorkspaceReconciler) postponeForRuntimeActivity(state *workspaceState) (time.Time, error) {
+func (p *RetentionPhase) postponeForRuntimeActivity(state *workspaceState) (time.Time, error) {
 	ws, pod, now := state.raw(), state.ws.Pod, state.Now()
-	if r.Activity == nil || ws.Spec.IdleTimeout == nil || !state.podOwned() ||
+	if p.activity == nil || ws.Spec.IdleTimeout == nil || !state.podOwned() ||
 		pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() {
 		return time.Time{}, nil
 	}
@@ -266,7 +308,7 @@ func (r *WorkspaceReconciler) postponeForRuntimeActivity(state *workspaceState) 
 	queryCtx, cancel := context.WithTimeout(state, runtimeActivityTimeout)
 	defer cancel()
 
-	activity, err := r.Activity.LastActivity(queryCtx, platform.ProcessTarget(ws.Namespace, pod.Name, workspaceobj.RuntimeContainerName))
+	activity, err := p.activity.LastActivity(queryCtx, platform.ProcessTarget(ws.Namespace, pod.Name, workspaceobj.RuntimeContainerName))
 	if err != nil {
 		if errors.Is(err, processwire.ErrActivityUnsupported) {
 			return time.Time{}, nil
@@ -397,20 +439,37 @@ func (s *workspaceState) deleteExpired() error {
 	return nil
 }
 
-// pruneHistory applies the execution retention policy to the history the
-// running supervisor keeps.
-func (r *WorkspaceReconciler) pruneHistory(state *workspaceState) (reconcilex.Observation, error) {
-	r.collabMu.Lock()
-	if r.history == nil {
-		r.history = workspaceobj.NewHistoryRetention(state.Kube().Client(), r.History, r.clock)
+// HistoryPruningPhase is the HistoryPruning housekeeping phase: it applies
+// the execution retention policy to each running supervisor's history.
+type HistoryPruningPhase struct {
+	history *workspaceobj.HistoryRetention
+}
+
+// NewHistoryPruningPhaseParams are the dependencies of HistoryPruningPhase.
+type NewHistoryPruningPhaseParams struct {
+	// History prunes the finished process records of a supervisor.
+	History *workspaceobj.HistoryRetention
+}
+
+// NewHistoryPruningPhase returns the constructor of HistoryPruningPhase.
+func NewHistoryPruningPhase() func(params NewHistoryPruningPhaseParams) (*HistoryPruningPhase, error) {
+	return func(params NewHistoryPruningPhaseParams) (*HistoryPruningPhase, error) {
+		if params.History == nil {
+			return nil, errors.New("the HistoryPruning phase needs History")
+		}
+
+		return &HistoryPruningPhase{
+			history: params.History,
+		}, nil
 	}
+}
 
-	history := r.history
-	r.collabMu.Unlock()
-
+// Act applies the execution retention policy to the history the
+// running supervisor keeps.
+func (p *HistoryPruningPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw := state.raw()
 
-	if wait := history.Sync(state, raw, raw.Status.PodName, raw.Spec.ExecutionRetention); wait > 0 {
+	if wait := p.history.Sync(state, raw, raw.Status.PodName, raw.Spec.ExecutionRetention); wait > 0 {
 		// NOTICE: history is pruned on a schedule; the supervisor reports no
 		// event when a record ages out.
 		state.RequeueAt(state.Now().Add(wait))

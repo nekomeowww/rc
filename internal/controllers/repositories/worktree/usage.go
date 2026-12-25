@@ -26,14 +26,27 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-// observeUsage reports the recorded InUse.
-func observeUsage(req *pass) (reconcilex.Observation, error) {
+// UsagePhase owns InUse: it mirrors the hold set of the child volume.
+type UsagePhase struct{}
+
+// NewUsagePhaseParams are the dependencies of UsagePhase: it has none.
+type NewUsagePhaseParams struct{}
+
+// NewUsagePhase returns the constructor of UsagePhase.
+func NewUsagePhase() func(NewUsagePhaseParams) (*UsagePhase, error) {
+	return func(NewUsagePhaseParams) (*UsagePhase, error) {
+		return &UsagePhase{}, nil
+	}
+}
+
+// Observe reports the recorded InUse.
+func (p *UsagePhase) Observe(req *pass) (reconcilex.Observation, error) {
 	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionInUse), nil
 }
 
-// publishUsage mirrors the hold set in status.usedBy and InUse. Without
+// Act mirrors the hold set in status.usedBy and InUse. Without
 // holders, Pods outside rc that mount the child volume still count as use.
-func publishUsage(req *pass) (reconcilex.Observation, error) {
+func (p *UsagePhase) Act(req *pass) (reconcilex.Observation, error) {
 	worktree := req.Object()
 
 	state, err := worktreeobj.Decode(worktree)

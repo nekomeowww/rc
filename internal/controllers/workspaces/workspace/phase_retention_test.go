@@ -586,14 +586,14 @@ func TestRetentionLifecycle(t *testing.T) {
 			},
 		}
 
-		d1 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, rec.lifecycleTimeouts())
+		d1 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, lifecycleTimeouts(rec.Config))
 		require.NotNil(t, d1.IdleSuspendAt)
 		assert.Equal(t, created.Add(time.Hour), *d1.IdleSuspendAt, "default start timeout is 1h")
 
 		_, err = store.ReloadFromYAML([]byte("lifecycle:\n  workspaceStartTimeout: 2h\n"), "rv-2")
 		require.NoError(t, err)
 
-		d2 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, rec.lifecycleTimeouts())
+		d2 := workspaceobj.LifecycleDeadlinesWithTimeouts(workspace, workspaceobj.WorkspaceProcesses{}, lifecycleTimeouts(rec.Config))
 		require.NotNil(t, d2.IdleSuspendAt)
 		assert.Equal(t, created.Add(2*time.Hour), *d2.IdleSuspendAt, "hot reload updates start timeout immediately")
 	})
@@ -1620,4 +1620,67 @@ func executorSecret(workspace *workspacesv1alpha1.Workspace) *corev1.Secret {
 		Name:      needyobj.ExecutorSecretName(workspace.Name),
 		Namespace: workspace.Namespace,
 	}
+}
+
+func TestExecutorLeasesPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("leaves a Workspace without executor leases alone", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+
+		observed, err := phase.Act(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsZero())
+		assert.True(t, state.leaseExpiry.IsZero())
+		assert.False(t, state.woken)
+	})
+}
+
+func TestRetentionPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not decide on a suspension ExecutorLeases just undid", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewRetentionPhase()(NewRetentionPhaseParams{})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+		state.woken = true
+
+		observed, err := phase.Act(state)
+		require.NoError(t, err)
+		assert.True(t, observed.IsZero())
+		assert.Nil(t, state.raw().Status.Lifecycle, "the activity clocks wait for the next pass")
+	})
+
+	t.Run("records the activity clocks", func(t *testing.T) {
+		t.Parallel()
+
+		phase, err := NewRetentionPhase()(NewRetentionPhaseParams{})
+		require.NoError(t, err)
+
+		state := newPhaseTestState(t, newPhaseTestWorkspace())
+
+		_, err = phase.Act(state)
+		require.NoError(t, err)
+		require.NotNil(t, state.raw().Status.LastActivityTime)
+		assert.NotNil(t, state.raw().Status.Lifecycle)
+	})
+}
+
+func TestHistoryPruningPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("needs a history retention", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewHistoryPruningPhase()(NewHistoryPruningPhaseParams{})
+		require.ErrorContains(t, err, "needs History")
+	})
 }

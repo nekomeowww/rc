@@ -17,6 +17,9 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"errors"
+
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 	"github.com/samber/lo"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -26,16 +29,41 @@ import (
 
 const reasonMounted = "Mounted"
 
-// observeMounts reports the Worktree hot mounts. Only a running Linux
-// runtime has them; syncMounts reports their state once the runtime is
+// MountsPhase owns MountsReady: the Worktree hot mounts of a running
+// Linux runtime.
+type MountsPhase struct {
+	hotMounter *workspace.HotMounter
+}
+
+// NewMountsPhaseParams are the dependencies of MountsPhase.
+type NewMountsPhaseParams struct {
+	// HotMounter runs the Worktree hot-mount helper Pods.
+	HotMounter *workspace.HotMounter
+}
+
+// NewMountsPhase returns the constructor of MountsPhase.
+func NewMountsPhase() func(params NewMountsPhaseParams) (*MountsPhase, error) {
+	return func(params NewMountsPhaseParams) (*MountsPhase, error) {
+		if params.HotMounter == nil {
+			return nil, errors.New("the MountsReady phase needs HotMounter")
+		}
+
+		return &MountsPhase{
+			hotMounter: params.HotMounter,
+		}, nil
+	}
+}
+
+// Observe reports the Worktree hot mounts. Only a running Linux
+// runtime has them; Act reports their state once the runtime is
 // ready.
-func observeMounts(state *workspaceState) (reconcilex.Observation, error) {
+func (p *MountsPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.planned {
 		// ADR 0016 Hold: without a plan, a Workspace whose spec mounts no
 		// Worktree on Linux still has no hot mounts to report.
 		//
 		// TODO: a held Workspace with hot Worktree mounts reports Blocked,
-		// because only syncMounts, which needs RuntimeResolved, checks the
+		// because only Act, which needs RuntimeResolved, checks the
 		// helper Pods. Unlock with an observe-only hot-mount check from the
 		// cache.
 		if state.homeObserved && !hasLinuxWorktreeMounts(state) {
@@ -52,14 +80,14 @@ func observeMounts(state *workspaceState) (reconcilex.Observation, error) {
 	return reconcilex.Unknown(workspaceobj.ReasonMounting, "Hot Worktree mounts are starting"), nil
 }
 
-// syncMounts admits the Worktree mounts, converges the hot-mount helper Pods,
+// Act admits the Worktree mounts, converges the hot-mount helper Pods,
 // and releases Worktrees the Workspace no longer mounts.
-func syncMounts(state *workspaceState) (reconcilex.Observation, error) {
+func (p *MountsPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.ws.IsLinux() {
 		return reconcilex.Observation{}, nil
 	}
 
-	err := state.ws.SyncLinuxHotMounts(state, state.Kube().Client(), state.Kube().LiveReader(), state.r.hotMounter, state.active())
+	err := state.ws.SyncLinuxHotMounts(state, state.Kube().Client(), state.Kube().LiveReader(), p.hotMounter, state.active())
 	if err != nil {
 		return state.blocked(err)
 	}

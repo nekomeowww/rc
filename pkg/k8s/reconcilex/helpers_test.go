@@ -199,9 +199,18 @@ func widgetConditionsOf(w *Widget) *[]metav1.Condition { return &w.Status.Condit
 
 func widgetObservedGeneration(w *Widget) *int64 { return &w.Status.ObservedGeneration }
 
+// podHandler is the Handler of PodReady: it reports the Pod and creates it.
+// A Handler with dependencies, such as a client of an external system, holds
+// them in its fields; the data of one pass stays in the pass state.
+type podHandler struct{}
+
+func (podHandler) Observe(s *widgetPass) (reconcilex.Observation, error) { return observePod(s) }
+
+func (podHandler) Act(s *widgetPass) (reconcilex.Observation, error) { return startPod(s) }
+
 // imageResolvedPhase reports spec.image. It has nothing to act on.
 func imageResolvedPhase() *reconcilex.Phase[*widgetPass] {
-	return &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Observe: observeImage}
+	return &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)}
 }
 
 // podReadyPhase reports the Pod and creates it once ImageResolved is healthy.
@@ -209,14 +218,13 @@ func podReadyPhase() *reconcilex.Phase[*widgetPass] {
 	return &reconcilex.Phase[*widgetPass]{
 		Owns:    condPodReady,
 		Needs:   []string{condImageResolved},
-		Observe: observePod,
-		Act:     startPod,
+		Handler: podHandler{},
 	}
 }
 
 // outdatedPhase reports drift between the Pod and spec.image.
 func outdatedPhase() *reconcilex.Phase[*widgetPass] {
-	return &reconcilex.Phase[*widgetPass]{Owns: condOutdated, Observe: observeOutdated}
+	return &reconcilex.Phase[*widgetPass]{Owns: condOutdated, Handler: reconcilex.ObserveFunc[*widgetPass](observeOutdated)}
 }
 
 // widgetPhases returns the three widget phases followed by extra. A test that
@@ -436,4 +444,98 @@ func (m *stubManager) GetRESTMapper() meta.RESTMapper {
 
 func (m *stubManager) GetFieldIndexer() client.FieldIndexer {
 	return m.indexer
+}
+
+// blockedFunc adapts a function to a reconcilex.Blocker.
+type blockedFunc[S any] func(s S, need metav1.Condition) reconcilex.Observation
+
+func (f blockedFunc[S]) Blocked(s S, need metav1.Condition) reconcilex.Observation {
+	return f(s, need)
+}
+
+// steps returns a phase Handler with the steps that are not nil, so a test
+// builds a phase from functions. A phase with one step uses
+// reconcilex.ObserveFunc or reconcilex.ActFunc instead.
+func steps[S any](
+	observe func(S) (reconcilex.Observation, error),
+	act func(S) (reconcilex.Observation, error),
+	blocked func(S, metav1.Condition) reconcilex.Observation,
+) any {
+	o, a, b := reconcilex.ObserveFunc[S](observe), reconcilex.ActFunc[S](act), blockedFunc[S](blocked)
+
+	switch {
+	case observe != nil && act != nil && blocked != nil:
+		return struct {
+			reconcilex.ObserveFunc[S]
+			reconcilex.ActFunc[S]
+			blockedFunc[S]
+		}{o, a, b}
+	case observe != nil && act != nil:
+		return struct {
+			reconcilex.ObserveFunc[S]
+			reconcilex.ActFunc[S]
+		}{o, a}
+	case observe != nil && blocked != nil:
+		return struct {
+			reconcilex.ObserveFunc[S]
+			blockedFunc[S]
+		}{o, b}
+	case act != nil && blocked != nil:
+		return struct {
+			reconcilex.ActFunc[S]
+			blockedFunc[S]
+		}{a, b}
+	case observe != nil:
+		return o
+	case act != nil:
+		return a
+	case blocked != nil:
+		return b
+	default:
+		return nil
+	}
+}
+
+// stepFuncs are the steps of a phase Handler, nil for a step it does not
+// have.
+type stepFuncs[S any] struct {
+	observe func(S) (reconcilex.Observation, error)
+	act     func(S) (reconcilex.Observation, error)
+	blocked func(S, metav1.Condition) reconcilex.Observation
+}
+
+func stepsOf[S any](handler any) stepFuncs[S] {
+	var f stepFuncs[S]
+
+	if h, ok := handler.(reconcilex.PhaseHandler[S]); ok {
+		f.observe = h.Observe
+	}
+
+	if h, ok := handler.(reconcilex.Actor[S]); ok {
+		f.act = h.Act
+	}
+
+	if h, ok := handler.(reconcilex.Blocker[S]); ok {
+		f.blocked = h.Blocked
+	}
+
+	return f
+}
+
+// withObserve returns handler with its Observe step replaced by observe.
+func withObserve[S any](handler any, observe func(S) (reconcilex.Observation, error)) any {
+	f := stepsOf[S](handler)
+	return steps(observe, f.act, f.blocked)
+}
+
+// withAct returns handler with its Act step replaced by act.
+func withAct[S any](handler any, act func(S) (reconcilex.Observation, error)) any {
+	f := stepsOf[S](handler)
+	return steps(f.observe, act, f.blocked)
+}
+
+// withBlocked returns handler with its Blocked step replaced by blocked.
+func withBlocked[S any](handler any, blocked func(S, metav1.Condition) reconcilex.Observation) any {
+	f := stepsOf[S](handler)
+	return steps(f.observe, f.act, blocked)
 }

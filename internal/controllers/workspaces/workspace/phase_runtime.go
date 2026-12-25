@@ -17,6 +17,7 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,8 +41,50 @@ const (
 	startingMessage = "Workspace runtime Pod is starting"
 )
 
-// observeRuntime reports the runtime Pod from the cache.
-func observeRuntime(state *workspaceState) (reconcilex.Observation, error) {
+// RuntimePhase owns RuntimeReady: the runtime Pod.
+type RuntimePhase struct {
+	archiver         *workspace.Archiver
+	hotMounter       *workspace.HotMounter
+	admissionRetries *reconcilex.AdmissionRetries
+}
+
+// NewRuntimePhaseParams are the dependencies of RuntimePhase.
+type NewRuntimePhaseParams struct {
+	// Archiver restores, archives, and cleans up the Home.
+	Archiver *workspace.Archiver
+
+	// HotMounter runs the Worktree hot-mount helper Pods.
+	HotMounter *workspace.HotMounter
+
+	// AdmissionRetries backs off a create the API server rejected.
+	AdmissionRetries *reconcilex.AdmissionRetries
+}
+
+// NewRuntimePhase returns the constructor of RuntimePhase.
+func NewRuntimePhase() func(params NewRuntimePhaseParams) (*RuntimePhase, error) {
+	return func(params NewRuntimePhaseParams) (*RuntimePhase, error) {
+		if params.Archiver == nil {
+			return nil, errors.New("the RuntimeReady phase needs Archiver")
+		}
+
+		if params.HotMounter == nil {
+			return nil, errors.New("the RuntimeReady phase needs HotMounter")
+		}
+
+		if params.AdmissionRetries == nil {
+			return nil, errors.New("the RuntimeReady phase needs AdmissionRetries")
+		}
+
+		return &RuntimePhase{
+			archiver:         params.Archiver,
+			hotMounter:       params.HotMounter,
+			admissionRetries: params.AdmissionRetries,
+		}, nil
+	}
+}
+
+// Observe reports the runtime Pod from the cache.
+func (p *RuntimePhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	ws, raw := state.ws, state.raw()
 	pod := ws.Pod
 
@@ -100,9 +143,9 @@ func (s *workspaceState) runtimeWasReady() bool {
 	return recorded != nil && recorded.Status == metav1.ConditionTrue && s.raw().Status.PodName != ""
 }
 
-// blockedRuntime keeps the diagnosis of a terminal runtime Pod: its recovery
+// Blocked keeps the diagnosis of a terminal runtime Pod: its recovery
 // runs whatever the dependencies report, so Ready names the exit first.
-func blockedRuntime(state *workspaceState, need metav1.Condition) reconcilex.Observation {
+func (p *RuntimePhase) Blocked(state *workspaceState, need metav1.Condition) reconcilex.Observation {
 	if state.terminal != nil {
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, "%s", state.terminal.Message)
 	}
@@ -126,9 +169,9 @@ func blockedByNeed(_ *workspaceState, need metav1.Condition) reconcilex.Observat
 	return reconcilex.Unhealthy(need.Reason, "%s", need.Message)
 }
 
-// syncRuntime creates the runtime Pod or keeps the running one in line with
+// Act creates the runtime Pod or keeps the running one in line with
 // the plan.
-func syncRuntime(state *workspaceState) (reconcilex.Observation, error) {
+func (p *RuntimePhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	ws := state.ws
 	if state.warmClaim != nil || state.terminal != nil {
 		return reconcilex.Observation{}, nil
@@ -141,14 +184,14 @@ func syncRuntime(state *workspaceState) (reconcilex.Observation, error) {
 	}
 
 	if ws.Pod == nil {
-		return state.createRuntimePod()
+		return p.createRuntimePod(state)
 	}
 
 	if !state.podOwned() || !ws.Pod.DeletionTimestamp.IsZero() {
 		return reconcilex.Observation{}, nil
 	}
 
-	return state.syncRunningPod()
+	return p.syncRunningPod(state)
 }
 
 func (s *workspaceState) publishInfra() {
@@ -158,13 +201,13 @@ func (s *workspaceState) publishInfra() {
 	workspaceobj.ApplyDockerStatus(raw, plan)
 }
 
-func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
-	ws, raw := s.ws, s.raw()
-	log := logf.FromContext(s)
+func (p *RuntimePhase) createRuntimePod(state *workspaceState) (reconcilex.Observation, error) {
+	ws, raw := state.ws, state.raw()
+	log := logf.FromContext(state)
 
 	// A Ready runtime vanished without this controller deleting it. Report it
 	// once before replacing it.
-	if s.runtimeWasReady() {
+	if state.runtimeWasReady() {
 		raw.Status.PodName = ""
 		raw.Status.AllocatedResources = nil
 
@@ -174,17 +217,17 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 	// NOTICE: confirm live that no runtime Pod exists before creating one, so
 	// a ReadWriteOnce Home volume is never mounted by two Pods. The cache may
 	// not show a Pod adopted or created by another writer yet.
-	live, err := s.GetLive[corev1.Pod](runtimepods.KeyOf(raw))
+	live, err := state.GetLive[corev1.Pod](runtimepods.KeyOf(raw))
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
 	if live != nil {
 		ws.Pod = live
-		return observeRuntime(s)
+		return p.Observe(state)
 	}
 
-	released, err := s.releaseClaims()
+	released, err := state.releaseClaims(p.hotMounter)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -194,37 +237,39 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 	}
 
 	retryKey := reconcilex.FormatAdmissionRetryKey(raw.UID, raw.Generation, admissionSubjectRuntime)
-	if retryAfter, pending := s.r.admissionRetries.Pending(retryKey); pending {
+	if retryAfter, pending := p.admissionRetries.Pending(retryKey); pending {
 		// NOTICE: an admission rejection leaves no object to watch, so the
 		// backoff deadline is the only signal to try the Pod create again.
-		s.RequeueAt(s.Now().Add(retryAfter))
+		state.RequeueAt(state.Now().Add(retryAfter))
 
-		return s.recordedRuntimeObservation(), nil
+		return state.recordedRuntimeObservation(), nil
 	}
 
 	for _, step := range []func() error{
-		func() error { return ws.CreateEnvironmentClaims(s, s.Kube().Client()) },
-		func() error { return ws.SyncEnvironmentConfigMap(s, s.Kube().Client()) },
-		func() error { return s.r.archiver().PrepareWake(s, s.Kube().Client(), s.Kube().LiveReader(), ws) },
-		func() error { return ws.AdmitAllMountClaims(s, s.Kube().Client(), s.Kube().LiveReader()) },
+		func() error { return ws.CreateEnvironmentClaims(state, state.Kube().Client()) },
+		func() error { return ws.SyncEnvironmentConfigMap(state, state.Kube().Client()) },
+		func() error {
+			return p.archiver.PrepareWake(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
+		},
+		func() error { return ws.AdmitAllMountClaims(state, state.Kube().Client(), state.Kube().LiveReader()) },
 	} {
 		err = step()
 
-		s.publishArchive()
+		state.publishArchive()
 
 		if err != nil {
-			return s.blocked(err)
+			return state.blocked(err)
 		}
 	}
 
 	pod, err := workspaceobj.BuildRuntimePod(raw, ws.Plan)
 	if err != nil {
-		return s.blocked(err)
+		return state.blocked(err)
 	}
 
 	archiveobj.InjectRestoreInitContainer(pod, ws.Plan.RestoreArchive)
 
-	err = s.Create(pod)
+	err = state.Create(pod)
 
 	switch {
 	case apierrors.IsAlreadyExists(err):
@@ -235,14 +280,14 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 		message := reconcilex.FormatAdmissionRejection("Workspace runtime Pod", apiStatusError(err))
 
 		// Release admitted holders so a rejected Workspace does not block others.
-		_, err = workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, s.r.hotMounter, ws.RunnerImage())
+		_, err = workspace.ReleaseAllClaims(state, state.Kube().Client(), state.Kube().LiveReader(), raw, p.hotMounter, ws.RunnerImage())
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
 
 		// NOTICE: the rejected create produced no object to watch, so retry at
 		// the admission backoff deadline.
-		s.RequeueAt(s.Now().Add(s.r.admissionRetries.Record(retryKey)))
+		state.RequeueAt(state.Now().Add(p.admissionRetries.Record(retryKey)))
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "%s", message), nil
 
@@ -250,7 +295,7 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, fmt.Errorf("create Workspace runtime Pod: %w", err)
 	}
 
-	s.r.admissionRetries.Clear(retryKey)
+	p.admissionRetries.Clear(retryKey)
 	log.Info("Created Workspace runtime Pod", "name", pod.Name)
 
 	// Later phases observe the Pod this pass created, so the next pass, which
@@ -265,8 +310,8 @@ func (s *workspaceState) createRuntimePod() (reconcilex.Observation, error) {
 	ws.Plan.AllocatedResources = nil
 	ws.Plan.ResourcesResizingChecked = true
 
-	if decision := s.decision(); decision != nil {
-		s.recordRuntime(decision.Runtime())
+	if decision := state.decision(); decision != nil {
+		state.recordRuntime(decision.Runtime())
 	}
 
 	return reconcilex.Unhealthy(workspaceobj.ReasonStarting, startingMessage), nil
@@ -283,8 +328,8 @@ func (s *workspaceState) recordedRuntimeObservation() reconcilex.Observation {
 	return observationOf(recorded, true, recorded.Reason, recorded.Message)
 }
 
-func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
-	ws := s.ws
+func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observation, error) {
+	ws := state.ws
 
 	fingerprint, err := workspaceobj.ComputePlanFingerprint(ws.Raw, ws.Plan)
 	if err != nil {
@@ -292,43 +337,43 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 	}
 
 	for _, step := range []func() error{
-		func() error { return ws.AdoptPlanFingerprint(s, s.Kube().Client(), fingerprint) },
+		func() error { return ws.AdoptPlanFingerprint(state, state.Kube().Client(), fingerprint) },
 		func() error {
-			return ws.EnforceRunningWriteClaims(s, s.Kube().Client(), s.Kube().LiveReader(), fingerprint, s.r.hotMounter)
+			return ws.EnforceRunningWriteClaims(state, state.Kube().Client(), state.Kube().LiveReader(), fingerprint, p.hotMounter)
 		},
-		func() error { return ws.SyncPodMetadata(s, s.Kube().Client()) },
+		func() error { return ws.SyncPodMetadata(state, state.Kube().Client()) },
 	} {
 		err = step()
 		if err != nil {
-			return s.blocked(err)
+			return state.blocked(err)
 		}
 	}
 
-	replaced, obs, err := s.replaceOutdatedPod(fingerprint)
+	replaced, obs, err := p.replaceOutdatedPod(state, fingerprint)
 	if err != nil || replaced {
 		return obs, err
 	}
 
 	for _, step := range []func() error{
-		func() error { return ws.SyncEnvironmentConfigMap(s, s.Kube().Client()) },
-		func() error { return ws.SyncPodResources(s, s.Kube().Client()) },
+		func() error { return ws.SyncEnvironmentConfigMap(state, state.Kube().Client()) },
+		func() error { return ws.SyncPodResources(state, state.Kube().Client()) },
 	} {
 		err = step()
 		if err != nil {
-			return s.blocked(err)
+			return state.blocked(err)
 		}
 	}
 
-	archiver := s.r.archiver()
+	archiver := p.archiver
 
 	if ws.Pod.Spec.NodeName != "" || k8sconditions.IsPodReady(ws.Pod) {
-		err = archiver.ReleaseHoldOnScheduledPod(s, s.Kube().Client(), ws)
+		err = archiver.ReleaseHoldOnScheduledPod(state, state.Kube().Client(), ws)
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
 	}
 
-	refreshAfter, err := archiver.EnsureRestoreCredsFresh(s, s.Kube().Client(), s.Kube().LiveReader(), ws)
+	refreshAfter, err := archiver.EnsureRestoreCredsFresh(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -336,24 +381,24 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 	if refreshAfter > 0 {
 		// NOTICE: scoped restore credentials expire on a clock that no
 		// watch reports.
-		s.RequeueAt(s.Now().Add(refreshAfter))
+		state.RequeueAt(state.Now().Add(refreshAfter))
 	}
 
 	if !k8sconditions.IsPodReady(ws.Pod) {
-		stuckAt, err := ws.CheckEnvironmentClaims(s, s.Kube().Client(), s.Now())
+		stuckAt, err := ws.CheckEnvironmentClaims(state, state.Kube().Client(), state.Now())
 		if err != nil {
-			return s.blocked(err)
+			return state.blocked(err)
 		}
 
 		// NOTICE: a Pending environment volume is reported as stuck after a
 		// timeout, which no watch reports.
-		s.requeueAtDeadline(stuckAt)
+		state.requeueAtDeadline(stuckAt)
 
 		return reconcilex.Observation{}, nil
 	}
 
-	err = archiver.MarkActive(s, s.Kube().Client(), ws)
-	s.publishArchive()
+	err = archiver.MarkActive(state, state.Kube().Client(), ws)
+	state.publishArchive()
 
 	return reconcilex.Observation{}, err
 }
@@ -361,18 +406,18 @@ func (s *workspaceState) syncRunningPod() (reconcilex.Observation, error) {
 // replaceOutdatedPod acts on the runtime decision and replaces a running Pod
 // whose resources, plan fingerprint, or devices mount no longer match the
 // plan.
-func (s *workspaceState) replaceOutdatedPod(fingerprint string) (bool, reconcilex.Observation, error) {
-	ws := s.ws
-	decision := s.decision()
+func (p *RuntimePhase) replaceOutdatedPod(state *workspaceState, fingerprint string) (bool, reconcilex.Observation, error) {
+	ws := state.ws
+	decision := state.decision()
 	outdated := decision != nil && decision.Outdated()
 
 	if decision != nil {
 		switch decision.Action {
 		case runtimedefinition.ActionAdopt, runtimedefinition.ActionKeep:
-			s.recordRuntime(decision.Runtime())
+			state.recordRuntime(decision.Runtime())
 		case runtimedefinition.ActionReplaceWhenIdle:
-			if !s.active() {
-				return s.replaceRunningPod("RuntimeDefinition plan")
+			if !state.active() {
+				return p.replaceRunningPod(state, "RuntimeDefinition plan")
 			}
 		case runtimedefinition.ActionPin, runtimedefinition.ActionCreate, runtimedefinition.ActionHold, runtimedefinition.ActionBlock:
 		}
@@ -380,7 +425,7 @@ func (s *workspaceState) replaceOutdatedPod(fingerprint string) (bool, reconcile
 
 	planChanged, resourcesChanged := ws.PodNeedsRebuild(fingerprint, ws.Plan.GPUPlan.Resources)
 	if resourcesChanged {
-		return s.replaceRunningPod("resources")
+		return p.replaceRunningPod(state, "resources")
 	}
 
 	// NOTICE: the plan fingerprint covers fields the RuntimeDefinition sets,
@@ -388,36 +433,36 @@ func (s *workspaceState) replaceOutdatedPod(fingerprint string) (bool, reconcile
 	// difference may come from the definition alone, so its update policy
 	// decides when the Pod is replaced, and a spec change waits with it.
 	if planChanged && !outdated {
-		return s.replaceRunningPod("plan")
+		return p.replaceRunningPod(state, "plan")
 	}
 
-	devicesMountNeeded, err := ws.PodNeedsDevicesMount(s, s.Kube().Client())
+	devicesMountNeeded, err := ws.PodNeedsDevicesMount(state, state.Kube().Client())
 	if err != nil || !devicesMountNeeded {
 		return false, reconcilex.Observation{}, err
 	}
 
-	if s.active() {
-		logf.FromContext(s).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
+	if state.active() {
+		logf.FromContext(state).V(1).Info("Deferring Workspace runtime Pod replacement for devices mount while processes are active", "workspace", ws.Raw.Name)
 
 		return false, reconcilex.Observation{}, nil
 	}
 
-	return s.replaceRunningPod("devices mount")
+	return p.replaceRunningPod(state, "devices mount")
 }
 
-func (s *workspaceState) replaceRunningPod(subject string) (bool, reconcilex.Observation, error) {
-	ws := s.ws
+func (p *RuntimePhase) replaceRunningPod(state *workspaceState, subject string) (bool, reconcilex.Observation, error) {
+	ws := state.ws
 
 	// ADR 0016: a Pod with active processes keeps running, and
 	// RuntimeReady keeps what was observed of it. Outdated reports the
 	// replacement that waits for idle.
-	if s.active() {
-		s.pendingReplacement = subject
+	if state.active() {
+		state.pendingReplacement = subject
 
 		return true, reconcilex.Observation{}, nil
 	}
 
-	removed, err := s.r.hotMounter.RemoveAll(s, s.Kube().Client(), s.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
+	removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
 	if err != nil {
 		return true, reconcilex.Observation{}, err
 	}
@@ -426,7 +471,7 @@ func (s *workspaceState) replaceRunningPod(subject string) (bool, reconcilex.Obs
 		return true, reconcilex.Unhealthy(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping"), nil
 	}
 
-	err = s.deletePod(ws.Pod)
+	err = state.deletePod(ws.Pod)
 	if err != nil {
 		return true, reconcilex.Observation{}, fmt.Errorf("replace Workspace runtime Pod: %w", err)
 	}

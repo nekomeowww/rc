@@ -133,9 +133,9 @@ func TestReconcilerPass(t *testing.T) {
 
 		h := newHarness(t, newWidget("w", ""))
 		podReady := podReadyPhase()
-		podReady.Blocked = func(_ *widgetPass, need metav1.Condition) reconcilex.Observation {
+		podReady.Handler = withBlocked(podReady.Handler, func(_ *widgetPass, need metav1.Condition) reconcilex.Observation {
 			return reconcilex.Unhealthy("NoImageYet", "No image (%s)", need.Reason)
-		}
+		})
 		ctl := newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()})
 		r := h.reconciler(ctl)
 
@@ -152,10 +152,10 @@ func TestReconcilerPass(t *testing.T) {
 		pruneHistory := &reconcilex.Phase[*widgetPass]{
 			Name:  "PruneHistory",
 			Needs: []string{condImageResolved},
-			Act: func(*widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(*widgetPass) (reconcilex.Observation, error) {
 				ran++
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(pruneHistory))
 		r := h.reconciler(ctl)
@@ -171,14 +171,14 @@ func TestReconcilerPass(t *testing.T) {
 		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
 		idle := &reconcilex.Phase[*widgetPass]{
 			Name: "Idle",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(time.Hour))
 				s.RequeueAt(s.Now().Add(time.Minute))
 				s.RequeueAt(s.Now().Add(-time.Minute))
 				s.RequeueAt(time.Time{})
 
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(idle))
 		r := h.reconciler(ctl)
@@ -201,12 +201,12 @@ func TestReconcilerPass(t *testing.T) {
 		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
 		slow := &reconcilex.Phase[*widgetPass]{
 			Name: "Slow",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(30 * time.Second))
 				h.clock.SetTime(s.Now().Add(25 * time.Second))
 
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(slow))
 		r := h.reconciler(ctl)
@@ -222,12 +222,12 @@ func TestReconcilerPass(t *testing.T) {
 		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
 		slower := &reconcilex.Phase[*widgetPass]{
 			Name: "Slower",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(time.Second))
 				h.clock.SetTime(s.Now().Add(time.Minute))
 
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(slower))
 		r := h.reconciler(ctl)
@@ -244,10 +244,10 @@ func TestReconcilerPass(t *testing.T) {
 		h := newHarness(t, newWidget("w", "busybox"))
 		label := &reconcilex.Phase[*widgetPass]{
 			Name: "Label",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Object().Labels = map[string]string{"a": "b"}
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(label))
 		r := h.reconciler(ctl)
@@ -263,9 +263,9 @@ func TestReconcilerPass(t *testing.T) {
 		h := newHarness(t, newWidget("w", "busybox"))
 		label := &reconcilex.Phase[*widgetPass]{
 			Name: "Label",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(label))
 		r := h.reconciler(ctl)
@@ -289,13 +289,13 @@ func TestReconcilerPass(t *testing.T) {
 
 		record := &reconcilex.Phase[*widgetPass]{
 			Name: "Record",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Object().Status.PodName = "adopted"
 				err := s.WriteAhead("adopted Pod")
 				seen = h.widget().Status.PodName
 
 				return reconcilex.Observation{}, err
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(record))
 		r := h.reconciler(ctl)
@@ -329,10 +329,10 @@ func TestReconcilerErrors(t *testing.T) {
 			},
 		}
 		podReady := podReadyPhase()
-		podReady.Act = func(s *widgetPass) (reconcilex.Observation, error) {
+		podReady.Handler = withAct(podReady.Handler, func(s *widgetPass) (reconcilex.Observation, error) {
 			_, err := startPod(s)
 			return reconcilex.Observation{}, reconcilex.Fail("PodCreateFailed", err)
-		}
+		})
 		ctl := newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()})
 		r := h.reconciler(ctl)
 
@@ -363,9 +363,9 @@ func TestReconcilerErrors(t *testing.T) {
 
 		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
 		podReady := podReadyPhase()
-		podReady.Act = func(*widgetPass) (reconcilex.Observation, error) {
+		podReady.Handler = withAct(podReady.Handler, func(*widgetPass) (reconcilex.Observation, error) {
 			return reconcilex.Observation{}, reconcilex.Fail("SyncFailed", errors.New("sync Pod labels: connection refused"))
-		}
+		})
 		ctl := newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()})
 		r := h.reconciler(ctl)
 
@@ -394,15 +394,15 @@ func TestReconcilerErrors(t *testing.T) {
 		// whether it ran.
 		laterRan := false
 		outdated := outdatedPhase()
-		outdated.Observe = func(*widgetPass) (reconcilex.Observation, error) {
+		outdated.Handler = withObserve(outdated.Handler, func(*widgetPass) (reconcilex.Observation, error) {
 			return reconcilex.Observation{}, errors.New("supervisor did not answer")
-		}
+		})
 		later := &reconcilex.Phase[*widgetPass]{
 			Name: "Later",
-			Act: func(*widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(*widgetPass) (reconcilex.Observation, error) {
 				laterRan = true
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		failing := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReadyPhase(), outdated, later}))
 
@@ -434,7 +434,7 @@ func TestReconcilerErrors(t *testing.T) {
 			},
 		}
 		podReady := podReadyPhase()
-		podReady.Act = func(s *widgetPass) (reconcilex.Observation, error) {
+		podReady.Handler = withAct(podReady.Handler, func(s *widgetPass) (reconcilex.Observation, error) {
 			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
 				Type:    condPodReady,
 				Status:  metav1.ConditionUnknown,
@@ -450,7 +450,7 @@ func TestReconcilerErrors(t *testing.T) {
 			_, err = startPod(s)
 
 			return reconcilex.Observation{}, err
-		}
+		})
 		ctl := newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()})
 		r := h.reconciler(ctl)
 
@@ -464,7 +464,7 @@ func TestReconcilerErrors(t *testing.T) {
 
 		h := newHarness(t, newWidget("w", "busybox"))
 		image := imageResolvedPhase()
-		image.Observe = func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil }
+		image.Handler = withObserve(image.Handler, func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil })
 		ctl := newWidgetController([]*reconcilex.Phase[*widgetPass]{image, podReadyPhase(), outdatedPhase()})
 		r := h.reconciler(ctl)
 
@@ -491,10 +491,10 @@ func TestReconcilerErrors(t *testing.T) {
 		recorder := events.NewFakeRecorder(4)
 		announce := &reconcilex.Phase[*widgetPass]{
 			Name: "Announce",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Eventf(nil, corev1.EventTypeNormal, "Started", "Start", "Started Pod")
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(announce))
 		r := h.reconciler(ctl, reconcilex.WithEventRecorder(recorder))
@@ -527,10 +527,10 @@ func TestReconcilerErrors(t *testing.T) {
 		failure := errors.New("delete Service: connection refused")
 		joinedLabel := &reconcilex.Phase[*widgetPass]{
 			Name: "JoinedLabel",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				err := s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"a": "b"} })
 				return reconcilex.Observation{}, errors.Join(err, failure)
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(joinedLabel))
 		r := h.reconciler(ctl)
@@ -553,10 +553,10 @@ func TestReconcilerErrors(t *testing.T) {
 		recorder := &statusAtEvent{h: h}
 		announce := &reconcilex.Phase[*widgetPass]{
 			Name: "Announce",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.Eventf(nil, corev1.EventTypeNormal, "Started", "Start", "Started Pod %s", "w")
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(announce))
 		r := h.reconciler(ctl, reconcilex.WithEventRecorder(recorder))
@@ -699,10 +699,10 @@ func TestReconcilerStaleReads(t *testing.T) {
 		}
 		confirm := &reconcilex.Phase[*widgetPass]{
 			Name: "Confirm",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				_, err := s.GetLive[corev1.Pod](s.Key())
 				return reconcilex.Observation{}, err
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(confirm))
 		r := h.reconciler(ctl)
@@ -792,10 +792,10 @@ func TestReconcilerStaleReads(t *testing.T) {
 		replace := &reconcilex.Phase[*widgetPass]{
 			Name:  "Replace",
 			Needs: []string{condImageResolved},
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				terminating = append(terminating, s.pod.DeletionTimestamp != nil)
 				return reconcilex.Observation{}, s.Delete(s.pod)
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(replace))
 		r := h.reconciler(ctl)

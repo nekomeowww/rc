@@ -37,12 +37,33 @@ import (
 // diagnostic, so a call that times out is tried again on the next interval.
 const historyPruneTimeout = 10 * time.Second
 
-// pruneHistory sends spec.executionRetention to the running editor's
+// PruneHistoryPhase applies spec.executionRetention to the editor's supervisor.
+type PruneHistoryPhase struct {
+	history workspaceobj.HistoryPruner
+}
+
+// NewPruneHistoryPhaseParams are the dependencies of PruneHistoryPhase.
+type NewPruneHistoryPhaseParams struct {
+	// History prunes the editor supervisor's finished process records. Nil
+	// disables history retention.
+	History workspaceobj.HistoryPruner
+}
+
+// NewPruneHistoryPhase returns the constructor of PruneHistoryPhase.
+func NewPruneHistoryPhase() func(params NewPruneHistoryPhaseParams) (*PruneHistoryPhase, error) {
+	return func(params NewPruneHistoryPhaseParams) (*PruneHistoryPhase, error) {
+		return &PruneHistoryPhase{
+			history: params.History,
+		}, nil
+	}
+}
+
+// Act sends spec.executionRetention to the running editor's
 // supervisor at most once per HistoryPruneInterval. The supervisor owns its
 // history; a stopped editor has nothing to prune.
-func pruneHistory(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *PruneHistoryPhase) Act(pass *environmentPass) (reconcilex.Observation, error) {
 	editor := pass.ownedEditor()
-	if pass.r.History == nil || editor == nil || editor.Status.Phase != corev1.PodRunning || !editor.DeletionTimestamp.IsZero() {
+	if p.history == nil || editor == nil || editor.Status.Phase != corev1.PodRunning || !editor.DeletionTimestamp.IsZero() {
 		return reconcilex.Observation{}, nil
 	}
 
@@ -69,7 +90,7 @@ func pruneHistory(pass *environmentPass) (reconcilex.Observation, error) {
 
 	// A failed pass is retried on the next interval rather than in a tight
 	// loop: history is diagnostic.
-	err = pass.r.History.PruneHistory(ctx, platform.ProcessTarget(env.Namespace, editor.Name, workspaceobj.RuntimeContainerName), executionretention.Policy(env.Spec.ExecutionRetention))
+	err = p.history.PruneHistory(ctx, platform.ProcessTarget(env.Namespace, editor.Name, workspaceobj.RuntimeContainerName), executionretention.Policy(env.Spec.ExecutionRetention))
 	if err != nil {
 		logf.FromContext(pass).Error(err, "Could not prune process history", "pod", editor.Name)
 	}

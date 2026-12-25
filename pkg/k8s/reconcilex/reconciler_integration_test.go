@@ -147,10 +147,10 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 
 		noopLabel := &reconcilex.Phase[*widgetPass]{
 			Name: "NoopLabel",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				// The label is already there, so the API server changes nothing.
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels["a"] = "b" })
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(noopLabel))
 		r := newReconciler(t, ctl)
@@ -199,15 +199,14 @@ func TestReconcilerAPIServer(t *testing.T) { //nolint:paralleltest // one envtes
 			func(p *reconcilex.Pass[*Widget]) (*widgetPass, error) { return &widgetPass{Pass: p}, nil },
 			[]*reconcilex.Phase[*widgetPass]{
 				{
-					Owns:    condImageResolved,
-					Observe: observeImage,
-					Act: func(s *widgetPass) (reconcilex.Observation, error) {
+					Owns: condImageResolved,
+					Handler: steps(observeImage, func(s *widgetPass) (reconcilex.Observation, error) {
 						if s.Object().Spec.Image != "old" {
 							return reconcilex.Observation{}, nil
 						}
 
 						return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Spec.Image = "new" })
-					},
+					}, nil),
 				},
 			},
 			reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),

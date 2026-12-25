@@ -202,14 +202,25 @@ func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *WorkspaceExecReconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceExec], error) {
 	r.buildOnce.Do(func() {
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(r.APIReader), reconcilex.WithScheme(r.Scheme))
-		r.reconciler, r.buildErr = reconcilex.New("workspaces-workspaceexec", kube, r.controller(), reconcilex.WithClock(reconcilex.NewDynamicClock(func() clock.PassiveClock { return reconcilex.ClockOrReal(r.Clock) })), r.hooks)
+		ctl, err := r.controller()
+		if err != nil {
+			r.buildErr = err
+			return
+		}
+
+		r.reconciler, r.buildErr = reconcilex.New("workspaces-workspaceexec", kube, ctl, reconcilex.WithClock(reconcilex.NewDynamicClock(func() clock.PassiveClock { return reconcilex.ClockOrReal(r.Clock) })), r.hooks)
 	})
 
 	return r.reconciler, r.buildErr
 }
 
-// controller is the WorkspaceExec phase table.
-func (r *WorkspaceExecReconciler) controller() *reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass] {
+// controller builds the WorkspaceExec phase table.
+func (r *WorkspaceExecReconciler) controller() (*reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass], error) {
+	processRunning, err := NewProcessRunningPhase()(NewProcessRunningPhaseParams{Runtime: r.Runtime})
+	if err != nil {
+		return nil, err
+	}
+
 	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceExec, *execPass](
 		execConditions,
 		func(e *workspacesv1alpha1.WorkspaceExec) *[]metav1.Condition { return &e.Status.Conditions },
@@ -219,7 +230,7 @@ func (r *WorkspaceExecReconciler) controller() *reconcilex.Controller[*workspace
 			// after it. Owns no status field.
 			{
 				Owns:    ConditionTargetReady,
-				Observe: observeTargetReady,
+				Handler: reconcilex.ObserveFunc[*execPass](observeTargetReady),
 			},
 			// process_running.go: starts, follows, stops, or loses the
 			// command. It has no Needs on purpose: it follows a started
@@ -229,23 +240,22 @@ func (r *WorkspaceExecReconciler) controller() *reconcilex.Controller[*workspace
 			// completedAt, exitCode, terminationReason, attachedClients.
 			{
 				Owns:    ConditionProcessRunning,
-				Observe: observeProcessRunning,
-				Act:     r.driveProcess,
+				Handler: processRunning,
 			},
 			// env_secret.go: deletes the caller's environment Secret once
 			// a persisted phase shows rc-kube owns the process.
 			{
-				Name: "ReleaseEnvSecret",
-				Act:  releaseEnvSecret,
+				Name:    "ReleaseEnvSecret",
+				Handler: reconcilex.ActFunc[*execPass](releaseEnvSecret),
 			},
 			// result_window.go: deletes a finished WorkspaceExec after the
 			// result window.
 			{
-				Name: "ExpireResult",
-				Act:  expireResult,
+				Name:    "ExpireResult",
+				Handler: reconcilex.ActFunc[*execPass](expireResult),
 			},
 		},
 		reconcilex.WithFinalizer(Finalizer, r.finalize),
 		reconcilex.WithObservedGeneration(func(e *workspacesv1alpha1.WorkspaceExec) *int64 { return &e.Status.ObservedGeneration }),
-	)
+	), nil
 }

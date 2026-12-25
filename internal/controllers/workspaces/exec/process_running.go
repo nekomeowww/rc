@@ -60,22 +60,49 @@ func observeProcessRunning(pass *execPass) (reconcilex.Observation, error) {
 	return reconcilex.Unhealthy(reasonPending, "Waiting to start the command"), nil
 }
 
-// driveProcess moves the command one step: it stops a command that never
+// ProcessRunningPhase owns ProcessRunning: it starts, follows, stops, or loses
+// the command.
+type ProcessRunningPhase struct {
+	runtime Runtime
+}
+
+// NewProcessRunningPhaseParams are the dependencies of ProcessRunningPhase.
+type NewProcessRunningPhaseParams struct {
+	// Runtime starts, stops, and inspects the command through rc-kube. Nil
+	// fails every pass that has to reach rc-kube.
+	Runtime Runtime
+}
+
+// NewProcessRunningPhase returns the constructor of ProcessRunningPhase.
+func NewProcessRunningPhase() func(params NewProcessRunningPhaseParams) (*ProcessRunningPhase, error) {
+	return func(params NewProcessRunningPhaseParams) (*ProcessRunningPhase, error) {
+		return &ProcessRunningPhase{
+			runtime: params.Runtime,
+		}, nil
+	}
+}
+
+// Observe reports the command from status alone; see observeProcessRunning.
+func (p *ProcessRunningPhase) Observe(pass *execPass) (reconcilex.Observation, error) {
+	return observeProcessRunning(pass)
+}
+
+// Act moves the command one step: it stops a command that never
 // started, ends one whose runtime is lost, starts one whose target is ready,
 // and otherwise stops or inspects it through rc-kube.
-func (r *WorkspaceExecReconciler) driveProcess(pass *execPass) (reconcilex.Observation, error) {
+func (p *ProcessRunningPhase) Act(pass *execPass) (reconcilex.Observation, error) {
 	process := pass.Object()
 
 	switch {
 	case process.Status.Phase.Terminal():
 		return reconcilex.Observation{}, nil
 	case pass.lost != nil:
-		return r.loseRuntime(pass)
+		return p.loseRuntime(pass)
 	case !isClaimed(process) && desiredState(process) == workspacesv1alpha1.WorkspaceExecDesiredStateStopped:
 		return endProcess(pass, workspacesv1alpha1.WorkspaceExecPhaseStopped, "StoppedBeforeStart", "Process was stopped before it started"), nil
 	}
 
-	if r.Runtime == nil {
+	if p.runtime == nil {
 		return reconcilex.Observation{}, errors.New("WorkspaceExec runtime client is not configured")
 	}
 
@@ -91,16 +118,16 @@ func (r *WorkspaceExecReconciler) driveProcess(pass *execPass) (reconcilex.Obser
 			return observeProcessRunning(pass)
 		}
 
-		return r.startProcess(pass)
+		return p.startProcess(pass)
 	case desiredState(process) == workspacesv1alpha1.WorkspaceExecDesiredStateStopped:
-		return r.followProcess(pass, "stop", r.Runtime.Stop)
+		return p.followProcess(pass, "stop", p.runtime.Stop)
 	default:
-		return r.followProcess(pass, "inspect", r.Runtime.Inspect)
+		return p.followProcess(pass, "inspect", p.runtime.Inspect)
 	}
 }
 
 // loseRuntime ends a WorkspaceExec whose claimed runtime Pod is gone.
-func (r *WorkspaceExecReconciler) loseRuntime(pass *execPass) (reconcilex.Observation, error) {
+func (p *ProcessRunningPhase) loseRuntime(pass *execPass) (reconcilex.Observation, error) {
 	process := pass.Object()
 
 	// NOTICE: uncached read before an irreversible outcome. Lost is final, so
@@ -125,7 +152,7 @@ func (r *WorkspaceExecReconciler) loseRuntime(pass *execPass) (reconcilex.Observ
 
 // followProcess calls rc-kube on the claimed runtime Pod and records the
 // state it reports.
-func (r *WorkspaceExecReconciler) followProcess(
+func (p *ProcessRunningPhase) followProcess(
 	pass *execPass,
 	verb string,
 	call func(ctx context.Context, target processwire.Target, id string) (processwire.State, error),

@@ -26,9 +26,30 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-// observeOutdated reports whether the Device Pod runs an older Resolved
+// OutdatedPhase owns Outdated: drift between the Device Pod and the resolved
+// runtime, and its replacement under ReplaceWhenIdle.
+type OutdatedPhase struct {
+	newLifecycleClient func(podIP, token string) (LifecycleClient, error)
+}
+
+// NewOutdatedPhaseParams are the dependencies of OutdatedPhase.
+type NewOutdatedPhaseParams struct {
+	// NewLifecycleClient opens the lifecycle client of a Device Pod.
+	NewLifecycleClient func(podIP, token string) (LifecycleClient, error)
+}
+
+// NewOutdatedPhase returns the constructor of OutdatedPhase.
+func NewOutdatedPhase() func(params NewOutdatedPhaseParams) (*OutdatedPhase, error) {
+	return func(params NewOutdatedPhaseParams) (*OutdatedPhase, error) {
+		return &OutdatedPhase{
+			newLifecycleClient: params.NewLifecycleClient,
+		}, nil
+	}
+}
+
+// Observe reports whether the Device Pod runs an older Resolved
 // Runtime than the one that resolves now (ADR 0016 update policy).
-func observeOutdated(run *pass) (reconcilex.Observation, error) {
+func (p *OutdatedPhase) Observe(run *pass) (reconcilex.Observation, error) {
 	switch {
 	case run.plan == nil:
 		return reconcilex.Unknown(reasonRuntimeUnresolved, "The runtime is not resolved"), nil
@@ -59,11 +80,11 @@ func observeOutdated(run *pass) (reconcilex.Observation, error) {
 	), nil
 }
 
-// replaceOutdated deletes an Outdated Device Pod under ReplaceWhenIdle once
+// Act deletes an Outdated Device Pod under ReplaceWhenIdle once
 // the guest reports no active streams. The next pass creates the Pod again
 // from the resolved plan and records its runtime. A Paused or booting Device
 // is not replaced.
-func replaceOutdated(run *pass) (reconcilex.Observation, error) {
+func (p *OutdatedPhase) Act(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 
 	if run.plan == nil ||
@@ -76,7 +97,7 @@ func replaceOutdated(run *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	run.stopGuest(run.pod)
+	run.stopGuest(run.pod, p.newLifecycleClient)
 
 	err := run.Delete(run.pod)
 	if err != nil {

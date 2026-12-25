@@ -33,19 +33,33 @@ import (
 
 const messageExecutorsReady = "Every executor is ready"
 
-// observeExecutors reports the executor Workspaces and bridge Pods from the
+// ExecutorsPhase owns ExecutorsReady: the executor Workspaces, their leases,
+// and the bridge Pods.
+type ExecutorsPhase struct{}
+
+// NewExecutorsPhaseParams are the dependencies of ExecutorsPhase: it has none.
+type NewExecutorsPhaseParams struct{}
+
+// NewExecutorsPhase returns the constructor of ExecutorsPhase.
+func NewExecutorsPhase() func(NewExecutorsPhaseParams) (*ExecutorsPhase, error) {
+	return func(NewExecutorsPhaseParams) (*ExecutorsPhase, error) {
+		return &ExecutorsPhase{}, nil
+	}
+}
+
+// Observe reports the executor Workspaces and bridge Pods from the
 // cache. Before the run starts it resolves the executor bindings; after, it
 // reports a bridge Pod that ended, which Running turns into a failure.
-func (s *pass) observeExecutors() (reconcilex.Observation, error) {
+func (p *ExecutorsPhase) Observe(state *pass) (reconcilex.Observation, error) {
 	switch {
-	case s.ended():
-		return s.recorded(workspacesv1alpha1.ActorConditionExecutorsReady), nil
-	case s.started():
-		return s.observeStartedExecutors(), nil
+	case state.ended():
+		return state.recorded(workspacesv1alpha1.ActorConditionExecutorsReady), nil
+	case state.started():
+		return state.observeStartedExecutors(), nil
 	}
 
-	obs := s.observeExecutorsBeforeStart()
-	s.executorsReady = obs.IsHealthy()
+	obs := state.observeExecutorsBeforeStart()
+	state.executorsReady = obs.IsHealthy()
 
 	return obs, nil
 }
@@ -144,33 +158,33 @@ func (s *pass) observeExecutorsBeforeStart() reconcilex.Observation {
 	return reconcilex.Healthy(workspacesv1alpha1.ActorReasonExecutorsReady, messageExecutorsReady)
 }
 
-// prepareExecutors admits the Actor to its executor Workspaces, creates its
+// Act admits the Actor to its executor Workspaces, creates its
 // bridge Pods, and, once every executor looks ready, asks the daemon whether
 // the executors are connected. It acts only before the run starts.
-func (s *pass) prepareExecutors() (reconcilex.Observation, error) {
-	if !s.preparing() {
+func (p *ExecutorsPhase) Act(state *pass) (reconcilex.Observation, error) {
+	if !state.preparing() {
 		return reconcilex.Observation{}, nil
 	}
 
-	refusal, err := s.admitExecutors(false)
+	refusal, err := state.admitExecutors(false)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
 	if refusal != "" {
-		return s.fail(workspacesv1alpha1.ActorReasonExecutorNotReady, "%s", refusal), nil
+		return state.fail(workspacesv1alpha1.ActorReasonExecutorNotReady, "%s", refusal), nil
 	}
 
-	err = s.createBridgePods()
+	err = state.createBridgePods()
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	if !s.executorsReady {
+	if !state.executorsReady {
 		return reconcilex.Observation{}, nil
 	}
 
-	return s.checkExecutorConnections()
+	return state.checkExecutorConnections()
 }
 
 func (s *pass) createBridgePods() error {
@@ -253,4 +267,10 @@ func isBridgePodRunning(pod *corev1.Pod) bool {
 	}
 
 	return false
+}
+
+// Blocked reports the reason of the need that blocks the phase; see
+// pass.blocked.
+func (p *ExecutorsPhase) Blocked(state *pass, need metav1.Condition) reconcilex.Observation {
+	return state.blocked(workspacesv1alpha1.ActorConditionExecutorsReady, need)
 }

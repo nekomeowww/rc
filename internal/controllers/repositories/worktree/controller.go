@@ -90,31 +90,46 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 		return nil, errors.New("worktree runner image must not be empty")
 	}
 
+	volume, err := NewVolumePhase()(NewVolumePhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
+	checkout, err := NewCheckoutPhase()(NewCheckoutPhaseParams{RunnerImage: runnerImage})
+	if err != nil {
+		return nil, err
+	}
+
+	usage, err := NewUsagePhase()(NewUsagePhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
 	reconciler, err := reconcilex.New("worktree", kube, reconcilex.NewController[*repositoriesv1alpha1.Worktree, *pass](
 		Conditions,
 		func(w *repositoriesv1alpha1.Worktree) *[]metav1.Condition { return &w.Status.Conditions },
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) (*pass, error) {
-			return newPass(p, runnerImage), nil
+			return newPass(p), nil
 		},
 		[]*reconcilex.Phase[*pass]{
 			// sweep.go: removes holders whose owner was force-deleted.
-			{Name: "SweepHolders", Act: func(req *pass) (reconcilex.Observation, error) {
+			{Name: "SweepHolders", Handler: reconcilex.ActFunc[*pass](func(req *pass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, sweepHolders(req.Pass)
-			}},
+			})},
 			// volume.go: the child volume, cloned once from the Repository.
 			// Owns status.volumeClaimName, status.sourceVolumeClaimName, and
 			// status.worktreePath until the checkout records its own path.
-			{Owns: repositoriesv1alpha1.WorktreeConditionVolumeReady, Observe: observeVolume, Act: reconcileVolume},
+			{Owns: repositoriesv1alpha1.WorktreeConditionVolumeReady, Handler: volume},
 			// checkout.go: the Git checkout in the child volume. Owns
 			// status.jobName.
-			{Owns: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Needs: []string{repositoriesv1alpha1.WorktreeConditionVolumeReady}, Observe: observeCheckout, Act: reconcileCheckout},
+			{Owns: repositoriesv1alpha1.WorktreeConditionCheckoutReady, Needs: []string{repositoriesv1alpha1.WorktreeConditionVolumeReady}, Handler: checkout},
 			// pods.go: labels the Pods that mount the child volume.
-			{Name: "LabelPods", Needs: []string{repositoriesv1alpha1.WorktreeConditionVolumeReady}, Act: labelPods},
+			{Name: "LabelPods", Needs: []string{repositoriesv1alpha1.WorktreeConditionVolumeReady}, Handler: reconcilex.ActFunc[*pass](labelPods)},
 			// usage.go: mirrors the hold set. Owns status.usedBy.
-			{Owns: repositoriesv1alpha1.WorktreeConditionInUse, Observe: observeUsage, Act: publishUsage},
+			{Owns: repositoriesv1alpha1.WorktreeConditionInUse, Handler: usage},
 			// checkout.go: expires the bootstrap Job once its result is
 			// recorded.
-			{Name: "ExpireBootstrapJob", Act: expireBootstrapJob},
+			{Name: "ExpireBootstrapJob", Handler: reconcilex.ActFunc[*pass](expireBootstrapJob)},
 		},
 		reconcilex.WithFinalizer(worktreeobj.DeletionFinalizer, finalize),
 		reconcilex.WithObservedGeneration(func(w *repositoriesv1alpha1.Worktree) *int64 { return &w.Status.ObservedGeneration }),
@@ -202,7 +217,6 @@ var workspaceMountsChanged = predicate.Funcs{
 type pass struct {
 	*reconcilex.Pass[*repositoriesv1alpha1.Worktree]
 
-	runnerImage string
 	// recordedCheckout is CheckoutReady as read at the start of the pass, or
 	// nil.
 	recordedCheckout *metav1.Condition
@@ -211,12 +225,11 @@ type pass struct {
 	claim *corev1.PersistentVolumeClaim
 }
 
-func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree], runnerImage string) *pass {
+func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) *pass {
 	recordedCheckout := meta.FindStatusCondition(p.Object().Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
 
 	return &pass{
 		Pass:             p,
-		runnerImage:      runnerImage,
 		recordedCheckout: recordedCheckout.DeepCopy(),
 	}
 }

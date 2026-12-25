@@ -32,8 +32,21 @@ import (
 
 const reasonVolumeClaimSpecChanged = "VolumeClaimSpecChanged"
 
-// observeStorageReady reports the current PVC, which Workspaces clone.
-func observeStorageReady(pass *environmentPass) (reconcilex.Observation, error) {
+// StorageReadyPhase owns StorageReady: the current PVC, which Workspaces clone.
+type StorageReadyPhase struct{}
+
+// NewStorageReadyPhaseParams are the dependencies of StorageReadyPhase: it has none.
+type NewStorageReadyPhaseParams struct{}
+
+// NewStorageReadyPhase returns the constructor of StorageReadyPhase.
+func NewStorageReadyPhase() func(NewStorageReadyPhaseParams) (*StorageReadyPhase, error) {
+	return func(NewStorageReadyPhaseParams) (*StorageReadyPhase, error) {
+		return &StorageReadyPhase{}, nil
+	}
+}
+
+// Observe reports the current PVC, which Workspaces clone.
+func (p *StorageReadyPhase) Observe(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 
 	name := env.Status.CurrentVolumeClaimName
@@ -91,10 +104,10 @@ func observeUnboundClaim(pass *environmentPass, claim *corev1.PersistentVolumeCl
 	return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, "%s", provisioning), nil
 }
 
-// actStorageReady creates the blank current PVC of revision 1 for an
+// Act creates the blank current PVC of revision 1 for an
 // Environment without an EnvSpec, and pins the image the current revision
 // runs.
-func actStorageReady(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *StorageReadyPhase) Act(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	revision := max(env.Status.CurrentRevision, 1)
 	image := cmp.Or(env.Status.CurrentImage, pass.cfg.RunnerImage().ToValue())

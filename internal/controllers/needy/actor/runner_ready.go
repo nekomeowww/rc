@@ -40,105 +40,119 @@ const messageRunnerConnected = "The actor runner is connected"
 // Secret cache, which may be restricted to that label, keeps them.
 const secretConsumerNeedy = "needy"
 
-// observeRunner reports the actor runner Pod from the cache.
-func (s *pass) observeRunner() (reconcilex.Observation, error) {
+// RunnerPhase owns RunnerReady: the runner credential, the proxy policy,
+// and the runner Pod.
+type RunnerPhase struct{}
+
+// NewRunnerPhaseParams are the dependencies of RunnerPhase: it has none.
+type NewRunnerPhaseParams struct{}
+
+// NewRunnerPhase returns the constructor of RunnerPhase.
+func NewRunnerPhase() func(NewRunnerPhaseParams) (*RunnerPhase, error) {
+	return func(NewRunnerPhaseParams) (*RunnerPhase, error) {
+		return &RunnerPhase{}, nil
+	}
+}
+
+// Observe reports the actor runner Pod from the cache.
+func (p *RunnerPhase) Observe(state *pass) (reconcilex.Observation, error) {
 	switch {
-	case s.ended():
-		return s.recorded(workspacesv1alpha1.ActorConditionRunnerReady), nil
-	case s.started():
+	case state.ended():
+		return state.recorded(workspacesv1alpha1.ActorConditionRunnerReady), nil
+	case state.started():
 		return reconcilex.Healthy(workspacesv1alpha1.ActorReasonRunnerConnected, messageRunnerConnected), nil
 	}
 
-	actor := s.Object()
-	pod := s.runnerPod
+	actor := state.Object()
+	pod := state.runnerPod
 
 	switch {
 	case pod == nil:
 		return reconcilex.Unhealthy(workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner Pod"), nil
 	case !metav1.IsControlledBy(pod, actor):
-		return s.fail(workspacesv1alpha1.ActorReasonRunnerFailed, "Runner Pod %s is not controlled by Actor %s", pod.Name, actor.Name), nil
+		return state.fail(workspacesv1alpha1.ActorReasonRunnerFailed, "Runner Pod %s is not controlled by Actor %s", pod.Name, actor.Name), nil
 	case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:
-		return s.fail(workspacesv1alpha1.ActorReasonRunnerFailed, "The actor runner Pod ended before the run started"), nil
+		return state.fail(workspacesv1alpha1.ActorReasonRunnerFailed, "The actor runner Pod ended before the run started"), nil
 	}
 
 	return reconcilex.Unhealthy(workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect"), nil
 }
 
-// startRunner checks the profile, mints the runner's credential, admits the
+// Act checks the profile, mints the runner's credential, admits the
 // runner Pod to its proxy, starts the Pod, and waits until the runner is
 // connected and the daemon accepts the placement. Every step can repeat: each
 // child is looked up by its deterministic name first.
-func (s *pass) startRunner() (reconcilex.Observation, error) {
-	if !s.preparing() {
+func (p *RunnerPhase) Act(state *pass) (reconcilex.Observation, error) {
+	if !state.preparing() {
 		return reconcilex.Observation{}, nil
 	}
 
-	actor := s.Object()
+	actor := state.Object()
 	runner := needyobj.ActorRunnerName(string(actor.UID))
 
-	failed, err := s.loadProfileSource()
+	failed, err := state.loadProfileSource()
 	if err != nil || !failed.IsZero() {
 		return failed, err
 	}
 
 	profiles, err := needy.NewLaunchProfilesFromString(
-		s.baseProfile,
+		state.baseProfile,
 		needy.WithActorRunner(runner),
-		needy.WithExecutors(s.executors),
+		needy.WithExecutors(state.executors),
 	)
 	if err != nil {
-		return s.fail(workspacesv1alpha1.ActorReasonInvalidProfile, "%s", err.Error()), nil
+		return state.fail(workspacesv1alpha1.ActorReasonInvalidProfile, "%s", err.Error()), nil
 	}
 
-	daemon, err := s.daemon()
+	daemon, err := state.daemon()
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	err = s.ensureRunnerCredential(daemon, runner)
+	err = state.ensureRunnerCredential(daemon, runner)
 	if err != nil {
-		return s.daemonError(err)
+		return state.daemonError(err)
 	}
 
 	// Known from here on, so that a failure below still revokes it.
 	actor.Status.RunnerName = runner
 
-	failed, err = s.ensureProxyPolicy()
+	failed, err = state.ensureProxyPolicy()
 	if err != nil || !failed.IsZero() {
 		return failed, err
 	}
 
-	err = s.ensureRunnerPod(runner)
+	err = state.ensureRunnerPod(runner)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
 
-	online, err := daemon.IsActorRunnerConnected(s, runner)
+	online, err := daemon.IsActorRunnerConnected(state, runner)
 	if err != nil {
-		return s.daemonError(err)
+		return state.daemonError(err)
 	}
 
 	if !online {
 		// NOTICE: the runner's connection is a daemon state rc cannot watch.
-		s.RequeueAt(s.Now().Add(daemonPoll))
+		state.RequeueAt(state.Now().Add(daemonPoll))
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.ActorReasonWaitingForRunner, "Waiting for the actor runner to connect"), nil
 	}
 
-	err = daemon.CheckPlacement(s, profiles.PlacementYAML)
+	err = daemon.CheckPlacement(state, profiles.PlacementYAML)
 
 	switch {
 	case err == nil:
 		return reconcilex.Healthy(workspacesv1alpha1.ActorReasonRunnerConnected, messageRunnerConnected), nil
 	case errors.Is(err, needy.ErrUnauthenticated):
-		return s.daemonError(err)
+		return state.daemonError(err)
 	case errors.Is(err, needy.ErrPlacementUnavailable):
 		// NOTICE: placement capacity is a daemon state rc cannot watch.
-		s.RequeueAt(s.Now().Add(runPoll))
+		state.RequeueAt(state.Now().Add(runPoll))
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.ActorReasonExecutorWarming, "Waiting for executor placement to become available"), nil
 	default:
-		return s.fail(workspacesv1alpha1.ActorReasonInvalidProfile, "%s", err.Error()), nil
+		return state.fail(workspacesv1alpha1.ActorReasonInvalidProfile, "%s", err.Error()), nil
 	}
 }
 
@@ -314,4 +328,10 @@ func (s *pass) ensureRunnerPod(runner string) error {
 	actor.Status.PodName = s.runnerPod.Name
 
 	return nil
+}
+
+// Blocked reports the reason of the need that blocks the phase; see
+// pass.blocked.
+func (p *RunnerPhase) Blocked(state *pass, need metav1.Condition) reconcilex.Observation {
+	return state.blocked(workspacesv1alpha1.ActorConditionRunnerReady, need)
 }

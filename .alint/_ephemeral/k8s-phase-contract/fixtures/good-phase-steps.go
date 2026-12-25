@@ -7,11 +7,21 @@ type GoodObservation struct{ Reason, Message string }
 type GoodCondition struct{ Type, Status, Reason string }
 
 type GoodPhase[S any] struct {
+	Name    string
 	Owns    string
 	Needs   []string
-	Observe func(S) (GoodObservation, error)
-	Act     func(S) (GoodObservation, error)
+	Handler any
 }
+
+// GoodObserveFunc adapts a function to the Observe step of a phase.
+type GoodObserveFunc[S any] func(s S) (GoodObservation, error)
+
+func (f GoodObserveFunc[S]) Observe(s S) (GoodObservation, error) { return f(s) }
+
+// GoodActFunc adapts a function to the Act step of a housekeeping phase.
+type GoodActFunc[S any] func(s S) (GoodObservation, error)
+
+func (f GoodActFunc[S]) Act(s S) (GoodObservation, error) { return f(s) }
 
 type GoodImage struct{ Ref, Digest string }
 
@@ -50,10 +60,13 @@ func renderPod(name string, image *GoodImage) *GoodPod {
 }
 
 var goodPhases = []GoodPhase[*goodPass]{
-	{Owns: "ImageResolved", Observe: observeGoodImage},
-	{Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observeGoodPod, Act: startGoodPod},
-	{Name: "PruneHistory", Act: pruneHistory},
+	{Owns: "ImageResolved", Handler: GoodObserveFunc[*goodPass](observeGoodImage)},
+	{Owns: "PodReady", Needs: []string{"ImageResolved"}, Handler: &GoodPodPhase{}},
+	{Name: "PruneHistory", Handler: GoodActFunc[*goodPass](pruneHistory)},
 }
+
+// GoodPodPhase owns PodReady.
+type GoodPodPhase struct{}
 
 func observeGoodImage(s *goodPass) (GoodObservation, error) {
 	image, err := resolveGoodImage(s.Object().Image)
@@ -66,7 +79,7 @@ func observeGoodImage(s *goodPass) (GoodObservation, error) {
 	return GoodObservation{Reason: "Resolved"}, nil
 }
 
-func observeGoodPod(s *goodPass) (GoodObservation, error) {
+func (p *GoodPodPhase) Observe(s *goodPass) (GoodObservation, error) {
 	if s.pod == nil {
 		return GoodObservation{Reason: "PodMissing"}, nil
 	}
@@ -76,8 +89,8 @@ func observeGoodPod(s *goodPass) (GoodObservation, error) {
 	return GoodObservation{Reason: "Running"}, nil
 }
 
-// startGoodPod runs only when ImageResolved is healthy, so s.image is set.
-func startGoodPod(s *goodPass) (GoodObservation, error) {
+// Act runs only when ImageResolved is healthy, so s.image is set.
+func (p *GoodPodPhase) Act(s *goodPass) (GoodObservation, error) {
 	widget := s.Object()
 	desired := renderPod(widget.Name, s.image)
 

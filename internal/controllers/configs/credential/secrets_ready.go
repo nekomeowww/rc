@@ -18,13 +18,8 @@ package credentialctrl
 
 import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
-	"github.com/nekomeowww/rc/internal/controllers/configs/secretsready"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 )
-
-// secretsReadyPhase owns SecretsReady. It observes the referenced Secrets in
-// the cache and labels the ones without the rc cache label.
-var secretsReadyPhase = secretsready.Phase[*configsv1alpha1.Credential]()
 
 func secretRefs(c *configsv1alpha1.Credential) []configsv1alpha1.SecretKeyReference {
 	return configobj.CredentialSecretRefs(c.Spec)

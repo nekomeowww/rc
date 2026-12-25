@@ -17,7 +17,10 @@ limitations under the License.
 package workspacectrl
 
 import (
+	"errors"
 	"fmt"
+
+	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,7 +43,7 @@ const (
 	homeProvisioningMessage = "Workspace home volume is provisioning"
 )
 
-// homeState is what observeStorage found about the Home PVC. syncStorage
+// homeState is what StoragePhase.Observe found about the Home PVC. Act
 // acts on it.
 type homeState int
 
@@ -56,10 +59,44 @@ const (
 	homeBound
 )
 
-// observeStorage reports the Home PVC from the cache.
-func observeStorage(state *workspaceState) (reconcilex.Observation, error) {
+// StoragePhase owns StorageReady: the Home PVC, its provisioning,
+// archive restore, fallback, and resize.
+type StoragePhase struct {
+	archiver         *workspace.Archiver
+	admissionRetries *reconcilex.AdmissionRetries
+}
+
+// NewStoragePhaseParams are the dependencies of StoragePhase.
+type NewStoragePhaseParams struct {
+	// Archiver restores, archives, and cleans up the Home.
+	Archiver *workspace.Archiver
+
+	// AdmissionRetries backs off a create the API server rejected.
+	AdmissionRetries *reconcilex.AdmissionRetries
+}
+
+// NewStoragePhase returns the constructor of StoragePhase.
+func NewStoragePhase() func(params NewStoragePhaseParams) (*StoragePhase, error) {
+	return func(params NewStoragePhaseParams) (*StoragePhase, error) {
+		if params.Archiver == nil {
+			return nil, errors.New("the StorageReady phase needs Archiver")
+		}
+
+		if params.AdmissionRetries == nil {
+			return nil, errors.New("the StorageReady phase needs AdmissionRetries")
+		}
+
+		return &StoragePhase{
+			archiver:         params.Archiver,
+			admissionRetries: params.AdmissionRetries,
+		}, nil
+	}
+}
+
+// Observe reports the Home PVC from the cache.
+func (p *StoragePhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if state.homeErr != nil {
-		return homeConflict(state), nil
+		return p.homeConflict(state), nil
 	}
 
 	// ADR 0016 Hold: a RuntimeResolved failure after the Home was loaded
@@ -144,32 +181,19 @@ func (s *workspaceState) observeUnboundHome() (reconcilex.Observation, error) {
 	return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, homeProvisioningMessage), nil
 }
 
-// homeConflict reports a Home PVC that this Workspace cannot use. It needs no
-// plan, so it reports the conflict even while RuntimeResolved waits for it.
-func homeConflict(state *workspaceState) reconcilex.Observation {
-	// An archived home is safe in the archive while its old claim goes away.
-	if volumeclaim.IsTerminating(state.homeErr) && archiveobj.IsArchived(state.raw()) {
-		return reconcilex.Healthy(reasonHomeArchived, "%s", state.ws.ArchivedHomeStatusMessage())
-	}
-
-	if volumeclaim.IsTerminating(state.homeErr) && !state.ws.DesiredSuspended() && state.r.archiver().HasActiveSnapshotFallback(state.raw().UID) {
-		return reconcilex.Unhealthy(reasonVolumeSnapshotFallback, "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry")
-	}
-
-	return reconcilex.Unhealthy(workspacesv1alpha1.ReasonVolumeClaimConflict, "%s", state.homeErr.Error())
-}
-
-func blockedStorage(state *workspaceState, need metav1.Condition) reconcilex.Observation {
+// Blocked reports a Home PVC conflict before the need that blocks the
+// phase, since a conflict needs no plan.
+func (p *StoragePhase) Blocked(state *workspaceState, need metav1.Condition) reconcilex.Observation {
 	if state.homeErr != nil {
-		return homeConflict(state)
+		return p.homeConflict(state)
 	}
 
 	return blockedByNeed(state, need)
 }
 
-// syncStorage creates the Home PVC, recovers an archived or failed one, and
+// Act creates the Home PVC, recovers an archived or failed one, and
 // expands a bound one.
-func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
+func (p *StoragePhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	if state.warmClaim != nil {
 		return reconcilex.Observation{}, nil
 	}
@@ -179,14 +203,14 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 
 	switch state.home {
 	case homeToCreate:
-		return state.createHome()
+		return p.createHome(state)
 
 	case homeMissing:
 		if !archiveobj.IsArchiving(raw) {
 			return reconcilex.Observation{}, nil
 		}
 
-		finalized, err := state.r.archiver().FinalizeSucceededPushWithMissingHome(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
+		finalized, err := p.archiver.FinalizeSucceededPushWithMissingHome(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 		state.publishArchive()
 		if err != nil || !finalized {
 			return state.blockedOrKeep(err)
@@ -195,7 +219,7 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 		return reconcilex.Healthy(reasonHomeArchived, "%s", ws.ArchivedHomeStatusMessage()), nil
 
 	case homeFailed:
-		handled, err := state.r.archiver().TryVolumeSnapshotFallback(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
+		handled, err := p.archiver.TryVolumeSnapshotFallback(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 		if !handled {
 			return reconcilex.Observation{}, err
 		}
@@ -203,7 +227,7 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 		return state.blockedOrKeep(err)
 
 	case homeProvisioning:
-		if state.r.archiver().NeedsVolumeSnapshotFallback(ws) {
+		if p.archiver.NeedsVolumeSnapshotFallback(ws) {
 			// NOTICE: a ProvisioningFailed Event on this PVC starts the
 			// fallback; the Event watch in watches.go wakes the Workspace.
 			logf.FromContext(state).V(1).Info("Waiting for VolumeSnapshot home PVC to bind or fail", "name", ws.Home.Name)
@@ -214,7 +238,7 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 		return state.blockedOrKeep(err)
 
 	case homeBound:
-		state.r.archiver().ClearSnapshotFallback(raw.UID)
+		p.archiver.ClearSnapshotFallback(raw.UID)
 
 		err := ws.SyncHomeSize(state, state.Kube().Client())
 
@@ -227,6 +251,21 @@ func syncStorage(state *workspaceState) (reconcilex.Observation, error) {
 	return reconcilex.Observation{}, nil
 }
 
+// homeConflict reports a Home PVC that this Workspace cannot use. It needs no
+// plan, so it reports the conflict even while RuntimeResolved waits for it.
+func (p *StoragePhase) homeConflict(state *workspaceState) reconcilex.Observation {
+	// An archived home is safe in the archive while its old claim goes away.
+	if volumeclaim.IsTerminating(state.homeErr) && archiveobj.IsArchived(state.raw()) {
+		return reconcilex.Healthy(reasonHomeArchived, "%s", state.ws.ArchivedHomeStatusMessage())
+	}
+
+	if volumeclaim.IsTerminating(state.homeErr) && !state.ws.DesiredSuspended() && p.archiver.HasActiveSnapshotFallback(state.raw().UID) {
+		return reconcilex.Unhealthy(reasonVolumeSnapshotFallback, "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry")
+	}
+
+	return reconcilex.Unhealthy(workspacesv1alpha1.ReasonVolumeClaimConflict, "%s", state.homeErr.Error())
+}
+
 // blockedOrKeep reports a reason from err, keeps the observed condition when
 // err is nil, and fails the pass on any other error.
 func (s *workspaceState) blockedOrKeep(err error) (reconcilex.Observation, error) {
@@ -237,13 +276,13 @@ func (s *workspaceState) blockedOrKeep(err error) (reconcilex.Observation, error
 	return s.blocked(err)
 }
 
-func (s *workspaceState) createHome() (reconcilex.Observation, error) {
-	ws, raw := s.ws, s.raw()
-	log := logf.FromContext(s)
+func (p *StoragePhase) createHome(state *workspaceState) (reconcilex.Observation, error) {
+	ws, raw := state.ws, state.raw()
+	log := logf.FromContext(state)
 
 	retryKey := reconcilex.FormatAdmissionRetryKey(raw.UID, raw.Generation, admissionSubjectHomeClaim)
-	if retryAfter, pending := s.r.admissionRetries.Pending(retryKey); pending {
-		s.RequeueAt(s.Now().Add(retryAfter))
+	if retryAfter, pending := p.admissionRetries.Pending(retryKey); pending {
+		state.RequeueAt(state.Now().Add(retryAfter))
 
 		return reconcilex.Observation{}, nil
 	}
@@ -260,7 +299,7 @@ func (s *workspaceState) createHome() (reconcilex.Observation, error) {
 	if homeclaims.RecoverableFromArchive(raw) {
 		sourceClaimName = ""
 
-		snapName, restoreSC := s.r.archiver().ResolveVolumeSnapshotRestore(ws)
+		snapName, restoreSC := p.archiver.ResolveVolumeSnapshotRestore(ws)
 		if snapName != "" {
 			sourceSnapshotName = snapName
 			if restoreSC != "" {
@@ -279,7 +318,7 @@ func (s *workspaceState) createHome() (reconcilex.Observation, error) {
 		SourceSnapshotName: sourceSnapshotName,
 	})
 
-	err := s.Create(claim)
+	err := state.Create(claim)
 
 	switch {
 	case apierrors.IsAlreadyExists(err):
@@ -293,7 +332,7 @@ func (s *workspaceState) createHome() (reconcilex.Observation, error) {
 
 		ws.Plan.HomeClaimName = ""
 
-		s.RequeueAt(s.Now().Add(s.r.admissionRetries.Record(retryKey)))
+		state.RequeueAt(state.Now().Add(p.admissionRetries.Record(retryKey)))
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "%s", message), nil
 
@@ -301,15 +340,15 @@ func (s *workspaceState) createHome() (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, fmt.Errorf("create Workspace home PersistentVolumeClaim: %w", err)
 	}
 
-	s.r.admissionRetries.Clear(retryKey)
+	p.admissionRetries.Clear(retryKey)
 	log.Info("Created Workspace home PersistentVolumeClaim", "name", claim.Name)
 
 	ws.Plan.HomeClaimName = claim.Name
 	ws.Home = claim
 
-	err = ws.CreateEnvironmentClaims(s, s.Kube().Client())
+	err = ws.CreateEnvironmentClaims(state, state.Kube().Client())
 	if err != nil {
-		return s.blocked(err)
+		return state.blocked(err)
 	}
 
 	return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, homeProvisioningMessage), nil

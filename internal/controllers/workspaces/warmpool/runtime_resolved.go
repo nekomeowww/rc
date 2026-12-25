@@ -22,20 +22,47 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// observeRuntimeResolved resolves the manager config of the pool and its
+// RuntimeResolvedPhase owns RuntimeResolved: the manager config and the Workspace
+// Plan the pool's Pods share with the Workspaces that claim them.
+type RuntimeResolvedPhase struct {
+	config         *managerconfig.Store
+	rolloutMetrics *managerconfig.RolloutMetrics
+}
+
+// NewRuntimeResolvedPhaseParams are the dependencies of RuntimeResolvedPhase.
+type NewRuntimeResolvedPhaseParams struct {
+	// Config supplies the hot-reloaded manager config.
+	Config *managerconfig.Store
+
+	// RolloutMetrics records config rollout resolution. Nil records none.
+	RolloutMetrics *managerconfig.RolloutMetrics
+}
+
+// NewRuntimeResolvedPhase returns the constructor of RuntimeResolvedPhase.
+func NewRuntimeResolvedPhase() func(params NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+	return func(params NewRuntimeResolvedPhaseParams) (*RuntimeResolvedPhase, error) {
+		return &RuntimeResolvedPhase{
+			config:         params.Config,
+			rolloutMetrics: params.RolloutMetrics,
+		}, nil
+	}
+}
+
+// Observe resolves the manager config of the pool and its
 // Workspace Plan through the shared RuntimeDefinition resolver, from the
 // cache. A Workspace that claims a warm Pod resolves its own plan and claims
 // only when both keys match (WarmRuntimeHash), so a pool and its Workspaces
 // share one plan and one fingerprint.
-func observeRuntimeResolved(run *pass) (reconcilex.Observation, error) {
+func (p *RuntimeResolvedPhase) Observe(run *pass) (reconcilex.Observation, error) {
 	pool := run.Object()
 
-	target, err := run.r.Config.ResolveForWarmPool(run, pool, run.r.RolloutMetrics)
+	target, err := p.config.ResolveForWarmPool(run, pool, p.rolloutMetrics)
 	if err != nil {
 		return reconcilex.Observation{}, fmt.Errorf("resolve manager config: %w", err)
 	}

@@ -281,20 +281,19 @@ func TestHookContext(t *testing.T) {
 		}
 		phase := &reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			Owns: condReachable,
-			Observe: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+			Handler: steps(func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 				inObserve = valueOf(p, "pass") + "/" + valueOf(p, "step")
 				return reconcilex.Unhealthy("Unreachable", "Not yet"), nil
-			},
-			Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+			}, func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 				inAct = valueOf(p, "pass") + "/" + valueOf(p, "step")
 				return reconcilex.Observation{}, nil
-			},
+			}, nil),
 		}
 		housekeeping := &reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			Name: "After",
-			Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*reconcilex.Pass[*Widget]](func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		newState := func(p *reconcilex.Pass[*Widget]) (*reconcilex.Pass[*Widget], error) {
 			inState = valueOf(p, "pass") + "/" + valueOf(p, "step")
@@ -378,14 +377,13 @@ func TestHookPhaseOutcome(t *testing.T) {
 		log := new(hookLog)
 		phase := &reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			Owns: condReachable,
-			Observe: func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+			Handler: steps(func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 				return reconcilex.Unhealthy("Unreachable", "Not yet"), nil
-			},
-			Act: func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+			}, func(p *reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 				meta.SetStatusCondition(&p.Object().Status.Conditions, metav1.Condition{Type: condReachable, Status: metav1.ConditionUnknown, Reason: "Probing", ObservedGeneration: p.Generation()})
 
 				return reconcilex.Observation{}, p.WriteAhead("probe")
-			},
+			}, nil),
 		}
 
 		h := newHarness(t, newWidget("w", "busybox"))
@@ -404,8 +402,8 @@ func TestHookPhaseOutcome(t *testing.T) {
 
 		log := new(hookLog)
 		prune := &reconcilex.Phase[*widgetPass]{
-			Name: "PruneHistory",
-			Act:  func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil },
+			Name:    "PruneHistory",
+			Handler: reconcilex.ActFunc[*widgetPass](func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil }),
 		}
 		h := newHarness(t, newWidget("w", "busybox"))
 		r := h.reconciler(newWidgetController(widgetPhases(prune)), reconcilex.WithHooks(log.results()))
@@ -422,9 +420,9 @@ func TestHookPhaseOutcome(t *testing.T) {
 		log := new(hookLog)
 		phase := &reconcilex.Phase[*reconcilex.Pass[*Widget]]{
 			Owns: condReachable,
-			Observe: func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+			Handler: reconcilex.ObserveFunc[*reconcilex.Pass[*Widget]](func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
 				return reconcilex.Unknown("NoAnswer", "The probe did not answer"), nil
-			},
+			}),
 		}
 
 		h := newHarness(t, newWidget("w", "busybox"))
@@ -443,7 +441,7 @@ func TestHookPhaseOutcome(t *testing.T) {
 		log := new(hookLog)
 		broken := errors.New("cache is not synced")
 		podReady := podReadyPhase()
-		podReady.Observe = func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, broken }
+		podReady.Handler = withObserve(podReady.Handler, func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, broken })
 
 		h := newHarness(t, newWidget("w", "busybox"))
 		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}), reconcilex.WithHooks(log.results()))
@@ -469,10 +467,10 @@ func TestHookPhaseOutcome(t *testing.T) {
 			return apierrors.NewForbidden(widgetsResource, "w", errors.New("quota"))
 		}
 		podReady := podReadyPhase()
-		podReady.Act = func(s *widgetPass) (reconcilex.Observation, error) {
+		podReady.Handler = withAct(podReady.Handler, func(s *widgetPass) (reconcilex.Observation, error) {
 			o, err := startPod(s)
 			return o, reconcilex.Fail("PodCreateFailed", err)
-		}
+		})
 		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}), reconcilex.WithHooks(log.results()))
 
 		_, err := reconcileWidget(t, r)
@@ -538,10 +536,10 @@ func TestHookPassResult(t *testing.T) {
 		log := new(hookLog)
 		idle := &reconcilex.Phase[*widgetPass]{
 			Name: "Idle",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				s.RequeueAt(s.Now().Add(time.Minute))
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		h := newHarness(t, newWidget("w", ""))
 		r := h.reconciler(newWidgetController(widgetPhases(idle)), reconcilex.WithHooks(log.results()))
@@ -729,7 +727,7 @@ func TestWithStatusWritten(t *testing.T) {
 		rec, opt := newRecorder()
 		broken := errors.New("cache is not synced")
 		podReady := podReadyPhase()
-		podReady.Observe = func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, broken }
+		podReady.Handler = withObserve(podReady.Handler, func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, broken })
 		h := newHarness(t, newWidget("w", "busybox"))
 		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}, opt))
 
@@ -745,9 +743,9 @@ func TestWithStatusWritten(t *testing.T) {
 		rec, opt := newRecorder()
 		label := &reconcilex.Phase[*widgetPass]{
 			Name: phaseLabel,
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				return reconcilex.Observation{}, s.PatchObject(func(w *Widget) { w.Labels = map[string]string{"example.com/seen": "true"} })
-			},
+			}),
 		}
 		h := newHarness(t, newWidget("w", "busybox"))
 		h.faults.Patch = func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {

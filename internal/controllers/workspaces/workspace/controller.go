@@ -161,8 +161,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // workspaceController is the phase table. Each phase handler lives in its
-// own file. kube is the handle the Reconciler uses; the handlers that write
-// outside a pass use its client.
+// own file and is built here from the collaborators r holds, so
+// ensureCollaborators must have run. kube is the handle the Reconciler uses;
+// the handlers that write outside a pass use its client.
 func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*reconcilex.Controller[*workspacesv1alpha1.Workspace, *workspaceState], error) {
 	const (
 		suspended         = workspacesv1alpha1.WorkspaceConditionSuspended
@@ -173,109 +174,112 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		dependenciesReady = workspacesv1alpha1.WorkspaceConditionDependenciesReady
 	)
 
-	handlers, err := r.newPhaseHandlers(kube)
-	if err != nil {
-		return nil, err
-	}
-
-	return reconcilex.NewController[*workspacesv1alpha1.Workspace, *workspaceState](
-		workspaceConditions,
-		func(ws *workspacesv1alpha1.Workspace) *[]metav1.Condition { return &ws.Status.Conditions },
-		r.newState,
-		[]*reconcilex.Phase[*workspaceState]{
-			// The idle clock: status.lastExecutionCompletedAt belongs here.
-			// It runs first so a pass that fails later still records it.
-			{Name: "ExecutionClock", Handler: handlers.executionClock},
-			// Sweeps executor leases and wakes an idle-suspended Workspace a
-			// lease needs, before any phase acts on desiredState.
-			{Name: "ExecutorLeases", Handler: handlers.executorLeases},
-			// Plans the platform, Environments, and the RuntimeDefinition.
-			{Owns: runtimeResolved, Handler: handlers.runtimeResolved},
-			// ConfigMaps, Secrets, Repositories, and Worktrees the Pod uses.
-			// Act labels the user Secrets the cache must hold.
-			{Owns: dependenciesReady, Needs: []string{runtimeResolved}, Handler: handlers.dependencies},
-			// Deletes a finished or failed runtime Pod once its diagnosis is
-			// recorded, whatever the dependencies report.
-			{Name: "RecoverTerminalRuntime", Handler: handlers.recoverTerminalRuntime},
-			// Adopts a warm pool Pod before provisioning a new Home PVC.
-			{Name: "ClaimWarmPod", Needs: []string{runtimeResolved}, Handler: handlers.claimWarmPod},
-			// The Home PVC: provisioning, archive restore, fallback, resize.
-			// status.homeVolumeClaimName and homeStorageCapacity belong here.
-			{Owns: storageReady, Needs: []string{runtimeResolved}, Handler: handlers.storage},
-			// Stops the runtime and archives the Home when desiredState is
-			// Suspended. status.storageArchive belongs here and to
-			// RuntimeReady, which prepares a wake.
-			{Owns: suspended, Handler: handlers.suspended},
-			// The runtime Pod. status.podName, runtime, runtimeImage,
-			// dataPlane, and dockerVolumeClaimName belong here.
-			{Owns: runtimeReady, Needs: []string{runtimeResolved, dependenciesReady, storageReady, suspended}, Handler: handlers.runtime},
-			// Worktree hot mounts on a running Linux runtime.
-			{Owns: mountsReady, Needs: []string{runtimeResolved, dependenciesReady, runtimeReady}, Handler: handlers.mounts},
-			// status.allocatedResources belongs here.
-			{Owns: workspacesv1alpha1.WorkspaceConditionResourcesResizing, Needs: []string{runtimeReady}, Handler: handlers.resourcesResizing},
-			{Owns: workspacesv1alpha1.WorkspaceConditionStorageResizing, Needs: []string{storageReady}, Handler: handlers.storageResizing},
-			{Owns: workspacesv1alpha1.WorkspaceConditionOutdated, Handler: handlers.outdated},
-			// Retention: activity clocks and automatic suspension and
-			// deletion. status.lifecycle, lastActivityTime,
-			// runningSince, suspendedAt, and executionAdmissionClosed belong
-			// here.
-			{Name: "Retention", Handler: handlers.retention},
-			{Name: "HistoryPruning", Handler: handlers.historyPruning},
-		},
-		reconcilex.WithFinalizer(workspaceFinalizer, r.finalizeWorkspace),
-		// Lifecycle metrics follow written status only, so a pass whose
-		// write conflicts records nothing and the next pass records the
-		// transition once.
-		reconcilex.WithStatusWritten(r.recordTransition),
-		reconcilex.WithObservedGeneration(func(ws *workspacesv1alpha1.Workspace) *int64 { return &ws.Status.ObservedGeneration }),
-	), nil
-}
-
-// phaseHandlers are the handlers of the Workspace phase table.
-type phaseHandlers struct {
-	executionClock         *ExecutionClockPhase
-	executorLeases         *ExecutorLeasesPhase
-	runtimeResolved        *RuntimeResolvedPhase
-	dependencies           *DependenciesPhase
-	recoverTerminalRuntime *RecoverTerminalRuntimePhase
-	claimWarmPod           *ClaimWarmPodPhase
-	storage                *StoragePhase
-	suspended              *SuspendedPhase
-	runtime                *RuntimePhase
-	mounts                 *MountsPhase
-	resourcesResizing      *ResourcesResizingPhase
-	storageResizing        *StorageResizingPhase
-	outdated               *OutdatedPhase
-	retention              *RetentionPhase
-	historyPruning         *HistoryPruningPhase
-}
-
-// newPhaseHandlers builds the phase handlers from the collaborators r holds.
-// ensureCollaborators must have run.
-func (r *WorkspaceReconciler) newPhaseHandlers(kube *reconcilex.Kube) (*phaseHandlers, error) {
+	// Each handler is built in its row, and may collects the constructor
+	// errors so a bad collaborator fails before the table is used.
 	may := fo.NewMay0()
-	handlers := &phaseHandlers{
-		executionClock:         may.May(NewExecutionClockPhase()(NewExecutionClockPhaseParams{})),
-		executorLeases:         may.May(NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})),
-		runtimeResolved:        may.May(NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})),
-		dependencies:           may.May(NewDependenciesPhase()(NewDependenciesPhaseParams{})),
-		recoverTerminalRuntime: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})),
-		claimWarmPod:           may.May(NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})),
-		storage:                may.May(NewStoragePhase()(NewStoragePhaseParams{Archiver: r.storageArchiver, AdmissionRetries: r.admissionRetries})),
-		suspended:              may.May(NewSuspendedPhase()(NewSuspendedPhaseParams{Archiver: r.storageArchiver, HotMounter: r.hotMounter})),
-		runtime: may.May(NewRuntimePhase()(NewRuntimePhaseParams{
-			Archiver:         r.storageArchiver,
-			HotMounter:       r.hotMounter,
-			AdmissionRetries: r.admissionRetries,
-		})),
-		mounts:            may.May(NewMountsPhase()(NewMountsPhaseParams{HotMounter: r.hotMounter})),
-		resourcesResizing: may.May(NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})),
-		storageResizing:   may.May(NewStorageResizingPhase()(NewStorageResizingPhaseParams{})),
-		outdated:          may.May(NewOutdatedPhase()(NewOutdatedPhaseParams{})),
-		retention:         may.May(NewRetentionPhase()(NewRetentionPhaseParams{Activity: r.Activity})),
-		historyPruning: may.May(NewHistoryPruningPhase()(NewHistoryPruningPhaseParams{
-			History: workspaceobj.NewHistoryRetention(kube.Client(), r.History, r.clock),
-		})),
+	phases := []*reconcilex.Phase[*workspaceState]{
+		// The idle clock: status.lastExecutionCompletedAt belongs here.
+		// It runs first so a pass that fails later still records it.
+		{
+			Name:    "ExecutionClock",
+			Handler: may.May(NewExecutionClockPhase()(NewExecutionClockPhaseParams{})),
+		},
+		// Sweeps executor leases and wakes an idle-suspended Workspace a
+		// lease needs, before any phase acts on desiredState.
+		{
+			Name:    "ExecutorLeases",
+			Handler: may.May(NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})),
+		},
+		// Plans the platform, Environments, and the RuntimeDefinition.
+		{
+			Owns:    runtimeResolved,
+			Handler: may.May(NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})),
+		},
+		// ConfigMaps, Secrets, Repositories, and Worktrees the Pod uses.
+		// Act labels the user Secrets the cache must hold.
+		{
+			Owns:    dependenciesReady,
+			Needs:   []string{runtimeResolved},
+			Handler: may.May(NewDependenciesPhase()(NewDependenciesPhaseParams{})),
+		},
+		// Deletes a finished or failed runtime Pod once its diagnosis is
+		// recorded, whatever the dependencies report.
+		{
+			Name:    "RecoverTerminalRuntime",
+			Handler: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})),
+		},
+		// Adopts a warm pool Pod before provisioning a new Home PVC.
+		{
+			Name:    "ClaimWarmPod",
+			Needs:   []string{runtimeResolved},
+			Handler: may.May(NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})),
+		},
+		// The Home PVC: provisioning, archive restore, fallback, resize.
+		// status.homeVolumeClaimName and homeStorageCapacity belong here.
+		{
+			Owns:  storageReady,
+			Needs: []string{runtimeResolved},
+			Handler: may.May(NewStoragePhase()(NewStoragePhaseParams{
+				Archiver:         r.storageArchiver,
+				AdmissionRetries: r.admissionRetries,
+			})),
+		},
+		// Stops the runtime and archives the Home when desiredState is
+		// Suspended. status.storageArchive belongs here and to
+		// RuntimeReady, which prepares a wake.
+		{
+			Owns: suspended,
+			Handler: may.May(NewSuspendedPhase()(NewSuspendedPhaseParams{
+				Archiver:   r.storageArchiver,
+				HotMounter: r.hotMounter,
+			})),
+		},
+		// The runtime Pod. status.podName, runtime, runtimeImage,
+		// dataPlane, and dockerVolumeClaimName belong here.
+		{
+			Owns:  runtimeReady,
+			Needs: []string{runtimeResolved, dependenciesReady, storageReady, suspended},
+			Handler: may.May(NewRuntimePhase()(NewRuntimePhaseParams{
+				Archiver:         r.storageArchiver,
+				HotMounter:       r.hotMounter,
+				AdmissionRetries: r.admissionRetries,
+			})),
+		},
+		// Worktree hot mounts on a running Linux runtime.
+		{
+			Owns:    mountsReady,
+			Needs:   []string{runtimeResolved, dependenciesReady, runtimeReady},
+			Handler: may.May(NewMountsPhase()(NewMountsPhaseParams{HotMounter: r.hotMounter})),
+		},
+		// status.allocatedResources belongs here.
+		{
+			Owns:    workspacesv1alpha1.WorkspaceConditionResourcesResizing,
+			Needs:   []string{runtimeReady},
+			Handler: may.May(NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})),
+		},
+		{
+			Owns:    workspacesv1alpha1.WorkspaceConditionStorageResizing,
+			Needs:   []string{storageReady},
+			Handler: may.May(NewStorageResizingPhase()(NewStorageResizingPhaseParams{})),
+		},
+		{
+			Owns:    workspacesv1alpha1.WorkspaceConditionOutdated,
+			Handler: may.May(NewOutdatedPhase()(NewOutdatedPhaseParams{})),
+		},
+		// Retention: activity clocks and automatic suspension and
+		// deletion. status.lifecycle, lastActivityTime,
+		// runningSince, suspendedAt, and executionAdmissionClosed belong
+		// here.
+		{
+			Name:    "Retention",
+			Handler: may.May(NewRetentionPhase()(NewRetentionPhaseParams{Activity: r.Activity})),
+		},
+		{
+			Name: "HistoryPruning",
+			Handler: may.May(NewHistoryPruningPhase()(NewHistoryPruningPhaseParams{
+				History: workspaceobj.NewHistoryRetention(kube.Client(), r.History, r.clock),
+			})),
+		},
 	}
 
 	err := may.CollectAsError()
@@ -283,7 +287,18 @@ func (r *WorkspaceReconciler) newPhaseHandlers(kube *reconcilex.Kube) (*phaseHan
 		return nil, fmt.Errorf("build Workspace phase handlers: %w", err)
 	}
 
-	return handlers, nil
+	return reconcilex.NewController[*workspacesv1alpha1.Workspace, *workspaceState](
+		workspaceConditions,
+		func(ws *workspacesv1alpha1.Workspace) *[]metav1.Condition { return &ws.Status.Conditions },
+		r.newState,
+		phases,
+		reconcilex.WithFinalizer(workspaceFinalizer, r.finalizeWorkspace),
+		// Lifecycle metrics follow written status only, so a pass whose
+		// write conflicts records nothing and the next pass records the
+		// transition once.
+		reconcilex.WithStatusWritten(r.recordTransition),
+		reconcilex.WithObservedGeneration(func(ws *workspacesv1alpha1.Workspace) *int64 { return &ws.Status.ObservedGeneration }),
+	), nil
 }
 
 // build makes the reconcilex Reconciler once, from the clients r holds at

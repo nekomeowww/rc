@@ -64,7 +64,9 @@ const testPoolName = "pool"
 func TestController(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, newController(new(WorkspaceWarmPoolReconciler)).Validate())
+	ctl, err := newController(new(WorkspaceWarmPoolReconciler))
+	require.NoError(t, err)
+	require.NoError(t, ctl.Validate())
 }
 
 // poolHarness runs one WorkspaceWarmPool against a fake API server. The

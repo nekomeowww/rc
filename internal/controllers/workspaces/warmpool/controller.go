@@ -64,41 +64,53 @@ var conditionSet = &reconcilex.ConditionSet{
 
 // newController returns the WorkspaceWarmPool phase table. Each row names
 // the file of the phase and the status fields it owns.
-func newController(r *WorkspaceWarmPoolReconciler) *reconcilex.Controller[*workspacesv1alpha1.WorkspaceWarmPool, *pass] {
+func newController(r *WorkspaceWarmPoolReconciler) (*reconcilex.Controller[*workspacesv1alpha1.WorkspaceWarmPool, *pass], error) {
+	runtimeResolved, err := NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{
+		Config:         r.Config,
+		RolloutMetrics: r.RolloutMetrics,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	replicas, err := NewReplicasPhase()(NewReplicasPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
 	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceWarmPool, *pass](
 		conditionSet,
 		func(pool *workspacesv1alpha1.WorkspaceWarmPool) *[]metav1.Condition {
 			return &pool.Status.Conditions
 		},
-		r.newPass,
+		newPass,
 		[]*reconcilex.Phase[*pass]{
 			// runtime_resolved.go: resolves the manager config and the
 			// Workspace Plan the pool's Pods share with the Workspaces that
 			// claim them.
 			{
 				Owns:    workspacesv1alpha1.WorkspaceWarmPoolConditionRuntimeResolved,
-				Observe: observeRuntimeResolved,
+				Handler: runtimeResolved,
 			},
 			// recycle.go: deletes terminal, outdated, and surplus idle warm
 			// Pods with their pool-owned PVCs. It runs while the runtime is
 			// rejected, so a pool scaled to zero still drains.
 			{
-				Name: "Recycle",
-				Act:  recycle,
+				Name:    "Recycle",
+				Handler: reconcilex.ActFunc[*pass](recycle),
 			},
 			// replicas_ready.go: creates missing warm Pods. Owns
 			// status.totalReplicas and status.readyReplicas.
 			{
 				Owns:    workspacesv1alpha1.WorkspaceWarmPoolConditionReplicasReady,
 				Needs:   []string{workspacesv1alpha1.WorkspaceWarmPoolConditionRuntimeResolved},
-				Observe: observeReplicas,
-				Act:     scaleUp,
+				Handler: replicas,
 			},
 		},
 		reconcilex.WithObservedGeneration(func(pool *workspacesv1alpha1.WorkspaceWarmPool) *int64 {
 			return &pool.Status.ObservedGeneration
 		}),
-	)
+	), nil
 }
 
 // WorkspaceWarmPoolReconciler maintains pre-booted Linux Workspace runtime Pods
@@ -182,10 +194,16 @@ func (r *WorkspaceWarmPoolReconciler) build() (*reconcilex.Reconciler[*workspace
 
 		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(live), reconcilex.WithScheme(r.Scheme))
 
+		ctl, err := newController(r)
+		if err != nil {
+			r.buildErr = fmt.Errorf("build WorkspaceWarmPool controller: %w", err)
+			return
+		}
+
 		r.reconciler, r.buildErr = reconcilex.New(
 			"workspaces-warmpool",
 			kube,
-			newController(r),
+			ctl,
 			reconcilex.WithClock(r.Clock),
 			r.hooks,
 		)

@@ -563,6 +563,22 @@ func TestResolveFingerprint(t *testing.T) {
 
 		assert.NotEqual(t, first.Plan.Fingerprint, changed.Plan.Fingerprint)
 	})
+
+	t.Run("changes with the workload settings digest", func(t *testing.T) {
+		t.Parallel()
+
+		first := resolve(workspace(""), newDef("pool", withPod(placement)))
+
+		settings := workspace("")
+		settings.SettingsDigest = "settings-a"
+		withSettings := resolve(settings, newDef("pool", withPod(placement)))
+
+		settings.SettingsDigest = "settings-b"
+		otherSettings := resolve(settings, newDef("pool", withPod(placement)))
+
+		assert.NotEqual(t, first.Plan.Fingerprint, withSettings.Plan.Fingerprint)
+		assert.NotEqual(t, withSettings.Plan.Fingerprint, otherSettings.Plan.Fingerprint)
+	})
 }
 
 func TestResolveChangeSafety(t *testing.T) {

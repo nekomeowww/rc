@@ -688,15 +688,29 @@ Nothing else changes. Given `--features` (the JSON of
   - A failed guest auto-start is not a Module failure. It is written to the
     container output, and DeviceLifecycleService reports the guest state, as
     before; the controller can start the guest again.
+  - A DeviceWarmPool replaces a warm Pod whose Device container last exited
+    with a Module table that names a `cause`, as the WorkspaceWarmPool does
+    (R10).
   - The Device controller has no Pod failure diagnosis like
     `RuntimePodDiagnosis`. While the Device Pod is not Ready, RuntimeReady now
     appends the one line of `podmanifest.DescribeTermination`, which
     `RuntimePodDiagnosis` also uses.
   - A Device claims, and a DeviceWarmPool keeps, only a warm Pod whose pool
-    key and Pod Manifest match the plan (`WarmPodMatchesPlan`): equal
-    fingerprint and `x86Sim` settings. The hardware listener and
+    key and Pod Manifest match the plan (`WarmPodMatchesPlan`): an equal
+    manifest, lifecycle listener and token path included. The hardware
+    listener and
     `pauseWhenReady` are settings of the warm Pod, not of the plan, so they
     are not compared.
+  - A Device whose plan enables the gpu Feature also gets a `gpu` entry with
+    the decided mode, so the manifest entries match `status.runtime.features`
+    one to one (section 7). The Device container has no `gpu-cdi` Module, so
+    the entry only records the mode.
+  - R1: the Device entry of the manifest, without the warm Pod settings,
+    joins the plan fingerprint through `Workload.SettingsDigest`, so a
+    DeviceDefinition change to an x86sim setting (model, runtime build,
+    fidelity, display port, foldable, asset links) follows the update
+    policy. Devices without the device Module pass no digest and keep their
+    fingerprint.
   - RendererVersion is 3, so running Device Pods follow the update policy and
     version 2 warm Device Pods are recycled. The fingerprint is shared, so
     Workspace Pods move once too; the golden files change only in their

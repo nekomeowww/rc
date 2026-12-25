@@ -283,6 +283,76 @@ func TestPlanDeviceRuntime(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, ReasonUnsupportedVolumeMode, explicitRejection.Reason)
 	})
+
+	// ROOT CAUSE:
+	//
+	// The Device Pod Manifest carries the x86sim settings (model, runtime
+	// build, fidelity, display port, foldable, asset links), but the plan
+	// fingerprint the resolver compares with status.runtime covered only the
+	// RuntimeDefinition, the RuntimeClass, and the Features. A running Device
+	// whose DeviceDefinition changed its fidelity resolved to ActionKeep, so
+	// the idle Device kept the old manifest forever (decision R1 of the Pod
+	// Modules design).
+	//
+	// The manifest settings now join the plan fingerprint, so such a change
+	// resolves to ActionReplaceWhenIdle and follows the update policy.
+	t.Run("a Device manifest setting change follows the update policy", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+			Runtime: managerconfig.RuntimeConfig{RCKubeImage: testRCKubeImage},
+		}, nil, "")
+		require.NoError(t, err)
+
+		plan := func(t *testing.T, def *devicesv1alpha1.DeviceDefinition, current runtimedefinition.Current) *RuntimePlan {
+			t.Helper()
+
+			plan, err := PlanRuntime(store.Current(), managerconfig.DeviceInput{
+				Device:     new(devicesv1alpha1.Device),
+				Definition: def,
+			}, WithCurrent(current))
+			require.NoError(t, err)
+
+			return plan
+		}
+
+		running := plan(t, sampleDeviceDefinition(), runtimedefinition.Current{})
+		current := runtimedefinition.Current{
+			HasPod:   true,
+			Recorded: running.Resolution.Runtime(),
+		}
+		assert.Equal(t, runtimedefinition.ActionKeep, plan(t, sampleDeviceDefinition(), current).Resolution.Action)
+
+		changes := map[string]func(def *devicesv1alpha1.DeviceDefinition){
+			"fidelity": func(def *devicesv1alpha1.DeviceDefinition) {
+				def.Spec.Driver.X86Sim.Fidelity = devicedef.FidelityHigh
+			},
+			"model": func(def *devicesv1alpha1.DeviceDefinition) {
+				def.Spec.Driver.X86Sim.Model = "iphone-duo-max"
+			},
+			"runtime build": func(def *devicesv1alpha1.DeviceDefinition) {
+				def.Spec.Driver.X86Sim.RuntimeBuild = "24C9998"
+			},
+			"display port": func(def *devicesv1alpha1.DeviceDefinition) {
+				def.Spec.Driver.X86Sim.DisplayPort = 7381
+			},
+			"foldable": func(def *devicesv1alpha1.DeviceDefinition) {
+				def.Spec.FormFactor.Foldable = false
+			},
+			"asset link": func(def *devicesv1alpha1.DeviceDefinition) {
+				def.Spec.Assets[0].TargetPath = "/opt/applesim"
+			},
+		}
+
+		for name, change := range changes {
+			def := sampleDeviceDefinition()
+			change(def)
+
+			changed := plan(t, def, current)
+			assert.NotEqual(t, running.Resolution.Plan.Fingerprint, changed.Resolution.Plan.Fingerprint, name)
+			assert.Equal(t, runtimedefinition.ActionReplaceWhenIdle, changed.Resolution.Action, name)
+		}
+	})
 }
 
 func TestDeviceDefaults(t *testing.T) {

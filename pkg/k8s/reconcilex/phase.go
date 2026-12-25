@@ -19,6 +19,7 @@ package reconcilex
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -71,7 +72,8 @@ type Phase[S any] struct {
 	// PhaseHandler[S], and it may also be an Actor[S] and a Blocker[S]. A
 	// housekeeping phase, with Owns empty, has an Actor[S] that is neither a
 	// PhaseHandler[S] nor a Blocker[S]. Validate checks which steps the
-	// Handler has, so a Handler for another state type fails at startup.
+	// Handler has and that it holds no nil func or pointer, so a Handler for
+	// another state type fails at startup.
 	//
 	// Handler is shared by every pass, also by concurrent ones, so it holds
 	// only long-lived dependencies, such as clients and clocks. Data of one
@@ -339,6 +341,8 @@ func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners ma
 	switch {
 	case phase.Handler == nil:
 		errs = append(errs, errors.New(prefix+"has no Handler"))
+	case isNilValue(phase.Handler):
+		errs = append(errs, fmt.Errorf("%sits Handler is a nil %T", prefix, phase.Handler))
 	case phase.Owns != "":
 		if observer == nil {
 			errs = append(errs, fmt.Errorf("%sowns %s but its Handler %T has no Observe step", prefix, phase.Owns, phase.Handler))
@@ -370,6 +374,21 @@ func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners ma
 	}
 
 	return errs
+}
+
+// isNilValue reports whether v, a non-nil interface, holds a nil func,
+// pointer, map, channel, slice, or interface, such as ObserveFunc[S](nil).
+// Its step assertions succeed, so only this check catches it before a pass
+// calls it.
+func isNilValue(v any) bool {
+	value := reflect.ValueOf(v)
+
+	switch value.Kind() {
+	case reflect.Func, reflect.Pointer, reflect.Map, reflect.Chan, reflect.Slice, reflect.Interface:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 // PhaseError is a phase failure that also names the reason to report on the

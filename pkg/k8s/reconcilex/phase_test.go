@@ -186,6 +186,32 @@ func TestControllerValidate(t *testing.T) {
 			require.ErrorContains(t, validate(imageSet(), phase), "phase ImageResolved: has no Handler")
 		})
 
+		// ROOT CAUSE:
+		//
+		// validatePhase checked only phase.Handler == nil. A nil
+		// ObserveFunc or ActFunc stored in the Handler interface is not a
+		// nil interface, so the step assertions succeeded and Validate
+		// accepted the table; the first pass then panicked calling the nil
+		// func. The function fields before the Handler API rejected a nil
+		// step at startup.
+		//
+		// validatePhase now rejects a Handler that holds a nil func or a nil
+		// pointer.
+		t.Run("rejects a Handler that holds a nil value", func(t *testing.T) {
+			t.Parallel()
+
+			observe := &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](nil)}
+			require.ErrorContains(t, validate(imageSet(), observe), "phase ImageResolved: its Handler is a nil reconcilex.ObserveFunc")
+
+			act := &reconcilex.Phase[*widgetPass]{Name: phasePrune, Handler: reconcilex.ActFunc[*widgetPass](nil)}
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), act), "phase "+phasePrune+": its Handler is a nil reconcilex.ActFunc")
+
+			var handler *nilHandler
+
+			pointer := &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Handler: handler}
+			require.ErrorContains(t, validate(imageSet(), pointer), "phase ImageResolved: its Handler is a nil *reconcilex_test.nilHandler")
+		})
+
 		t.Run("rejects an owning phase whose Handler has no Observe step", func(t *testing.T) {
 			t.Parallel()
 
@@ -656,4 +682,13 @@ func TestWithObserveDeletion(t *testing.T) {
 		assert.Zero(t, phaseRuns)
 		assert.Empty(t, h.widget().Status.Conditions, "nothing is written")
 	})
+}
+
+// nilHandler is a handler type for the typed nil Validate case.
+type nilHandler struct {
+	image string
+}
+
+func (h *nilHandler) Observe(*widgetPass) (reconcilex.Observation, error) {
+	return reconcilex.Healthy("Resolved", "Resolved %s", h.image), nil
 }

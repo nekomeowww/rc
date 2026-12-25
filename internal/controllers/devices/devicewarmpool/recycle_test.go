@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 )
 
@@ -125,4 +126,108 @@ func TestDeviceWarmPoolRecycleManifest(t *testing.T) {
 		err = h.server.Get(t.Context(), client.ObjectKeyFromObject(old), new(corev1.Pod))
 		assert.True(t, apierrors.IsNotFound(err), "the warm Pod without a Pod Manifest is deleted")
 	})
+}
+
+// failContainer records a terminated Device container run on the warm Pod,
+// as the kubelet does after rc-kube wrote message and exited with exitCode.
+func (h *poolHarness) failContainer(pod *corev1.Pod, exitCode int32, message string) {
+	h.t.Helper()
+
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name:         podmanifest.DeviceContainerName,
+		RestartCount: 1,
+		LastTerminationState: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode, Message: message},
+		},
+	}}
+	require.NoError(h.t, h.server.Status().Update(h.t.Context(), pod))
+}
+
+// ROOT CAUSE:
+//
+// recycle deleted only terminal warm Pods and Pods whose manifest drifted
+// from the plan. A Device Pod restarts on failure, so a warm Pod whose
+// required device Module failed at Start (for example on an empty lifecycle
+// token file) stayed Running in CrashLoopBackOff with a matching manifest.
+// The pool counted it as a replica and never created another, so it stayed
+// at zero Ready replicas.
+//
+// recycle now replaces a warm Pod whose Device container last exited
+// non-zero with a Module table that names the required Module that ended
+// the run, as the WorkspaceWarmPool does (decision R10 of the Pod Modules
+// design).
+func TestDeviceWarmPoolRecycleModuleFailure(t *testing.T) {
+	t.Parallel()
+
+	// deviceModule is the name of the device Module in the Module table.
+	const deviceModule = "device"
+
+	failure := &podmanifest.ModuleReport{
+		Cause: deviceModule,
+		Modules: []podmanifest.ModuleStatus{
+			{
+				Name:    deviceModule,
+				State:   podmanifest.ModuleFailed,
+				Reason:  podmanifest.ReasonStartFailed,
+				Message: "read lifecycle token file: token file is empty",
+			},
+		},
+	}
+	clean := &podmanifest.ModuleReport{
+		Modules: []podmanifest.ModuleStatus{
+			{
+				Name:  deviceModule,
+				State: podmanifest.ModuleRunning,
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		name     string
+		exitCode int32
+		message  string
+		replaced bool
+	}{
+		{
+			name:     "replaces a warm Pod whose device Module failed",
+			exitCode: 2,
+			message:  string(failure.EncodeTerminationMessage()),
+			replaced: true,
+		},
+		{
+			name:     "keeps a warm Pod whose rc-kube stopped cleanly",
+			exitCode: 0,
+			message:  string(clean.EncodeTerminationMessage()),
+		},
+		{
+			name:     "keeps a warm Pod whose termination message is a log tail",
+			exitCode: 1,
+			message:  "panic: runtime error",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newPoolHarness(t, 1, sampleDeviceDefinition())
+			h.r.RCKubeImage = "registry.example.com/rc/rc-kube:test"
+			h.reconcile()
+
+			pods := h.availablePods()
+			require.Len(t, pods, 1)
+
+			first := pods[0]
+			h.failContainer(&first, tc.exitCode, tc.message)
+			h.reconcile()
+
+			pods = h.availablePods()
+			require.Len(t, pods, 1, "the pool keeps spec.replicas warm Pods")
+
+			if tc.replaced {
+				assert.NotEqual(t, first.Name, pods[0].Name, "the failed warm Pod is replaced")
+			} else {
+				assert.Equal(t, first.Name, pods[0].Name, "the warm Pod is kept")
+			}
+		})
+	}
 }

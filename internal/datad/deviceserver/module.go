@@ -204,10 +204,11 @@ func (m *Module) Serve(ctx context.Context) error {
 
 // Stop stops the gRPC servers first, so no Start or hardware RPC races the
 // guest teardown, then stops the guest. Each step is bounded by the device
-// shutdown timeout.
+// shutdown timeout; a gRPC server that does not stop gracefully gets one
+// more timeout to stop by force.
 func (m *Module) Stop(ctx context.Context) error {
-	stopGRPCServer(m.hardware)
-	stopGRPCServer(m.lifecycle)
+	stopGRPCServer(m.hardware, shutdownTimeout)
+	stopGRPCServer(m.lifecycle, shutdownTimeout)
 
 	// A server that never served leaves its listener open.
 	for _, listener := range []net.Listener{m.hardwareListener, m.lifecycleListener} {
@@ -280,7 +281,19 @@ func describeServeError(err error) error {
 	return err
 }
 
-func stopGRPCServer(srv *grpc.Server) {
+// stopGRPCServer stops srv gracefully, forces it to stop after timeout, and
+// returns after at most a second timeout.
+//
+// NOTICE: grpc-go's Stop and GracefulStop both wait for every accepted
+// connection to finish its HTTP/2 handshake, which only the server's
+// connection timeout bounds (120 seconds by default). A client that connects
+// and sends nothing would hold the Module stop past the Runner deadline, so
+// Stop runs in the background and this function stops waiting for it.
+// Reference: `Server.stop` waits on `serveWG`, and `handleRawConn` holds it
+// while `NewServerTransport` reads the client preface, in
+// https://github.com/grpc/grpc-go/blob/v1.86.0/server.go#L1003-L1030 and
+// https://github.com/grpc/grpc-go/blob/v1.86.0/server.go#L1690-L1700
+func stopGRPCServer(srv *grpc.Server, timeout time.Duration) {
 	if srv == nil {
 		return
 	}
@@ -291,13 +304,21 @@ func stopGRPCServer(srv *grpc.Server) {
 		close(done)
 	}()
 
-	timer := time.NewTimer(shutdownTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
 	select {
 	case <-done:
+		return
 	case <-timer.C:
-		srv.Stop()
-		<-done
+	}
+
+	go srv.Stop()
+
+	timer.Reset(timeout)
+
+	select {
+	case <-done:
+	case <-timer.C:
 	}
 }

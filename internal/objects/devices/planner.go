@@ -79,9 +79,9 @@ func WithCurrent(current runtimedefinition.Current) PlanOption {
 // build its Pod, in one pure pass. A spec that cannot be planned returns a
 // *Rejection; any other error is a programming or encoding failure.
 func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput, opts ...PlanOption) (*RuntimePlan, error) {
-	var o planOptions
+	var planOpts planOptions
 	for _, opt := range opts {
-		opt(&o)
+		opt(&planOpts)
 	}
 
 	cfg, err := snapshot.Resolved().ForDevice(in)
@@ -97,7 +97,12 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput,
 		return nil, reject(reason, err.Error())
 	}
 
-	decision := resolveRuntimeDefinition(in, cfg, o.current)
+	settingsDigest, err := computeSettingsDigest(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("compute Device manifest settings digest: %w", err)
+	}
+
+	decision := resolveRuntimeDefinition(in, cfg, settingsDigest, planOpts.current)
 	if !decision.Resolved() {
 		rejection := reject(decision.Rejection.Reason, decision.Rejection.String())
 		rejection.Candidates = decision.Candidates
@@ -148,9 +153,11 @@ func PlanRuntime(snapshot *managerconfig.Snapshot, in managerconfig.DeviceInput,
 // applies to a Device or DeviceWarmPool replica through the same resolver as
 // Workspaces. Devices request only the gpu Feature, and only when they ask
 // for a GPU: they run no Docker daemon and mount no Data Plane identity.
+// settingsDigest covers the Device entry of the Pod Manifest.
 func resolveRuntimeDefinition(
 	in managerconfig.DeviceInput,
 	cfg *managerconfig.ResolvedDeviceConfig,
+	settingsDigest string,
 	current runtimedefinition.Current,
 ) runtimedefinition.Decision {
 	ctx := cfg.RuntimeContext
@@ -172,6 +179,7 @@ func resolveRuntimeDefinition(
 		HasResourceClaims: ctx.HasResourceClaims,
 		Scheduling:        cfg.Pod,
 		SchedulingPath:    spec.Child("pod"),
+		SettingsDigest:    settingsDigest,
 	}
 
 	if ctx.HasGPU {

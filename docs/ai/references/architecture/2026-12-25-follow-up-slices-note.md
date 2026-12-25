@@ -61,8 +61,6 @@ Workspace condition, Module health streams, and replacing `bo` with
 
 From the Device Module "As built" note (section 9 of the Pod Modules design):
 
-- **Warm pool replacement:** a DeviceWarmPool keeps a warm Pod whose required
-  Module failed. WorkspaceWarmPool replaces such Pods (decision R10).
 - **Diagnosis:** the Device controller only appends one Module line to the
   not-Ready message. Workspaces get a full Pod diagnosis.
 - **KVM Probe:** the `device` Module has no Probe, so a node without KVM shows

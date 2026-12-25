@@ -257,6 +257,50 @@ func TestBuildDevicePod(t *testing.T) {
 
 		assert.True(t, hasRCKubeVol, "expected rc-kube-bin OCI ImageVolume to be attached")
 	})
+
+	// ROOT CAUSE:
+	//
+	// NewManifest filled only the Device entry, also when the resolved plan
+	// enabled the gpu Feature. A GPU Device recorded gpu in
+	// status.runtime.features, but its Pod Manifest had no gpu entry, so
+	// EnabledFeatures() was empty, against the one-to-one rule of section 7
+	// of the Pod Modules design.
+	//
+	// NewManifest now adds a gpu entry with the decided mode.
+	t.Run("renders one manifest entry per enabled Feature", func(t *testing.T) {
+		t.Parallel()
+
+		def := sampleDeviceDefinition()
+		def.Spec.Defaults.GPU = &devicesv1alpha1.DeviceGPU{Count: 1}
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{
+			GPU: managerconfig.GPUConfig{
+				Mode: managerconfig.GPUModeDRA,
+				DRA: &managerconfig.GPUDRAConfig{
+					DeviceClassName: "vgpu.example.com",
+				},
+			},
+			Runtime: managerconfig.RuntimeConfig{RCKubeImage: testRCKubeImage},
+		}, nil, "")
+		require.NoError(t, err)
+
+		plan, err := PlanRuntime(store.Current(), managerconfig.DeviceInput{
+			Definition: def,
+			Device: &devicesv1alpha1.Device{
+				Namespace: testNamespace,
+				Name:      testDeviceOne,
+			},
+		})
+		require.NoError(t, err)
+
+		features := plan.Resolution.Runtime().Features
+		require.NotEmpty(t, features, "the plan enables the gpu Feature")
+
+		manifest := NewManifest(plan, true, false)
+		require.NotNil(t, manifest)
+		assert.Equal(t, features, manifest.EnabledFeatures())
+		require.Empty(t, manifest.Validate(nil))
+	})
 }
 
 // rcKubePlan plans the sample Device with an rc-kube image, so its Pod runs
@@ -343,6 +387,72 @@ func TestWarmPodMatchesPlan(t *testing.T) {
 		other.ResolvedDeviceConfig = &cfg
 
 		assert.False(t, WarmPodMatchesPlan(buildWarmPod(t, &other), plan))
+	})
+
+	// ROOT CAUSE:
+	//
+	// WarmPodMatchesPlan compared only the manifest fingerprint and the
+	// x86sim settings. A warm Pod whose manifest served the lifecycle
+	// listener on another port, read another token file, or did not
+	// auto-start matched, and the Device that claimed it then failed its
+	// lifecycle RPCs against the expected port.
+	//
+	// The matcher now compares the whole manifest, without the settings of a
+	// warm Pod (hardware listener and pause-when-ready).
+	t.Run("rejects a warm Pod whose lifecycle settings differ", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+
+		changes := map[string]func(device *podmanifest.Device){
+			"lifecycle listener": func(device *podmanifest.Device) {
+				device.InternalListen = ":44000"
+			},
+			"lifecycle token file": func(device *podmanifest.Device) {
+				device.InternalTokenFile = "/run/other/token"
+			},
+			"auto-start": func(device *podmanifest.Device) {
+				device.AutoStart = false
+				device.PauseWhenReady = false
+			},
+		}
+
+		for name, change := range changes {
+			pod := buildWarmPod(t, plan)
+			manifest, err := DecodeManifest(pod)
+			require.NoError(t, err)
+
+			change(manifest.Device)
+
+			encoded, err := podmanifest.Encode(manifest)
+			require.NoError(t, err)
+
+			pod.Spec.Containers[0].Args[1] = "--" + podmanifest.ManifestFlag + "=" + encoded
+
+			assert.False(t, WarmPodMatchesPlan(pod, plan), name)
+		}
+	})
+
+	t.Run("matches a warm Pod with its own hardware listener and pause-when-ready", func(t *testing.T) {
+		t.Parallel()
+
+		plan := rcKubePlan(t)
+		pod, err := BuildPod(
+			testNamespace,
+			"rc-device-claimed",
+			"rc-device-claimed-state",
+			"rc-device-claimed-internal-token",
+			"rc-device-claimed-token",
+			plan,
+			nil,
+			map[string]string{
+				AnnotationPoolKeyDigest: plan.PoolKeyDigest,
+			},
+			false,
+		)
+		require.NoError(t, err)
+
+		assert.True(t, WarmPodMatchesPlan(pod, plan))
 	})
 
 	t.Run("matches a Pod without a manifest when the plan renders none", func(t *testing.T) {

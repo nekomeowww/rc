@@ -156,8 +156,9 @@ type assertion:
 
 `ObserveFunc[S]` and `ActFunc[S]` turn a function into a handler with one
 step, for a phase that needs no dependencies. `Validate` checks that each
-handler has the steps its row needs, so a handler written for another state
-type fails when the controller starts.
+handler has the steps its row needs and holds no nil func or pointer, so a
+handler written for another state type, or a nil `ObserveFunc`, fails when
+the controller starts.
 
 - `Observe` always runs. It reads only, from the cache, and returns
   `reconcilex.Healthy`, `Unhealthy`, or `Unknown` with a reason and a message.

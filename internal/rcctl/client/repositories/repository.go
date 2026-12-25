@@ -7,7 +7,6 @@ import (
 	"io"
 	"time"
 
-	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,24 +17,15 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
-const bootstrapFailedReason = "BootstrapFailed"
-
-// storageFailureReasons are the StorageReady reasons that stay false until the
-// Repository spec or its cluster state changes. Other false reasons are
-// progress, such as provisioning or waiting for an old PVC to be deleted.
-var storageFailureReasons = set.Of[string](
-	"VolumeClaimConflict",
-	"StorageClassChangeUnsupported",
-	"VolumeShrinkUnsupported",
-	"CredentialNotFound",
-	bootstrapFailedReason,
-	"BootstrapJobConflict",
-)
-
-// storageFailure returns the Repository's error when condition reports a
-// failure that waiting cannot resolve.
-func storageFailure(condition *metav1.Condition) error {
-	if condition == nil || condition.Status != metav1.ConditionFalse || !storageFailureReasons.Contains(condition.Reason) {
+// storageFailure returns the Repository's error when its StorageReady
+// condition for the current generation reports a failure that waiting cannot
+// resolve. Other false reasons are progress, such as provisioning or waiting
+// for an old PVC to be deleted. A condition from an earlier generation is not
+// a failure: the controller has not yet observed the spec that may fix it.
+func storageFailure(repository *repositoriesv1alpha1.Repository) error {
+	condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.ObservedGeneration != repository.Generation ||
+		!repositoriesv1alpha1.RepositoryStorageReason(condition.Reason).BlocksSync() {
 		return nil
 	}
 
@@ -143,7 +133,7 @@ func (c *RepositoryClient) Wait(ctx context.Context, repository *repositoriesv1a
 			return false, nil
 		}
 
-		err = storageFailure(condition)
+		err = storageFailure(current)
 		if err != nil {
 			return false, err
 		}

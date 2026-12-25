@@ -22,6 +22,10 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
+// bootstrapFailedReason is the Ready reason of a Worktree whose bootstrap
+// checkout failed.
+const bootstrapFailedReason = "BootstrapFailed"
+
 // WorktreeAddRequest describes one independent child volume and Git checkout
 // request.
 type WorktreeAddRequest struct {

@@ -27,13 +27,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
-// StorageReady reasons that the Repository controller derives from the
-// RepositorySync that holds the Repository.
-const (
-	ReasonSyncRunning = "SyncRunning"
-	ReasonSyncFailed  = "SyncFailed"
-)
-
 // SetStorageReady records a checkout or sync result of generation on
 // repository and reports whether status changed. A result for another
 // generation changes nothing, so a late result cannot describe a newer spec.
@@ -43,7 +36,8 @@ func SetStorageReady(
 	repository *repositoriesv1alpha1.Repository,
 	generation int64,
 	status metav1.ConditionStatus,
-	reason, message, claimName string,
+	reason repositoriesv1alpha1.RepositoryStorageReason,
+	message, claimName string,
 	lastUpdatedAt *metav1.Time,
 ) bool {
 	if repository.Generation != generation {
@@ -61,7 +55,7 @@ func SetStorageReady(
 		repository.Status.LastUpdatedAt = lastUpdatedAt.DeepCopy()
 	}
 
-	conditions.Set(&repository.Status.Conditions, generation, repositoriesv1alpha1.RepositoryConditionStorageReady, status, reason, message)
+	conditions.Set(&repository.Status.Conditions, generation, repositoriesv1alpha1.RepositoryConditionStorageReady, status, string(reason), message)
 
 	return !equality.Semantic.DeepEqual(*before, repository.Status)
 }

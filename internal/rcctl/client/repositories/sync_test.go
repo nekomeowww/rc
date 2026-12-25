@@ -94,7 +94,7 @@ func TestSyncStartFailsFastWithoutCreatingRequest(t *testing.T) {
 			message: `get Repository "source"`,
 		},
 		"failed bootstrap": {
-			objects: []client.Object{syncTestRepository(metav1.ConditionFalse, bootstrapFailedReason, "fatal: early EOF")},
+			objects: []client.Object{syncTestRepository(metav1.ConditionFalse, string(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed), "fatal: early EOF")},
 			message: "repository failed: fatal: early EOF",
 		},
 	} {
@@ -109,4 +109,31 @@ func TestSyncStartFailsFastWithoutCreatingRequest(t *testing.T) {
 			require.Empty(t, requests.Items, "a request that cannot run must not be left behind")
 		})
 	}
+}
+
+// ROOT CAUSE:
+//
+// storageFailure judged the StorageReady condition without its
+// ObservedGeneration, while the RepositorySync controller and volumeaccess
+// ignore a failure recorded for an older generation. After a spec fix bumped
+// the generation, `rcctl repo sync` still refused with the old failure, which
+// the controller would have admitted.
+//
+// storageFailure now reads the Repository and ignores a condition that does
+// not describe its current generation.
+func TestSyncStart(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates a request when the failure describes an older generation", func(t *testing.T) {
+		t.Parallel()
+
+		repository := syncTestRepository(metav1.ConditionFalse, string(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed), "fatal: early EOF")
+		repository.Generation = 2
+		repository.Status.Conditions[0].ObservedGeneration = 1
+		c := syncTestClient(t, repository)
+
+		request, err := (&SyncClient{Client: c}).Start(t.Context(), repositoryTestNamespace, repository.Name)
+		require.NoError(t, err)
+		require.NotNil(t, request)
+	})
 }

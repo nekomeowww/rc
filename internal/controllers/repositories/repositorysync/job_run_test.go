@@ -32,7 +32,6 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
-	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 )
 
 func repositoryCondition(t *testing.T, c client.Client, repository *repositoriesv1alpha1.Repository, conditionType string) *metav1.Condition {
@@ -76,7 +75,7 @@ func TestSyncParentStatus(t *testing.T) {
 		reconcileRepository(t, c, repository.Name)
 		storage := repositoryCondition(t, c, repository, repositoriesv1alpha1.RepositoryConditionStorageReady)
 		assert.Equal(t, metav1.ConditionFalse, storage.Status)
-		assert.Equal(t, repoobj.ReasonSyncRunning, storage.Reason)
+		assert.Equal(t, string(repositoriesv1alpha1.RepositoryStorageReasonSyncRunning), storage.Reason)
 		assert.Equal(t, metav1.ConditionFalse, repositoryCondition(t, c, repository, repositoriesv1alpha1.RepositoryConditionReady).Status, "Ready follows StorageReady")
 	})
 }

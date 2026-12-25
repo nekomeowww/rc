@@ -152,7 +152,7 @@ func TestRepositoryClientWaitReturnsBootstrapFailure(t *testing.T) {
 			Conditions: []metav1.Condition{{
 				Type:    repositoriesv1alpha1.RepositoryConditionStorageReady,
 				Status:  metav1.ConditionFalse,
-				Reason:  bootstrapFailedReason,
+				Reason:  string(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed),
 				Message: "remote rejected the request",
 			}},
 		},

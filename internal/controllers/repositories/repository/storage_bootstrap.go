@@ -48,7 +48,8 @@ func recordedResult(repository *repositoriesv1alpha1.Repository) bool {
 	switch {
 	case condition.Status == metav1.ConditionTrue:
 		return repository.Status.ObservedGeneration == repository.Generation
-	case condition.Reason == reasonBootstrapFailed, condition.Reason == reasonCredentialNotFound:
+	case condition.Reason == string(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed),
+		condition.Reason == string(repositoriesv1alpha1.RepositoryStorageReasonCredentialNotFound):
 		return true
 	default:
 		return false

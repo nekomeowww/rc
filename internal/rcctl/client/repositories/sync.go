@@ -30,7 +30,7 @@ func (c *SyncClient) Start(ctx context.Context, namespace, repository string) (*
 		return nil, fmt.Errorf("get Repository %q: %w", repository, err)
 	}
 
-	err = storageFailure(meta.FindStatusCondition(parent.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
+	err = storageFailure(parent)
 	if err != nil {
 		return nil, err
 	}

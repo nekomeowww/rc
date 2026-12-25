@@ -17,7 +17,6 @@ limitations under the License.
 package repositorysyncctrl
 
 import (
-	"golang.org/x/exp/collection/set"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,18 +37,6 @@ const (
 	reasonCredentialNotFound   = "CredentialNotFound"
 	reasonResultUnavailable    = "ResultUnavailable"
 	reasonSyncSucceeded        = "SyncSucceeded"
-)
-
-// failureReasons are the parent StorageReady reasons that stay false until
-// the Repository spec or its cluster state changes. A failed sync is not
-// one: a new request may retry it.
-var failureReasons = set.Of[string](
-	"VolumeClaimConflict",
-	"StorageClassChangeUnsupported",
-	"VolumeShrinkUnsupported",
-	"CredentialNotFound",
-	"BootstrapFailed",
-	"BootstrapJobConflict",
 )
 
 // SucceededPhase owns Succeeded: it admits the writer, runs the checkout Job once,
@@ -134,9 +121,10 @@ func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 	// retryable with a new request even though it made StorageReady false. A
 	// Repository that failed otherwise cannot become ready by waiting.
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
-	if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == repository.Generation && failureReasons.Contains(ready.Reason) {
+	if ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == repository.Generation &&
+		repositoriesv1alpha1.RepositoryStorageReason(ready.Reason).BlocksSync() {
 		detail := ready.Message
-		if ready.Reason == "BootstrapFailed" {
+		if ready.Reason == string(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed) {
 			detail = repoobj.CheckoutDiagnostic(detail)
 		}
 
@@ -151,7 +139,7 @@ func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if repository.Status.ObservedGeneration != repository.Generation || ready == nil || ready.ObservedGeneration != repository.Generation ||
-		(ready.Status != metav1.ConditionTrue && ready.Reason != repoobj.ReasonSyncFailed) || repository.Status.VolumeClaimName == "" {
+		(ready.Status != metav1.ConditionTrue && repositoriesv1alpha1.RepositoryStorageReason(ready.Reason) != repositoriesv1alpha1.RepositoryStorageReasonSyncFailed) || repository.Status.VolumeClaimName == "" {
 		return reconcilex.Unknown(reasonRepositoryNotReady, "Waiting for Repository bootstrap"), nil
 	}
 

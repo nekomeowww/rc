@@ -276,7 +276,7 @@ func TestSyncFailurePolicyFailNamesFailedSubmodules(t *testing.T) {
 	ready := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionFalse, ready.Status, "keep the ADR 0002 default")
-	require.Equal(t, repoobj.ReasonSyncFailed, ready.Reason)
+	require.Equal(t, string(repositoriesv1alpha1.RepositoryStorageReasonSyncFailed), ready.Reason)
 	require.Contains(t, ready.Message, "example-submodule at c545def", "replace the generic Job message")
 	require.Contains(t, ready.Message, "failurePolicy to Continue")
 	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionSubmodulesReady))
@@ -382,7 +382,7 @@ func TestDeletingSyncWaitsForItsPods(t *testing.T) {
 	require.False(t, busy)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
 	require.True(t, meta.IsStatusConditionFalse(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady))
-	require.Equal(t, repoobj.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+	require.Equal(t, string(repositoriesv1alpha1.RepositoryStorageReasonSyncFailed), meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 }
 
 func TestDeletingSyncCleansUpAfterRepositoryDeletion(t *testing.T) {
@@ -757,7 +757,7 @@ func TestWriteAhead(t *testing.T) {
 
 		reconcileRepository(t, c, repository.Name)
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(repository), repository))
-		assert.Equal(t, repoobj.ReasonSyncFailed, meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
+		assert.Equal(t, string(repositoriesv1alpha1.RepositoryStorageReasonSyncFailed), meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady).Reason)
 	})
 }
 

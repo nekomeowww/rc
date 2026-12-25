@@ -59,7 +59,7 @@ import (
 // the Repository, and only a deleting Repository reports DeletionBlocked.
 var Conditions = &reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.RepositoryConditionReady,
-	ReadyReason: reasonRepositoryReady,
+	ReadyReason: string(repositoriesv1alpha1.RepositoryStorageReasonRepositoryReady),
 	Types: []*reconcilex.ConditionType{
 		{Name: repositoriesv1alpha1.RepositoryConditionStorageReady, Polarity: reconcilex.TrueIsHealthy, CountsTowardReady: true},
 	},

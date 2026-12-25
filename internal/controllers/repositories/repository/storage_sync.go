@@ -34,7 +34,7 @@ import (
 // sync's own status: the sync never writes the Repository.
 type syncOutcome struct {
 	status  metav1.ConditionStatus
-	reason  string
+	reason  repositoriesv1alpha1.RepositoryStorageReason
 	message string
 	// lastUpdatedAt is the completion of a successful sync, or nil.
 	lastUpdatedAt *metav1.Time
@@ -81,7 +81,7 @@ func outcomeOf(repository *repositoriesv1alpha1.Repository, sync *repositoriesv1
 	case succeeded != nil && succeeded.Status == metav1.ConditionTrue:
 		return syncOutcome{
 			status:            metav1.ConditionTrue,
-			reason:            reasonRepositoryReady,
+			reason:            repositoriesv1alpha1.RepositoryStorageReasonRepositoryReady,
 			message:           "Repository synchronization completed",
 			lastUpdatedAt:     sync.Status.CompletedAt,
 			submodules:        true,
@@ -91,7 +91,7 @@ func outcomeOf(repository *repositoriesv1alpha1.Repository, sync *repositoriesv1
 	case succeeded != nil && succeeded.Status == metav1.ConditionFalse:
 		return syncOutcome{
 			status:            metav1.ConditionFalse,
-			reason:            repoobj.ReasonSyncFailed,
+			reason:            repositoriesv1alpha1.RepositoryStorageReasonSyncFailed,
 			message:           succeeded.Message,
 			submodules:        len(sync.Status.SubmoduleFailures) > 0,
 			submoduleFailures: sync.Status.SubmoduleFailures,
@@ -99,9 +99,9 @@ func outcomeOf(repository *repositoriesv1alpha1.Repository, sync *repositoriesv1
 		}, true
 	case !sync.DeletionTimestamp.IsZero():
 		// The deleted sync stops its Job; the release waits for its Pods.
-		return syncOutcome{status: metav1.ConditionFalse, reason: repoobj.ReasonSyncFailed, message: "Sync request was deleted", ended: true}, true
+		return syncOutcome{status: metav1.ConditionFalse, reason: repositoriesv1alpha1.RepositoryStorageReasonSyncFailed, message: "Sync request was deleted", ended: true}, true
 	default:
-		return syncOutcome{status: metav1.ConditionFalse, reason: repoobj.ReasonSyncRunning, message: "Repository synchronization is running"}, true
+		return syncOutcome{status: metav1.ConditionFalse, reason: repositoriesv1alpha1.RepositoryStorageReasonSyncRunning, message: "Repository synchronization is running"}, true
 	}
 }
 
@@ -156,15 +156,15 @@ func syncStorage(req *pass) (reconcilex.Observation, bool, error) {
 		return reconcilex.Observation{}, false, nil
 	}
 
-	switch recorded.Reason {
-	case repoobj.ReasonSyncFailed:
+	switch repositoriesv1alpha1.RepositoryStorageReason(recorded.Reason) {
+	case repositoriesv1alpha1.RepositoryStorageReasonSyncFailed:
 		// A failed sync left the volume partly reset: an older bootstrap
 		// result must not make it ready. A new sync may retry it.
 		return reconcilex.Observation{}, true, nil
-	case repoobj.ReasonSyncRunning:
+	case repositoriesv1alpha1.RepositoryStorageReasonSyncRunning:
 		// The sync lost its reservation without a recorded result, for
 		// example when it was removed without its finalizer.
-		return reconcilex.Unhealthy(repoobj.ReasonSyncFailed, "Sync ended before its result was recorded"), true, nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonSyncFailed, "Sync ended before its result was recorded"), true, nil
 	default:
 		return reconcilex.Observation{}, false, nil
 	}

@@ -40,22 +40,6 @@ import (
 // before it reads the Credential again.
 const credentialRetry = 30 * time.Second
 
-// Reasons of the StorageReady condition.
-const (
-	reasonPending                       = "Pending"
-	reasonProvisioning                  = "Provisioning"
-	reasonInitializing                  = "Initializing"
-	reasonExpanding                     = "Expanding"
-	reasonRepositoryReady               = "RepositoryReady"
-	reasonVolumeClaimTerminating        = "VolumeClaimTerminating"
-	reasonVolumeClaimConflict           = "VolumeClaimConflict"
-	reasonStorageClassChangeUnsupported = "StorageClassChangeUnsupported"
-	reasonVolumeShrinkUnsupported       = "VolumeShrinkUnsupported"
-	reasonCredentialNotFound            = "CredentialNotFound"
-	reasonBootstrapFailed               = "BootstrapFailed"
-	reasonBootstrapJobConflict          = "BootstrapJobConflict"
-)
-
 // StoragePhase owns StorageReady: the parent volume, its bootstrap checkout,
 // and the RepositorySync that resets it.
 type StoragePhase struct {
@@ -84,7 +68,7 @@ func (p *StoragePhase) Observe(req *pass) (reconcilex.Observation, error) {
 
 	recorded := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 	if recorded == nil || recorded.ObservedGeneration != repository.Generation {
-		return reconcilex.Unknown(reasonPending, "Parent volume has not been reconciled for the current spec"), nil
+		return reconcilex.Unknown(repositoriesv1alpha1.RepositoryStorageReasonPending, "Parent volume has not been reconciled for the current spec"), nil
 	}
 
 	switch recorded.Status {
@@ -137,9 +121,9 @@ func (p *StoragePhase) Act(req *pass) (reconcilex.Observation, error) {
 		// A Repository recreated right after deletion finds the previous
 		// parent volume still terminating; its deletion event starts the
 		// pass that creates a new one.
-		return reconcilex.Unhealthy(reasonVolumeClaimTerminating, "Waiting for the terminating PersistentVolumeClaim %s to be deleted", claimName), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonVolumeClaimTerminating, "Waiting for the terminating PersistentVolumeClaim %s to be deleted", claimName), nil
 	case volumeclaim.IsConflict(err):
-		return reconcilex.Unhealthy(reasonVolumeClaimConflict, "%s", err.Error()), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonVolumeClaimConflict, "%s", err.Error()), nil
 	case err != nil:
 		return reconcilex.Observation{}, fmt.Errorf("resolve parent PersistentVolumeClaim: %w", err)
 	}
@@ -160,18 +144,18 @@ func (p *StoragePhase) Act(req *pass) (reconcilex.Observation, error) {
 		logf.FromContext(req).Info("Created parent PersistentVolumeClaim", "name", claim.Name)
 		repository.Status.VolumeClaimName = claim.Name
 
-		return reconcilex.Unhealthy(reasonProvisioning, "Parent volume is provisioning"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonProvisioning, "Parent volume is provisioning"), nil
 	}
 
 	// The access gate compares the whole recorded status with the API before
 	// it admits a checkout, so a recovered claim name is recorded first.
 	if repository.Status.VolumeClaimName != claim.Name {
 		repository.Status.VolumeClaimName = claim.Name
-		return reconcilex.Unhealthy(reasonProvisioning, "Recovered existing parent volume"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonProvisioning, "Recovered existing parent volume"), nil
 	}
 
 	if claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != repository.Spec.Storage.StorageClassName {
-		return reconcilex.Unhealthy(reasonStorageClassChangeUnsupported, "Changing storageClassName on an existing Repository is not supported"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonStorageClassChangeUnsupported, "Changing storageClassName on an existing Repository is not supported"), nil
 	}
 
 	resized, observation, err := resize(req, claim)
@@ -227,7 +211,7 @@ func resize(req *pass, claim *corev1.PersistentVolumeClaim) (bool, reconcilex.Ob
 
 	switch desired.Cmp(current) {
 	case -1:
-		return true, reconcilex.Unhealthy(reasonVolumeShrinkUnsupported, "Shrinking a Repository volume is not supported"), nil
+		return true, reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonVolumeShrinkUnsupported, "Shrinking a Repository volume is not supported"), nil
 	case 1:
 		next := claim.DeepCopy()
 		next.Spec.Resources.Requests[corev1.ResourceStorage] = desired
@@ -242,7 +226,7 @@ func resize(req *pass, claim *corev1.PersistentVolumeClaim) (bool, reconcilex.Ob
 			return true, reconcilex.Observation{}, fmt.Errorf("expand parent PersistentVolumeClaim: %w", err)
 		}
 
-		return true, reconcilex.Unhealthy(reasonExpanding, "Parent volume is expanding"), nil
+		return true, reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonExpanding, "Parent volume is expanding"), nil
 	default:
 		return false, reconcilex.Observation{}, nil
 	}
@@ -264,7 +248,7 @@ func (p *StoragePhase) bootstrap(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if !metav1.IsControlledBy(job, repository) {
-		return reconcilex.Unhealthy(reasonBootstrapJobConflict, "A bootstrap Job with the expected name is not owned by this Repository"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonBootstrapJobConflict, "A bootstrap Job with the expected name is not owned by this Repository"), nil
 	}
 
 	if repoobj.JobFinished(job) {
@@ -293,7 +277,7 @@ func (p *StoragePhase) bootstrap(req *pass) (reconcilex.Observation, error) {
 			repoobj.SetSubmodulesReady(repository, repository.Generation, result.SubmoduleFailures)
 		}
 
-		return reconcilex.Unhealthy(reasonBootstrapFailed, "%s", repoobj.CheckoutFailureMessage(job, result)), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed, "%s", repoobj.CheckoutFailureMessage(job, result)), nil
 	}
 
 	if condition := repoobj.JobCondition(job, batchv1.JobComplete); condition != nil && condition.Status == corev1.ConditionTrue {
@@ -305,7 +289,7 @@ func (p *StoragePhase) bootstrap(req *pass) (reconcilex.Observation, error) {
 			repository.Status.LastUpdatedAt = job.Status.CompletionTime.DeepCopy()
 		}
 
-		return reconcilex.Healthy(reasonRepositoryReady, "Repository Git content is ready"), nil
+		return reconcilex.Healthy(repositoriesv1alpha1.RepositoryStorageReasonRepositoryReady, "Repository Git content is ready"), nil
 	}
 
 	message := "Repository bootstrap Job is running"
@@ -316,7 +300,7 @@ func (p *StoragePhase) bootstrap(req *pass) (reconcilex.Observation, error) {
 		}
 	}
 
-	return reconcilex.Unhealthy(reasonInitializing, "%s", message), nil
+	return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonInitializing, "%s", message), nil
 }
 
 // startBootstrap admits the bootstrap as the Repository's writer and
@@ -336,7 +320,7 @@ func (p *StoragePhase) startBootstrap(req *pass) (reconcilex.Observation, error)
 		// Credential is found by retrying after credentialRetry.
 		req.RequeueAt(req.Now().Add(credentialRetry))
 
-		return reconcilex.Unhealthy(reasonCredentialNotFound, "Referenced Credential does not exist"), nil
+		return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonCredentialNotFound, "Referenced Credential does not exist"), nil
 	}
 
 	admission, err := req.gate().Acquire(req, req.persisted, req.holder, false)
@@ -353,7 +337,7 @@ func (p *StoragePhase) startBootstrap(req *pass) (reconcilex.Observation, error)
 		return reconcilex.Observation{}, fmt.Errorf("create Repository bootstrap Job: %w", err)
 	}
 
-	return reconcilex.Unhealthy(reasonInitializing, "Repository bootstrap Job is running"), nil
+	return reconcilex.Unhealthy(repositoriesv1alpha1.RepositoryStorageReasonInitializing, "Repository bootstrap Job is running"), nil
 }
 
 // recordedBootstrapFailure reports whether StorageReady records a failed
@@ -361,7 +345,7 @@ func (p *StoragePhase) startBootstrap(req *pass) (reconcilex.Observation, error)
 func recordedBootstrapFailure(repository *repositoriesv1alpha1.Repository) bool {
 	condition := meta.FindStatusCondition(repository.Status.Conditions, repositoriesv1alpha1.RepositoryConditionStorageReady)
 
-	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == reasonBootstrapFailed &&
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == string(repositoriesv1alpha1.RepositoryStorageReasonBootstrapFailed) &&
 		condition.ObservedGeneration == repository.Generation
 }
 

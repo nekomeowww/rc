@@ -57,16 +57,22 @@ var conditions = &reconcilex.ConditionSet{
 }
 
 // Table returns the AgentCredential condition set and phase table.
-func Table() *reconcilex.Controller[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]] {
+func Table() (*reconcilex.Controller[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]], error) {
+	secretsReady, err := secretsready.NewPhase[*configsv1alpha1.AgentCredential]()(secretsready.NewPhaseParams{})
+	if err != nil {
+		return nil, err
+	}
+
 	return reconcilex.NewController[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]](
 		conditions,
 		func(c *configsv1alpha1.AgentCredential) *[]metav1.Condition { return &c.Status.Conditions },
 		secretsready.NewState(secretRefs),
 		[]*reconcilex.Phase[*secretsready.State[*configsv1alpha1.AgentCredential]]{
-			// secrets_ready.go: SecretsReady; labels referenced Secrets for the cache.
-			secretsReadyPhase,
+			// SecretsReady observes the referenced Secrets in the cache and
+			// labels the ones without the rc cache label.
+			{Owns: configsv1alpha1.CredentialConditionSecretsReady, Handler: secretsReady},
 		},
-	)
+	), nil
 }
 
 // Reconciler reconciles AgentCredentials.
@@ -76,7 +82,12 @@ type Reconciler struct {
 
 // New checks the phase table and returns the Reconciler.
 func New(kube *reconcilex.Kube, opts ...reconcilex.Option) (*Reconciler, error) {
-	runner, err := reconcilex.New(Name, kube, Table(), opts...)
+	table, err := Table()
+	if err != nil {
+		return nil, err
+	}
+
+	runner, err := reconcilex.New(Name, kube, table, opts...)
 	if err != nil {
 		return nil, err
 	}

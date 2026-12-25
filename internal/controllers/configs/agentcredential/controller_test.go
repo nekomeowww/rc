@@ -73,7 +73,9 @@ func TestTable(t *testing.T) {
 	t.Run("passes the phase table check", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, agentcredentialctrl.Table().Validate())
+		table, err := agentcredentialctrl.Table()
+		require.NoError(t, err)
+		require.NoError(t, table.Validate())
 	})
 }
 

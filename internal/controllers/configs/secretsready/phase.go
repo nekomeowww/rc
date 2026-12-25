@@ -62,17 +62,22 @@ func NewState[T client.Object](refsOf func(T) []configsv1alpha1.SecretKeyReferen
 	}
 }
 
-// Phase returns the SecretsReady phase. Observe reads the referenced Secrets
-// from the cache; Act labels the ones the cache label is missing from.
-func Phase[T client.Object]() *reconcilex.Phase[*State[T]] {
-	return &reconcilex.Phase[*State[T]]{
-		Owns:    configsv1alpha1.CredentialConditionSecretsReady,
-		Observe: observeSecrets[T],
-		Act:     labelSecrets[T],
+// Phase is the handler of the SecretsReady phase. Observe reads the
+// referenced Secrets from the cache; Act labels the ones the cache label is
+// missing from.
+type Phase[T client.Object] struct{}
+
+// NewPhaseParams are the dependencies of Phase: it has none.
+type NewPhaseParams struct{}
+
+// NewPhase returns the constructor of Phase.
+func NewPhase[T client.Object]() func(NewPhaseParams) (*Phase[T], error) {
+	return func(NewPhaseParams) (*Phase[T], error) {
+		return &Phase[T]{}, nil
 	}
 }
 
-func observeSecrets[T client.Object](s *State[T]) (reconcilex.Observation, error) {
+func (p *Phase[T]) Observe(s *State[T]) (reconcilex.Observation, error) {
 	secrets := make(map[string]*corev1.Secret)
 
 	for _, name := range configobj.SecretNames(s.refs) {
@@ -105,10 +110,10 @@ func observe(review configobj.SecretReview) reconcilex.Observation {
 	}
 }
 
-// labelSecrets adds the cache label to the referenced Secrets that lack it. A Secret
+// Act adds the cache label to the referenced Secrets that lack it. A Secret
 // missing from the cache may only be missing from a label-filtered cache, so
 // it is read once from the API server.
-func labelSecrets[T client.Object](state *State[T]) (reconcilex.Observation, error) {
+func (p *Phase[T]) Act(state *State[T]) (reconcilex.Observation, error) {
 	review := state.review
 
 	if review.IsReady() {

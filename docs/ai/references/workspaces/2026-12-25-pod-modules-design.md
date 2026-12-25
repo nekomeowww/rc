@@ -616,6 +616,39 @@ Nothing else changes. Given `--features` (the JSON of
   Workspace, and with a GPU claim on a host without device nodes, which must
   report `CapabilityMissing`.
 - Done when: `docker-lazy` is a thin wrapper over the host.
+- As built:
+  - The Docker sidecar runs `rc-kube run --container=docker
+    --manifest=... -- <dockerd command>`. `docker-lazy` is removed, not
+    wrapped: nothing rendered it once the sidecar switched. Eager and lazy
+    dockerd both go through the `docker` Module; lazy is the `lazy` field of
+    the Docker entry (R4).
+  - The Docker entry of the Pod Manifest carries `mode` (the Docker mode the
+    runtime plan decided), `lazy`, `socket`, `daemonSocket` and `group`
+    (lazy only), `dataRoot` and `blockVolume`, and `gpu`. `Decode` rejects
+    an entry that does not validate.
+  - There is no `docker-block` Module. Only the mount-docker-data sidecar
+    holds the raw device; the docker sidecar sees a mounted ext4 file
+    system. The `docker` Module Probe checks that `dataRoot` is a mount of a
+    block device (`block-mount` Probe) when `blockVolume` is set.
+  - `gpu-cdi` runs only when the entry has `gpu`, which the manager sets
+    only when the GPU reaches the sidecar through a DRA claim. Extended
+    resource GPUs are attached to the runtime container only, so the docker
+    sidecar no longer writes a CDI spec for them. A failed or empty
+    `EnsureSpec` fails `gpu-cdi`, which blocks `docker`.
+  - `docker` uses `AfterRunning: FailureReported`: a dockerd crash after
+    Running makes the Module `Failed` (reason `Exited`) until a restart
+    with bounded backoff (1s doubling to 30s) brings it back. A first eager
+    start that fails is a Start failure and ends the run.
+  - The Module table of the docker sidecar is served on its own local
+    socket by `rc-kube run`, which answers only `ping` and `modules`; it is
+    not a Module.
+  - The mode Probes include the cgroup v2 Probe. A Kata guest that mounts
+    cgroup v1 fails it, so check the guest cgroup version before enabling
+    Docker on Kata.
+  - No `NewFormatBlockContainer`: nothing renders `format-block` since the
+    mount-docker-data sidecar replaced that init container.
+  - RendererVersion is 2 (R9). The kind e2e does not cover the GPU claim
+    case: Kind has no DRA driver.
 
 ### M4: Device Module
 

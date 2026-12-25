@@ -72,9 +72,11 @@ func finalize(req *worktreePass) (bool, error) {
 
 	// Cleanup resolves the same identity as provisioning, including a claim
 	// created before its name was recorded. Absence at the default name
-	// does not prove the selected claim is gone.
+	// does not prove the selected claim is gone. A claim at that name that
+	// this Worktree does not control is not an error here: cleanup goes on,
+	// and the live read below leaves such a claim alone.
 	claimName, _, err := volumeclaim.Resolve(req, req.Kube().Client(), worktree, volumeclaim.Worktree, 0, worktree.Status.VolumeClaimName)
-	if err != nil && claimName == "" {
+	if err != nil && !volumeclaim.IsConflict(err) {
 		return false, fmt.Errorf("resolve Worktree PersistentVolumeClaim: %w", err)
 	}
 

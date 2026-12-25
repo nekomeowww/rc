@@ -73,7 +73,7 @@ func (p *CheckoutPhase) Observe(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Healthy(reasonCheckoutReady, "Child volume and isolated Git checkout are ready"), nil
 	}
 
-	return recorded(worktree, repositoriesv1alpha1.WorktreeConditionCheckoutReady), nil
+	return recorded(worktree, repositoriesv1alpha1.WorktreeConditionCheckoutReady, reconcilex.TrueIsHealthy), nil
 }
 
 // checkedOut reports a recorded checkout. The checkout runs once per

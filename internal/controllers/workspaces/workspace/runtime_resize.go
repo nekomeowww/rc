@@ -17,6 +17,8 @@ limitations under the License.
 package workspacectrl
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -48,16 +50,18 @@ func (p *ResourcesResizingPhase) Observe(state *workspaceState) (reconcilex.Obse
 
 	case plan != nil && plan.ResourcesResizingChecked:
 		raw.Status.AllocatedResources = plan.AllocatedResources
-		return observationOf(plan.ResourcesResizing, false, reasonNotResizing, "Workspace runtime Pod resources match the spec"), nil
+		return resizingObservation(plan.ResourcesResizing, "Workspace runtime Pod resources match the spec"), nil
 	}
 
-	return state.recordedOrHealthy(workspacesv1alpha1.WorkspaceConditionResourcesResizing, "Workspace runtime Pod resources match the spec"), nil
+	return resizingObservation(state.recordedCondition(workspacesv1alpha1.WorkspaceConditionResourcesResizing), "Workspace runtime Pod resources match the spec"), nil
 }
 
-func (s *workspaceState) recordedOrHealthy(condType, healthyMessage string) reconcilex.Observation {
-	if recorded := s.recordedCondition(condType); recorded != nil {
-		return observationOf(recorded, false, recorded.Reason, recorded.Message)
+// resizingObservation reports cond, a resizing condition that is healthy when
+// False, or that nothing resizes, with idleMessage, when cond is nil.
+func resizingObservation(cond *metav1.Condition, idleMessage string) reconcilex.Observation {
+	if obs, ok := reconcilex.NewObservationFromCondition(cond, reconcilex.FalseIsHealthy); ok {
+		return obs
 	}
 
-	return reconcilex.Healthy(reasonNotResizing, "%s", healthyMessage)
+	return reconcilex.Healthy(reasonNotResizing, "%s", idleMessage)
 }

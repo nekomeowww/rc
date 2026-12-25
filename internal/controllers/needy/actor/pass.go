@@ -156,17 +156,18 @@ func (s *pass) fail(reason, format string, args ...any) reconcilex.Observation {
 }
 
 // recorded returns the observation an ended Actor recorded for condType. An
-// ended Actor's start conditions no longer change.
+// ended Actor's start conditions no longer change, so a recorded Unknown is
+// reported as Unhealthy: nothing will resolve it.
 func (s *pass) recorded(condType string) reconcilex.Observation {
-	c := meta.FindStatusCondition(s.Object().Status.Conditions, condType)
+	observation, ok := reconcilex.NewObservationFromCondition(meta.FindStatusCondition(s.Object().Status.Conditions, condType), reconcilex.TrueIsHealthy)
 
 	switch {
-	case c == nil:
+	case !ok:
 		return reconcilex.Unhealthy(workspacesv1alpha1.ActorReasonEnded, "The Actor has ended")
-	case c.Status == metav1.ConditionTrue:
-		return reconcilex.Healthy(c.Reason, "%s", c.Message)
+	case observation.IsHealthy():
+		return observation
 	default:
-		return reconcilex.Unhealthy(c.Reason, "%s", c.Message)
+		return reconcilex.Unhealthy(observation.Reason(), "%s", observation.Message())
 	}
 }
 

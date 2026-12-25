@@ -85,17 +85,5 @@ func originalPodKey(process *workspacesv1alpha1.WorkspaceExec) client.ObjectKey 
 // keptObservation reports a condition stored by an earlier pass again, so a
 // finished WorkspaceExec keeps the conditions it ended with.
 func keptObservation(conds []metav1.Condition, conditionType string) (reconcilex.Observation, bool) {
-	stored := meta.FindStatusCondition(conds, conditionType)
-	if stored == nil {
-		return reconcilex.Observation{}, false
-	}
-
-	switch stored.Status {
-	case metav1.ConditionTrue:
-		return reconcilex.Healthy(stored.Reason, "%s", stored.Message), true
-	case metav1.ConditionFalse:
-		return reconcilex.Unhealthy(stored.Reason, "%s", stored.Message), true
-	default:
-		return reconcilex.Unknown(stored.Reason, "%s", stored.Message), true
-	}
+	return reconcilex.NewObservationFromCondition(meta.FindStatusCondition(conds, conditionType), reconcilex.TrueIsHealthy)
 }

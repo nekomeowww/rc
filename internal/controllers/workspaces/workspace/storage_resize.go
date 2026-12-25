@@ -39,8 +39,8 @@ func NewStorageResizingPhase() func(NewStorageResizingPhaseParams) (*StorageResi
 func (p *StorageResizingPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	plan := state.ws.Plan
 	if plan != nil && plan.StorageResizingEvaluated {
-		return observationOf(plan.StorageResizing, false, reasonNotResizing, "Workspace home volume matches the requested size"), nil
+		return resizingObservation(plan.StorageResizing, "Workspace home volume matches the requested size"), nil
 	}
 
-	return state.recordedOrHealthy(workspacesv1alpha1.WorkspaceConditionStorageResizing, "Workspace home volume matches the requested size"), nil
+	return resizingObservation(state.recordedCondition(workspacesv1alpha1.WorkspaceConditionStorageResizing), "Workspace home volume matches the requested size"), nil
 }

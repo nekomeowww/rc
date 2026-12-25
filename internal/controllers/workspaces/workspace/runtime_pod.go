@@ -331,12 +331,10 @@ func (p *RuntimePhase) createRuntimePod(state *workspaceState) (reconcilex.Obser
 // recordedRuntimeObservation repeats the persisted RuntimeReady condition,
 // for a pass that waits on a backoff without new information.
 func (s *workspaceState) recordedRuntimeObservation() reconcilex.Observation {
-	recorded := s.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
-	if recorded == nil {
-		return reconcilex.Observation{}
-	}
+	// Without a recorded condition, the zero Observation keeps what Observe saw.
+	recorded, _ := reconcilex.NewObservationFromCondition(s.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady), reconcilex.TrueIsHealthy)
 
-	return observationOf(recorded, true, recorded.Reason, recorded.Message)
+	return recorded
 }
 
 func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observation, error) {

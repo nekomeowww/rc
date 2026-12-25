@@ -65,23 +65,18 @@ func NewVolumePhase() func(NewVolumePhaseParams) (*VolumePhase, error) {
 // Observe reports the recorded VolumeReady. Act re-derives it; an Act
 // that waits for an event keeps this.
 func (p *VolumePhase) Observe(req *pass) (reconcilex.Observation, error) {
-	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionVolumeReady), nil
+	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionVolumeReady, reconcilex.TrueIsHealthy), nil
 }
 
-// recorded returns the condition recorded on worktree as an observation.
-func recorded(worktree *repositoriesv1alpha1.Worktree, conditionType string) reconcilex.Observation {
-	condition := meta.FindStatusCondition(worktree.Status.Conditions, conditionType)
-
-	switch {
-	case condition == nil:
+// recorded returns the condition recorded on worktree as an observation,
+// read with polarity, or Unknown when worktree has not recorded it.
+func recorded(worktree *repositoriesv1alpha1.Worktree, conditionType string, polarity reconcilex.Polarity) reconcilex.Observation {
+	observation, ok := reconcilex.NewObservationFromCondition(meta.FindStatusCondition(worktree.Status.Conditions, conditionType), polarity)
+	if !ok {
 		return reconcilex.Unknown(reasonPending, "Condition %s has not been reconciled", conditionType)
-	case condition.Status == metav1.ConditionTrue:
-		return reconcilex.Healthy(condition.Reason, "%s", condition.Message)
-	case condition.Status == metav1.ConditionFalse:
-		return reconcilex.Unhealthy(condition.Reason, "%s", condition.Message)
-	default:
-		return reconcilex.Unknown(condition.Reason, "%s", condition.Message)
 	}
+
+	return observation
 }
 
 // Act converges the child volume: it clones the Repository once,

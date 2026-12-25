@@ -47,8 +47,8 @@ func NewOutdatedPhase() func(NewOutdatedPhaseParams) (*OutdatedPhase, error) {
 // it.
 func (p *OutdatedPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.planned {
-		if recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionOutdated); recorded != nil {
-			return observationOf(recorded, false, recorded.Reason, recorded.Message), nil
+		if recorded, ok := reconcilex.NewObservationFromCondition(state.recordedCondition(workspacesv1alpha1.WorkspaceConditionOutdated), reconcilex.FalseIsHealthy); ok {
+			return recorded, nil
 		}
 
 		return reconcilex.Unknown(reconcilex.ReasonNotObserved, "Waiting for the Workspace plan"), nil

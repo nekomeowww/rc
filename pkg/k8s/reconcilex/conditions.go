@@ -331,6 +331,34 @@ func Unknown[R ~string](reason R, format string, args ...any) Observation {
 	}
 }
 
+// NewObservationFromCondition returns the observation that cond records, read
+// with polarity: the status polarity calls healthy is Healthy, the other of
+// True and False is Unhealthy, and any other status is Unknown. The reason and
+// message are kept as they are. It reports false, with the zero Observation,
+// when cond is nil, so the caller decides what an absent condition means.
+//
+// Use it to repeat a condition an earlier pass recorded, or one a domain
+// package computed, as the observation of a phase.
+func NewObservationFromCondition(cond *metav1.Condition, polarity Polarity) (Observation, bool) {
+	if cond == nil {
+		return Observation{}, false
+	}
+
+	healthyStatus := metav1.ConditionTrue
+	if polarity == FalseIsHealthy {
+		healthyStatus = metav1.ConditionFalse
+	}
+
+	switch cond.Status {
+	case healthyStatus:
+		return Healthy(cond.Reason, "%s", cond.Message), true
+	case metav1.ConditionTrue, metav1.ConditionFalse:
+		return Unhealthy(cond.Reason, "%s", cond.Message), true
+	default:
+		return Unknown(cond.Reason, "%s", cond.Message), true
+	}
+}
+
 // IsZero reports whether o is the zero Observation.
 func (o Observation) IsZero() bool {
 	return o.health == healthUnset

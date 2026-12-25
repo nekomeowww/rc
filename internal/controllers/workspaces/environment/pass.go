@@ -134,17 +134,10 @@ func (pass *environmentPass) ownedEditor() *corev1.Pod {
 // keep reports the condition condType as status has it, for a phase that
 // does not act in this pass, or fallback when status has none.
 func (pass *environmentPass) keep(condType string, fallback reconcilex.Observation) reconcilex.Observation {
-	cond := meta.FindStatusCondition(pass.Object().Status.Conditions, condType)
-	if cond == nil {
+	kept, ok := reconcilex.NewObservationFromCondition(meta.FindStatusCondition(pass.Object().Status.Conditions, condType), reconcilex.TrueIsHealthy)
+	if !ok {
 		return fallback
 	}
 
-	switch cond.Status {
-	case metav1.ConditionTrue:
-		return reconcilex.Healthy(cond.Reason, "%s", cond.Message)
-	case metav1.ConditionFalse:
-		return reconcilex.Unhealthy(cond.Reason, "%s", cond.Message)
-	default:
-		return reconcilex.Unknown(cond.Reason, "%s", cond.Message)
-	}
+	return kept
 }

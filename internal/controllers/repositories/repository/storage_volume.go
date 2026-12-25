@@ -71,14 +71,9 @@ func (p *StoragePhase) Observe(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Unknown(repositoriesv1alpha1.RepositoryStorageReasonPending, "Parent volume has not been reconciled for the current spec"), nil
 	}
 
-	switch recorded.Status {
-	case metav1.ConditionTrue:
-		return reconcilex.Healthy(recorded.Reason, "%s", recorded.Message), nil
-	case metav1.ConditionFalse:
-		return reconcilex.Unhealthy(recorded.Reason, "%s", recorded.Message), nil
-	default:
-		return reconcilex.Unknown(recorded.Reason, "%s", recorded.Message), nil
-	}
+	observation, _ := reconcilex.NewObservationFromCondition(recorded, reconcilex.TrueIsHealthy)
+
+	return observation, nil
 }
 
 // Act converges the parent volume, then bootstraps it once per

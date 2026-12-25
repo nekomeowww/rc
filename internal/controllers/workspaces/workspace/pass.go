@@ -156,23 +156,6 @@ func (s *workspaceState) blocked(err error) (reconcilex.Observation, error) {
 	return reconcilex.Observation{}, err
 }
 
-// observationOf maps a condition computed by the domain package to an
-// observation. A nil condition is healthy with healthyReason.
-func observationOf(cond *metav1.Condition, healthy bool, healthyReason, healthyMessage string) reconcilex.Observation {
-	if cond == nil {
-		return reconcilex.Healthy(healthyReason, "%s", healthyMessage)
-	}
-
-	switch {
-	case cond.Status == metav1.ConditionUnknown:
-		return reconcilex.Unknown(cond.Reason, "%s", cond.Message)
-	case (cond.Status == metav1.ConditionTrue) == healthy:
-		return reconcilex.Healthy(cond.Reason, "%s", cond.Message)
-	default:
-		return reconcilex.Unhealthy(cond.Reason, "%s", cond.Message)
-	}
-}
-
 // apiStatusError returns the API server's error inside err, so an admission
 // message carries the server's words without the pass's wrapping.
 func apiStatusError(err error) error {

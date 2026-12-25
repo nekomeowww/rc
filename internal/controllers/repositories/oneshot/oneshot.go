@@ -81,18 +81,12 @@ func (r Record) Terminal() *metav1.Condition {
 // Observe reports the recorded Succeeded condition, so a terminal result is
 // kept as it is and a running request keeps its last reason.
 func (r Record) Observe() reconcilex.Observation {
-	condition := meta.FindStatusCondition(*r.Conditions, ConditionSucceeded)
-
-	switch {
-	case condition == nil:
+	observation, ok := reconcilex.NewObservationFromCondition(meta.FindStatusCondition(*r.Conditions, ConditionSucceeded), reconcilex.TrueIsHealthy)
+	if !ok {
 		return reconcilex.Unknown(ReasonPending, "Request has not been accepted yet")
-	case condition.Status == metav1.ConditionTrue:
-		return reconcilex.Healthy(condition.Reason, "%s", condition.Message)
-	case condition.Status == metav1.ConditionFalse:
-		return reconcilex.Unhealthy(condition.Reason, "%s", condition.Message)
-	default:
-		return reconcilex.Unknown(condition.Reason, "%s", condition.Message)
 	}
+
+	return observation
 }
 
 // Finish records completedAt once for a terminal result: completed when

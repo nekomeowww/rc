@@ -23,14 +23,18 @@ package dockerd
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 )
 
 // guard bounds a wait that only a regression makes long.
@@ -114,5 +118,103 @@ func TestAccept(t *testing.T) {
 		cancel()
 		require.NoError(t, listener.Close())
 		<-returned
+	})
+}
+
+// unixPair returns both ends of a connected Unix socket pair.
+func unixPair(t *testing.T, dir string) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	listener, err := lc.Listen(t.Context(), "unix", filepath.Join(dir, "pair.sock"))
+	require.NoError(t, err)
+
+	defer func() { _ = listener.Close() }()
+
+	var dialer net.Dialer
+
+	client, err := dialer.DialContext(t.Context(), "unix", listener.Addr().String())
+	require.NoError(t, err)
+
+	server, err := listener.Accept()
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+
+	return client.(*net.UnixConn), server.(*net.UnixConn)
+}
+
+func TestForward(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// Once forward copied bytes, neither copy observed ctx. When dockerd
+	// exited on shutdown, the copy from dockerd ended and half-closed the
+	// client, but the copy from the client kept reading a client that
+	// left its write half open. accept, and with it Serve, waited for that
+	// copy past the Runner's stop timeout.
+	//
+	// forward now closes both connections when ctx ends.
+	t.Run("returns on shutdown while the client keeps writing open", func(t *testing.T) {
+		t.Parallel()
+
+		//nolint:usetesting // macOS t.TempDir() paths can exceed the 104-byte sun_path limit.
+		dir, err := os.MkdirTemp("", "rcd-*")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+		var lc net.ListenConfig
+
+		daemon, err := lc.Listen(t.Context(), "unix", filepath.Join(dir, "dockerd.sock"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = daemon.Close() })
+
+		// The daemon accepts one connection and exits at once.
+		go func() {
+			conn, err := daemon.Accept()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}()
+
+		up := make(chan struct{})
+		close(up)
+
+		m := &Module{
+			config:   podmanifest.Docker{DaemonSocket: daemon.Addr().String()},
+			activate: make(chan struct{}),
+			up:       up,
+			ready:    guard,
+			stderr:   io.Discard,
+		}
+
+		client, server := unixPair(t, dir)
+		ctx, cancel := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+
+		go func() {
+			defer close(returned)
+
+			m.forward(ctx, server)
+		}()
+
+		// The daemon's exit reaches the client as EOF.
+		require.NoError(t, client.SetReadDeadline(time.Now().Add(guard)))
+
+		_, err = client.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF)
+
+		cancel()
+
+		select {
+		case <-returned:
+		case <-time.After(guard):
+			t.Fatal("forward kept copying from an open client after ctx ended")
+		}
 	})
 }

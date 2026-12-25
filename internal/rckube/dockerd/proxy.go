@@ -110,8 +110,9 @@ func (m *Module) accept(ctx context.Context) {
 }
 
 // forward starts dockerd on the first connection, waits until it serves,
-// and copies bytes between the client and dockerd. A client that arrives
-// while dockerd is down waits up to the ready timeout.
+// and copies bytes between the client and dockerd until both directions end
+// or ctx ends. A client that arrives while dockerd is down waits up to the
+// ready timeout.
 func (m *Module) forward(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
 
@@ -138,6 +139,14 @@ func (m *Module) forward(ctx context.Context, client net.Conn) {
 	}
 
 	defer func() { _ = upstream.Close() }()
+
+	// Neither copy observes ctx, and a client may keep its write half open
+	// after dockerd exits, so shutdown closes both ends.
+	stop := context.AfterFunc(ctx, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer stop()
 
 	proxyUnixPair(client, upstream)
 }

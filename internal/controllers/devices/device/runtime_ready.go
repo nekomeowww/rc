@@ -87,6 +87,10 @@ func (s *pass) runtimeObservation() reconcilex.Observation {
 			return reconcilex.Unhealthy(corev1.PodReasonUnschedulable, "%s", msg)
 		}
 
+		if failure := deviceobj.DescribeModuleFailure(pod); failure != "" {
+			return reconcilex.Unhealthy(reasonPodNotReady, "Waiting for Device Pod to become Ready: %s", failure)
+		}
+
 		return reconcilex.Unhealthy(reasonPodNotReady, "Waiting for Device Pod to become Ready")
 	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused && dev.Status.Phase == devicesv1alpha1.DevicePhasePaused:
 		return reconcilex.Healthy(reasonPaused, "Device is paused at ~0%% CPU")

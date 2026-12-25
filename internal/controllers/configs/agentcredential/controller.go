@@ -56,8 +56,9 @@ var conditions = &reconcilex.ConditionSet{
 	},
 }
 
-// Table returns the AgentCredential condition set and phase table.
-func Table() (*reconcilex.Controller[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]], error) {
+// NewController builds the reconcilex Controller of AgentCredentials: its
+// condition set and phase table.
+func NewController() (*reconcilex.Controller[*configsv1alpha1.AgentCredential, *secretsready.State[*configsv1alpha1.AgentCredential]], error) {
 	secretsReady, err := secretsready.NewPhase[*configsv1alpha1.AgentCredential]()(secretsready.NewPhaseParams{})
 	if err != nil {
 		return nil, err
@@ -82,7 +83,7 @@ type Reconciler struct {
 
 // New checks the phase table and returns the Reconciler.
 func New(kube *reconcilex.Kube, opts ...reconcilex.Option) (*Reconciler, error) {
-	table, err := Table()
+	table, err := NewController()
 	if err != nil {
 		return nil, err
 	}

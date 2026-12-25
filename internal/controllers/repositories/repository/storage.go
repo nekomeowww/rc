@@ -283,7 +283,7 @@ func (p *StoragePhase) bootstrap(req *pass) (reconcilex.Observation, error) {
 		}
 	}
 
-	result, found, err := oneshot.CheckoutResult(req.Pass, job)
+	result, found, err := oneshot.ReadCheckoutResult(req.Pass, job)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -326,7 +326,7 @@ func (p *StoragePhase) startBootstrap(req *pass) (reconcilex.Observation, error)
 
 	// The Credential is checked before the reservation: a missing one would
 	// otherwise acquire and release the reservation on every pass.
-	credential, found, err := oneshot.Credential(req.Pass, repository)
+	credential, found, err := oneshot.ReadCredential(req.Pass, repository)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}

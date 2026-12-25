@@ -66,7 +66,7 @@ func settle(req *pass) (bool, error) {
 		}
 	}
 
-	held, err := oneshot.Held(req.Pass, req.Object().Spec.RepositoryRef.Name, req.holder)
+	held, err := oneshot.CheckHeld(req.Pass, req.Object().Spec.RepositoryRef.Name, req.holder)
 
 	return !held, err
 }

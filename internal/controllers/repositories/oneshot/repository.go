@@ -100,7 +100,7 @@ func RetainJob[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job, seco
 // the request uses the parent volume any more. A holder the cached Lease
 // does not show costs no API call.
 func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey, jobName string) (bool, error) {
-	held, err := Held(pass, repositoryName, holderKey)
+	held, err := CheckHeld(pass, repositoryName, holderKey)
 	if err != nil {
 		return false, err
 	}
@@ -185,9 +185,9 @@ func jobPodsStoppedLive[T client.Object](pass *reconcilex.Pass[T], jobName strin
 	return true, nil
 }
 
-// Held reports whether the cached access Lease of the current Repository
+// CheckHeld reports whether the cached access Lease of the current Repository
 // named repositoryName holds holderKey. A missing Repository holds nothing.
-func Held[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey string) (bool, error) {
+func CheckHeld[T client.Object](pass *reconcilex.Pass[T], repositoryName, holderKey string) (bool, error) {
 	repository, err := pass.Get[repositoriesv1alpha1.Repository](client.ObjectKey{Namespace: pass.Object().GetNamespace(), Name: repositoryName})
 	if err != nil || repository == nil {
 		return false, err

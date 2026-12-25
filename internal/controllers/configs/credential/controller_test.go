@@ -146,7 +146,7 @@ func TestTable(t *testing.T) {
 	t.Run("passes the phase table check", func(t *testing.T) {
 		t.Parallel()
 
-		table, err := credentialctrl.Table()
+		table, err := credentialctrl.NewController()
 		require.NoError(t, err)
 		require.NoError(t, table.Validate())
 	})

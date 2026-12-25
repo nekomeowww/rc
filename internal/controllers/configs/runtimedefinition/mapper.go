@@ -19,7 +19,6 @@ package runtimedefinitionctrl
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"golang.org/x/exp/collection/set"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -72,7 +71,7 @@ func NamespaceMapper[L any, P reconcilex.ObjectList[L]](reader client.Reader) fu
 
 		for _, def := range defs {
 			namespaces := def.Spec.Match.Namespaces
-			if len(namespaces) > 0 && !slices.ContainsFunc(namespaces, hasGlob) {
+			if len(namespaces) > 0 && !slices.ContainsFunc(namespaces, managerconfig.HasGlob) {
 				for _, ns := range namespaces {
 					add(func(string) bool { return true }, client.InNamespace(ns))
 				}
@@ -90,10 +89,4 @@ func NamespaceMapper[L any, P reconcilex.ObjectList[L]](reader client.Reader) fu
 
 		return requests
 	}
-}
-
-// hasGlob reports whether pattern uses path.Match syntax, including the
-// backslash escape, so it cannot be looked up as a literal namespace.
-func hasGlob(pattern string) bool {
-	return strings.ContainsAny(pattern, `*?[\`)
 }

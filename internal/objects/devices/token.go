@@ -25,9 +25,9 @@ import (
 // TokenBytes is the size of a generated bearer token before hex encoding.
 const TokenBytes = 24
 
-// RandomHex returns numBytes random bytes from crypto/rand, hex encoded. It
+// GenerateRandomHex returns numBytes random bytes from crypto/rand, hex encoded. It
 // makes bearer tokens and warm replica name suffixes.
-func RandomHex(numBytes int) (string, error) {
+func GenerateRandomHex(numBytes int) (string, error) {
 	raw := make([]byte, numBytes)
 
 	_, err := rand.Read(raw)

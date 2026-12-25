@@ -128,12 +128,12 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 	pool := s.Object()
 	plan := s.plan
 
-	suffix, err := deviceobj.RandomHex(4)
+	suffix, err := deviceobj.GenerateRandomHex(4)
 	if err != nil {
 		return nil, fmt.Errorf("generate warm replica suffix: %w", err)
 	}
 
-	token, err := deviceobj.RandomHex(deviceobj.TokenBytes)
+	token, err := deviceobj.GenerateRandomHex(deviceobj.TokenBytes)
 	if err != nil {
 		return nil, fmt.Errorf("generate internal token: %w", err)
 	}

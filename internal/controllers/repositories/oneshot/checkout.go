@@ -30,11 +30,11 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// CheckoutResult reads the result of a checkout Job's latest terminated
+// ReadCheckoutResult reads the result of a checkout Job's latest terminated
 // attempt from its Pods in the cache. Only success and a submodule policy
 // failure write a structured result. found is false when the Pods are gone,
 // for example after Job TTL cleanup.
-func CheckoutResult[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job) (repoobj.CheckoutResult, bool, error) {
+func ReadCheckoutResult[T client.Object](pass *reconcilex.Pass[T], job *batchv1.Job) (repoobj.CheckoutResult, bool, error) {
 	selector := []client.ListOption{client.InNamespace(job.Namespace), client.MatchingLabels{batchv1.JobNameLabel: job.Name}}
 
 	pods, err := pass.List[corev1.PodList](selector...)
@@ -88,9 +88,9 @@ func latestCheckoutAttempt(pods *corev1.PodList, job *batchv1.Job) *corev1.Conta
 	return latest
 }
 
-// Credential reads only the Credential the Repository selects, or nil when it
-// selects none. A missing Credential returns nil and found false.
-func Credential[T client.Object](pass *reconcilex.Pass[T], repository *repositoriesv1alpha1.Repository) (*configsv1alpha1.Credential, bool, error) {
+// ReadCredential reads only the ReadCredential the Repository selects, or nil when it
+// selects none. A missing ReadCredential returns nil and found false.
+func ReadCredential[T client.Object](pass *reconcilex.Pass[T], repository *repositoriesv1alpha1.Repository) (*configsv1alpha1.Credential, bool, error) {
 	ref := repository.Spec.Remote.CredentialRef
 	if ref == nil {
 		return nil, true, nil

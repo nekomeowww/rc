@@ -69,7 +69,7 @@ func (s *pass) ensureToken(name, key string) (string, error) {
 	}
 
 	if sec == nil {
-		token, err := deviceobj.RandomHex(deviceobj.TokenBytes)
+		token, err := deviceobj.GenerateRandomHex(deviceobj.TokenBytes)
 		if err != nil {
 			return "", fmt.Errorf("generate token for Secret %s: %w", name, err)
 		}
@@ -116,7 +116,7 @@ func (s *pass) ensureToken(name, key string) (string, error) {
 
 	token := strings.TrimSpace(string(next.Data[key]))
 	if token == "" {
-		token, err = deviceobj.RandomHex(deviceobj.TokenBytes)
+		token, err = deviceobj.GenerateRandomHex(deviceobj.TokenBytes)
 		if err != nil {
 			return "", fmt.Errorf("generate token for Secret %s: %w", name, err)
 		}

@@ -166,7 +166,7 @@ func (p *SucceededPhase) start(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Unknown(reasonWaitingForRepository, "Waiting for parent writers, mounts, or clones"), nil
 	}
 
-	credential, found, err := oneshot.Credential(req.Pass, repository)
+	credential, found, err := oneshot.ReadCredential(req.Pass, repository)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}
@@ -202,7 +202,7 @@ func complete(req *pass, job *batchv1.Job) (reconcilex.Observation, error) {
 	request := req.Object()
 	status, reason, _, _ := repoobj.TerminalJobOutcome(job)
 
-	result, found, err := oneshot.CheckoutResult(req.Pass, job)
+	result, found, err := oneshot.ReadCheckoutResult(req.Pass, job)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}

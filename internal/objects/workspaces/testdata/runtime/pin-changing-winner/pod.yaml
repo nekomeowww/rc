@@ -110,6 +110,7 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   serviceAccountName: rc-workspace
+  terminationGracePeriodSeconds: 90
   volumes:
   - name: home
     persistentVolumeClaim:

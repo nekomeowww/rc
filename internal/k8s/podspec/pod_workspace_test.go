@@ -494,3 +494,21 @@ func TestWindowsWorkspacePodKeepsServiceLinksAndEnvironment(t *testing.T) {
 		assert.NotContains(t, container.Args, testHideKubernetesArgument, "change only Linux runtime Pods")
 	}
 }
+
+func TestWorkspacePod(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sets the termination grace period", func(t *testing.T) {
+		t.Parallel()
+
+		for _, osName := range []corev1.OSName{corev1.Linux, corev1.Windows, Darwin} {
+			runtime, err := Resolve(Target{OS: osName})
+			require.NoError(t, err)
+
+			pod, err := runtime.WorkspacePod(testRCKubeIntent())
+			require.NoError(t, err)
+
+			assert.Equal(t, ptr.To(int64(podmanifest.TerminationGracePeriod.Seconds())), pod.Spec.TerminationGracePeriodSeconds, "%s Workspace Pod", osName)
+		}
+	})
+}

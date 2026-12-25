@@ -87,6 +87,7 @@ spec:
     - docker-init
     - --
     - dockerd
+    - --shutdown-timeout=10
     - --host=unix:///run/rc/docker/docker.sock
     - --group=1000
     command:
@@ -150,6 +151,7 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   serviceAccountName: rc-workspace
+  terminationGracePeriodSeconds: 90
   tolerations:
   - effect: NoSchedule
     key: docker.example.com/dedicated

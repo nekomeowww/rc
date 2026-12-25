@@ -303,6 +303,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 	var containerLifecycle *corev1.Lifecycle
 
+	// TODO: the beforeStop preStop hook has no time bound and spends the
+	// same grace period (podmanifest.TerminationGracePeriod) as the stop
+	// budgets of the containers, so a slow hook leaves them less. Deferred
+	// until beforeStop actions have a timeout design.
 	if len(intent.BeforeStop) > 0 {
 		encoded, err := lifecycle.Encode(intent.BeforeStop)
 		if err != nil {

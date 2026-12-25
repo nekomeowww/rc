@@ -57,12 +57,27 @@ const ModuleName module.Name = "docker"
 const (
 	// DefaultReadyTimeout bounds the wait for dockerd to accept connections.
 	DefaultReadyTimeout = 60 * time.Second
-	// DefaultStopTimeout bounds the wait for dockerd to exit after SIGTERM.
+	// DefaultContainerStopTimeout is the stop timeout dockerd gives a
+	// Linux container that sets none.
 	//
-	// NOTICE: stays under the default terminationGracePeriodSeconds (30s),
-	// so the kubelet does not kill the sidecar before dockerd stops its
-	// containers.
-	DefaultStopTimeout = 15 * time.Second
+	// Source: https://github.com/moby/moby/blob/8d9e3502aba39127e4d12196dae16d306f76993d/container/container_unix.go#L23-L26
+	DefaultContainerStopTimeout = 10 * time.Second
+	// ShutdownGrace is what dockerd adds to the largest container stop
+	// timeout to bound its own shutdown.
+	//
+	// Source: https://github.com/moby/moby/blob/8d9e3502aba39127e4d12196dae16d306f76993d/daemon/daemon.go#L1244-L1264
+	ShutdownGrace = 5 * time.Second
+	// DefaultStopTimeout bounds the wait for dockerd to exit after SIGTERM
+	// before the Module kills its process group.
+	//
+	// NOTICE: dockerd bounds its own shutdown by the largest of
+	// --shutdown-timeout (podmanifest.DockerShutdownTimeout, 10s) and every
+	// container stop timeout plus ShutdownGrace: 15s for containers with the
+	// default stop timeout. The kill comes 2s later, so dockerd stops its
+	// containers and containerd before it, and the Module still fits in
+	// podmanifest.DockerStopBudget. TestStopBudget in cmd/rc-kube checks
+	// both.
+	DefaultStopTimeout = DefaultContainerStopTimeout + ShutdownGrace + 2*time.Second
 	// DefaultRestartBackoff is the first wait before dockerd restarts. It
 	// doubles on every restart up to DefaultMaxRestartBackoff, and resets
 	// after dockerd served for DefaultMaxRestartBackoff.

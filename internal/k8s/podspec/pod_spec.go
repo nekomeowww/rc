@@ -7,6 +7,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 )
 
 const (
@@ -45,6 +47,9 @@ func (runtime Runtime) podSpec(serviceAccount string, automount *bool, restart c
 		NodeSelector:  maps.Clone(runtime.placement.NodeSelector), Tolerations: slices.Clone(runtime.placement.Tolerations),
 		Affinity: runtime.placement.Affinity.DeepCopy(), RuntimeClassName: cloneStringPointer(runtime.placement.RuntimeClassName),
 		SecurityContext: PodSecurityContext(runtime.os), InitContainers: init, Containers: containers, Volumes: volumes,
+		// The containers' stop budgets add up to this period; see
+		// podmanifest.TerminationGracePeriod.
+		TerminationGracePeriodSeconds: ptr.To(int64(podmanifest.TerminationGracePeriod.Seconds())),
 	}
 	if runtime.os != Darwin {
 		spec.OS = &corev1.PodOS{Name: runtime.os}

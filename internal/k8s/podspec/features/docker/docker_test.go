@@ -36,7 +36,12 @@ const (
 )
 
 // testInit is the start of the dockerd command line in every mode.
-var testInit = []string{"docker-init", "--", "dockerd"}
+var testInit = []string{
+	"docker-init",
+	"--",
+	"dockerd",
+	"--shutdown-timeout=10",
+}
 
 func TestRender(t *testing.T) {
 	t.Parallel()

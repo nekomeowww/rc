@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/rckube/install"
 	"github.com/nekomeowww/rc/pkg/blockdev"
 )
@@ -81,7 +82,7 @@ func Mount(ctx context.Context, opts MountOptions) error {
 		},
 		mountFn: blockdev.PrepareExt4,
 		unmountFn: func(mountPath string) error {
-			return blockdev.UnmountExt4(mountPath, blockdev.DefaultUnmountTimeout)
+			return blockdev.UnmountExt4(mountPath, podmanifest.BlockUnmountBudget)
 		},
 		removeFile: os.Remove,
 	}

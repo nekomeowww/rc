@@ -32,13 +32,9 @@ import (
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 )
 
-// DefaultStopTimeout bounds the stop of all Modules of one container.
-//
-// NOTICE: matches the stop timeout of github.com/nekomeowww/bo v1.1.1
-// (bo.DefaultStopTimeout), which rc-kube serve used before the Runner, and
-// stays under the default Pod terminationGracePeriodSeconds only together
-// with the Supervisor's own process stop grace.
-const DefaultStopTimeout = 60 * time.Second
+// DefaultStopTimeout is the stop share of a Module whose Registration sets
+// no StopTimeout.
+const DefaultStopTimeout = time.Second
 
 // RequiredModuleError says which required Module ended the container run.
 type RequiredModuleError struct {
@@ -75,8 +71,19 @@ func WithTerminationMessagePath(path string) RunnerOption {
 	return func(o *runnerOptions) { o.terminationPath = path }
 }
 
-// WithStopTimeout bounds the stop of all Modules. The default is
-// DefaultStopTimeout.
+// WithStopTimeout bounds the stop of all Modules of the container. NewRunner
+// fails when the stop shares of the container's Modules add up to more. The
+// default is the sum of the shares.
+//
+// NOTICE: the kubelet kills every container of a Pod once the Pod's
+// terminationGracePeriodSeconds, counted from the start of preStop, ends,
+// and Native Sidecars stop after the runtime container, in reverse order,
+// within the same period. So the runtime Runner, the docker Runner, and one
+// unmount per mount sidecar must fit together in the grace period; rc-kube
+// passes the budgets in podmanifest (RuntimeStopBudget, DockerStopBudget,
+// BlockUnmountBudget, TerminationGracePeriod). The Supervisor's share covers
+// its two stop phases, services then processes, each up to its stop grace.
+// TestStopBudget in cmd/rc-kube enforces the arithmetic.
 func WithStopTimeout(timeout time.Duration) RunnerOption {
 	return func(o *runnerOptions) { o.stopTimeout = timeout }
 }
@@ -160,7 +167,7 @@ type entry struct {
 // edge to an unknown Module or across containers, and a cycle. The table may
 // hold Modules of other containers; they are checked too.
 func NewRunner(container string, manifest *podmanifest.Manifest, table []Registration, opts ...RunnerOption) (*Runner, error) {
-	options := runnerOptions{stopTimeout: DefaultStopTimeout}
+	var options runnerOptions
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -189,6 +196,17 @@ func NewRunner(container string, manifest *podmanifest.Manifest, table []Registr
 	ordered := orderContainer(container, table)
 	if len(ordered) == 0 {
 		return nil, fmt.Errorf("module table has no Modules for container %q", container)
+	}
+
+	// Every Module of the container counts, enabled or not, so the check
+	// does not depend on the manifest.
+	shares := lo.SumBy(ordered, Registration.stopShare)
+	if options.stopTimeout == 0 {
+		options.stopTimeout = shares
+	}
+
+	if shares > options.stopTimeout {
+		return nil, fmt.Errorf("stop shares of container %s add up to %s, over the stop timeout %s", container, shares, options.stopTimeout)
 	}
 
 	runner := &Runner{
@@ -542,7 +560,7 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 			fmt.Sprintf("start did not finish in %s", current.reg.StartTimeout))
 	case <-ctx.Done():
 		// Shutdown during start: end the Module's context and let stopAll
-		// wait for the start result within the stop timeout, since a Start
+		// wait for the start result within its stop share, since a Start
 		// may ignore its context. The start result changes no state.
 		current.cancel()
 		current.pending = result
@@ -739,46 +757,55 @@ func (r *Runner) probeFailed(e *entry, err error) {
 }
 
 // stopAll stops every started Module in reverse start order: it ends the
-// Module's context, waits for Serve, and calls Stop, all within the stop
-// timeout.
+// Module's context, waits for a pending start and for Serve, and calls Stop.
+// Each Module gets its own share of the stop timeout, cut to what is left of
+// it, so a Module that overruns does not take the share of the next one.
 func (r *Runner) stopAll() {
-	stopCtx, cancel := context.WithTimeout(context.Background(), r.stop)
-	defer cancel()
+	deadline := time.Now().Add(r.stop)
 
 	for _, current := range slices.Backward(r.entries) {
 		if current.cancel == nil {
 			continue
 		}
 
-		current.cancel()
+		stopCtx, cancel := context.WithTimeout(context.Background(), min(current.reg.stopShare(), time.Until(deadline)))
+		r.stopEntry(stopCtx, current)
+		cancel()
+	}
+}
 
-		if current.pending != nil {
-			select {
-			case <-current.pending: //nolint:errcheck // the start result is recorded as StartTimeout or changes no state at shutdown.
-			case <-stopCtx.Done():
-				r.logger.Error("Module did not stop in time", "module", current.reg.Name)
+// stopEntry stops one Module within ctx.
+func (r *Runner) stopEntry(ctx context.Context, current *entry) {
+	current.cancel()
 
-				continue
-			}
+	if current.pending != nil {
+		select {
+		case <-current.pending: //nolint:errcheck // the start result is recorded as StartTimeout or changes no state at shutdown.
+		case <-ctx.Done():
+			// The start still runs and owns the fields it sets, so neither
+			// Serve nor Stop can be read.
+			r.logger.Error("Module did not stop in time", "module", current.reg.Name)
+
+			return
 		}
+	}
 
-		if current.serveDone != nil {
-			select {
-			case <-current.serveDone:
-			case <-stopCtx.Done():
-				r.logger.Error("Module did not stop in time", "module", current.reg.Name)
-			}
+	if current.serveDone != nil {
+		select {
+		case <-current.serveDone:
+		case <-ctx.Done():
+			r.logger.Error("Module did not stop in time", "module", current.reg.Name)
 		}
+	}
 
-		stopper, ok := current.module.(Stopper)
-		if !ok || !current.started {
-			continue
-		}
+	stopper, ok := current.module.(Stopper)
+	if !ok || !current.started {
+		return
+	}
 
-		err := stopper.Stop(stopCtx)
-		if err != nil {
-			r.logger.Error("Failed to stop Module", "module", current.reg.Name, "error", err)
-		}
+	err := stopper.Stop(ctx)
+	if err != nil {
+		r.logger.Error("Failed to stop Module", "module", current.reg.Name, "error", err)
 	}
 }
 

@@ -55,6 +55,10 @@ type runtimeOptions struct {
 	editSession       bool
 }
 
+// defaultStopGrace is the default --stop-grace: how long the Supervisor
+// waits for a service or process to stop before it ends the process tree.
+const defaultStopGrace = 10 * time.Second
+
 // runtimeFlagNames lists the flags of runtimeOptions, so rc-kube run can
 // reject them for the other containers.
 var runtimeFlagNames = []string{
@@ -76,7 +80,7 @@ func (o *runtimeOptions) addFlags(fs *pflag.FlagSet) {
 		"Persistent target identity used to discard inherited transcript copies")
 	fs.StringVar(&o.stateDirectory, "state-dir", podlayout.Current().StateDirectory(),
 		"Persistent process state directory")
-	fs.DurationVar(&o.stopGrace, "stop-grace", 10*time.Second,
+	fs.DurationVar(&o.stopGrace, "stop-grace", defaultStopGrace,
 		"Process stop grace period before forced tree termination")
 	fs.Int64Var(&o.maxTranscriptBytes, "max-transcript-bytes", 64<<20,
 		"Maximum durable bytes retained per process; zero disables")
@@ -165,6 +169,7 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 			Enabled: func(m *podmanifest.Manifest) bool {
 				return m.DataPlane != nil && address(m.DataPlane) != ""
 			},
+			StopTimeout: dataPlaneStopShare,
 			New: func(env module.Env) (module.Module, error) {
 				identity, _ := module.Dependency[*dataplane.IdentityModule](env, dataplane.IdentityModuleName)
 
@@ -192,11 +197,12 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 	// Supervisor, the Data Plane listeners, and the health listener.
 	table := []module.Registration{
 		{
-			Name:      rcshell.ModuleName,
-			Container: podmanifest.RuntimeContainerName,
-			Core:      true,
-			Required:  true,
-			Enabled:   func(*podmanifest.Manifest) bool { return runtime.activationFile != "" },
+			Name:        rcshell.ModuleName,
+			Container:   podmanifest.RuntimeContainerName,
+			StopTimeout: startOnlyStopShare,
+			Core:        true,
+			Required:    true,
+			Enabled:     func(*podmanifest.Manifest) bool { return runtime.activationFile != "" },
 			New: func(module.Env) (module.Module, error) {
 				executableDir, err := resolveExecutableDir()
 				if err != nil {
@@ -211,11 +217,12 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 			},
 		},
 		{
-			Name:      editsession.ModuleName,
-			Container: podmanifest.RuntimeContainerName,
-			Core:      true,
-			Required:  true,
-			Enabled:   func(*podmanifest.Manifest) bool { return runtime.editSession },
+			Name:        editsession.ModuleName,
+			Container:   podmanifest.RuntimeContainerName,
+			StopTimeout: startOnlyStopShare,
+			Core:        true,
+			Required:    true,
+			Enabled:     func(*podmanifest.Manifest) bool { return runtime.editSession },
 			New: func(module.Env) (module.Module, error) {
 				return editsession.NewModule()(editsession.NewModuleParams{
 					Home:          native.Home,
@@ -224,11 +231,12 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 			},
 		},
 		{
-			Name:      lifecycleactions.ModuleName,
-			Container: podmanifest.RuntimeContainerName,
-			Requires:  []module.Name{rcshell.ModuleName, editsession.ModuleName},
-			Core:      true,
-			Required:  true,
+			Name:        lifecycleactions.ModuleName,
+			Container:   podmanifest.RuntimeContainerName,
+			StopTimeout: startOnlyStopShare,
+			Requires:    []module.Name{rcshell.ModuleName, editsession.ModuleName},
+			Core:        true,
+			Required:    true,
 			// NOTICE: no start timeout. Initialize actions run user work of
 			// unknown length, and rc-kube never bounded them.
 			Enabled: func(*podmanifest.Manifest) bool { return runtime.initializeActions != "" },
@@ -241,8 +249,9 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 			},
 		},
 		{
-			Name:      dataplane.IdentityModuleName,
-			Container: podmanifest.RuntimeContainerName,
+			Name:        dataplane.IdentityModuleName,
+			Container:   podmanifest.RuntimeContainerName,
+			StopTimeout: startOnlyStopShare,
 			Enabled: func(m *podmanifest.Manifest) bool {
 				return m.DataPlane != nil && !m.InsecureDataPlane()
 			},
@@ -251,11 +260,12 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 			},
 		},
 		{
-			Name:      rcsupervisor.ModuleName,
-			Container: podmanifest.RuntimeContainerName,
-			Requires:  []module.Name{lifecycleactions.ModuleName},
-			Core:      true,
-			Required:  true,
+			Name:        rcsupervisor.ModuleName,
+			Container:   podmanifest.RuntimeContainerName,
+			StopTimeout: supervisorStopShare(runtime.stopGrace),
+			Requires:    []module.Name{lifecycleactions.ModuleName},
+			Core:        true,
+			Required:    true,
 			New: func(module.Env) (module.Module, error) {
 				return rcsupervisor.NewModule()(rcsupervisor.NewModuleParams{
 					Supervisor:      supervisor,
@@ -270,11 +280,12 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 		dataPlaneListener(dataplane.EnvdModuleName, func(d *podmanifest.DataPlane) string { return d.EnvdListen }, dataplane.NewEnvdModule),
 		dataPlaneListener(dataplane.SSHModuleName, func(d *podmanifest.DataPlane) string { return d.SSHListen }, dataplane.NewSSHModule),
 		{
-			Name:      opsserver.ModuleName,
-			Container: podmanifest.RuntimeContainerName,
-			Core:      true,
-			Required:  true,
-			Enabled:   func(*podmanifest.Manifest) bool { return runtime.healthListen != "" },
+			Name:        opsserver.ModuleName,
+			Container:   podmanifest.RuntimeContainerName,
+			StopTimeout: opsServerStopShare,
+			Core:        true,
+			Required:    true,
+			Enabled:     func(*podmanifest.Manifest) bool { return runtime.healthListen != "" },
 			New: func(module.Env) (module.Module, error) {
 				return opsserver.NewModule()(opsserver.NewModuleParams{
 					Address: runtime.healthListen,
@@ -287,7 +298,8 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 	var err error
 
 	runner, err = module.NewRunner(podmanifest.RuntimeContainerName, manifest, table,
-		module.WithTerminationMessagePath(opts.terminationMessagePath))
+		module.WithTerminationMessagePath(opts.terminationMessagePath),
+		module.WithStopTimeout(podmanifest.RuntimeStopBudget))
 	if err != nil {
 		return nil, fmt.Errorf("build the runtime container Module table: %w", err)
 	}

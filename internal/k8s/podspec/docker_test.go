@@ -547,12 +547,12 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 						Lazy:   lazy,
 						Socket: DockerSocketPath,
 					}
-					wantDaemon := []string{"docker-init", "--", "dockerd", "--host=" + DockerHostEnvValue, "--group=1000"}
+					wantDaemon := []string{"docker-init", "--", "dockerd", "--shutdown-timeout=10", "--host=" + DockerHostEnvValue, "--group=1000"}
 
 					if lazy {
 						want.DaemonSocket = docker.DaemonSocketPath
 						want.Group = AgentUserID
-						wantDaemon = []string{"docker-init", "--", "dockerd", "--host=unix://" + docker.DaemonSocketPath, "--group=1000"}
+						wantDaemon = []string{"docker-init", "--", "dockerd", "--shutdown-timeout=10", "--host=unix://" + docker.DaemonSocketPath, "--group=1000"}
 					}
 
 					if block {

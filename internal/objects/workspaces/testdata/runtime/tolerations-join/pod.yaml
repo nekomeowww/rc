@@ -109,6 +109,7 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   serviceAccountName: rc-workspace
+  terminationGracePeriodSeconds: 90
   tolerations:
   - effect: NoSchedule
     key: pool.example.com/shared

@@ -17,6 +17,7 @@ limitations under the License.
 package module
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -105,12 +106,21 @@ type Registration struct {
 	// StartTimeout bounds Start and Ready together. Zero means no bound, for
 	// Modules whose start runs user work of unknown length.
 	StartTimeout time.Duration
+	// StopTimeout is the share of the Runner's stop timeout this Module
+	// gets: it bounds the wait for a pending start, the wait for Serve, and
+	// Stop together. Zero means DefaultStopTimeout.
+	StopTimeout time.Duration
 	// Enabled reports whether the Module runs. Nil means always, which only
 	// a Core Module may use.
 	Enabled func(m *podmanifest.Manifest) bool
 	// New builds the Module. It runs in start order, only for an enabled
 	// Module whose dependencies are Running.
 	New func(env Env) (Module, error)
+}
+
+// stopShare returns StopTimeout, or DefaultStopTimeout when it is zero.
+func (reg Registration) stopShare() time.Duration {
+	return cmp.Or(reg.StopTimeout, DefaultStopTimeout)
 }
 
 // Env is what Registration.New receives: the manifest and the Modules

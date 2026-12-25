@@ -110,6 +110,14 @@ func TestBuildDevicePod(t *testing.T) {
 	// ignored DeviceDefinition.spec.defaults.imagePullSecrets.
 	//
 	// Verify all three are synthesized into the planned PodSpec.
+	t.Run("sets the termination grace period", func(t *testing.T) {
+		t.Parallel()
+
+		pod := buildWarmPod(t, rcKubePlan(t))
+
+		assert.Equal(t, ptr.To(int64(podmanifest.TerminationGracePeriod.Seconds())), pod.Spec.TerminationGracePeriodSeconds)
+	})
+
 	t.Run("synthesizes DRA GPU template, injects rc-kube ImageVolume, and merges imagePullSecrets", func(t *testing.T) {
 		t.Parallel()
 

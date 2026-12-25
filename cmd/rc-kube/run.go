@@ -188,8 +188,9 @@ func newDockerRunner(manifest *podmanifest.Manifest, daemon []string, deps docke
 
 	table := []module.Registration{
 		{
-			Name:      gpucdi.ModuleName,
-			Container: podmanifest.DockerContainerName,
+			Name:        gpucdi.ModuleName,
+			Container:   podmanifest.DockerContainerName,
+			StopTimeout: startOnlyStopShare,
 			Enabled: func(m *podmanifest.Manifest) bool {
 				return m.Docker != nil && m.GPU != nil && m.GPU.DockerCDI
 			},
@@ -211,6 +212,7 @@ func newDockerRunner(manifest *podmanifest.Manifest, daemon []string, deps docke
 			// The Module bounds the first dockerd start by its ready
 			// timeout; this only catches a Module that hangs.
 			StartTimeout: 2 * dockerd.DefaultReadyTimeout,
+			StopTimeout:  dockerdStopShare,
 			New: func(env module.Env) (module.Module, error) {
 				return dockerd.NewModule()(dockerd.NewModuleParams{
 					Config: env.Manifest.Docker,
@@ -223,7 +225,10 @@ func newDockerRunner(manifest *podmanifest.Manifest, daemon []string, deps docke
 		},
 	}
 
-	opts := []module.RunnerOption{module.WithTerminationMessagePath(deps.terminationMessagePath)}
+	opts := []module.RunnerOption{
+		module.WithTerminationMessagePath(deps.terminationMessagePath),
+		module.WithStopTimeout(podmanifest.DockerStopBudget),
+	}
 	if deps.host != nil {
 		opts = append(opts, module.WithProbeHost(deps.host))
 	}
@@ -270,6 +275,7 @@ func newDeviceRunner(manifest *podmanifest.Manifest, args []string, deps deviceD
 			Core:         true,
 			Required:     true,
 			StartTimeout: deviceStartTimeout,
+			StopTimeout:  deviceStopShare,
 			New: func(env module.Env) (module.Module, error) {
 				return deviceserver.NewModule()(deviceserver.NewModuleParams{
 					Config:     env.Manifest.Device,
@@ -282,7 +288,8 @@ func newDeviceRunner(manifest *podmanifest.Manifest, args []string, deps deviceD
 	}
 
 	runner, err := module.NewRunner(podmanifest.DeviceContainerName, manifest, table,
-		module.WithTerminationMessagePath(deps.terminationMessagePath))
+		module.WithTerminationMessagePath(deps.terminationMessagePath),
+		module.WithStopTimeout(podmanifest.TerminationGracePeriod))
 	if err != nil {
 		return nil, fmt.Errorf("build the Device container Module table: %w", err)
 	}

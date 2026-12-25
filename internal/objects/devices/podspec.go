@@ -236,6 +236,7 @@ func BuildPod(
 
 	pod, err := podspec.NewPod(func(podSpec *podspec.Pod) {
 		podSpec.RestartPolicy(corev1.RestartPolicyOnFailure)
+		podSpec.TerminationGracePeriodSeconds(int64(podmanifest.TerminationGracePeriod.Seconds()))
 		if plan.RuntimeClassName.IsSet() {
 			podSpec.RuntimeClassName(plan.RuntimeClassName.ToValue())
 		}

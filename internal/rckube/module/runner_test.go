@@ -65,6 +65,7 @@ type fakeModule struct {
 	probe error
 	start func(ctx context.Context) error
 	serve func(ctx context.Context) error
+	stop  func(ctx context.Context) error
 }
 
 func (m *fakeModule) Name() Name { return m.name }
@@ -93,8 +94,12 @@ func (m *fakeModule) Serve(ctx context.Context) error {
 	return nil
 }
 
-func (m *fakeModule) Stop(context.Context) error {
+func (m *fakeModule) Stop(ctx context.Context) error {
 	m.log.add("stop " + string(m.name))
+
+	if m.stop != nil {
+		return m.stop(ctx)
+	}
 
 	return nil
 }
@@ -198,9 +203,13 @@ func TestNewRunner(t *testing.T) {
 	other := reg(log, "docker", nil)
 	other.Container = "docker"
 
+	shared := reg(log, "shared", nil)
+	shared.StopTimeout = 2 * time.Second
+
 	for _, tc := range []struct {
 		name  string
 		table []Registration
+		opts  []RunnerOption
 		want  string
 	}{
 		{
@@ -238,11 +247,20 @@ func TestNewRunner(t *testing.T) {
 			table: []Registration{other},
 			want:  `no Modules for container "rc-kube"`,
 		},
+		{
+			name: "rejects stop shares over the stop timeout",
+			table: []Registration{
+				shared,
+				reg(log, "b", nil),
+			},
+			opts: []RunnerOption{WithStopTimeout(2 * time.Second)},
+			want: "stop shares of container rc-kube add up to 3s, over the stop timeout 2s",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := NewRunner(testContainer, nil, tc.table)
+			_, err := NewRunner(testContainer, nil, tc.table, tc.opts...)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
@@ -472,7 +490,9 @@ func TestRunner(t *testing.T) {
 			}
 		})
 
-		runner := newTestRunner(t, []Registration{stuck}, WithStopTimeout(10*time.Millisecond))
+		stuck.StopTimeout = 10 * time.Millisecond
+
+		runner := newTestRunner(t, []Registration{stuck})
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 
@@ -489,6 +509,66 @@ func TestRunner(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{"start stuck"}, log.list(), "Stop ran on a Module whose Start never returned")
+	})
+
+	// ROOT CAUSE:
+	//
+	// stopAll gave all Modules one deadline. A Module whose Serve ignored its
+	// context used up that deadline, so every Module stopped after it found
+	// the deadline already past: the Runner did not wait for its Serve and
+	// called its Stop with an ended context, and a Module whose start was
+	// still pending was skipped.
+	//
+	// Each Module now gets its own share (Registration.StopTimeout) of the
+	// stop timeout, and NewRunner checks that the shares fit in it.
+	t.Run("gives a later Module its own stop share when an earlier one overruns", func(t *testing.T) {
+		t.Parallel()
+
+		const earlyName Name = "early"
+
+		log := new(eventLog)
+		release := make(chan struct{})
+
+		t.Cleanup(func() { close(release) })
+
+		served := make(chan struct{})
+		stopErr := make(chan error, 1)
+
+		early := reg(log, earlyName, nil, func(m *fakeModule) {
+			m.serve = func(ctx context.Context) error {
+				defer close(served)
+
+				<-ctx.Done()
+				time.Sleep(20 * time.Millisecond)
+
+				return nil
+			}
+			m.stop = func(ctx context.Context) error {
+				select {
+				case <-served:
+					stopErr <- ctx.Err()
+				default:
+					stopErr <- errors.New("stop ran before Serve returned")
+				}
+
+				return nil
+			}
+		})
+		early.StopTimeout = time.Second
+
+		overrun := reg(log, "overrun", []Name{earlyName}, func(m *fakeModule) {
+			m.serve = func(context.Context) error {
+				<-release
+
+				return nil
+			}
+		})
+		overrun.StopTimeout = 50 * time.Millisecond
+
+		runner := newTestRunner(t, []Registration{early, overrun}, WithStopTimeout(2*time.Second))
+
+		require.NoError(t, runUntilSettled(t, runner))
+		require.NoError(t, <-stopErr, "the early Module did not get its own stop share")
 	})
 
 	t.Run("ends the run when a required Module fails after Running", func(t *testing.T) {

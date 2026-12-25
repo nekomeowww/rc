@@ -127,6 +127,9 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 		"docker-init",
 		"--",
 		"dockerd",
+		// The docker Module kills dockerd only after its own shutdown
+		// bound (see podmanifest.DockerShutdownTimeout).
+		"--shutdown-timeout=" + strconv.Itoa(int(podmanifest.DockerShutdownTimeout.Seconds())),
 	}
 
 	if intent.Lazy {

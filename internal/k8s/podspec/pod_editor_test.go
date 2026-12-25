@@ -9,6 +9,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 )
 
 func TestEnvironmentEditorPodBlockVolume(t *testing.T) {
@@ -118,4 +121,28 @@ func TestLinuxEditorPodOfAPrefixEnvironmentMountsTheDraftAtItsPrefix(t *testing.
 	assert.Contains(t, container.Env, corev1.EnvVar{Name: "MISE_DATA_DIR", Value: testPrefixPath + "/.tools"})
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken, "editor Pods must not automount a ServiceAccount token")
+}
+
+func TestEnvironmentEditorPod(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sets the termination grace period", func(t *testing.T) {
+		t.Parallel()
+
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		pod, err := runtime.EnvironmentEditorPod(EditorPodIntent{
+			Metadata: metav1.ObjectMeta{
+				Name:      "ed",
+				Namespace: "ns",
+			},
+			Image:       testBlockRunnerImage,
+			HomeClaim:   "ed-home-pvc",
+			RCKubeImage: testRCKubeImage,
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, ptr.To(int64(podmanifest.TerminationGracePeriod.Seconds())), pod.Spec.TerminationGracePeriodSeconds)
+	})
 }

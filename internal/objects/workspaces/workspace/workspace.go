@@ -140,7 +140,7 @@ func (ws *Workspace) LoadPodLive(ctx context.Context, live client.Reader) error 
 
 // ResolveRuntime validates a new Home clone source (when applicable), fetches
 // RuntimeDefinitions, and resolves ws.Plan.RuntimeDef.
-func (ws *Workspace) ResolveRuntime(ctx context.Context, kube client.Client, live client.Reader) error {
+func (ws *Workspace) ResolveRuntime(ctx context.Context, kube client.Reader, live client.Reader) error {
 	// Only a new clone needs its source; a recorded missing Home must reach
 	// lost-volume or archived-volume handling without requiring the original
 	// Environment PVC to still exist.
@@ -373,7 +373,7 @@ func (ws *Workspace) DeletePod(ctx context.Context, kube client.Client) error {
 
 // getCachedClaim reads a PersistentVolumeClaim from the informer cache and
 // returns nil when it does not exist.
-func getCachedClaim(ctx context.Context, kube client.Client, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
+func getCachedClaim(ctx context.Context, kube client.Reader, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
 	if name == "" {
 		return nil, nil
 	}
@@ -386,7 +386,7 @@ func getCachedClaim(ctx context.Context, kube client.Client, namespace, name str
 func getCached[T any, P interface {
 	*T
 	client.Object
-}](ctx context.Context, kube client.Client, key client.ObjectKey) (P, error) {
+}](ctx context.Context, kube client.Reader, key client.ObjectKey) (P, error) {
 	obj := P(new(T))
 
 	err := kube.Get(ctx, key, obj)
@@ -407,7 +407,7 @@ func getCached[T any, P interface {
 func requireCached[T any, P interface {
 	*T
 	client.Object
-}](ctx context.Context, kube client.Client, key client.ObjectKey, reason, message string) (P, error) {
+}](ctx context.Context, kube client.Reader, key client.ObjectKey, reason, message string) (P, error) {
 	obj, err := getCached[T, P](ctx, kube, key)
 	if err != nil {
 		return nil, err

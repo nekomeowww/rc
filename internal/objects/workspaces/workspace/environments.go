@@ -59,7 +59,7 @@ const (
 // Home environment (or legacy/blank fallback), and pins every Prefix
 // environment along with its materialization mode and clone volumeMode.
 // It performs only read queries and in-memory validation (zero writes).
-func (ws *Workspace) ResolveEnvironments(ctx context.Context, kube client.Client) error {
+func (ws *Workspace) ResolveEnvironments(ctx context.Context, kube client.Reader) error {
 	if !ws.UsesHomePVC() {
 		return nil
 	}
@@ -124,7 +124,7 @@ func (ws *Workspace) ResolveEnvironments(ctx context.Context, kube client.Client
 }
 
 func (ws *Workspace) resolvePrefixEnvironment(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 ) (*workspaceobj.PrefixEnvironment, error) {
 	raw, resolved := ws.Raw, ws.Plan
@@ -214,7 +214,7 @@ func (ws *Workspace) resolvePrefixEnvironment(
 }
 
 func (ws *Workspace) resolvePrefixCloneMode(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	pinned workspacesv1alpha1.PinnedEnvironment,
 	revision workspacesv1alpha1.EnvironmentRevision,
@@ -423,7 +423,7 @@ func (ws *Workspace) CheckEnvironmentClaims(ctx context.Context, kube client.Cli
 	return recheckAt, nil
 }
 
-func (ws *Workspace) resolveHomeOrBlankEnvironment(ctx context.Context, kube client.Client, environments []workspacesv1alpha1.WorkspaceEnvironment) error {
+func (ws *Workspace) resolveHomeOrBlankEnvironment(ctx context.Context, kube client.Reader, environments []workspacesv1alpha1.WorkspaceEnvironment) error {
 	raw, resolved := ws.Raw, ws.Plan
 
 	homeEnv, ok := lo.Find(environments, func(e workspacesv1alpha1.WorkspaceEnvironment) bool {
@@ -502,7 +502,7 @@ func createPrefixClaim(ctx context.Context, kube client.Client, raw *workspacesv
 	return nil
 }
 
-func fetchEnvSpec(ctx context.Context, kube client.Client, namespace, environment string, revision workspacesv1alpha1.EnvironmentRevision) (*envspec.EnvSpec, error) {
+func fetchEnvSpec(ctx context.Context, kube client.Reader, namespace, environment string, revision workspacesv1alpha1.EnvironmentRevision) (*envspec.EnvSpec, error) {
 	key := types.NamespacedName{Name: revision.EnvSpecRef.Name, Namespace: namespace}
 
 	configMap, err := requireCached[corev1.ConfigMap](
@@ -525,7 +525,7 @@ func fetchEnvSpec(ctx context.Context, kube client.Client, namespace, environmen
 }
 
 func (ws *Workspace) pinCloneSourceNode(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	envName string,
 	sourceClaim *corev1.PersistentVolumeClaim,
 ) error {
@@ -577,7 +577,7 @@ func (ws *Workspace) pinCloneSourceNode(
 // informer cache. It returns a *volumeclaim.ConflictError when the claim is
 // not controlled by the Workspace or is terminating.
 func findPrefixClaim(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	raw *workspacesv1alpha1.Workspace,
 	envName string,
 	recordedName string,

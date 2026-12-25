@@ -59,7 +59,7 @@ type Inputs struct {
 // FindOneOf resolves ws's home PVC name and reads the claim from the informer
 // cache. Callers must verify a nil result with FindOneLiveOf before creating a
 // new home PVC or reporting VolumeClaimLost.
-func FindOneOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
+func FindOneOf(ctx context.Context, kube client.Reader, ws *workspacesv1alpha1.Workspace) (string, *corev1.PersistentVolumeClaim, error) {
 	return volumeclaim.Resolve(
 		ctx,
 		kube,

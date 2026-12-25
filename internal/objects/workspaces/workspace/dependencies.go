@@ -49,7 +49,7 @@ type resolvedMount struct {
 // (environments mounts, Worktree/Repository mounts, ConfigMap/Secret refs,
 // credentials, lifecycle actions, services, and ServiceAccount) onto ws.Plan.
 // It performs zero cluster writes.
-func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client) error {
+func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Reader) error {
 	raw, resolved := ws.Raw, ws.Plan
 
 	err := resolved.MountEnvironments(raw)
@@ -181,7 +181,7 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Client
 
 // ResolveServices compiles Workspace services and verifies that every required
 // referenced Secret and ConfigMap exists.
-func (ws *Workspace) ResolveServices(ctx context.Context, kube client.Client) error {
+func (ws *Workspace) ResolveServices(ctx context.Context, kube client.Reader) error {
 	raw, resolved := ws.Raw, ws.Plan
 
 	if raw.Spec.Needy != nil && raw.Spec.Needy.Executor != nil {
@@ -232,7 +232,7 @@ func (ws *Workspace) ResolveServices(ctx context.Context, kube client.Client) er
 	return nil
 }
 
-func captureWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, resolved *workspaceobj.ResolvedWorkspace, hotWorktreeNames set.Set[string]) (bool, error) {
+func captureWorktreeMount(ctx context.Context, kube client.Reader, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, resolved *workspaceobj.ResolvedWorkspace, hotWorktreeNames set.Set[string]) (bool, error) {
 	// The cache is enough here: before a Pod mounts the Worktree, admission
 	// either records this Workspace's hold on the live object or finds it in
 	// the cache, and a held Worktree cannot close its mounts.
@@ -278,7 +278,7 @@ func captureWorktreeMount(ctx context.Context, kube client.Client, namespace str
 	return true, nil
 }
 
-func resolveMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
+func resolveMount(ctx context.Context, kube client.Reader, namespace string, mount workspacesv1alpha1.WorkspaceMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
 	cleanPath, err := workspaceobj.PlanMountPath(mount)
 	if err != nil {
 		return resolvedMount{}, err
@@ -314,7 +314,7 @@ func resolveMount(ctx context.Context, kube client.Client, namespace string, mou
 	return entry, conditions.Block(workspaceobj.ReasonInvalidMount, "Mount "+mount.Name+" has no source")
 }
 
-func resolveWorktreeMount(ctx context.Context, kube client.Client, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
+func resolveWorktreeMount(ctx context.Context, kube client.Reader, namespace string, mount workspacesv1alpha1.WorkspaceMount, entry resolvedMount, platform podspec.Runtime, runnerImage string) (resolvedMount, error) {
 	key := client.ObjectKey{Namespace: namespace, Name: mount.WorktreeRef.Name}
 
 	worktree, err := requireCached[repositoriesv1alpha1.Worktree](ctx, kube, key, workspaceobj.ReasonWorktreeNotFound, "Mounted Worktree "+mount.WorktreeRef.Name+" does not exist")

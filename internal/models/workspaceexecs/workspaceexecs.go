@@ -113,7 +113,7 @@ func ReadTarget(ctx context.Context, reader client.Reader, process *workspacesv1
 
 // SummarizeForWorkspace summarizes WorkspaceExec activity for workspace using
 // the informer-backed cache.
-func SummarizeForWorkspace(ctx context.Context, kube client.Client, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+func SummarizeForWorkspace(ctx context.Context, kube client.Reader, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
 	processes, err := FindManyInWorkspace(ctx, kube, workspace)
 	if err != nil {
 		return ProcessSummary{}, err
@@ -149,7 +149,7 @@ func summarizeProcesses(workspace *workspacesv1alpha1.Workspace, processes []wor
 }
 
 // FindManyInWorkspace lists WorkspaceExecs targeting ws from the informer cache.
-func FindManyInWorkspace(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
+func FindManyInWorkspace(ctx context.Context, kube client.Reader, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
 	list := new(workspacesv1alpha1.WorkspaceExecList)
 	err := kube.List(
 		ctx, list, client.InNamespace(ws.Namespace),

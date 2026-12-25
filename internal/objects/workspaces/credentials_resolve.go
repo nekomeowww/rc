@@ -37,7 +37,7 @@ import (
 // contains the requested key. Missing Secrets or keys return a
 // *conditions.BlockedError; the Secret watch wakes the Workspace.
 func ValidateSecretKey(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	ref configsv1alpha1.SecretKeyReference,
 	owner string,
@@ -69,7 +69,7 @@ func ValidateSecretKey(
 // CredentialRefs into Pod credential Secret volumes, mounts, and environment
 // variables. It reads only from kube.
 func ResolveWorkspaceCredentials(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	agentRefs []workspacesv1alpha1.LocalReference,
 	genericRefs []workspacesv1alpha1.LocalReference,
@@ -116,7 +116,7 @@ func (p *credentialProjection) claimPath(mountPath, credName string) error {
 }
 
 func resolveAgentCredentials(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	agentRefs []workspacesv1alpha1.LocalReference,
 	projection *credentialProjection,
@@ -165,7 +165,7 @@ func resolveAgentCredentials(
 }
 
 func resolveGenericCredentials(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	genericRefs []workspacesv1alpha1.LocalReference,
 	projection *credentialProjection,
@@ -204,7 +204,7 @@ func resolveGenericCredentials(
 }
 
 func projectProcessCredential(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	credIndex int,
 	credName string,
@@ -253,7 +253,7 @@ func projectProcessCredential(
 }
 
 func projectSSHPrivateKeyCredential(
-	ctx context.Context, kube client.Client,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	credIndex int,
 	credName string,

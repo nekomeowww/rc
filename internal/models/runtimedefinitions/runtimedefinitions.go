@@ -32,7 +32,7 @@ import (
 // FindAll lists all RuntimeDefinitions from the informer-backed client cache.
 // When the client is nil or RuntimeDefinition is not registered in the scheme
 // or cluster RESTMapper, it returns (nil, nil).
-func FindAll(ctx context.Context, kube client.Client) ([]configsv1alpha1.RuntimeDefinition, error) {
+func FindAll(ctx context.Context, kube client.Reader) ([]configsv1alpha1.RuntimeDefinition, error) {
 	if kube == nil {
 		return nil, nil
 	}

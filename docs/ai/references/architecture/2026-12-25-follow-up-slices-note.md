@@ -122,6 +122,47 @@ Every controller now builds its phases from handler structs (see
 - **Old names in comments:** some `ROOT CAUSE:` comments still name the phase
   functions that the handlers replaced.
 
+### Hardening left after the review pass
+
+The review of the redesign fixed the confirmed findings. These items came up
+during that work and were left open:
+
+- **Module socket accept errors:** `ServeModules` in
+  `internal/rckube/supervisor/modules_endpoint.go` returns on any Accept
+  error that is not a shutdown. Then `rc-kube modules` stops working for the
+  rest of the run. Retry with the same backoff as the device servers.
+- **Silent cgroup nesting skip:** the docker Module skips nesting when
+  `/sys/fs/cgroup` is not a cgroup2 mount rooted at `/`. It does not log the
+  skip. On a Kata node the root is `/`, so nesting runs and
+  `docker run --memory` works, but a future runtime with another root would
+  lose memory limits without a log line.
+- **Bounded process wait:** `runDaemon` in `internal/rckube/dockerd/` does not
+  set `cmd.WaitDelay`. A grandchild that keeps a stdout or stderr pipe open
+  can delay `Wait`. The process group kill covers this today.
+- **gRPC handshake timeout:** the Device lifecycle and hardware servers set no
+  `grpc.ConnectionTimeout`. A half-open connection delays the background
+  `Stop` by up to 120 s.
+- **One Module failure check:** WorkspaceWarmPool (`requiredModuleFailed` in
+  `internal/controllers/workspaces/warmpool/recycle.go`) checks every
+  container. DeviceWarmPool (`deviceobj.DescribeModuleFailure`) checks only
+  the Device container. One function in `internal/common/podmanifest` would
+  remove the copy.
+- **rc-kube image changes:** only a `RendererVersion` change replaces
+  running Workspace and Device Pods. Decide whether a new rc-kube image
+  should too.
+- **Outdated reason for manager settings:** when a manager config setting
+  changes the plan, the Outdated condition still says
+  `RuntimeDefinitionAdvanced`, although no definition changed. Add a reason
+  or a message that names the setting.
+- **ADR 0016 and manager settings:** ADR 0016 says only definition and
+  Feature Gate edits go through the update policy. Add a sentence about the
+  manager settings that the Pod Manifest carries (decision R1 of the Pod
+  Modules design).
+- **DinD image and Docker storage:** the DinD image and the Docker storage
+  class and size are only in the Pod plan fingerprint, so a change replaces
+  an idle Pod under any policy. Decide whether they belong under the update
+  policy.
+
 ## Bugs
 
 | Bug | Evidence | Fix direction |

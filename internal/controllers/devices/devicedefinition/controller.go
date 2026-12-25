@@ -61,7 +61,7 @@ var controller = reconcilex.NewController[*devicesv1alpha1.DeviceDefinition, *pa
 	[]*reconcilex.Phase[*pass]{
 		// accepted.go: validates the spec. Owns no status field besides the
 		// condition.
-		{Owns: devicesv1alpha1.DeviceDefinitionConditionAccepted, Observe: observeAccepted},
+		{Owns: devicesv1alpha1.DeviceDefinitionConditionAccepted, Handler: reconcilex.ObserveFunc[*pass](observeAccepted)},
 	},
 	reconcilex.WithObservedGeneration(func(def *devicesv1alpha1.DeviceDefinition) *int64 {
 		return &def.Status.ObservedGeneration

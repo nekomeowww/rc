@@ -1,0 +1,112 @@
+# Follow-up slices after the reconcile and runtime redesign
+
+This note lists the work that the
+[reconcile and runtime redesign](2026-12-24-reconcile-and-runtime-redesign-spec.md)
+and the [Pod Modules design](../workspaces/2026-12-25-pod-modules-design.md)
+left open. Each item has its state, its evidence, and what unblocks it.
+
+States:
+
+- **In progress**: an approved slice that someone is building now.
+- **Proposed**: a candidate slice. It needs owner approval before work starts
+  (see "Scope Discipline" in `AGENTS.md`).
+- **Bug** or **Debt**: a known defect or cleanup. Fix it as a bug fix or a
+  narrow refactor.
+
+When an item lands, delete its row here and record the result in the owning
+design note or ADR.
+
+## In progress
+
+| Item | What it is | Evidence |
+| --- | --- | --- |
+| Phase handlers | Each reconcile phase becomes a handler struct built by `NewXxxPhase() func(NewXxxPhaseParams) (*XxxPhase, error)`. A phase implements `PhaseHandler[S]` (`Observe`) and, optionally, `Actor[S]` (`Act`) and `Blocker[S]` (`Blocked`), found by type assertion. A table row keeps `Owns` and `Needs` and names its handler. `ObserveFunc` and `ActFunc` adapt tiny phases. `reconcilextest.NewPass` lets a test call one handler directly. Handler fields hold only long-lived dependencies; per-pass data stays in the pass state. The Workspace controller moves first, then the other controllers one at a time. | Today `Phase[S]` in `pkg/k8s/reconcilex/phase.go` is a struct of function fields. Done when no controller builds a `Phase` from function fields and the golden tests and API call counts are unchanged. |
+| Eager Docker start | Eager mode starts dockerd through `dockerd-entrypoint.sh`. Its dind script retries a failed `cgroup.subtree_control` write forever. The docker Module already performs the same nesting step with a retry limit, so eager mode can start `docker-init -- dockerd` like lazy mode. | `internal/k8s/podspec/docker.go` (eager branch), `internal/rckube/dockerd/cgroup.go`. |
+| Flaky ownership test | `TestOwnershipConflictWatches` (DeviceWarmPool GPU template case) failed twice under full-suite load and never in isolation (0 of 74 stress runs). | `internal/controllers/devices/watches_integration_test.go`. |
+
+## Proposed slices
+
+### Feature Gates as rollout rules
+
+- **Gap:** ADR 0016 has one Feature Gate, `docker.allowUnsafeDefaultRuntime`, a
+  boolean in manager config. Devices have no gates.
+- **Wanted:** user stories 41 to 44 ("Features and Feature Gates") in the
+  [redesign spec](2026-12-24-reconcile-and-runtime-redesign-spec.md): gates use
+  the same mechanism as manager config rollouts, a refused mode names the gate,
+  and a gate change follows the applied definition.
+- **Mechanism to reuse:** section 4, "Progressive Feature Gates & Cohort
+  Rollouts", of
+  [`manager-configmap-rollouts-and-hardening-spec.md`](../../../design/manager-configmap-rollouts-and-hardening-spec.md).
+- **Unblocks when:** the owner approves the slice and decides whether Device
+  Features get gates in the same slice.
+
+### Runtime Definitions for Environments
+
+- **Gap:** the Environment editor Pod is outside the ADR 0016 resolver. No
+  Runtime Definition can apply to it, because the Environment spec has no
+  RuntimeClass and the Environment controller never reads Runtime Definitions.
+  A `TODO` in
+  `internal/objects/workspaces/environmenteditor/environmenteditor.go` marks
+  the gap.
+- **Work if approved:** a RuntimeClass field on Environments, a watch on
+  Runtime Definitions, and a pinned definition in Environment status, as
+  Workspaces have.
+- **Unblocks when:** the owner extends ADR 0016 to Environments.
+
+### Pod Modules items the design deferred
+
+Section 10, "Deferred", of the
+[Pod Modules design](../workspaces/2026-12-25-pod-modules-design.md) lists
+each with its trigger: live reload of the manifest, a `FeaturesReady`
+Workspace condition, Module health streams, and replacing `bo` with
+`errgroup`.
+
+### Device follow-ups
+
+From the Device Module "As built" note (section 9 of the Pod Modules design):
+
+- **Warm pool replacement:** a DeviceWarmPool keeps a warm Pod whose required
+  Module failed. WorkspaceWarmPool replaces such Pods (decision R10).
+- **Diagnosis:** the Device controller only appends one Module line to the
+  not-Ready message. Workspaces get a full Pod diagnosis.
+- **KVM Probe:** the `device` Module has no Probe, so a node without KVM shows
+  up only as a failed start.
+- **Environment variables:** the manager still sets `RC_DEVICE_*` for images
+  that run their own entrypoint. Remove them when no image does.
+- **Platform:** the x86sim driver assumes iOS. A non-iOS driver needs a
+  platform field on the DeviceDefinition or the driver config.
+- **Installed marker:** `x86sim.HasInstalledRuntime` (used only when no runtime
+  build is configured) could use the unpacked `RuntimeRoot/` directory as the
+  marker once the installed layout is confirmed.
+
+### Probes and Module reports
+
+From the Feature renderers "As built" note (section 9 of the Pod Modules
+design) and the cgroup fix:
+
+- **GPU without Docker:** a GPU Pod without a Docker sidecar has no GPU Module,
+  so its GPU is not in the Module table.
+- **SPIFFE identity:** a missing SPIFFE socket or certificate fails only when
+  the listeners start. A Probe would report it first.
+- **Nesting result:** when the docker Module cannot nest the cgroup, it starts
+  dockerd and logs a warning. The Runner can only attach a message to a Failed
+  Module, so the Module table shows Running with no reason.
+
+## Bugs
+
+| Bug | Evidence | Fix direction |
+| --- | --- | --- |
+| The requested SPIFFE mode comes from the signer setting, not from the Workspace or the definition. | `internal/objects/workspaces/runtime_definition.go`: `PodCertificate` when a PodCertificate signer is configured, `CSI` otherwise. | Decide whether the request should list every mode the Workspace accepts, so the definition picks it. |
+| Release builds carry no version. | `.goreleaser.yaml` builds `rcctl` without `-ldflags -X github.com/nekomeowww/rc/internal/version.Version=...`. The `Makefile` Windows targets build `rcctl.exe` and `rc-kube.exe` without it. The container images set it in their Dockerfiles. | Add the same `-X` flag to both. |
+| A PodCertificate Workspace on a node whose kubelet cannot project `ClusterTrustBundle` volumes never starts. | The Pod stays in `PodInitializing` with `FailedMount ... ClusterTrustBundle projection is not supported`. | The Workspace Plan cannot see node kubelet support. Consider a node label or Runtime Definition capability, or a clear Workspace condition for this mount error. |
+
+## Debt
+
+| Item | Evidence |
+| --- | --- |
+| `pkg/pki/zerotrust` imports the controller-runtime root package, which pulls the manager into a `pkg/` library. | `pkg/pki/zerotrust/provider.go` imports `sigs.k8s.io/controller-runtime`. |
+| `WorkspaceManagedByLabel` is defined three times. | `apis/kubernetes/workspaces/v1alpha1/workspace_labels.go`, `internal/objects/workspaces/archive/config.go`, `internal/objects/workspaces/needy/names.go`. |
+| `Pass.Apply` records no expectation on its patch path, so a pass that reads a lagging cache sends a stale patch and backs off on the conflict. | `REVIEW:` above `Apply` in `pkg/k8s/reconcilex/pass.go`. |
+| The strconv alint rule is a model-based check and is noisy. A deterministic analyzer would be exact. | `.alint/design/go-strconv-over-fmt`. |
+| Six test functions use underscore names. `AGENTS.md` asks for the case in `t.Run`. | `grep -rn 'func Test[A-Za-z0-9]*_' --include='*_test.go'` (metrics tests). |
+| The golden runtime tests have no NVProxy or HAMi vGPU case. | `internal/objects/workspaces/testdata/runtime/`. |

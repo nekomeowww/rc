@@ -76,8 +76,10 @@ func NewProbes(opts ...ProbeOption) []Probe {
 		},
 		{
 			// TODO: /dev/fuse joins capabilities.docker.unprivileged only when
-			// the Docker storage driver needs it (fuse-overlayfs). The Docker
-			// Module knows the driver in slice M3; until then it is a fact.
+			// the Docker storage driver needs it (fuse-overlayfs). The manager
+			// renders no --storage-driver, so dockerd picks overlay2 and the
+			// Docker Module does not check FUSE. Trigger: a Docker entry that
+			// names fuse-overlayfs.
 			Name:  ProbeFUSE,
 			check: checkFUSE,
 		},

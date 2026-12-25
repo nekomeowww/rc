@@ -1,0 +1,435 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package dockerd is the docker Module of the Docker sidecar: it checks that
+// the Pod provides the decided Docker mode, runs dockerd, restarts it when it
+// exits, and, in lazy mode, binds the public Docker socket at once and starts
+// dockerd on the first client connection.
+//
+// Lazy mode is user-space socket activation for DinD images without systemd,
+// like systemd's docker.socket with systemd-socket-proxyd, Podman's
+// socket-activated API service, and OrbStack's lazy Docker socket:
+//   - https://www.freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html
+//   - https://docs.docker.com/engine/daemon/systemd/
+//   - https://docs.podman.io/en/latest/markdown/podman-system-service.1.html
+//
+// It keeps idle Workspaces at about zero dockerd memory, and the runtime
+// container starts without waiting for a sidecar startup probe. Once
+// started, dockerd runs until the container stops, so background containers
+// such as `docker compose up -d` databases are never stopped while the
+// Workspace runs.
+package dockerd
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/rckube/module"
+)
+
+// ModuleName names the Docker Module.
+const ModuleName module.Name = "docker"
+
+const (
+	// DefaultReadyTimeout bounds the wait for dockerd to accept connections.
+	DefaultReadyTimeout = 60 * time.Second
+	// DefaultStopTimeout bounds the wait for dockerd to exit after SIGTERM.
+	//
+	// NOTICE: stays under the default terminationGracePeriodSeconds (30s),
+	// so the kubelet does not kill the sidecar before dockerd stops its
+	// containers.
+	DefaultStopTimeout = 15 * time.Second
+	// DefaultRestartBackoff is the first wait before dockerd restarts. It
+	// doubles on every restart up to DefaultMaxRestartBackoff, and resets
+	// after dockerd served for DefaultMaxRestartBackoff.
+	DefaultRestartBackoff    = time.Second
+	DefaultMaxRestartBackoff = 30 * time.Second
+
+	pollInterval = 100 * time.Millisecond
+)
+
+// NewModuleParams configures the Docker Module.
+type NewModuleParams struct {
+	// Config is the Docker entry of the Pod Manifest.
+	Config *podmanifest.Docker
+	// Daemon is the dockerd command line the manager rendered after "--".
+	// It must make dockerd listen on Config.DaemonSocket in lazy mode and
+	// on Config.Socket otherwise.
+	Daemon []string
+	// Health is module.Env.ReportHealth: the Module reports dockerd down
+	// and up again through it.
+	Health func(err error)
+	// Stdout and Stderr receive the dockerd output; nil means the rc-kube
+	// output.
+	Stdout io.Writer
+	Stderr io.Writer
+
+	// ReadyTimeout, StopTimeout, RestartBackoff, and MaxRestartBackoff
+	// replace the defaults when not zero.
+	ReadyTimeout      time.Duration
+	StopTimeout       time.Duration
+	RestartBackoff    time.Duration
+	MaxRestartBackoff time.Duration
+}
+
+// Module runs dockerd for the decided Docker mode.
+type Module struct {
+	config  podmanifest.Docker
+	daemon  []string
+	health  func(err error)
+	stdout  io.Writer
+	stderr  io.Writer
+	ready   time.Duration
+	stop    time.Duration
+	backoff time.Duration
+	maxWait time.Duration
+
+	listener net.Listener
+	// activate is closed by the first client connection in lazy mode.
+	activate     chan struct{}
+	activateOnce sync.Once
+	// first receives the result of the first dockerd start without lazy
+	// mode, for Ready.
+	first     chan error
+	firstOnce sync.Once
+
+	mu sync.Mutex
+	// up is closed while dockerd serves and replaced when it goes down.
+	up chan struct{}
+}
+
+// NewModule returns the constructor of the Docker Module.
+func NewModule() func(params NewModuleParams) (*Module, error) {
+	return func(params NewModuleParams) (*Module, error) {
+		if params.Config == nil {
+			return nil, errors.New("docker Module needs the Docker entry of the Pod Manifest")
+		}
+
+		if len(params.Daemon) == 0 {
+			return nil, errors.New("docker Module needs the dockerd command line after --")
+		}
+
+		health := params.Health
+		if health == nil {
+			health = func(error) {}
+		}
+
+		return &Module{
+			config:   *params.Config,
+			daemon:   params.Daemon,
+			health:   health,
+			stdout:   cmp.Or[io.Writer](params.Stdout, os.Stdout),
+			stderr:   cmp.Or[io.Writer](params.Stderr, os.Stderr),
+			ready:    cmp.Or(params.ReadyTimeout, DefaultReadyTimeout),
+			stop:     cmp.Or(params.StopTimeout, DefaultStopTimeout),
+			backoff:  cmp.Or(params.RestartBackoff, DefaultRestartBackoff),
+			maxWait:  cmp.Or(params.MaxRestartBackoff, DefaultMaxRestartBackoff),
+			activate: make(chan struct{}),
+			first:    make(chan error, 1),
+			up:       make(chan struct{}),
+		}, nil
+	}
+}
+
+// Name returns ModuleName.
+func (m *Module) Name() module.Name { return ModuleName }
+
+// Probe confirms the decided Docker mode, and that the data root is mounted
+// on a block device when the Docker volume is in Block mode.
+func (m *Module) Probe(ctx context.Context, host *module.Host) (module.Facts, error) {
+	claim, ok := module.ClaimForDockerMode(m.config.Mode)
+	if !ok {
+		return module.Facts{}, fmt.Errorf("docker mode %q has no capability path", m.config.Mode)
+	}
+
+	facts, err := module.ProbeClaims(ctx, host, module.NewProbes(), claim)
+	if err != nil || !m.config.BlockVolume {
+		return facts, err
+	}
+
+	// The catalogue's block Probe looks for device nodes, which this
+	// container does not have: mount-docker-data holds the device.
+	block, err := module.ProbeClaims(ctx, host, []module.Probe{module.NewBlockMountProbe(m.config.DataRoot)}, module.ClaimStorageBlockVolume)
+	facts.Instances = append(facts.Instances, block.Instances...)
+
+	return facts, err
+}
+
+// Start removes stale sockets and, in lazy mode, binds the public socket.
+func (m *Module) Start(ctx context.Context) error {
+	if !m.config.Lazy {
+		_ = os.Remove(m.config.Socket)
+
+		return nil
+	}
+
+	_ = os.Remove(m.config.DaemonSocket)
+
+	listener, err := listenSocket(ctx, m.config.Socket, m.config.Group)
+	if err != nil {
+		return err
+	}
+
+	m.listener = listener
+
+	return nil
+}
+
+// Ready returns at once in lazy mode, and after the first dockerd start
+// otherwise. A first start that fails is a start failure of the Module.
+func (m *Module) Ready(ctx context.Context) error {
+	if m.config.Lazy {
+		return nil
+	}
+
+	select {
+	case err := <-m.first:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Serve runs dockerd until ctx ends: at once, or on the first client
+// connection in lazy mode. After dockerd served once, an exit restarts it
+// with a bounded backoff and reports the Module down meanwhile (decision
+// R7); only a first start without lazy mode that fails ends Serve.
+func (m *Module) Serve(ctx context.Context) error {
+	var connections sync.WaitGroup
+
+	if m.listener != nil {
+		stop := context.AfterFunc(ctx, func() { _ = m.listener.Close() })
+		defer stop()
+
+		connections.Go(func() { m.accept(ctx) })
+	}
+
+	defer connections.Wait()
+
+	if m.config.Lazy {
+		select {
+		case <-m.activate:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+
+	return m.superviseDaemon(ctx)
+}
+
+// Stop closes the public socket and removes the sockets.
+func (m *Module) Stop(context.Context) error {
+	if m.listener != nil {
+		_ = m.listener.Close()
+		_ = os.Remove(m.config.DaemonSocket)
+	}
+
+	_ = os.Remove(m.config.Socket)
+
+	return nil
+}
+
+func (m *Module) daemonSocket() string {
+	if m.config.Lazy {
+		return m.config.DaemonSocket
+	}
+
+	return m.config.Socket
+}
+
+// superviseDaemon starts dockerd and restarts it whenever it exits.
+func (m *Module) superviseDaemon(ctx context.Context) error {
+	backoff := m.backoff
+	served := false
+
+	for {
+		upSince, err := m.runDaemon(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		if !served && upSince.IsZero() && !m.config.Lazy {
+			// Ready reports the failed start; the Runner then stops the
+			// Module, which ends ctx.
+			m.reportFirst(err)
+			<-ctx.Done()
+
+			return nil
+		}
+
+		served = served || !upSince.IsZero()
+		if !upSince.IsZero() && time.Since(upSince) >= m.maxWait {
+			backoff = m.backoff
+		}
+
+		verb := "exited"
+		if upSince.IsZero() {
+			verb = "did not start"
+		}
+
+		m.health(fmt.Errorf("dockerd %s: %w; restarting in %s", verb, err, backoff))
+
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+			return nil
+		}
+
+		backoff = min(2*backoff, m.maxWait)
+	}
+}
+
+// runDaemon runs dockerd once. It returns when dockerd exits or ctx ends,
+// with the time dockerd started serving (zero when it never did) and why it
+// ended. It stops dockerd when ctx ends.
+func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
+	_ = os.Remove(m.daemonSocket())
+
+	//nolint:gosec // the manager renders the dockerd command line.
+	cmd := exec.Command(m.daemon[0], m.daemon[1:]...)
+	cmd.Stdout = m.stdout
+	cmd.Stderr = m.stderr
+
+	err := cmd.Start()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("start %s: %w", m.daemon[0], err)
+	}
+
+	exited := make(chan error, 1)
+
+	go func() { exited <- describeExit(cmd.Wait()) }()
+
+	err, gone := m.waitSocket(ctx, exited)
+	if err != nil {
+		if !gone {
+			m.stopDaemon(cmd, exited)
+		}
+
+		return time.Time{}, err
+	}
+
+	upSince := time.Now()
+	m.setUp(true)
+	m.reportFirst(nil)
+
+	select {
+	case err = <-exited:
+	case <-ctx.Done():
+		m.stopDaemon(cmd, exited)
+		err = ctx.Err()
+	}
+
+	m.setUp(false)
+
+	return upSince, err
+}
+
+// waitSocket waits until dockerd accepts connections on its socket. gone
+// reports that it read the exit of dockerd from exited.
+//
+//nolint:revive // gone qualifies the error, so it comes second.
+func (m *Module) waitSocket(ctx context.Context, exited <-chan error) (err error, gone bool) {
+	ctx, cancel := context.WithTimeout(ctx, m.ready)
+	defer cancel()
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	var dialer net.Dialer
+
+	for {
+		conn, dialErr := dialer.DialContext(ctx, "unix", m.daemonSocket())
+		if dialErr == nil {
+			_ = conn.Close()
+
+			return nil, false
+		}
+
+		select {
+		case exitErr := <-exited:
+			return fmt.Errorf("exited before it listened on %s: %w", m.daemonSocket(), exitErr), true
+		case <-ctx.Done():
+			return fmt.Errorf("did not listen on %s in %s: %w", m.daemonSocket(), m.ready, ctx.Err()), false
+		case <-ticker.C:
+		}
+	}
+}
+
+// stopDaemon sends dockerd SIGTERM and kills it after the stop timeout. It
+// signals only dockerd, not its process group, so dockerd stops its
+// containers and containerd itself.
+func (m *Module) stopDaemon(cmd *exec.Cmd, exited <-chan error) {
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+
+	select {
+	case <-exited:
+	case <-time.After(m.stop):
+		_ = cmd.Process.Kill()
+		<-exited
+	}
+}
+
+func describeExit(err error) error {
+	if err == nil {
+		return errors.New("exit status 0")
+	}
+
+	return err
+}
+
+// reportFirst hands the result of the first dockerd start to Ready.
+func (m *Module) reportFirst(err error) {
+	m.firstOnce.Do(func() { m.first <- err })
+}
+
+// setUp records whether dockerd serves; an up report goes to the Runner.
+func (m *Module) setUp(up bool) {
+	m.mu.Lock()
+
+	select {
+	case <-m.up:
+		if !up {
+			m.up = make(chan struct{})
+		}
+	default:
+		if up {
+			close(m.up)
+		}
+	}
+
+	m.mu.Unlock()
+
+	if up {
+		m.health(nil)
+	}
+}
+
+func (m *Module) upChannel() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.up
+}

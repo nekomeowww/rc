@@ -46,7 +46,11 @@ import (
 // Version 2: the Docker sidecar runs dockerd through rc-kube run and the
 // docker Module (Pod Modules slice M3, decision R9), so running Docker Pods
 // follow the update policy to get the Module report and the dockerd restart.
-const RendererVersion = 2
+//
+// Version 3: Device Pods run rc-kube run with the device Module instead of
+// serve-device (Pod Modules slice M4), so running Device Pods follow the
+// update policy and warm Device Pods of version 2 are recycled.
+const RendererVersion = 3
 
 // Rejection reasons.
 const (

@@ -40,7 +40,7 @@ resolution:
     definition:
       generation: 1
       name: new-pool
-    fingerprint: 96f4d0dc914af8f39637252815d4c6662ccf3e1919e8790b4d76e1d304601e67
+    fingerprint: 2d057ff5eb5dbc5b8d4ccbc6cac108b5a2b9b696903a783aacabe8a2effe4948
 resourcePlan:
   resources: {}
 useBlockDocker: false

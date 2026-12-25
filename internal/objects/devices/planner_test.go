@@ -336,7 +336,7 @@ func TestDevicePoolKey(t *testing.T) {
 		WarmPool:   new(devicesv1alpha1.DeviceWarmPool),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "c4d27f7d5e2f4445dafd4f9480e9a0cc142f0a8c7f85f9c12d11569d2e43924a", plan.PoolKeyDigest)
+	assert.Equal(t, "bcd5be3e5d0678cb8ce91f32ef2bb6770bd2accdd18468369bc156c7f7fd8a21", plan.PoolKeyDigest)
 
 	defNextBuild := sampleDeviceDefinition()
 	defNextBuild.Spec.OS.Build = "24C9999"

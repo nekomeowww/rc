@@ -156,10 +156,10 @@ func warmEligible(dev *devicesv1alpha1.Device) bool {
 		dev.Spec.Pod == nil
 }
 
-// claimWarmPod claims the oldest Ready warm replica whose pool key matches
-// the plan, by moving the Pod to the Device with a resourceVersion-guarded
-// update (Pass.Adopt). A replica another Device claimed first is a conflict
-// and the next candidate is tried.
+// claimWarmPod claims the oldest Ready warm replica that runs the plan (pool
+// key and Pod Manifest), by moving the Pod to the Device with a
+// resourceVersion-guarded update (Pass.Adopt). A replica another Device
+// claimed first is a conflict and the next candidate is tried.
 //
 // NOTICE: the claim update is the write-ahead record; no status write comes
 // first. A claimed Pod carries the Device's label and owner reference, so a
@@ -197,7 +197,7 @@ func (s *pass) claimWarmPod() (bool, error) {
 			!candidate.DeletionTimestamp.IsZero() ||
 			conditions.IsPodTerminal(candidate) ||
 			!conditions.IsPodReady(candidate) ||
-			candidate.Annotations[deviceobj.AnnotationPoolKeyDigest] != s.plan.PoolKeyDigest ||
+			!deviceobj.WarmPodMatchesPlan(candidate, s.plan) ||
 			deviceobj.WarmPodPVCName(candidate) == "" {
 			continue
 		}

@@ -96,3 +96,33 @@ func TestDeviceWarmPoolRecycleCompanions(t *testing.T) {
 		assert.True(t, apierrors.IsNotFound(err), "the internal token Secret is deleted")
 	})
 }
+
+func TestDeviceWarmPoolRecycleManifest(t *testing.T) {
+	t.Parallel()
+
+	t.Run("replaces a warm Pod rendered before the device Module", func(t *testing.T) {
+		t.Parallel()
+
+		h := newPoolHarness(t, 1, sampleDeviceDefinition())
+		h.r.RCKubeImage = "registry.example.com/rc/rc-kube:test"
+		h.reconcile()
+
+		pods := h.availablePods()
+		require.Len(t, pods, 1)
+
+		manifest, err := deviceobj.DecodeManifest(&pods[0])
+		require.NoError(t, err)
+		require.NotNil(t, manifest, "the warm Pod runs the device Module")
+
+		// A Pod of an older manager ran serve-device with the same pool key.
+		old := pods[0].DeepCopy()
+		old.Spec.Containers[0].Command = []string{deviceobj.RcKubeMountPath + "/rc-kube", "serve-device", "--auto-start"}
+		old.Spec.Containers[0].Args = nil
+		require.NoError(t, h.server.Update(t.Context(), old))
+
+		h.reconcile()
+
+		err = h.server.Get(t.Context(), client.ObjectKeyFromObject(old), new(corev1.Pod))
+		assert.True(t, apierrors.IsNotFound(err), "the warm Pod without a Pod Manifest is deleted")
+	})
+}

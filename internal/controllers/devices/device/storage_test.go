@@ -160,9 +160,10 @@ func newWarmPoolWith(t *testing.T, h *harness, replicas int32, mutate func(*devi
 	require.NoError(t, h.base.Create(h.ctx, pool))
 
 	poolReconciler := &devicewarmpoolctrl.DeviceWarmPoolReconciler{
-		Client:    h.base,
-		APIReader: h.base,
-		Scheme:    h.base.Scheme(),
+		Client:      h.base,
+		APIReader:   h.base,
+		Scheme:      h.base.Scheme(),
+		RCKubeImage: h.r.RCKubeImage,
 	}
 	_, err := poolReconciler.Reconcile(h.ctx, ctrl.Request{Namespace: testNamespace, Name: testWarmPoolName})
 	require.NoError(t, err)
@@ -518,6 +519,50 @@ func TestDeviceWarmClaim(t *testing.T) {
 		assert.Equal(t, deviceobj.DeviceStatePVCName(second.Name), loser.Status.StateVolumeClaimName, "the loser falls back to its own state PVC")
 	})
 }
+
+func TestDeviceWarmClaimManifest(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claims a warm Pod that runs the device Module", func(t *testing.T) {
+		t.Parallel()
+
+		dev := sampleDevice("duo-manifest")
+		dev.Spec.WarmPoolName = testWarmPoolName
+		h := newHarness(t, []client.Object{sampleDeviceDefinition()})
+		h.r.RCKubeImage = testRCKubeImage
+		warmPod := newWarmPool(t, h)
+		require.NoError(t, h.base.Create(h.ctx, dev))
+
+		h.mustReconcile(dev.Name)
+
+		assert.Equal(t, warmPod.Name, h.device(dev.Name).Status.RuntimePodName)
+	})
+
+	t.Run("does not claim a warm Pod rendered before the device Module", func(t *testing.T) {
+		t.Parallel()
+
+		dev := sampleDevice("duo-serve-device")
+		dev.Spec.WarmPoolName = testWarmPoolName
+		h := newHarness(t, []client.Object{sampleDeviceDefinition()})
+		h.r.RCKubeImage = testRCKubeImage
+		warmPod := newWarmPool(t, h)
+
+		// A Pod of an older manager ran serve-device with the same pool key.
+		old := h.pod(warmPod.Name)
+		old.Spec.Containers[0].Command = []string{deviceobj.RcKubeMountPath + "/rc-kube", "serve-device", "--auto-start"}
+		old.Spec.Containers[0].Args = nil
+		require.NoError(t, h.base.Update(h.ctx, old))
+		require.NoError(t, h.base.Create(h.ctx, dev))
+
+		h.mustReconcile(dev.Name)
+
+		assert.Empty(t, claimedBy(t, h, h.device(dev.Name)))
+		assert.Equal(t, deviceobj.DeviceStatePVCName(dev.Name), h.device(dev.Name).Status.StateVolumeClaimName)
+	})
+}
+
+// testRCKubeImage makes the Device Pods run the device Module.
+const testRCKubeImage = "registry.example.com/rc/rc-kube:test"
 
 func TestDeviceWarmClaimOwnership(t *testing.T) {
 	t.Parallel()

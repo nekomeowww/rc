@@ -7,7 +7,7 @@ dependencies:
   version: 4.5.0
 - name: spire
   repository: https://spiffe.github.io/helm-charts-hardened/
-  version: 0.31.1
+  version: 0.31.2
 - name: topolvm
   repository: https://topolvm.github.io/topolvm
   version: 17.4.0
@@ -17,5 +17,5 @@ dependencies:
 - name: csi-driver-nfs
   repository: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
   version: 4.13.6
-digest: sha256:eea04195268e8101fe406f92dc38185d33ec9fbdb6278d8b07f5985b943c893b
-generated: "2026-12-20T09:40:48.219707122Z"
+digest: sha256:49b1b4d31b3bc5496b129cdb1562a52a401318b48e10cc7b91adff76d802c3be
+generated: "2026-12-25T15:53:08.322168562Z"

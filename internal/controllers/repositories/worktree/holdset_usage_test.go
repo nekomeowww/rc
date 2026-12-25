@@ -60,7 +60,7 @@ func TestUsagePhase(t *testing.T) {
 
 		assert.False(t, observation.IsHealthy(), "InUse=True is unhealthy for a FalseIsHealthy condition")
 		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonPodConsumer), observation.Reason())
-		assert.True(t, Conditions.IsHealthy(metav1.Condition{
+		assert.True(t, conditionSet.IsHealthy(metav1.Condition{
 			Type:   repositoriesv1alpha1.WorktreeConditionInUse,
 			Status: metav1.ConditionFalse,
 		}), "the condition set declares InUse=False healthy")

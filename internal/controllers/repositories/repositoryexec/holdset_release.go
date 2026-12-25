@@ -17,7 +17,6 @@ limitations under the License.
 package repositoryexecctrl
 
 import (
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -32,12 +31,4 @@ func release(req *pass) (reconcilex.Observation, error) {
 	_, err := oneshot.ReleaseRepository(req.Pass, req.Object().Spec.RepositoryRef.Name, req.holder, req.Object().Status.JobName)
 
 	return reconcilex.Observation{}, err
-}
-
-// finalize stops the Job of a deleted exec and releases the Repository once
-// its Pods have stopped.
-func finalize(p *reconcilex.Pass[*repositoriesv1alpha1.RepositoryExec]) (bool, error) {
-	req := newPass(p)
-
-	return oneshot.ReleaseRepository(p, p.Object().Spec.RepositoryRef.Name, req.holder, p.Object().Status.JobName)
 }

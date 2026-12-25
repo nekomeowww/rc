@@ -17,7 +17,6 @@ limitations under the License.
 package repositorysyncctrl
 
 import (
-	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -40,18 +39,6 @@ func retire(req *pass) (reconcilex.Observation, error) {
 	}
 
 	return reconcilex.Observation{}, oneshot.Expire(req.Pass, req.record, req.ttl())
-}
-
-// finalize stops the Job of a deleted sync and waits for the Repository
-// controller to release the reservation. That controller reports a sync
-// deleted while it ran as SyncFailed first.
-func finalize(p *reconcilex.Pass[*repositoriesv1alpha1.RepositorySync]) (bool, error) {
-	req, err := newPass(p)
-	if err != nil {
-		return false, err
-	}
-
-	return settle(req)
 }
 
 // settle stops or retains the sync's Job and reports whether the Repository

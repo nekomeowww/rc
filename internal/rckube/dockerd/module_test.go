@@ -180,22 +180,53 @@ func (p *dockerPod) runner(behavior string, opts ...module.RunnerOption) *module
 	return runner
 }
 
-// start runs runner until the test ends and returns the channel of its
-// result.
-func start(t *testing.T, runner *module.Runner) <-chan error {
+// runResult is the result of a Runner run that start began. done closes
+// when Run returns, after err is set, so any number of readers can wait
+// for it.
+type runResult struct {
+	done chan struct{}
+	err  error
+}
+
+// ended reports whether Run returned, and its error.
+func (r *runResult) ended() (bool, error) {
+	select {
+	case <-r.done:
+		return true, r.err
+	default:
+		return false, nil
+	}
+}
+
+// start runs runner until the test ends.
+//
+// ROOT CAUSE:
+//
+// start returned a channel that received the one Run result, and its
+// cleanup received from it again. A spec that read the result to report an
+// unexpected end of the run, then failed, left the cleanup waiting for a
+// second result forever, so the failure became a package timeout.
+//
+// The result is now a closed channel and a stored error, which the cleanup
+// and the spec can both read.
+func start(t *testing.T, runner *module.Runner) *runResult {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	result := &runResult{done: make(chan struct{})}
 
-	go func() { done <- runner.Run(ctx) }()
+	go func() {
+		defer close(result.done)
+
+		result.err = runner.Run(ctx)
+	}()
 
 	t.Cleanup(func() {
 		cancel()
-		<-done //nolint:errcheck // the spec asserts the run result itself when it needs it.
+		<-result.done
 	})
 
-	return done
+	return result
 }
 
 func (p *dockerPod) pids() []int {
@@ -336,7 +367,7 @@ func TestModule(t *testing.T) {
 
 		p := newDockerPod(t, runtimedef.DockerModePrivileged, false)
 		runner := p.runner("serve")
-		done := start(t, runner)
+		run := start(t, runner)
 
 		require.Eventually(t, runner.Ready, settle, 10*time.Millisecond)
 		require.NoError(t, syscall.Kill(p.pids()[0], syscall.SIGKILL))
@@ -345,10 +376,8 @@ func TestModule(t *testing.T) {
 		assert.Equal(t, podmanifest.ModuleRunning, dockerStatus(runner).State)
 		assert.Equal(t, "ping", echo(t, p.config.Socket))
 
-		select {
-		case err := <-done:
+		if ended, err := run.ended(); ended {
 			t.Fatalf("a dockerd crash ended the run: %v", err)
-		default:
 		}
 	})
 
@@ -357,7 +386,7 @@ func TestModule(t *testing.T) {
 
 		p := newDockerPod(t, runtimedef.DockerModePrivileged, true)
 		runner := p.runner("fail")
-		done := start(t, runner)
+		run := start(t, runner)
 
 		require.Eventually(t, runner.Ready, settle, 10*time.Millisecond)
 
@@ -377,10 +406,8 @@ func TestModule(t *testing.T) {
 		assert.Contains(t, status.Message, "dockerd did not start")
 		assert.Contains(t, status.Message, "restarting in")
 
-		select {
-		case err := <-done:
+		if ended, err := run.ended(); ended {
 			t.Fatalf("a dockerd failure after Running ended the run: %v", err)
-		default:
 		}
 	})
 

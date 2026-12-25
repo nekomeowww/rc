@@ -383,7 +383,13 @@ func runTable[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 	}
 
 	for i, ph := range c.phases {
+		others := otherOwnedConditions(set, *conds, ph.Owns)
+
 		err := runPhase(pass, set, conds, state, ph)
+		if err == nil {
+			err = checkOtherOwnedConditions(set, *conds, others)
+		}
+
 		if err != nil {
 			if pass.hooks != nil {
 				reportSkipped(pass, c.phases[i+1:])
@@ -394,6 +400,67 @@ func runTable[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 	}
 
 	return nil
+}
+
+// ErrConditionNotOwned is the error of a phase that changed a condition that
+// another phase owns. Each declared condition has one owner, so the reason on
+// it always comes from the same phase.
+var ErrConditionNotOwned = errors.New("phase changed a condition it does not own")
+
+// otherOwnedConditions returns a copy of each declared condition in conds
+// that the phase owning owns does not own, keyed by type. A missing
+// condition maps to nil.
+//
+// NOTICE: Ready and retained conditions are left out on purpose. A phase may
+// project Ready in memory for a later phase to read, and the runner derives
+// Ready again at the end of the pass.
+func otherOwnedConditions(set *ConditionSet, conds []metav1.Condition, owns string) map[string]*metav1.Condition {
+	others := make(map[string]*metav1.Condition, len(set.Types))
+	for _, t := range set.Types {
+		if t.Name != owns {
+			others[t.Name] = ownedCondition(conds, t.Name)
+		}
+	}
+
+	return others
+}
+
+// checkOtherOwnedConditions returns an error wrapping ErrConditionNotOwned
+// when a condition in before changed in conds.
+func checkOtherOwnedConditions(set *ConditionSet, conds []metav1.Condition, before map[string]*metav1.Condition) error {
+	for _, t := range set.Types {
+		prev, ok := before[t.Name]
+		if !ok {
+			continue
+		}
+
+		if !sameCondition(prev, ownedCondition(conds, t.Name)) {
+			return fmt.Errorf("condition %s: %w", t.Name, ErrConditionNotOwned)
+		}
+	}
+
+	return nil
+}
+
+// sameCondition reports whether a and b are the same condition, with
+// LastTransitionTime compared at whole seconds.
+//
+// NOTICE: a status write inside a phase (WriteAhead, PatchObject) replaces
+// the object with the copy the API server returns, and metav1.Time is
+// serialized with second precision, so an unchanged condition comes back
+// with its time truncated.
+// Source: https://github.com/kubernetes/apimachinery/blob/v0.37.4/pkg/apis/meta/v1/time.go#L162-L173
+func sameCondition(a, b *metav1.Condition) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return a.Type == b.Type &&
+		a.Status == b.Status &&
+		a.ObservedGeneration == b.ObservedGeneration &&
+		a.Reason == b.Reason &&
+		a.Message == b.Message &&
+		a.LastTransitionTime.Unix() == b.LastTransitionTime.Unix()
 }
 
 func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[]metav1.Condition, state S, phase *Phase[S]) error {
@@ -437,7 +504,9 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 		}
 
 		if !observed.IsHealthy() {
+			pass.observing = phase.name()
 			observed = blockedObservation(phase, state, need)
+			pass.observing = ""
 		}
 
 		report(observed)

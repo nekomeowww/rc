@@ -131,6 +131,12 @@ during that work and were left open:
   `internal/rckube/supervisor/modules_endpoint.go` returns on any Accept
   error that is not a shutdown. Then `rc-kube modules` stops working for the
   rest of the run. Retry with the same backoff as the device servers.
+- **Writes through `Kube()` in Observe:** the Pass write methods fail in an
+  Observe or Blocked step, but a step that writes through `Kube()` directly is
+  not checked. Wrap the client the step sees if that ever happens.
+- **Old device metrics error collector:** `internal/metrics/device.go` keeps
+  a `register(err)` closure like the one the Workspace controller replaced
+  with `fo.NewMay0()`.
 - **Silent cgroup nesting skip:** the docker Module skips nesting when
   `/sys/fs/cgroup` is not a cgroup2 mount rooted at `/`. It does not log the
   skip. On a Kata node the root is `/`, so nesting runs and
@@ -182,4 +188,3 @@ during that work and were left open:
 | The strconv alint rule is a model-based check and is noisy. A deterministic analyzer would be exact. | `.alint/design/go-strconv-over-fmt`. |
 | Six test functions use underscore names. `AGENTS.md` asks for the case in `t.Run`. | `grep -rn 'func Test[A-Za-z0-9]*_' --include='*_test.go'` (metrics tests). |
 | The golden runtime tests have no NVProxy or HAMi vGPU case. | `internal/objects/workspaces/testdata/runtime/`. |
-| The alint phase-contract rule was rewritten for handler phases but not run against its fixtures, because the model provider refused the run. | `.alint/_ephemeral/k8s-phase-contract/` (`bad-phase-steps.go`, `good-phase-steps.go`). |

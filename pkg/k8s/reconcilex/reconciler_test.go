@@ -1057,3 +1057,121 @@ func (r *statusAtEvent) Eventf(_ runtime.Object, _ runtime.Object, _, _, _, note
 	r.notes = append(r.notes, fmt.Sprintf(note, args...))
 	r.podNames = append(r.podNames, r.h.widget().Status.PodName)
 }
+
+func TestReconcilerObserveWrites(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fails a write from an Observe step", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"))
+		podReady := podReadyPhase()
+		podReady.Handler = steps(startPod, startPod, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, reconcilex.ErrWriteInObserve)
+		assert.Contains(t, err.Error(), condPodReady)
+		assert.Zero(t, h.calls.get("create"))
+	})
+
+	t.Run("fails a write from a Blocked step", func(t *testing.T) {
+		t.Parallel()
+
+		var blockedErr error
+
+		h := newHarness(t, newWidget("w", ""))
+		podReady := podReadyPhase()
+		podReady.Handler = steps(observePod, startPod, func(s *widgetPass, _ metav1.Condition) reconcilex.Observation {
+			_, blockedErr = startPod(s)
+			return reconcilex.Observation{}
+		})
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		require.ErrorIs(t, blockedErr, reconcilex.ErrWriteInObserve)
+		assert.Zero(t, h.calls.get("create"))
+	})
+
+	t.Run("lets the Act step of the same phase write", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"))
+		r := h.reconciler(newWidgetController(widgetPhases()))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, h.calls.get("create"))
+	})
+}
+
+func TestReconcilerConditionOwnership(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fails a phase that sets a condition another phase owns", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		podReady := podReadyPhase()
+		podReady.Handler = steps(func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:   condImageResolved,
+				Status: metav1.ConditionFalse,
+				Reason: "Overwritten",
+			})
+
+			return observePod(s)
+		}, nil, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, reconcilex.ErrConditionNotOwned)
+		assert.Contains(t, err.Error(), condImageResolved)
+	})
+
+	t.Run("lets a phase project Ready in memory", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		podReady := podReadyPhase()
+		podReady.Handler = steps(func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:   condReady,
+				Status: metav1.ConditionFalse,
+				Reason: "Projected",
+			})
+
+			return observePod(s)
+		}, nil, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+		assert.Equal(t, metav1.ConditionTrue, condition(t, h.widget(), condReady).Status)
+	})
+
+	// ROOT CAUSE:
+	//
+	// A status write inside a phase replaces the object with the API
+	// server's copy, whose condition times are whole seconds. The first
+	// ownership check compared the times exactly and reported every
+	// condition of the earlier phases as changed by the writing phase.
+	//
+	// The check now compares LastTransitionTime at second precision.
+	t.Run("ignores the time rounding of a status write inside the phase", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		h.clock.SetTime(time.Date(2026, 1, 2, 3, 4, 5, 600_000_000, time.UTC))
+
+		podReady := podReadyPhase()
+		podReady.Handler = steps(observePod, func(s *widgetPass) (reconcilex.Observation, error) {
+			return reconcilex.Observation{}, s.WriteAhead("test record")
+		}, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.NoError(t, err)
+	})
+}

@@ -361,7 +361,9 @@ func observeStep[T client.Object, S any](p *Pass[T], state S, name string, obser
 		p.beginStep(name, StepObserve, &run)
 	}
 
+	p.observing = name
 	observed, err := observer.Observe(state)
+	p.observing = ""
 	if err == nil && observed.IsZero() {
 		err = errZeroObservation
 	}

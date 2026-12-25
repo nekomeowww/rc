@@ -82,7 +82,8 @@ type Phase[S any] struct {
 }
 
 // PhaseHandler is the Observe step of a phase that owns a condition. Observe
-// reads the cache and reports the owned condition. It must not write.
+// reads the cache and reports the owned condition. It must not write: the
+// Pass write methods fail with ErrWriteInObserve while it runs.
 type PhaseHandler[S any] interface {
 	Observe(s S) (Observation, error)
 }
@@ -96,7 +97,7 @@ type Actor[S any] interface {
 // Blocker decides the observation a phase reports while a need is not
 // healthy and the observation is not healthy either. need is the first need
 // that is not healthy. The zero Observation reports the default
-// ReasonBlocked observation.
+// ReasonBlocked observation. Like Observe, Blocked must not write.
 type Blocker[S any] interface {
 	Blocked(s S, need metav1.Condition) Observation
 }

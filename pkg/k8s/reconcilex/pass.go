@@ -93,6 +93,11 @@ type Pass[T client.Object] struct {
 	events     []pendingEvent
 	superseded []string
 
+	// observing names the phase whose Observe or Blocked step runs now, and
+	// is empty while no such step runs. The write methods fail while it is
+	// set.
+	observing string
+
 	// What the hooks report about the pass.
 	apiCalls      int
 	statusWritten bool
@@ -519,6 +524,11 @@ func (p *Pass[T]) ListLive[U any, P ObjectList[U]](opts ...client.ListOption) (P
 // children of a namespaced object) have no Create variant yet. Add one when
 // the first controller on this model needs it.
 func (p *Pass[T]) Create(child client.Object) error {
+	err := p.checkWritable("create")
+	if err != nil {
+		return err
+	}
+
 	expKey, err := p.expectationKey(child, client.ObjectKeyFromObject(child))
 	if err != nil {
 		return err
@@ -553,6 +563,11 @@ func (p *Pass[T]) Create(child client.Object) error {
 // Check that the reconciled object controls child (metav1.IsControlledBy)
 // before deleting a child found by name.
 func (p *Pass[T]) Delete(child client.Object) error {
+	err := p.checkWritable("delete")
+	if err != nil {
+		return err
+	}
+
 	key := client.ObjectKeyFromObject(child)
 
 	expKey, err := p.expectationKey(child, key)
@@ -610,6 +625,11 @@ func (p *Pass[T]) Delete(child client.Object) error {
 // reference and labels it writes let a pass that crashed right after it
 // find the child again, so no status write has to come first.
 func (p *Pass[T]) Adopt[U any, P Object[U]](child P, mutate func(P)) error {
+	err := p.checkWritable("adopt")
+	if err != nil {
+		return err
+	}
+
 	key := client.ObjectKeyFromObject(child)
 
 	replaced := child.GetResourceVersion()
@@ -656,6 +676,11 @@ func (p *Pass[T]) Adopt[U any, P Object[U]](child P, mutate func(P)) error {
 // error, when child changed since the pass read it. A child without a
 // resourceVersion always counts as changed, so it is never deleted.
 func (p *Pass[T]) DeleteUnchanged(child client.Object) (bool, error) {
+	err := p.checkWritable("delete unchanged")
+	if err != nil {
+		return false, err
+	}
+
 	key := client.ObjectKeyFromObject(child)
 
 	expKey, err := p.expectationKey(child, key)
@@ -716,6 +741,11 @@ func (p *Pass[T]) DeleteUnchanged(child client.Object) (bool, error) {
 // patch locked on that stale resourceVersion, and fails with a conflict that
 // backs off. Decide whether the patch should be expected like an adoption.
 func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
+	err := p.checkWritable("apply")
+	if err != nil {
+		return nil, err
+	}
+
 	if actual == nil {
 		err := p.Create(desired)
 		if err != nil {
@@ -733,7 +763,7 @@ func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
 	next.SetLabels(mergeStrings(next.GetLabels(), desired.GetLabels()))
 	next.SetAnnotations(mergeStrings(next.GetAnnotations(), desired.GetAnnotations()))
 
-	err := controllerutil.SetControllerReference(p.obj, next, p.kube.scheme)
+	err = controllerutil.SetControllerReference(p.obj, next, p.kube.scheme)
 	if err != nil {
 		return nil, fmt.Errorf("apply %T %s: %w", next, client.ObjectKeyFromObject(next), err)
 	}
@@ -762,6 +792,11 @@ func (p *Pass[T]) Apply[U any, P Object[U]](actual, desired P) (P, error) {
 // twice, once on the copy the patch is computed from and once on the object
 // the phases see, so it must make the same change both times.
 func (p *Pass[T]) PatchObject(mutate func(T)) error {
+	err := p.checkWritable("patch object")
+	if err != nil {
+		return err
+	}
+
 	target, ok := p.before.DeepCopyObject().(T)
 	if !ok {
 		return fmt.Errorf("deep copy %T for object patch", p.before)
@@ -774,7 +809,7 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 
 	p.apiCalls++
 
-	err := p.kube.cached.Patch(p, target, client.MergeFromWithOptions(p.before, client.MergeFromWithOptimisticLock{}))
+	err = p.kube.cached.Patch(p, target, client.MergeFromWithOptions(p.before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		patchErr := fmt.Errorf("patch %s: %w", p.Key(), err)
 		if apierrors.IsConflict(err) {
@@ -820,12 +855,34 @@ func (p *Pass[T]) PatchObject(mutate func(T)) error {
 // stored before the next side effect so that a crash between the two does not
 // lose it. It is not a Kubernetes term.
 func (p *Pass[T]) WriteAhead(record string) error {
-	err := p.writeStatus()
+	err := p.checkWritable("write ahead")
+	if err != nil {
+		return err
+	}
+
+	err = p.writeStatus()
 	if err != nil {
 		return fmt.Errorf("write %s ahead: %w", record, err)
 	}
 
 	return nil
+}
+
+// ErrWriteInObserve is the error of a write method called from an Observe or
+// Blocked step. Those steps only read; the writes of a phase belong in Act.
+var ErrWriteInObserve = errors.New("write from an observe step")
+
+// checkWritable returns an error wrapping ErrWriteInObserve while an Observe
+// or Blocked step runs.
+//
+// NOTICE: writes made through Kube() directly bypass this check. It covers the
+// Pass write methods, which are the only writes the phase model expects.
+func (p *Pass[T]) checkWritable(op string) error {
+	if p.observing == "" {
+		return nil
+	}
+
+	return fmt.Errorf("%s in phase %q: %w", op, p.observing, ErrWriteInObserve)
 }
 
 // writeStatus patches the status subresource when it differs from the last

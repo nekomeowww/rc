@@ -42,7 +42,9 @@ limitations under the License.
 // reconcilex writes no phase field; it reports state with conditions, as the
 // Kubernetes API conventions ask.
 //
-// Every declared condition has exactly one owning phase. Ready is derived:
+// Every declared condition has exactly one owning phase, and a phase that
+// changes a condition another phase owns fails with ErrConditionNotOwned.
+// Ready is derived:
 // it copies the first counted condition that is not healthy, in the order of
 // ConditionSet.Types, not the order of the phase table.
 //

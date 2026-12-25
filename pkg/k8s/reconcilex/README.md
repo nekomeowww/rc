@@ -162,7 +162,10 @@ the controller starts.
 
 - `Observe` always runs. It reads only, from the cache, and returns
   `reconcilex.Healthy`, `Unhealthy`, or `Unknown` with a reason and a message.
-  The condition set turns that into a condition status by polarity.
+  The condition set turns that into a condition status by polarity. While
+  `Observe` or `Blocked` runs, the `Pass` write methods (`Create`, `Apply`,
+  `Delete`, `DeleteUnchanged`, `Adopt`, `PatchObject`, `WriteAhead`) fail with
+  `ErrWriteInObserve`. Writes made through `Kube()` directly are not checked.
 - `Act` runs only when every condition in `Needs` is healthy. It makes the
   writes. It may return a newer observation (for example "Created Pod demo"),
   or the zero `Observation` to keep the observed one.
@@ -197,7 +200,9 @@ such as the cached Pod above, need no declaration.
 ### Condition ownership and the derived Ready
 
 Every declared condition has exactly one owning phase, and `Ready` is never
-owned. At the end of the pass, `Ready` is True only when every condition that
+owned. A phase that changes a declared condition owned by another phase fails
+with `ErrConditionNotOwned`. A phase may still set `Ready` in memory for a later
+phase to read; the runner derives it again at the end of the pass. At the end of the pass, `Ready` is True only when every condition that
 counts toward Ready is healthy, every one of them observed the current
 generation, and every phase ran. Otherwise `Ready` copies the reason and
 message of the first counted condition that is not healthy.

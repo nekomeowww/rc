@@ -98,6 +98,10 @@ type Pass[T client.Object] struct {
 	// set.
 	observing string
 
+	// checkOwnership fails, and undoes, a change the running phase made to
+	// a condition another phase owns. It is nil outside a phase.
+	checkOwnership func() error
+
 	// What the hooks report about the pass.
 	apiCalls      int
 	statusWritten bool
@@ -858,6 +862,13 @@ func (p *Pass[T]) WriteAhead(record string) error {
 	err := p.checkWritable("write ahead")
 	if err != nil {
 		return err
+	}
+
+	if p.checkOwnership != nil {
+		err = p.checkOwnership()
+		if err != nil {
+			return fmt.Errorf("write %s ahead: %w", record, err)
+		}
 	}
 
 	err = p.writeStatus()

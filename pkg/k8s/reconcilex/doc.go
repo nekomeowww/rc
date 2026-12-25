@@ -44,6 +44,8 @@ limitations under the License.
 //
 // Every declared condition has exactly one owning phase, and a phase that
 // changes a condition another phase owns fails with ErrConditionNotOwned.
+// The runner checks after Observe, before WriteAhead, and after the phase,
+// and puts the changed condition back, so it never reaches status.
 // Ready is derived:
 // it copies the first counted condition that is not healthy, in the order of
 // ConditionSet.Types, not the order of the phase table.

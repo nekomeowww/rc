@@ -1106,6 +1106,10 @@ func TestReconcilerObserveWrites(t *testing.T) {
 	})
 }
 
+// reasonOverwritten is the reason a test phase sets on a condition it does
+// not own.
+const reasonOverwritten = "Overwritten"
+
 func TestReconcilerConditionOwnership(t *testing.T) {
 	t.Parallel()
 
@@ -1118,7 +1122,7 @@ func TestReconcilerConditionOwnership(t *testing.T) {
 			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
 				Type:   condImageResolved,
 				Status: metav1.ConditionFalse,
-				Reason: "Overwritten",
+				Reason: reasonOverwritten,
 			})
 
 			return observePod(s)
@@ -1128,6 +1132,97 @@ func TestReconcilerConditionOwnership(t *testing.T) {
 		_, err := reconcileWidget(t, r)
 		require.ErrorIs(t, err, reconcilex.ErrConditionNotOwned)
 		assert.Contains(t, err.Error(), condImageResolved)
+		assert.NotEqual(t, reasonOverwritten, condition(t, h.widget(), condImageResolved).Reason, "the changed condition reached status")
+	})
+
+	// ROOT CAUSE:
+	//
+	// The ownership check ran only after the whole phase. An Observe step
+	// that set a need of its own phase to healthy let Act run and write
+	// before the check failed the phase.
+	//
+	// The check now also runs after Observe, before the needs are read.
+	t.Run("does not run Act after Observe changes a need it does not own", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		unresolved := &reconcilex.Phase[*widgetPass]{
+			Owns: condImageResolved,
+			Handler: reconcilex.ObserveFunc[*widgetPass](func(*widgetPass) (reconcilex.Observation, error) {
+				return reconcilex.Unhealthy("NoImage", "No image"), nil
+			}),
+		}
+		acted := false
+		podReady := podReadyPhase()
+		podReady.Handler = steps(func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:               condImageResolved,
+				Status:             metav1.ConditionTrue,
+				ObservedGeneration: s.Object().Generation,
+				Reason:             "Forged",
+			})
+
+			return observePod(s)
+		}, func(*widgetPass) (reconcilex.Observation, error) {
+			acted = true
+
+			return reconcilex.Observation{}, nil
+		}, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{unresolved, podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, reconcilex.ErrConditionNotOwned)
+		assert.False(t, acted, "Act ran on a need that Observe forged")
+		assert.Equal(t, "NoImage", condition(t, h.widget(), condImageResolved).Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// The ownership check was skipped when the phase returned an error, so
+	// a failing phase could change another phase's condition and the
+	// status write at the end of the pass stored it.
+	//
+	// The check now runs whether or not the phase failed.
+	t.Run("fails a failing phase that changed a condition it does not own", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		podReady := podReadyPhase()
+		podReady.Handler = steps(func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:   condImageResolved,
+				Status: metav1.ConditionFalse,
+				Reason: reasonOverwritten,
+			})
+
+			return reconcilex.Observation{}, errors.New("read Pod")
+		}, nil, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, reconcilex.ErrConditionNotOwned)
+		assert.NotEqual(t, reasonOverwritten, condition(t, h.widget(), condImageResolved).Reason, "the changed condition reached status")
+	})
+
+	t.Run("fails a write ahead of a condition the phase does not own", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, newWidget("w", "busybox"), runningPod("busybox"))
+		podReady := podReadyPhase()
+		podReady.Handler = steps(observePod, func(s *widgetPass) (reconcilex.Observation, error) {
+			meta.SetStatusCondition(&s.Object().Status.Conditions, metav1.Condition{
+				Type:   condImageResolved,
+				Status: metav1.ConditionFalse,
+				Reason: reasonOverwritten,
+			})
+
+			return reconcilex.Observation{}, s.WriteAhead("test record")
+		}, nil)
+		r := h.reconciler(newWidgetController([]*reconcilex.Phase[*widgetPass]{imageResolvedPhase(), podReady, outdatedPhase()}))
+
+		_, err := reconcileWidget(t, r)
+		require.ErrorIs(t, err, reconcilex.ErrConditionNotOwned)
+		assert.NotEqual(t, reasonOverwritten, condition(t, h.widget(), condImageResolved).Reason, "the changed condition reached status")
 	})
 
 	t.Run("lets a phase project Ready in memory", func(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -372,30 +373,38 @@ func (r *Reconciler[T]) recorded(pass *Pass[T]) {
 }
 
 // runTable builds the pass state and runs the phases in order.
-func runTable[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[]metav1.Condition, c *Controller[T, S]) error {
-	state, err := c.newState(pass)
+func runTable[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[]metav1.Condition, ctl *Controller[T, S]) error {
+	state, err := ctl.newState(pass)
 	if err != nil {
 		if pass.hooks != nil {
-			reportSkipped(pass, c.phases)
+			reportSkipped(pass, ctl.phases)
 		}
 
 		return fmt.Errorf("build pass state: %w", err)
 	}
 
-	for i, ph := range c.phases {
-		others := otherOwnedConditions(set, *conds, ph.Owns)
+	for i, phase := range ctl.phases {
+		others := otherOwnedConditions(set, *conds, phase.Owns)
+		pass.checkOwnership = func() error { return enforceOtherOwnedConditions(set, conds, others) }
 
-		err := runPhase(pass, set, conds, state, ph)
-		if err == nil {
-			err = checkOtherOwnedConditions(set, *conds, others)
+		// The check runs after a failed phase too: the status write at the
+		// end of the pass would otherwise store what the phase changed.
+		// A single phase error stays unjoined: isOnlyConflict reads a
+		// joined error as more than a lost optimistic lock.
+		err := runPhase(pass, set, conds, state, phase)
+		ownErr := pass.checkOwnership()
+		if ownErr != nil {
+			err = errors.Join(err, ownErr)
 		}
+
+		pass.checkOwnership = nil
 
 		if err != nil {
 			if pass.hooks != nil {
-				reportSkipped(pass, c.phases[i+1:])
+				reportSkipped(pass, ctl.phases[i+1:])
 			}
 
-			return fmt.Errorf("phase %s: %w", ph.name(), err)
+			return fmt.Errorf("phase %s: %w", phase.name(), err)
 		}
 	}
 
@@ -425,21 +434,37 @@ func otherOwnedConditions(set *ConditionSet, conds []metav1.Condition, owns stri
 	return others
 }
 
-// checkOtherOwnedConditions returns an error wrapping ErrConditionNotOwned
-// when a condition in before changed in conds.
-func checkOtherOwnedConditions(set *ConditionSet, conds []metav1.Condition, before map[string]*metav1.Condition) error {
+// enforceOtherOwnedConditions returns an error wrapping ErrConditionNotOwned
+// when a condition in before changed in conds, and puts every such condition
+// back as it was in before, so the change never reaches status.
+func enforceOtherOwnedConditions(set *ConditionSet, conds *[]metav1.Condition, before map[string]*metav1.Condition) error {
+	var changed []string
+
 	for _, t := range set.Types {
 		prev, ok := before[t.Name]
-		if !ok {
+		if !ok || sameCondition(prev, ownedCondition(*conds, t.Name)) {
 			continue
 		}
 
-		if !sameCondition(prev, ownedCondition(conds, t.Name)) {
-			return fmt.Errorf("condition %s: %w", t.Name, ErrConditionNotOwned)
+		changed = append(changed, t.Name)
+
+		if prev == nil {
+			meta.RemoveStatusCondition(conds, t.Name)
+
+			continue
 		}
+
+		// SetStatusCondition would keep the changed LastTransitionTime when
+		// only the status went back, so the condition is replaced whole.
+		meta.RemoveStatusCondition(conds, t.Name)
+		*conds = append(*conds, *prev.DeepCopy())
 	}
 
-	return nil
+	if len(changed) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("condition %s: %w", strings.Join(changed, ", "), ErrConditionNotOwned)
 }
 
 // sameCondition reports whether a and b are the same condition, with
@@ -495,6 +520,15 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 			}
 
 			return err
+		}
+
+		// Needs are read from conds below, so a need that Observe changed
+		// must fail the phase before it can let Act run.
+		if pass.checkOwnership != nil {
+			err := pass.checkOwnership()
+			if err != nil {
+				return err
+			}
 		}
 	}
 

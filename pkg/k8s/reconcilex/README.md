@@ -201,7 +201,9 @@ such as the cached Pod above, need no declaration.
 
 Every declared condition has exactly one owning phase, and `Ready` is never
 owned. A phase that changes a declared condition owned by another phase fails
-with `ErrConditionNotOwned`. A phase may still set `Ready` in memory for a later
+with `ErrConditionNotOwned`. The runner checks after Observe (before it reads
+`Needs`), before `WriteAhead`, and after the phase, even a failed one. It puts
+the changed condition back, so the change never reaches status. A phase may still set `Ready` in memory for a later
 phase to read; the runner derives it again at the end of the pass. At the end of the pass, `Ready` is True only when every condition that
 counts toward Ready is healthy, every one of them observed the current
 generation, and every phase ran. Otherwise `Ready` copies the reason and

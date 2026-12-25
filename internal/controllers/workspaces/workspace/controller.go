@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package workspacectrl implements the Workspace Kubernetes controller: Home
-// storage, the runtime Pod, Worktree mounts, and the retention policy that
-// suspends and deletes idle Workspaces.
 package workspacectrl
 
 import (
@@ -160,10 +157,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return runner.Reconcile(ctx, req)
 }
 
-// workspaceController is the phase table. Each phase handler lives in its
-// own file and is built here from the collaborators r holds, so
-// ensureCollaborators must have run. kube is the handle the Reconciler uses;
-// the handlers that write outside a pass use its client.
+// workspaceController is the phase table. Phase handlers live in files
+// named by mechanism (doc.go has the map) and are built here from the
+// collaborators r holds, so ensureCollaborators must have run. kube is the
+// handle the Reconciler uses; the handlers that write outside a pass use its
+// client.
 func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*reconcilex.Controller[*workspacesv1alpha1.Workspace, *workspaceState], error) {
 	const (
 		suspended         = workspacesv1alpha1.WorkspaceConditionSuspended
@@ -181,14 +179,14 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		// The idle clock: status.lastExecutionCompletedAt belongs here.
 		// It runs first so a pass that fails later still records it.
 		{
-			Name:    "ExecutionClock",
-			Handler: may.May(NewExecutionClockPhase()(NewExecutionClockPhaseParams{})),
+			Name:    "IdleClock",
+			Handler: may.May(NewIdleClockPhase()(NewIdleClockPhaseParams{})),
 		},
 		// Sweeps executor leases and wakes an idle-suspended Workspace a
 		// lease needs, before any phase acts on desiredState.
 		{
-			Name:    "ExecutorLeases",
-			Handler: may.May(NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})),
+			Name:    "ExecutorUseLeases",
+			Handler: may.May(NewExecutorUseLeasesPhase()(NewExecutorUseLeasesPhaseParams{})),
 		},
 		// Plans the platform, Environments, and the RuntimeDefinition.
 		{

@@ -19,6 +19,7 @@ package workspacectrl
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,11 +28,12 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
+	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
-	k8sconditions "github.com/nekomeowww/rc/pkg/k8s/conditions"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -119,11 +121,11 @@ func (p *RuntimePhase) Observe(state *workspaceState) (reconcilex.Observation, e
 		return reconcilex.Unhealthy(reason, "%s", message), nil
 	}
 
-	if message, unschedulable := k8sconditions.PodUnschedulable(pod); unschedulable {
+	if message, unschedulable := conditions.PodUnschedulable(pod); unschedulable {
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonUnschedulable, "Workspace runtime Pod cannot be scheduled: %s", message), nil
 	}
 
-	if !k8sconditions.IsPodReady(pod) {
+	if !conditions.IsPodReady(pod) {
 		recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
 		if recorded != nil && (recorded.Status == metav1.ConditionTrue || recorded.Reason == workspaceobj.ReasonNotReady) {
 			return reconcilex.Unhealthy(workspaceobj.ReasonNotReady, "Workspace runtime Pod is not ready"), nil
@@ -366,7 +368,7 @@ func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observa
 
 	archiver := p.archiver
 
-	if ws.Pod.Spec.NodeName != "" || k8sconditions.IsPodReady(ws.Pod) {
+	if ws.Pod.Spec.NodeName != "" || conditions.IsPodReady(ws.Pod) {
 		err = archiver.ReleaseHoldOnScheduledPod(state, state.Kube().Client(), ws)
 		if err != nil {
 			return reconcilex.Observation{}, err
@@ -384,7 +386,7 @@ func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observa
 		state.RequeueAt(state.Now().Add(refreshAfter))
 	}
 
-	if !k8sconditions.IsPodReady(ws.Pod) {
+	if !conditions.IsPodReady(ws.Pod) {
 		stuckAt, err := ws.CheckEnvironmentClaims(state, state.Kube().Client(), state.Now())
 		if err != nil {
 			return state.blocked(err)
@@ -479,4 +481,84 @@ func (p *RuntimePhase) replaceRunningPod(state *workspaceState, subject string) 
 	ws.Raw.Status.AllocatedResources = nil
 
 	return true, reconcilex.Unhealthy(workspaceobj.ReasonReplacing, "Workspace runtime Pod %s changed", subject), nil
+}
+
+// RecoverTerminalRuntimePhase is the RecoverTerminalRuntime housekeeping
+// phase: it replaces a runtime Pod that finished or failed.
+type RecoverTerminalRuntimePhase struct {
+	hotMounter *workspace.HotMounter
+}
+
+// NewRecoverTerminalRuntimePhaseParams are the dependencies of RecoverTerminalRuntimePhase.
+type NewRecoverTerminalRuntimePhaseParams struct {
+	// HotMounter runs the Worktree hot-mount helper Pods.
+	HotMounter *workspace.HotMounter
+}
+
+// NewRecoverTerminalRuntimePhase returns the constructor of RecoverTerminalRuntimePhase.
+func NewRecoverTerminalRuntimePhase() func(params NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
+	return func(params NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
+		if params.HotMounter == nil {
+			return nil, errors.New("the RecoverTerminalRuntime phase needs HotMounter")
+		}
+
+		return &RecoverTerminalRuntimePhase{
+			hotMounter: params.HotMounter,
+		}, nil
+	}
+}
+
+// Act diagnoses a runtime Pod that finished or failed and
+// deletes it so RuntimeReady can start a replacement. It runs before the
+// dependency checks matter, so a lost Worktree or Environment never hides a
+// terminal runtime or blocks its cleanup.
+//
+// The diagnosis is the only record of why the Pod exited, so the deletion is
+// a two-pass protocol: the first pass reports RuntimeReady=False with reason
+// RuntimeTerminal, and a later pass that sees it persisted deletes the Pod.
+func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Observation, error) {
+	pod := state.ws.Pod
+	if state.ws.DesiredSuspended() || !state.podOwned() || !conditions.IsPodTerminal(pod) {
+		return reconcilex.Observation{}, nil
+	}
+
+	plan := workspaceobj.PlanTerminalRuntime(pod, workspaceexecs.HasActiveOnPod(state.execs, pod))
+	state.terminal = plan
+
+	if !plan.Replace {
+		return reconcilex.Observation{}, nil
+	}
+
+	// Do not release write reservations until the old runtime AND every
+	// helper have disappeared. Failed helpers require their existing node
+	// cleanup Pods. Removing the mounts loses no diagnosis, so it starts in
+	// the first pass.
+	removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if !removed {
+		plan.Message += "; waiting for old Worktree mounts to unmount"
+		return reconcilex.Observation{}, nil
+	}
+
+	recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
+	persisted := recorded != nil &&
+		recorded.Reason == workspacesv1alpha1.WorkspaceReasonRuntimeTerminal &&
+		strings.HasPrefix(recorded.Message, plan.Message)
+	if !persisted {
+		return reconcilex.Observation{}, nil
+	}
+
+	if pod.DeletionTimestamp.IsZero() {
+		err = state.deletePod(pod)
+		if err != nil {
+			return reconcilex.Observation{}, fmt.Errorf("delete terminal Workspace runtime Pod: %w", err)
+		}
+
+		logf.FromContext(state).Info("Deleted terminal Workspace runtime Pod", "name", pod.Name)
+	}
+
+	return reconcilex.Observation{}, nil
 }

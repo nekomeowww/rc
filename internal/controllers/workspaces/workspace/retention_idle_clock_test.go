@@ -25,13 +25,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestExecutionClockPhase(t *testing.T) {
+func TestIdleClockPhase(t *testing.T) {
 	t.Parallel()
 
 	t.Run("records the latest execution completion as the idle clock", func(t *testing.T) {
 		t.Parallel()
 
-		phase, err := NewExecutionClockPhase()(NewExecutionClockPhaseParams{})
+		phase, err := NewIdleClockPhase()(NewIdleClockPhaseParams{})
 		require.NoError(t, err)
 
 		state := newPhaseTestState(t, newPhaseTestWorkspace())
@@ -48,7 +48,7 @@ func TestExecutionClockPhase(t *testing.T) {
 	t.Run("keeps the idle clock without a completed execution", func(t *testing.T) {
 		t.Parallel()
 
-		phase, err := NewExecutionClockPhase()(NewExecutionClockPhaseParams{})
+		phase, err := NewIdleClockPhase()(NewIdleClockPhaseParams{})
 		require.NoError(t, err)
 
 		state := newPhaseTestState(t, newPhaseTestWorkspace())

@@ -1296,7 +1296,7 @@ func TestRetentionStatus(t *testing.T) {
 func TestRetentionPhase(t *testing.T) {
 	t.Parallel()
 
-	t.Run("does not decide on a suspension ExecutorLeases just undid", func(t *testing.T) {
+	t.Run("does not decide on a suspension ExecutorUseLeases just undid", func(t *testing.T) {
 		t.Parallel()
 
 		phase, err := NewRetentionPhase()(NewRetentionPhaseParams{})

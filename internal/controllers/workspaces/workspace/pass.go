@@ -75,7 +75,7 @@ type workspaceState struct {
 	home homeState
 	// leaseExpiry is when the earliest executor lease expires, or zero.
 	leaseExpiry time.Time
-	// woken reports that ExecutorLeases set desiredState=Running in this
+	// woken reports that ExecutorUseLeases set desiredState=Running in this
 	// pass, so Retention does not decide on the suspension it just undid.
 	woken bool
 }

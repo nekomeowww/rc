@@ -50,7 +50,7 @@ const testDeletingWorkspace = "workspace deletes"
 // Executor activity touched the idle clock only during tool calls. Reasoning
 // between calls could suspend a bound Workspace. Per-Actor leases now keep
 // idle compute awake without overriding owner suspension or maximum run.
-func TestExecutorLeases(t *testing.T) {
+func TestExecutorUseLeases(t *testing.T) {
 	t.Parallel()
 
 	for _, scenario := range []string{"release", "expiry", "owner disappears", "owner completes", "owner deletes", "owner replaced", "manual suspend", "maximum run", testDeletingWorkspace} {
@@ -364,13 +364,13 @@ func executorSecret(workspace *workspacesv1alpha1.Workspace) *corev1.Secret {
 	}
 }
 
-func TestExecutorLeasesPhase(t *testing.T) {
+func TestExecutorUseLeasesPhase(t *testing.T) {
 	t.Parallel()
 
 	t.Run("leaves a Workspace without executor leases alone", func(t *testing.T) {
 		t.Parallel()
 
-		phase, err := NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})
+		phase, err := NewExecutorUseLeasesPhase()(NewExecutorUseLeasesPhaseParams{})
 		require.NoError(t, err)
 
 		state := newPhaseTestState(t, newPhaseTestWorkspace())

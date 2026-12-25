@@ -24,17 +24,17 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-// ExecutorLeasesPhase is the ExecutorLeases housekeeping phase: it sweeps
+// ExecutorUseLeasesPhase is the ExecutorUseLeases housekeeping phase: it sweeps
 // executor leases and wakes an idle-suspended Workspace a lease needs.
-type ExecutorLeasesPhase struct{}
+type ExecutorUseLeasesPhase struct{}
 
-// NewExecutorLeasesPhaseParams are the dependencies of ExecutorLeasesPhase: it has none.
-type NewExecutorLeasesPhaseParams struct{}
+// NewExecutorUseLeasesPhaseParams are the dependencies of ExecutorUseLeasesPhase: it has none.
+type NewExecutorUseLeasesPhaseParams struct{}
 
-// NewExecutorLeasesPhase returns the constructor of ExecutorLeasesPhase.
-func NewExecutorLeasesPhase() func(NewExecutorLeasesPhaseParams) (*ExecutorLeasesPhase, error) {
-	return func(NewExecutorLeasesPhaseParams) (*ExecutorLeasesPhase, error) {
-		return &ExecutorLeasesPhase{}, nil
+// NewExecutorUseLeasesPhase returns the constructor of ExecutorUseLeasesPhase.
+func NewExecutorUseLeasesPhase() func(NewExecutorUseLeasesPhaseParams) (*ExecutorUseLeasesPhase, error) {
+	return func(NewExecutorUseLeasesPhaseParams) (*ExecutorUseLeasesPhase, error) {
+		return &ExecutorUseLeasesPhase{}, nil
 	}
 }
 
@@ -42,7 +42,7 @@ func NewExecutorLeasesPhase() func(NewExecutorLeasesPhaseParams) (*ExecutorLease
 // that an idle suspension stopped and an executor lease now needs. It runs
 // before the Suspended phase, so a pass that wakes the Workspace does not
 // first stop its runtime.
-func (p *ExecutorLeasesPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
+func (p *ExecutorUseLeasesPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	raw, now := state.raw(), state.Now()
 
 	expired, leaseExpiry, err := workspacesmodel.FindExpiredExecutorLeases(state, state.Kube().Client(), raw, now)

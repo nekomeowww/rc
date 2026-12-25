@@ -166,12 +166,17 @@ func TestHotMounterReadConsistencySeparation(t *testing.T) {
 	mounter := NewHotMounter(clk, reconcilex.NewAdmissionRetries(reconcilex.WithAdmissionRetryClock(clk)))
 
 	// Sync uses cached listings only (0 live reads in steady-state Running).
-	err := mounter.Sync(t.Context(), kube.Client(), kube.LiveReader(), ws, runtimePod, nil, false, "runner:test")
+	pass, err := reconcilex.NewPass(t.Context(), kube, ws)
+	require.NoError(t, err)
+
+	children := passChildren{pass}
+
+	err = mounter.Sync(t.Context(), children, kube.LiveReader(), ws, runtimePod, nil, false, "runner:test")
 	require.NoError(t, err)
 	assert.Zero(t, liveCounter.Snapshot().Reads(), "Sync must read only from informer cache")
 
 	// RemoveAll uses live APIReader listings so stale cache misses never report teardown complete.
-	removed, err := mounter.RemoveAll(t.Context(), kube.Client(), kube.LiveReader(), ws, "runner:test")
+	removed, err := mounter.RemoveAll(t.Context(), children, kube.LiveReader(), ws, "runner:test")
 	require.NoError(t, err)
 	assert.False(t, removed, "RemoveAll must observe live helper Pods even when cache is empty")
 	assert.Positive(t, liveCounter.Snapshot().Reads(), "RemoveAll must verify absence via live APIReader")
@@ -432,3 +437,22 @@ func TestPodNeedsDevicesMount(t *testing.T) {
 		assert.False(t, needed)
 	})
 }
+
+// passChildren is the ChildAccess the Workspace controller gives HotMounter:
+// it lists, creates, and deletes through a reconcilex pass.
+type passChildren struct {
+	pass *reconcilex.Pass[*workspacesv1alpha1.Workspace]
+}
+
+func (c passChildren) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
+	list, err := c.pass.List[corev1.PodList](opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return list.Items, nil
+}
+
+func (c passChildren) Create(child client.Object) error { return c.pass.Create(child) }
+
+func (c passChildren) Delete(child client.Object) error { return c.pass.Delete(child) }

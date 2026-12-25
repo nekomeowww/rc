@@ -5774,7 +5774,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					resolved := &workspaceobj.ResolvedWorkspace{
 						WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
 					}
-					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], fixture.reconciler.hotMounter)
+					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], fixture.reconciler.hotMounter, newTestChildAccess(t, fixture.reconciler, ws))
 				} else {
 					_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				}

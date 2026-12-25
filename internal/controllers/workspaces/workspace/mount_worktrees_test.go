@@ -254,7 +254,7 @@ func TestHotMount(t *testing.T) {
 		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
 		reconciler.ensureCollaborators()
 
-		err := reconciler.hotMounter.Sync(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err := reconciler.hotMounter.Sync(ctx, newTestChildAccess(t, reconciler, ws), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountCleanup", rej.Reason)
@@ -271,7 +271,7 @@ func TestHotMount(t *testing.T) {
 
 		cleaner.Status.Phase = corev1.PodSucceeded
 		require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-		err = reconciler.hotMounter.Sync(ctx, reconciler.kube().Client(), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err = reconciler.hotMounter.Sync(ctx, newTestChildAccess(t, reconciler, ws), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 		rej, ok = asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, "HotMountFailed", rej.Reason)
@@ -300,7 +300,7 @@ func TestHotMount(t *testing.T) {
 		reconcileMounts := func() (bool, string, string) {
 			t.Helper()
 			// Active processes must not block restoring a mount that is already gone.
-			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, testRunnerImage)
+			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, newTestChildAccess(t, fixture.reconciler, fixture.workspace), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, testRunnerImage)
 			if err == nil {
 				return true, "", ""
 			}
@@ -389,7 +389,7 @@ func TestHotMount(t *testing.T) {
 		syncHotMounts := func() (bool, *conditions.BlockedError) {
 			t.Helper()
 
-			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, newTestChildAccess(t, fixture.reconciler, fixture.workspace), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
 			if err == nil {
 				return true, nil
 			}
@@ -527,6 +527,107 @@ func TestHotMount(t *testing.T) {
 			assert.Equal(t, 1, createAttempts, "immediate retry during backoff must not re-attempt helper Pod creation")
 			assert.Positive(t, res2.RequeueAfter)
 		})
+	})
+
+	// ROOT CAUSE:
+	//
+	// HotMounter.Sync listed helper Pods from the cache and created a missing
+	// one with the raw client, which records no expectation. The status write
+	// at the end of the pass that created a helper starts another pass, and
+	// that pass can run before the cache shows the helper. It found the helper
+	// missing, created it again, and got AlreadyExists; the pass failed, so
+	// Ready went Unknown with ReconcileError and the Workspace backed off.
+	//
+	// Sync now lists and creates helpers through the pass, whose List shows
+	// the helpers this controller created before the cache does.
+	t.Run("creates one helper Pod while the cache lags its create", func(t *testing.T) {
+		t.Parallel()
+
+		const laggingMount = "lagging"
+
+		fixture := newRuntimeRecoveryFixture(t)
+		fixture.setPodReady(t, "ready-runtime")
+		fixture.pod.Spec.NodeName = auditTestNodeName
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
+
+		wt := &repositoriesv1alpha1.Worktree{
+			Name:      "lagging-wt",
+			Namespace: fixture.workspace.Namespace,
+			UID:       "lagging-wt-uid",
+			Status: repositoriesv1alpha1.WorktreeStatus{
+				VolumeClaimName: "lagging-wt-pvc",
+				WorktreePath:    repositoryRootMountPath,
+				Conditions: []metav1.Condition{
+					{
+						Type:   repositoriesv1alpha1.WorktreeConditionReady,
+						Status: metav1.ConditionTrue,
+						Reason: auditTestReadyReason,
+					},
+				},
+			},
+		}
+		require.NoError(t, fixture.client.Create(fixture.ctx, wt))
+
+		fixture.workspace.Spec.Mounts = []workspacesv1alpha1.WorkspaceMount{
+			{
+				Name:        laggingMount,
+				Path:        laggingMount,
+				WorktreeRef: &workspacesv1alpha1.LocalReference{Name: wt.Name},
+			},
+		}
+		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
+
+		// The cache never shows a helper Pod created in this test.
+		created := make(map[client.ObjectKey]bool)
+		helperCreates := 0
+		lagging := interceptor.NewClient(fixture.client, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetLabels()[hotmountpods.HelperLabel] == hotmountpods.LabelValue {
+					helperCreates++
+					created[client.ObjectKeyFromObject(obj)] = true
+				}
+
+				return c.Create(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isPod := obj.(*corev1.Pod); isPod && created[key] {
+					return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				err := c.List(ctx, list, opts...)
+				if pods, isPodList := list.(*corev1.PodList); isPodList && err == nil {
+					pods.Items = slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool {
+						return created[client.ObjectKeyFromObject(&pod)]
+					})
+				}
+
+				return err
+			},
+		})
+		fixture.reconciler = withClients(fixture.reconciler, lagging, fixture.client)
+
+		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fixture.workspace)}
+
+		for pass := range 2 {
+			_, err := fixture.reconciler.Reconcile(fixture.ctx, request)
+			require.NoError(t, err, "pass %d", pass+1)
+		}
+
+		assert.Equal(t, 1, helperCreates, "a lagging cache does not create the helper Pod twice")
+
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
+		mounts := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionMountsReady)
+		require.NotNil(t, mounts)
+		// The helper is created but not Ready: MountsReady waits, the pass does not fail.
+		assert.Equal(t, metav1.ConditionFalse, mounts.Status)
+		assert.Equal(t, workspaceobj.ReasonMounting, mounts.Reason)
+
+		ready := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		assert.NotEqual(t, reconcilex.ReasonReconcileError, ready.Reason)
 	})
 
 	// ROOT CAUSE:

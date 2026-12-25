@@ -291,7 +291,7 @@ func (p *RuntimePhase) createRuntimePod(state *workspaceState) (reconcilex.Obser
 		message := reconcilex.FormatAdmissionRejection("Workspace runtime Pod", apiStatusError(err))
 
 		// Release admitted holders so a rejected Workspace does not block others.
-		_, err = workspace.ReleaseAllClaims(state, state.Kube().Client(), state.Kube().LiveReader(), raw, p.hotMounter, ws.RunnerImage())
+		_, err = workspace.ReleaseAllClaims(state, state.Kube().Client(), state.Kube().LiveReader(), raw, p.hotMounter, childAccess{state.workspacePass}, ws.RunnerImage())
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -350,7 +350,7 @@ func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observa
 	for _, step := range []func() error{
 		func() error { return ws.AdoptPlanFingerprint(state, state.Kube().Client(), fingerprint) },
 		func() error {
-			return ws.EnforceRunningWriteClaims(state, state.Kube().Client(), state.Kube().LiveReader(), fingerprint, p.hotMounter)
+			return ws.EnforceRunningWriteClaims(state, state.Kube().Client(), state.Kube().LiveReader(), fingerprint, p.hotMounter, childAccess{state.workspacePass})
 		},
 		func() error { return ws.SyncPodMetadata(state, state.Kube().Client()) },
 	} {
@@ -473,7 +473,7 @@ func (p *RuntimePhase) replaceRunningPod(state *workspaceState, subject string) 
 		return true, reconcilex.Observation{}, nil
 	}
 
-	removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
+	removed, err := p.hotMounter.RemoveAll(state, childAccess{state.workspacePass}, state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
 	if err != nil {
 		return true, reconcilex.Observation{}, err
 	}
@@ -542,7 +542,7 @@ func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Obs
 	// helper have disappeared. Failed helpers require their existing node
 	// cleanup Pods. Removing the mounts loses no diagnosis, so it starts in
 	// the first pass.
-	removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
+	removed, err := p.hotMounter.RemoveAll(state, childAccess{state.workspacePass}, state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
 	if err != nil {
 		return reconcilex.Observation{}, err
 	}

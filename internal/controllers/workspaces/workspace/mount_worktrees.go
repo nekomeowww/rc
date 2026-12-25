@@ -87,7 +87,7 @@ func (p *MountsPhase) Act(state *workspaceState) (reconcilex.Observation, error)
 		return reconcilex.Observation{}, nil
 	}
 
-	err := state.ws.SyncLinuxHotMounts(state, state.Kube().Client(), state.Kube().LiveReader(), p.hotMounter, state.active())
+	err := state.ws.SyncLinuxHotMounts(state, state.Kube().Client(), state.Kube().LiveReader(), p.hotMounter, childAccess{state.workspacePass}, state.active())
 	if err != nil {
 		return state.blocked(err)
 	}

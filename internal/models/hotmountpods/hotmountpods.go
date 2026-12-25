@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package hotmountpods provides stateless cached and live Kubernetes queries,
-// owner-referenced creation, and UID-guarded deletion for Workspace hot-mount
-// helper and cleanup Pods.
+// Package hotmountpods provides stateless list selectors and cached and live
+// Kubernetes queries for Workspace hot-mount helper and cleanup Pods. The
+// Workspace controller creates and deletes them through its reconcilex pass.
 package hotmountpods
 
 import (
@@ -26,7 +26,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -41,17 +40,36 @@ const (
 	LabelValue = "true"
 )
 
-// FindManyHelpersOf lists hot-mount helper Pods labeled for ws from the
-// informer cache (for steady-state running reconciliation where Owns(Pod) keeps
-// the cache current).
-func FindManyHelpersOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
-	list := new(corev1.PodList)
-	err := kube.List(
-		ctx, list, client.InNamespace(ws.Namespace),
+// HelpersOf returns the list options that select the hot-mount helper Pods of
+// ws.
+func HelpersOf(ws *workspacesv1alpha1.Workspace) []client.ListOption {
+	return []client.ListOption{
+		client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			HelperLabel: LabelValue,
-		})
+		},
+	}
+}
+
+// CleanupsOf returns the list options that select the hot-mount cleanup Pods
+// of ws.
+func CleanupsOf(ws *workspacesv1alpha1.Workspace) []client.ListOption {
+	return []client.ListOption{
+		client.InNamespace(ws.Namespace),
+		client.MatchingLabels{
+			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
+			CleanupLabel: LabelValue,
+		},
+	}
+}
+
+// FindManyHelpersOf lists hot-mount helper Pods labeled for ws from the
+// informer cache (for steady-state running reconciliation where Owns(Pod) keeps
+// the cache current).
+func FindManyHelpersOf(ctx context.Context, kube client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+	err := kube.List(ctx, list, HelpersOf(ws)...)
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount helper Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -63,12 +81,7 @@ func FindManyHelpersOf(ctx context.Context, kube client.Client, ws *workspacesv1
 // from the live APIReader (required before releasing Worktree write holders).
 func FindManyHelpersLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
 	list := new(corev1.PodList)
-	err := live.List(
-		ctx, list, client.InNamespace(ws.Namespace),
-		client.MatchingLabels{
-			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
-			HelperLabel: LabelValue,
-		})
+	err := live.List(ctx, list, HelpersOf(ws)...)
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount helper Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -78,14 +91,9 @@ func FindManyHelpersLiveOf(ctx context.Context, live client.Reader, ws *workspac
 
 // FindManyCleanupsOf lists hot-mount cleanup Pods labeled for ws from the
 // informer cache.
-func FindManyCleanupsOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+func FindManyCleanupsOf(ctx context.Context, kube client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
 	list := new(corev1.PodList)
-	err := kube.List(
-		ctx, list, client.InNamespace(ws.Namespace),
-		client.MatchingLabels{
-			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
-			CleanupLabel: LabelValue,
-		})
+	err := kube.List(ctx, list, CleanupsOf(ws)...)
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount cleanup Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -97,12 +105,7 @@ func FindManyCleanupsOf(ctx context.Context, kube client.Client, ws *workspacesv
 // directly from the live APIReader.
 func FindManyCleanupsLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
 	list := new(corev1.PodList)
-	err := live.List(
-		ctx, list, client.InNamespace(ws.Namespace),
-		client.MatchingLabels{
-			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
-			CleanupLabel: LabelValue,
-		})
+	err := live.List(ctx, list, CleanupsOf(ws)...)
 	if err != nil {
 		return nil, fmt.Errorf("list hot-mount cleanup Pods for Workspace %s: %w", ws.Name, err)
 	}
@@ -127,36 +130,4 @@ func FindOneCleanupLive(ctx context.Context, live client.Reader, namespace, name
 	}
 
 	return pod, nil
-}
-
-// Create sets ws as the controller owner of pod and creates it. The raw Create
-// error is returned verbatim so callers can classify API admission rejections
-// without wrapping noise.
-func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, pod *corev1.Pod) error {
-	err := controllerutil.SetControllerReference(ws, pod, kube.Scheme())
-	if err != nil {
-		return fmt.Errorf("set Workspace owner on hot-mount Pod %s: %w", pod.Name, err)
-	}
-
-	err = kube.Create(ctx, pod)
-	if err != nil {
-		return err //nolint:wrapcheck // Callers classify and report API admission rejections verbatim.
-	}
-
-	return nil
-}
-
-// Delete deletes a hot-mount helper or cleanup Pod with a UID precondition.
-// NotFound errors are ignored.
-func Delete(ctx context.Context, kube client.Client, pod *corev1.Pod) error {
-	if pod == nil {
-		return nil
-	}
-
-	err := client.IgnoreNotFound(kube.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}))
-	if err != nil {
-		return fmt.Errorf("delete hot-mount Pod %s: %w", pod.Name, err)
-	}
-
-	return nil
 }

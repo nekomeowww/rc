@@ -17,10 +17,6 @@ limitations under the License.
 package workspacectrl
 
 import (
-	corev1 "k8s.io/api/core/v1"
-
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -47,7 +43,7 @@ func (p *ClaimWarmPodPhase) Act(state *workspaceState) (reconcilex.Observation, 
 		return reconcilex.Observation{}, nil
 	}
 
-	claim, err := state.ws.TryClaimWarmPoolPod(state, warmPoolAccess{state.workspacePass})
+	claim, err := state.ws.TryClaimWarmPoolPod(state, childAccess{state.workspacePass})
 	if err != nil || claim == nil {
 		return reconcilex.Observation{}, err
 	}
@@ -58,31 +54,4 @@ func (p *ClaimWarmPodPhase) Act(state *workspaceState) (reconcilex.Observation, 
 	state.warmClaim = claim
 
 	return reconcilex.Observation{}, nil
-}
-
-// warmPoolAccess backs a warm pool claim with the pass, so Pods and PVCs the
-// claim adopted are listed and read before the cache shows them.
-type warmPoolAccess struct {
-	pass *workspacePass
-}
-
-func (a warmPoolAccess) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
-	list, err := a.pass.List[corev1.PodList](opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	return list.Items, nil
-}
-
-func (a warmPoolAccess) GetClaimLive(key client.ObjectKey) (*corev1.PersistentVolumeClaim, error) {
-	return a.pass.GetLive[corev1.PersistentVolumeClaim](key)
-}
-
-func (a warmPoolAccess) AdoptPod(pod *corev1.Pod, mutate func(*corev1.Pod)) error {
-	return a.pass.Adopt(pod, mutate)
-}
-
-func (a warmPoolAccess) AdoptClaim(claim *corev1.PersistentVolumeClaim, mutate func(*corev1.PersistentVolumeClaim)) error {
-	return a.pass.Adopt(claim, mutate)
 }

@@ -63,7 +63,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 	}
 
 	if hasHotMounts {
-		removed, err := r.hotMounter.RemoveAll(pass, pass.Kube().Client(), pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
+		removed, err := r.hotMounter.RemoveAll(pass, childAccess{pass}, pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
 		if err != nil {
 			return false, err
 		}
@@ -95,7 +95,7 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 	// RemoveAll lists the helper and cleanup Pods live and reports true only
 	// when none remain. Nothing creates either kind while the Workspace is
 	// deleted, so these checks hold until the reservations are released.
-	removed, err := r.hotMounter.RemoveAll(pass, pass.Kube().Client(), pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
+	removed, err := r.hotMounter.RemoveAll(pass, childAccess{pass}, pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
 	if err != nil {
 		return false, err
 	}

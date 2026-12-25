@@ -27,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
@@ -204,4 +205,46 @@ func (s *workspaceState) deletePod(pod *corev1.Pod) error {
 	}
 
 	return nil
+}
+
+// childAccess backs the domain helpers that write children of the Workspace
+// with the pass: the warm pool claim (workspace.WarmPoolAccess) and the hot
+// mounts (workspace.ChildAccess). Pods and PVCs it created or adopted are
+// listed and read before the cache shows them.
+type childAccess struct {
+	pass *workspacePass
+}
+
+var (
+	_ workspace.WarmPoolAccess = childAccess{}
+	_ workspace.ChildAccess    = childAccess{}
+)
+
+func (a childAccess) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
+	list, err := a.pass.List[corev1.PodList](opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return list.Items, nil
+}
+
+func (a childAccess) GetClaimLive(key client.ObjectKey) (*corev1.PersistentVolumeClaim, error) {
+	return a.pass.GetLive[corev1.PersistentVolumeClaim](key)
+}
+
+func (a childAccess) AdoptPod(pod *corev1.Pod, mutate func(*corev1.Pod)) error {
+	return a.pass.Adopt(pod, mutate)
+}
+
+func (a childAccess) AdoptClaim(claim *corev1.PersistentVolumeClaim, mutate func(*corev1.PersistentVolumeClaim)) error {
+	return a.pass.Adopt(claim, mutate)
+}
+
+func (a childAccess) Create(child client.Object) error {
+	return a.pass.Create(child)
+}
+
+func (a childAccess) Delete(child client.Object) error {
+	return a.pass.Delete(child)
 }

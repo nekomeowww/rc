@@ -1153,3 +1153,14 @@ func newPhaseTestCollaborators(t *testing.T) (*workspace.Archiver, *workspace.Ho
 
 	return r.storageArchiver, r.hotMounter, r.admissionRetries
 }
+
+// newTestChildAccess returns the childAccess of a new pass over ws on the
+// clients of r, so a test can call a hot-mount step directly.
+func newTestChildAccess(t *testing.T, r *WorkspaceReconciler, ws *workspacesv1alpha1.Workspace) childAccess {
+	t.Helper()
+
+	pass, err := reconcilex.NewPass(t.Context(), r.kube(), ws)
+	require.NoError(t, err)
+
+	return childAccess{pass}
+}

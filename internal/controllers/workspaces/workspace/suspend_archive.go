@@ -118,7 +118,7 @@ func (p *SuspendedPhase) Act(state *workspaceState) (reconcilex.Observation, err
 	}
 
 	if hasHotMounts {
-		removed, err := p.hotMounter.RemoveAll(state, state.Kube().Client(), state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
+		removed, err := p.hotMounter.RemoveAll(state, childAccess{state.workspacePass}, state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -225,7 +225,7 @@ func (s *workspaceState) releaseClaims(mounter *workspace.HotMounter) (bool, err
 		return true, nil
 	}
 
-	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, mounter, s.cfg.HotMountImage)
+	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, mounter, childAccess{s.workspacePass}, s.cfg.HotMountImage)
 	if err != nil || !released {
 		return false, err
 	}

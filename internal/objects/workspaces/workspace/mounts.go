@@ -161,6 +161,7 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 	ctx context.Context, kube client.Client, live client.Reader,
 	fingerprint string,
 	hotMounts *HotMounter,
+	children ChildAccess,
 ) error {
 	raw, resolved, pod := ws.Raw, ws.Plan, ws.Pod
 
@@ -216,7 +217,7 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 
 		// A Worktree this runtime already writes is held by someone else: stop writing first.
 		if ws.IsLinux() {
-			removed, err := hotMounts.RemoveAll(ctx, kube, live, raw, ws.RunnerImage())
+			removed, err := hotMounts.RemoveAll(ctx, children, live, raw, ws.RunnerImage())
 			if err != nil {
 				return err
 			}
@@ -335,14 +336,14 @@ func holdNeedsRelease(worktree *repositoriesv1alpha1.Worktree, key string, keep 
 }
 
 // SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
-// helper Pods (cached), and releases stale Worktree holders once mounted.
-func (ws *Workspace) SyncLinuxHotMounts(ctx context.Context, kube client.Client, live client.Reader, hotMounts *HotMounter, active bool) error {
+// helper Pods through children, and releases stale Worktree holders once mounted.
+func (ws *Workspace) SyncLinuxHotMounts(ctx context.Context, kube client.Client, live client.Reader, hotMounts *HotMounter, children ChildAccess, active bool) error {
 	err := AdmitWorktreeMounts(ctx, kube, live, ws.Raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		return err
 	}
 
-	err = hotMounts.Sync(ctx, kube, live, ws.Raw, ws.Pod, ws.Plan.HotMounts, active, ws.RunnerImage())
+	err = hotMounts.Sync(ctx, children, live, ws.Raw, ws.Pod, ws.Plan.HotMounts, active, ws.RunnerImage())
 	if err != nil {
 		return err
 	}
@@ -428,6 +429,7 @@ func ReleaseAllClaims(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	hotMounts *HotMounter,
+	children ChildAccess,
 	runnerImage string,
 ) (bool, error) {
 	pod, err := runtimepods.FindOneLiveOf(ctx, live, ws)
@@ -441,7 +443,7 @@ func ReleaseAllClaims(
 
 	// RemoveAll verifies helper and cleanup Pod absence through the live
 	// APIReader; cached absence must not release another writer into an old mount.
-	removed, err := hotMounts.RemoveAll(ctx, kube, live, ws, runnerImage)
+	removed, err := hotMounts.RemoveAll(ctx, children, live, ws, runnerImage)
 	if err != nil || !removed {
 		return false, err
 	}

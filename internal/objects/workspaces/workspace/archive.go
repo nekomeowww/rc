@@ -208,6 +208,9 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 		precond.ResourceVersion = &rv
 	}
 
+	// NOTICE: raw delete of the Home PVC read live above, with UID and
+	// resourceVersion preconditions, so a changed or replaced claim fails with a
+	// conflict.
 	err = client.IgnoreNotFound(kube.Delete(ctx, liveHome, precond))
 	if err != nil {
 		if apierrors.IsConflict(err) {
@@ -275,6 +278,8 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		if raw.Status.StorageArchive != nil {
 			err = cleanupSuspended(ctx, kube, live, ws, false)
 		} else {
+			// REVIEW: raw deletes with no UID precondition; see
+			// dockerclaims.DeleteEphemeralOf.
 			err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
 		}
 		if err != nil {
@@ -564,6 +569,8 @@ func (a *Archiver) ReleaseHoldOnScheduledPod(ctx context.Context, kube client.Cl
 		return fmt.Errorf("get archive hold Pod: %w", err)
 	}
 
+	// NOTICE: raw delete with a UID precondition and an owner check, so a stale
+	// copy never deletes a replacement hold Pod. Candidate to move to Pass.Delete.
 	_, err = archiveartifacts.DeleteObservedOwned(ctx, kube, raw, hold, "archive hold Pod")
 
 	return err
@@ -693,6 +700,8 @@ func (a *Archiver) MarkActive(ctx context.Context, kube client.Client, ws *Works
 		return nil
 	}
 	if archiveobj.IsRestoring(raw) || archiveobj.IsArchiving(raw) {
+		// REVIEW: raw delete by name, with no UID precondition and no owner check;
+		// see archiveartifacts.DeleteSecret.
 		err := archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			return err
@@ -725,6 +734,8 @@ func (a *Archiver) CleanupForDeletion(ctx context.Context, kube client.Client, l
 		return false, err
 	}
 
+	// NOTICE: raw delete with no UID precondition. The snapshots were listed
+	// live, and their names carry a timestamp, so no replacement has the same name.
 	snapsRemoved, err := volumesnapshots.DeleteAllOwned(ctx, kube, live, ws)
 	if err != nil || !snapsRemoved {
 		return false, err
@@ -825,6 +836,8 @@ func (a *Archiver) settleRestoreBeforeWake(ctx context.Context, kube client.Clie
 		return nil
 	}
 
+	// NOTICE: raw delete with a UID precondition and an owner check. Jobs are
+	// deleted with Background propagation, which Pass.Delete cannot express.
 	removed, err := archiveartifacts.DeleteObservedOwned(ctx, kube, raw, job, "archive restore Job")
 	if err != nil || removed {
 		return err
@@ -855,6 +868,9 @@ func (a *Archiver) cancelSnapshotRestore(ctx context.Context, kube client.Client
 			return conditions.Block(workspaceobj.ReasonStopping, "Workspace home volume is binding; suspending it normally")
 		}
 
+		// NOTICE: raw delete with UID and resourceVersion preconditions, so a stale
+		// copy of the Home PVC fails with a conflict.
+		//
 		// The volume may bind while the runtime Pod is stopping. A newer
 		// resource version must go through normal suspension on the next pass.
 		err = client.IgnoreNotFound(kube.Delete(ctx, ws.Home, client.Preconditions{
@@ -1016,6 +1032,9 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 			volumesnapshots.WithSnapshotClassName(policy.SnapshotClassName),
 		)
 
+		// NOTICE: raw create, with no expectation. The name carries a timestamp, but
+		// the owned VolumeSnapshots were listed live above, so a stale cache cannot
+		// start a second snapshot for this archive cycle.
 		err = volumesnapshots.CreateOwned(ctx, kube, raw, snap)
 		if err != nil {
 			return err
@@ -1046,6 +1065,9 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 			return err
 		}
 
+		// NOTICE: raw delete with no UID precondition. The snapshots were listed
+		// live, and their names carry a timestamp, so no replacement has the same name.
+		//
 		// Delete the errored VolumeSnapshot so the next retry creates a fresh
 		// snapshot after backoff instead of wedging on a permanent error.
 		_, err = volumesnapshots.Delete(ctx, kube, current)
@@ -1103,6 +1125,8 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 		return err
 	}
 
+	// REVIEW: raw deletes with no UID precondition; see
+	// dockerclaims.DeleteEphemeralOf.
 	err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err
@@ -1121,6 +1145,8 @@ func cancelUnreadyVolumeSnapshots(ctx context.Context, kube client.Client, live 
 
 	for i := range snaps {
 		if !volumesnapshots.IsReadyToUse(&snaps[i]) {
+			// NOTICE: raw delete with no UID precondition. The snapshots were listed
+			// live, and their names carry a timestamp, so no replacement has the same name.
 			_, err = volumesnapshots.Delete(ctx, kube, &snaps[i])
 			if err != nil {
 				return err
@@ -1163,6 +1189,13 @@ func deletePendingSnapshotRestoreHome(ctx context.Context, kube client.Client, l
 		return false, nil
 	}
 
+	// NOTICE: raw delete of the Home PVC read live above, with a UID
+	// precondition when it has a UID.
+	//
+	// REVIEW: a claim without a UID is deleted with no precondition, so a
+	// replacement of the same name created after the live read could be deleted.
+	// An API server always sets the UID; decide whether to refuse the delete
+	// instead.
 	if homePVC.UID != "" {
 		_, err = homeclaims.DeleteWithUID(ctx, kube, ws.Namespace, homePVC.Name, homePVC.UID)
 	} else {
@@ -1242,6 +1275,8 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 			return err
 		}
 
+		// REVIEW: raw delete by name, with no UID precondition and no owner check;
+		// see archiveartifacts.DeleteSecret.
 		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
@@ -1284,11 +1319,15 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 
 		a.clearFailureBackoff(raw.UID, archiveRetryPhaseRestore)
 
+		// NOTICE: raw delete with a UID precondition and an owner check. Jobs are
+		// deleted with Background propagation, which Pass.Delete cannot express.
 		removed, err := archiveartifacts.DeleteObservedOwned(ctx, kube, raw, job, "archive restore Job")
 		if err != nil {
 			return err
 		}
 
+		// REVIEW: raw delete by name, with no UID precondition and no owner check;
+		// see archiveartifacts.DeleteSecret.
 		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			return err
@@ -1308,6 +1347,8 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 			return err
 		}
 
+		// NOTICE: raw delete with a UID precondition and an owner check. Jobs are
+		// deleted with Background propagation, which Pass.Delete cannot express.
 		_, err = archiveartifacts.DeleteObservedOwned(ctx, kube, raw, job, "archive restore Job")
 		if err != nil {
 			return err
@@ -1360,6 +1401,9 @@ func createHoldPod(ctx context.Context, kube client.Client, ws *Workspace) error
 		archiveobj.WithHoldNodeName(ws.HomeNode()),
 	)
 
+	// NOTICE: raw create, with no expectation. The name is deterministic and
+	// AlreadyExists counts as success, so a stale cache cannot create it twice.
+	// Candidate to move to Pass.Create.
 	return archiveartifacts.CreateOwned(ctx, kube, raw, hold, "archive hold Pod")
 }
 
@@ -1403,11 +1447,16 @@ func (a *Archiver) ensureCredsSecret(ctx context.Context, kube client.Client, li
 		}
 		expiresAt := creds.ApplyToSecret(secret, repoPass, fallbackExpiry)
 
+		// NOTICE: raw create, with no expectation. The name is deterministic and
+		// AlreadyExists counts as success, so a stale cache cannot create it twice.
+		// Candidate to move to Pass.Create.
 		return expiresAt, archiveartifacts.CreateOwned(ctx, kube, ws, secret, "archive creds Secret")
 	}
 
 	expiresAt := creds.ApplyToSecret(existing, repoPass, fallbackExpiry)
 
+	// NOTICE: raw update of the Secret read live above. The resourceVersion of
+	// that read locks the rotation, so a concurrent change fails with 409.
 	err = kube.Update(ctx, existing)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("update archive creds Secret: %w", err)
@@ -1468,6 +1517,9 @@ func launchArchiveJob(
 	ctx context.Context, kube client.Client, ws *Workspace, job *batchv1.Job, kind, logMsg string,
 	state workspacesv1alpha1.WorkspaceStorageArchiveState, reason, message string,
 ) error {
+	// NOTICE: raw create, with no expectation. The name is deterministic and
+	// AlreadyExists counts as success, so a stale cache cannot create it twice.
+	// Candidate to move to Pass.Create.
 	err := archiveartifacts.CreateOwned(ctx, kube, ws.Raw, job, kind)
 	if err != nil {
 		return err
@@ -1510,6 +1562,8 @@ func reconcileHoldBeforeTransition(ctx context.Context, kube client.Client, live
 		return true, nil
 	}
 
+	// NOTICE: raw delete with a UID precondition and an owner check, so a stale
+	// copy never deletes a replacement hold Pod. Candidate to move to Pass.Delete.
 	return archiveartifacts.DeleteObservedOwned(ctx, kube, raw, holdPod, "archive hold Pod")
 }
 
@@ -1524,6 +1578,8 @@ func cancelJobBeforeWake(ctx context.Context, kube client.Client, live client.Re
 		return err
 	}
 
+	// REVIEW: raw delete by name, with no UID precondition and no owner check;
+	// see archiveartifacts.DeleteSecret.
 	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 	if err != nil {
 		return err
@@ -1573,10 +1629,14 @@ func cleanupSuspended(ctx context.Context, kube client.Client, live client.Reade
 		}
 	}
 
+	// REVIEW: raw deletes with no UID precondition; see
+	// dockerclaims.DeleteEphemeralOf.
 	return dockerclaims.DeleteEphemeralOf(ctx, kube, ws.Raw)
 }
 
 func deletePushAndRestoreJobs(ctx context.Context, kube client.Client, live client.Reader, raw *workspacesv1alpha1.Workspace, job *batchv1.Job) error {
+	// NOTICE: raw delete with a UID precondition and an owner check. Jobs are
+	// deleted with Background propagation, which Pass.Delete cannot express.
 	_, err := archiveartifacts.DeleteObservedOwned(ctx, kube, raw, job, "archive push Job")
 	if err != nil {
 		return err
@@ -1620,6 +1680,8 @@ func deleteArchiveArtifacts(ctx context.Context, kube client.Client, live client
 		allRemoved = allRemoved && removed
 	}
 
+	// REVIEW: raw delete by name, with no UID precondition and no owner check;
+	// see archiveartifacts.DeleteSecret.
 	err = archiveartifacts.DeleteSecret(ctx, kube, ws.Namespace, archiveobj.CredsSecretName(ws))
 
 	return allRemoved, err
@@ -1631,6 +1693,8 @@ func deleteArchivedHome(ctx context.Context, kube client.Client, ws *Workspace) 
 		return nil
 	}
 
+	// NOTICE: raw delete with a UID precondition on the claim the plan
+	// observed, so a replacement Home PVC is never deleted.
 	deleted, err := homeclaims.DeleteWithUID(ctx, kube, ws.Raw.Namespace, plan.HomeClaimName, plan.HomeClaimUID)
 	if err != nil {
 		return fmt.Errorf("delete archived home PVC: %w", err)
@@ -1679,6 +1743,8 @@ func (a *Archiver) completePushJob(
 
 	a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 
+	// REVIEW: raw delete by name, with no UID precondition and no owner check;
+	// see archiveartifacts.DeleteSecret.
 	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
 	if err != nil {
 		return err
@@ -1694,6 +1760,8 @@ func (a *Archiver) completePushJob(
 		return err
 	}
 
+	// REVIEW: raw deletes with no UID precondition; see
+	// dockerclaims.DeleteEphemeralOf.
 	err = dockerclaims.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err

@@ -153,6 +153,9 @@ func stopExecutionsForDeletion(pass *workspacePass, ws *workspacesv1alpha1.Works
 
 		switch {
 		case process.Status.Phase.Terminal():
+			// REVIEW: raw delete of a terminal WorkspaceExec from the cache, with no
+			// UID precondition, so a WorkspaceExec created with the same name after the
+			// cache read could be deleted. Add a UID precondition.
 			err = kube.Delete(pass, process)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return nil, fmt.Errorf("delete terminal process while finalizing Workspace: %w", err)
@@ -161,6 +164,9 @@ func stopExecutionsForDeletion(pass *workspacePass, ws *workspacesv1alpha1.Works
 		case process.Spec.DesiredState != workspacesv1alpha1.WorkspaceExecDesiredStateStopped:
 			process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
 
+			// NOTICE: raw update of a WorkspaceExec, which Pass does not write. It is
+			// locked on the cached resourceVersion, so a stale copy fails with 409 and
+			// the next pass reads again.
 			err = kube.Update(pass, process)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return nil, fmt.Errorf("stop process while finalizing Workspace: %w", err)

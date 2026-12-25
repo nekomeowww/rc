@@ -312,6 +312,12 @@ func (ws *Workspace) SyncEnvironmentConfigMap(ctx context.Context, kube client.C
 		Namespace: raw.Namespace,
 	}
 
+	// REVIEW: raw CreateOrPatch, with no expectation. The data must follow the
+	// plan, which Pass.Apply does not sync. CreateOrPatch reads the cache, so a
+	// pass that runs before the cache shows the ConfigMap an earlier pass created
+	// tries to create it again and fails with AlreadyExists; the retry patches.
+	// This is the race the hot mount helpers had; consider Pass.Create for the
+	// create and treating AlreadyExists as a retry.
 	_, err = controllerutil.CreateOrPatch(ctx, kube, configMap, func() error {
 		configMap.Labels = map[string]string{archiveobj.WorkspaceManagedByLabel: raw.Name}
 		configMap.Data = data
@@ -494,6 +500,9 @@ func createPrefixClaim(ctx context.Context, kube client.Client, raw *workspacesv
 		Storage:         prefix.Storage,
 	})
 
+	// NOTICE: raw create, with no expectation. The name is deterministic and
+	// AlreadyExists counts as success, so a stale cache cannot create it twice.
+	// Candidate to move to Pass.Create.
 	err := environmentclaims.Create(ctx, kube, raw, claim)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return err

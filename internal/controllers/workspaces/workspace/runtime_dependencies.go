@@ -113,6 +113,10 @@ func (p *DependenciesPhase) Act(state *workspaceState) (reconcilex.Observation, 
 			}
 		}
 
+		// NOTICE: raw patch of a Secret the Workspace does not own, so it is not a
+		// child and Pass does not write it. The patch is locked on the
+		// resourceVersion read, so a stale copy fails with 409, and adding the label
+		// again changes nothing.
 		err = configobj.LabelSecretForCache(state, state.Kube().Client(), secret, configobj.SecretConsumerWorkspaces)
 		if err != nil {
 			return reconcilex.Observation{}, reconcilex.Fail(workspaceobj.ReasonSecretNotLabeled, err)

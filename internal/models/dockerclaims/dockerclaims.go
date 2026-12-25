@@ -140,6 +140,13 @@ func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Work
 // labeled claims and legacy adopted warm-pod claims). It reads the PVC cache:
 // a claim the cache has not seen yet is deleted by the pass its arrival
 // triggers. NotFound errors are ignored.
+//
+// REVIEW: the deletes have no UID precondition, so a claim replaced under the
+// same name between the cache read and the delete is deleted in its place.
+// Only the Workspace controller creates these claims, while the Workspace
+// runs, and every caller wants none left, so the risk is low today. Pass the
+// UID of the cached claim as a precondition before a caller needs to keep a
+// replacement.
 func DeleteEphemeralOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) error {
 	claims := new(corev1.PersistentVolumeClaimList)
 

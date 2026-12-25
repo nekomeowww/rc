@@ -101,6 +101,9 @@ func (ws *Workspace) SyncDataPlane(ctx context.Context, kube client.Client, live
 	} else {
 		var err error
 
+		// NOTICE: raw create and update of the Data Plane token Secret. The create
+		// has a deterministic name and treats AlreadyExists as success; the update is
+		// locked on the resourceVersion it read, so a stale copy fails with 409.
 		tokenSecretName, err = dataplanesecrets.UpsertGenerated(ctx, kube, live, raw, configobj.SecretConsumerWorkspaces)
 		if err != nil {
 			return err
@@ -207,6 +210,10 @@ func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live
 	activeTemplateName := ""
 
 	if tmpl := ws.Plan.GPUPlan.DesiredTemplate; tmpl != nil {
+		// NOTICE: raw create, with no expectation. The template name is
+		// deterministic, and AlreadyExists reads the template again and checks its
+		// owner, so a stale cache cannot create it twice. Candidate to move to
+		// Pass.Create.
 		err := gpuclaimtemplates.Upsert(ctx, kube, raw, tmpl)
 		if err != nil {
 			return err
@@ -237,6 +244,10 @@ func (ws *Workspace) SyncGPUClaims(ctx context.Context, kube client.Client, live
 		return fmt.Errorf("check runtime Pod absence before ResourceClaimTemplate GC: %w", err)
 	}
 	if pod == nil {
+		// NOTICE: raw deletes with no UID precondition. Only templates this
+		// Workspace controls whose name is not the active one are deleted, so any
+		// template of such a name is superseded, even one recreated after the cache
+		// read.
 		return gpuclaimtemplates.DeleteSupersededOf(ctx, kube, raw, activeTemplateName)
 	}
 
@@ -263,6 +274,9 @@ func syncPersistentDockerPVC(
 	}
 
 	if claim == nil {
+		// NOTICE: raw create, with no expectation. The name is deterministic and
+		// AlreadyExists counts as success, so a stale cache cannot create it twice.
+		// Candidate to move to Pass.Create.
 		err = dockerclaims.Create(ctx, kube, ws, dockerclaims.NewPersistent(ws, claimName, spec))
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return "", err
@@ -279,6 +293,8 @@ func syncPersistentDockerPVC(
 		return "", err
 	}
 	if dockerclaims.IsBound(claim) {
+		// NOTICE: raw resize patch of a spec field, which no Pass method writes. It
+		// patches to the target value, so a patch from a stale copy is idempotent.
 		_, _, err = workspaceobj.SyncPVCSize(ctx, kube, claim, spec.Size)
 		if err != nil {
 			return "", err
@@ -305,6 +321,10 @@ func syncEphemeralDockerPVC(
 	if claim == nil {
 		claim = dockerclaims.NewEphemeral(ws, dockerCfg.StorageClass, dockerCfg.DefaultStorage, useBlockVolume)
 
+		// NOTICE: raw create, with no expectation. The name is deterministic and
+		// AlreadyExists counts as success, so a stale cache cannot create it twice.
+		// Candidate to move to Pass.Create.
+		//
 		// A claim created by the last pass may not be in the cache yet.
 		err = dockerclaims.Create(ctx, kube, ws, claim)
 		if err != nil && !apierrors.IsAlreadyExists(err) {

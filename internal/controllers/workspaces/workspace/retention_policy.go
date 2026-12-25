@@ -329,6 +329,9 @@ func (s *workspaceState) stopExecutions() error {
 		before := process.DeepCopy()
 		process.Spec.DesiredState = workspacesv1alpha1.WorkspaceExecDesiredStateStopped
 
+		// NOTICE: raw merge patch of a WorkspaceExec, which Pass does not write. It
+		// only sets desiredState to Stopped, so a patch from a stale copy is
+		// idempotent.
 		err := s.Kube().Client().Patch(s, process, client.MergeFrom(before))
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("stop WorkspaceExec %s: %w", process.Name, err)
@@ -377,6 +380,9 @@ func (s *workspaceState) deleteExpired() error {
 	// Keep the closed fence's ResourceVersion and UID preconditions.
 	uid, resourceVersion := raw.UID, raw.ResourceVersion
 
+	// NOTICE: the reconciled object deletes itself, which Pass.Delete (children
+	// only) does not model. The UID and resourceVersion preconditions make a
+	// stale copy fail.
 	err = s.Kube().Client().Delete(s, raw.DeepCopy(), client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete expired Workspace: %w", err)

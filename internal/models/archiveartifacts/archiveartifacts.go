@@ -142,6 +142,11 @@ func DeleteOwnedLive[T any, P interface {
 
 // DeleteSecret deletes the named archive credential Secret in namespace,
 // ignoring NotFound errors.
+//
+// REVIEW: the delete has no UID precondition and no owner check. The name is
+// deterministic, so a Secret of that name that another controller made is
+// deleted too; ensureCredsSecret refuses to write such a Secret, but this
+// delete does not. Read it and check the owner, or take the observed UID.
 func DeleteSecret(ctx context.Context, kube client.Client, namespace, name string) error {
 	secret := &corev1.Secret{
 		Namespace: namespace,

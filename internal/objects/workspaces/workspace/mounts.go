@@ -41,6 +41,10 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
+// NOTICE: the hold set writes go through the raw client. A Worktree is not a
+// child of the Workspace, and every change is a compare-and-swap on a live
+// read with its resourceVersion, so a stale cache causes a conflict and a
+// retry, never a lost or double hold.
 func worktreeMountAccess(kube client.Client, live client.Reader) worktreeobj.MountAccess {
 	return worktreeobj.MountAccess{
 		Client: kube,
@@ -48,6 +52,10 @@ func worktreeMountAccess(kube client.Client, live client.Reader) worktreeobj.Mou
 	}
 }
 
+// NOTICE: the Repository access Lease writes go through the raw client. The
+// Lease is not a child of the Workspace, and every change is a
+// compare-and-swap on a live read with its resourceVersion, so a stale cache
+// causes a conflict and a retry, never a lost or double hold.
 func repositoryGate(kube client.Client, live client.Reader) volumeaccess.Gate {
 	return volumeaccess.Gate{
 		Client: kube,
@@ -227,6 +235,8 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 		}
 
 		if pod.DeletionTimestamp == nil {
+			// NOTICE: raw delete with a UID precondition, so a stale copy never deletes
+			// a replacement Pod. Candidate to move to Pass.Delete.
 			err = runtimepods.Delete(ctx, kube, pod)
 			if err != nil {
 				return fmt.Errorf("stop Workspace runtime after losing its Worktree writer: %w", err)

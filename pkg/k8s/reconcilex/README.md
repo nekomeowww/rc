@@ -509,10 +509,17 @@ write, with the controller-runtime clients from `pass.Kube()`: `Client()` for
 cached reads and writes, `LiveReader()` only right before an irreversible act.
 A helper that blocks on something reports it with a
 `*conditions.BlockedError` (`pkg/k8s/conditions`), and the phase maps it to an
-`Unhealthy` observation. Writes through these clients bypass the expectations
-of the Reconciler, so a helper that must read its own adoption back takes a
-small interface that the phase implements with the pass (for example the
-Workspace warm pool claim).
+`Unhealthy` observation.
+
+The Workspace helpers that an `Observe` step calls take a `client.Reader`, so
+a write from an `Observe` step does not compile; `checkWritable` sees only the
+`Pass` write methods. Writes through `Client()` bypass the expectations of the
+Reconciler, so a helper that must read its own creates or adoptions back takes
+a small interface that the phase implements with the pass. The Workspace warm
+pool claim (`WarmPoolAccess`) and the hot-mount helper and cleanup Pods
+(`ChildAccess`) work this way. The other Workspace writes still use the raw
+client, and each carries a `NOTICE:` that says why a stale cache cannot make it
+create twice or delete the wrong object, or a `REVIEW:` where it can.
 
 The package also holds `FieldIndex`, `NewWatchHandler`, `Registration`, the
 admission helpers, and the clock helpers.

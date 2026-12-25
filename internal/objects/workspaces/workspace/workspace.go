@@ -213,6 +213,8 @@ func (ws *Workspace) SyncHomeSize(ctx context.Context, kube client.Client) error
 		return nil
 	}
 
+	// NOTICE: raw resize patch of a spec field, which no Pass method writes. It
+	// patches to the target value, so a patch from a stale copy is idempotent.
 	capacity, resizeCond, err := workspaceobj.SyncPVCSize(ctx, kube, ws.Home, ws.Plan.Storage.Size)
 	if err != nil {
 		return err
@@ -232,6 +234,11 @@ func (ws *Workspace) SyncAccess(ctx context.Context, kube client.Client) error {
 		return nil
 	}
 
+	// NOTICE: raw server-side apply. The ServiceAccount, Role, and RoleBinding
+	// are shared by every Workspace in the namespace and have no Workspace
+	// controller reference, so Pass.Create, which sets one, does not apply. They
+	// are applied by a fixed name, so a stale cache repeats an apply and never
+	// creates a duplicate.
 	return workspaceaccess.Upsert(ctx, kube, ws.Raw.Namespace)
 }
 
@@ -315,6 +322,9 @@ func (ws *Workspace) AdoptPlanFingerprint(ctx context.Context, kube client.Clien
 
 	ws.Pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation] = fingerprint
 
+	// NOTICE: raw patch, locked on the resourceVersion the pass read. A stale
+	// copy fails with 409 and the next pass reads again. Pass.Apply would record
+	// no expectation for a patch either, and it cannot remove a label.
 	err := runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
 	if err != nil {
 		return fmt.Errorf("record the plan fingerprint of an adopted runtime Pod: %w", err)
@@ -337,6 +347,9 @@ func (ws *Workspace) SyncPodMetadata(ctx context.Context, kube client.Client) er
 		return nil
 	}
 
+	// NOTICE: raw patch, locked on the resourceVersion the pass read. A stale
+	// copy fails with 409 and the next pass reads again. Pass.Apply would record
+	// no expectation for a patch either, and it cannot remove a label.
 	err := runtimepods.PatchWithOptimisticLock(ctx, kube, before, ws.Pod)
 	if err != nil {
 		return fmt.Errorf("update Workspace runtime Pod metadata: %w", err)
@@ -350,6 +363,8 @@ func (ws *Workspace) SyncPodMetadata(ctx context.Context, kube client.Client) er
 // SyncPodResources applies in-place CPU/memory resize updates and updates
 // resource/config-outdated observations onto ws.Plan.
 func (ws *Workspace) SyncPodResources(ctx context.Context, kube client.Client) error {
+	// NOTICE: raw resize patch of a spec field, which no Pass method writes. It
+	// patches to the target value, so a patch from a stale copy is idempotent.
 	allocated, resizeCond, err := workspaceobj.SyncPodResources(ctx, kube, ws.Pod, ws.Plan.GPUPlan.Resources)
 	if err != nil {
 		return err
@@ -368,6 +383,8 @@ func (ws *Workspace) DeletePod(ctx context.Context, kube client.Client) error {
 		return nil
 	}
 
+	// NOTICE: raw delete with a UID precondition, so a stale copy never deletes
+	// a replacement Pod. Candidate to move to Pass.Delete.
 	return runtimepods.Delete(ctx, kube, ws.Pod)
 }
 

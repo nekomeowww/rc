@@ -45,7 +45,7 @@ func observeProcessRunning(pass *execPass) (reconcilex.Observation, error) {
 			return kept, nil
 		}
 
-		return reconcilex.Unhealthy(string(phase), "%s", workspaceobj.TerminalProcessMessage(phase)), nil
+		return reconcilex.Unhealthy(phase, "%s", workspaceobj.TerminalProcessMessage(phase)), nil
 	case phase == workspacesv1alpha1.WorkspaceExecPhaseRunning:
 		return reconcilex.Healthy(reasonProcessRunning, "rc-kube owns the running process"), nil
 	case phase == workspacesv1alpha1.WorkspaceExecPhaseStarting:
@@ -237,5 +237,5 @@ func endProcess(
 
 	workspaceobj.SetTerminalProcessStatus(process, phase, nil, reason, 0, pass.Now())
 
-	return reconcilex.Unhealthy(string(phase), "%s", message)
+	return reconcilex.Unhealthy(phase, "%s", message)
 }

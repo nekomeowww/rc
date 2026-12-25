@@ -36,6 +36,8 @@ const (
 
 const testFingerprint = "3f2a9c"
 
+const testExecdListen = ":44772"
+
 const testGatewayID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
 
 // daemonSocketField is the field path Docker validation reports for the
@@ -52,7 +54,7 @@ func csiManifest() *Manifest {
 		Fingerprint: testFingerprint,
 		DataPlane: &DataPlane{
 			Mode:         runtimedef.SPIFFEModeCSI,
-			ExecdListen:  ":44772",
+			ExecdListen:  testExecdListen,
 			EnvdListen:   ":49983",
 			SPIFFESocket: "unix:///spiffe-workload-api/spire-agent.sock",
 			GatewayID:    testGatewayID,
@@ -80,7 +82,7 @@ func TestEncode(t *testing.T) {
 			},
 			"insecure": {
 				APIVersion:  APIVersion,
-				DataPlane:   &DataPlane{ExecdListen: ":44772"},
+				DataPlane:   &DataPlane{ExecdListen: testExecdListen},
 				Development: &Development{InsecureDataPlane: true},
 			},
 			"lazy Docker with a Block volume and a GPU": {
@@ -148,18 +150,43 @@ func TestEncode(t *testing.T) {
 func TestManifestEnabledFeatures(t *testing.T) {
 	t.Parallel()
 
-	assert.Empty(t, (&Manifest{Device: hardwareDevice()}).EnabledFeatures(), "a Device entry belongs to no Feature")
+	t.Run("lists every Feature entry", func(t *testing.T) {
+		t.Parallel()
 
-	manifest := &Manifest{
-		DataPlane: csiManifest().DataPlane,
-		Docker:    lazyDocker(),
-		GPU:       &GPU{Mode: runtimedef.GPUModeNVProxy},
-	}
-	assert.Equal(t, []runtimedef.EnabledFeature{
-		{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)},
-		{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
-		{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeNVProxy)},
-	}, manifest.EnabledFeatures())
+		assert.Empty(t, (&Manifest{Device: hardwareDevice()}).EnabledFeatures(), "a Device entry belongs to no Feature")
+
+		manifest := &Manifest{
+			DataPlane: csiManifest().DataPlane,
+			Docker:    lazyDocker(),
+			GPU:       &GPU{Mode: runtimedef.GPUModeNVProxy},
+		}
+		assert.Equal(t, []runtimedef.EnabledFeature{
+			{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)},
+			{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
+			{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeNVProxy)},
+		}, manifest.EnabledFeatures())
+	})
+
+	// ROOT CAUSE:
+	//
+	// RenderInsecure writes a Data Plane entry without a mode and resolves
+	// no dataPlane Feature, but EnabledFeatures listed every Data Plane
+	// entry, so it returned a dataPlane Feature with an empty mode that
+	// status.runtime.features does not have.
+	//
+	// EnabledFeatures now leaves out the Data Plane of an insecure manifest.
+	t.Run("leaves out an insecure Data Plane", func(t *testing.T) {
+		t.Parallel()
+
+		manifest := &Manifest{
+			DataPlane:   &DataPlane{ExecdListen: testExecdListen},
+			Docker:      lazyDocker(),
+			Development: &Development{InsecureDataPlane: true},
+		}
+		assert.Equal(t, []runtimedef.EnabledFeature{
+			{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
+		}, manifest.EnabledFeatures(), "an insecure Data Plane belongs to no Feature")
+	})
 }
 
 func TestDecode(t *testing.T) {

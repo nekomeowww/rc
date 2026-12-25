@@ -212,11 +212,12 @@ type Development struct {
 
 // EnabledFeatures returns the Feature and mode of each Feature entry of the
 // manifest, sorted by name like status.runtime.features. It lists the entries
-// only; Device and Development belong to no Feature.
+// only; Device and Development belong to no Feature, and neither does the Data
+// Plane of an insecure development manifest.
 func (m *Manifest) EnabledFeatures() []runtimedef.EnabledFeature {
 	var features []runtimedef.EnabledFeature
 
-	if m.DataPlane != nil {
+	if m.DataPlane != nil && !m.InsecureDataPlane() {
 		features = append(features, runtimedef.EnabledFeature{Name: runtimedef.FeatureDataPlane, Mode: string(m.DataPlane.Mode)})
 	}
 

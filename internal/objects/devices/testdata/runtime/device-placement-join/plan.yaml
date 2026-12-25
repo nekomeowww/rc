@@ -32,7 +32,7 @@ runtime:
   definition:
     generation: 4
     name: sysbox-pool
-  fingerprint: 7e1e86b965763bbc994c171d9639553770c1fc2ae564b9f7275967c759a72af8
+  fingerprint: 0f154c9c976c81742703bc88994f2903acc549a2464c066aaf3239b77547b880
   skipped:
   - name: broken-when
     reason: |-

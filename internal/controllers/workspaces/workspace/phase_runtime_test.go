@@ -486,12 +486,12 @@ func TestRCKubeInjection(t *testing.T) {
 			{
 				name: "Windows",
 				os:   corev1.Windows,
-				hash: "50700320d8cde7845a4ca1ad421f28624138259a3e242b3b0965921d4539a064",
+				hash: "0acc7165b7ddaab8ed969eb6659bdc5e3f548fdceec9e24efd8e5d1fd9def09d",
 			},
 			{
 				name: "Darwin",
 				os:   podspec.Darwin,
-				hash: "9873170de3df816aeea011d050bfdbc46a083e4dcd0521cb4e9a71fc1f7e969a",
+				hash: "09d2a5ca6821768caccf991ef3104925b15157e1bfbe22095c47cfd84bf6ab77",
 			},
 		} {
 			t.Run(test.name, func(t *testing.T) {

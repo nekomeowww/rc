@@ -97,29 +97,43 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 
 	var patch Patch
 
+	// WORKAROUND: Run `docker-init -- dockerd` directly instead of
+	// dockerd-entrypoint.sh, the ENTRYPOINT of the docker:dind images, in
+	// both modes. The script costs seconds and can block dockerd forever:
+	//   - Its dind script retries the cgroup v2 nesting step forever while a
+	//     controller cannot be enabled, so dockerd never starts. The docker
+	//     Module of rc-kube runs that step itself before it starts dockerd,
+	//     with bounded retries (see nestCgroup in
+	//     internal/rckube/dockerd/cgroup.go).
+	//   - Inside a Kata microVM it spends about 16s in dind, modprobe, and
+	//     iptables probes before dockerd starts.
+	//   - With DOCKER_TLS_CERTDIR empty, as the sidecar sets it, the script
+	//     adds an unauthenticated tcp://0.0.0.0:2375 listener and a second
+	//     unix:///var/run/docker.sock listener.
+	// docker-init (tini) keeps the zombie reaping the script set up. The
+	// other steps of the script and its dind script are not run: TLS
+	// certificates (unused with DOCKER_TLS_CERTDIR empty), the stale PID
+	// file cleanup, the iptables-legacy detection, the securityfs and /tmp
+	// mounts, `export container=docker`, and `mount --make-rshared /`.
+	// Root cause: the `while ! { ...; }; do true; done` loop of hack/dind.
+	// Reference: https://github.com/docker-library/docker/blob/5357ff529a7330e887542510ffc853d1909be716/dockerd-entrypoint.sh#L102-L238
+	// Reference: https://github.com/moby/moby/blob/8d9e3502aba39127e4d12196dae16d306f76993d/hack/dind#L61-L83
+	// (the docker:dind images install hack/dind at that commit as
+	// DIND_COMMIT).
+	// Remove when: the dind script bounds its cgroup nesting retries, and
+	// dockerd-entrypoint.sh no longer adds seconds to the start in a Kata
+	// guest or a TCP listener without TLS.
+	patch.Daemon = []string{
+		"docker-init",
+		"--",
+		"dockerd",
+	}
+
 	if intent.Lazy {
 		entry.DaemonSocket = DaemonSocketPath
 		entry.Group = intent.Group
 
-		// WORKAROUND: Invoke `docker-init -- dockerd` directly instead of
-		// `dockerd-entrypoint.sh`. Inside a Kata microVM, dockerd-entrypoint.sh
-		// spends ~16s in shell dind/modprobe/iptables probes and also binds an
-		// unauthenticated tcp://0.0.0.0:2375 listener when DOCKER_TLS_CERTDIR is
-		// empty. Starting dockerd under docker-init (tini) preserves zombie
-		// reaping while cutting first-activation boot from ~18.5s to ~2.1s.
-		// Skipping the script also skips the cgroup v2 nesting step of its
-		// dind script, so the docker Module of rc-kube runs that step itself
-		// before it starts dockerd (see nestCgroup in
-		// internal/rckube/dockerd/cgroup.go).
-		// Remove when: dockerd-entrypoint.sh no longer adds seconds to the
-		// first activation in a Kata guest.
-		patch.Daemon = []string{
-			"docker-init",
-			"--",
-			"dockerd",
-			"--host=unix://" + DaemonSocketPath,
-			group,
-		}
+		patch.Daemon = append(patch.Daemon, "--host=unix://"+DaemonSocketPath, group)
 
 		// NOTICE: Intentionally omit StartupProbe in lazy mode. Per Kubernetes
 		// KEP-753 (Native Sidecars), Kubelet blocks starting the main rc-kube
@@ -131,19 +145,7 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 		// Exec probe tick over CRI -> kata-agent.
 		// Reference: https://github.com/kubernetes/enhancements/tree/release-1.33/keps/sig-node/753-sidecar-containers#startup
 	} else {
-		// NOTICE: dockerd-entrypoint.sh is the ENTRYPOINT of the docker:dind
-		// images, which the sidecar ran before rc-kube run. Running it keeps
-		// the cgroup v2 nesting setup of its dind script in eager mode; the
-		// docker Module nests the cgroup before it, so the script then finds
-		// nothing left to move or enable.
-		// Reference: `docker image inspect docker:28-dind --format
-		// '{{json .Config.Entrypoint}}'` prints ["dockerd-entrypoint.sh"]
-		// (checked 2026-12-25).
-		patch.Daemon = []string{
-			"dockerd-entrypoint.sh",
-			"--host=" + HostEnvValue,
-			group,
-		}
+		patch.Daemon = append(patch.Daemon, "--host="+HostEnvValue, group)
 
 		patch.StartupProbe = &corev1.Probe{
 			Exec: &corev1.ExecAction{

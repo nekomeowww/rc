@@ -65,7 +65,8 @@ type cgroupNesting struct {
 }
 
 // nestCgroup is a Go port of the cgroup v2 nesting step of the dind script,
-// which dockerd-entrypoint.sh runs and lazy mode skips. It moves every
+// which dockerd-entrypoint.sh runs and the Docker sidecar skips in every
+// mode: it starts `docker-init -- dockerd` directly. It moves every
 // process of the root cgroup into an init cgroup and then enables, one by
 // one, the controllers of cgroup.controllers that cgroup.subtree_control
 // lacks, so dockerd can delegate them to the cgroups of its containers.

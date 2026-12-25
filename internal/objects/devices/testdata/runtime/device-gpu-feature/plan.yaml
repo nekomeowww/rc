@@ -27,5 +27,5 @@ runtime:
   features:
   - mode: NVProxy
     name: gpu
-  fingerprint: 2bf2a7fe8a230b47fa6ccdde1e122e6a516c5420b8f679c3adabbab0da46d8af
+  fingerprint: b03deefdfc00b9c95e47bcb38fe36096fc28c45e538a861e92f2ca15c4e84720
 runtimeClassName: gvisor

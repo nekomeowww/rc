@@ -43,7 +43,7 @@ resolution:
       name: docker
     - mode: HostDevice
       name: gpu
-    fingerprint: fb03dd32f8d87cc4bc88fea1f819cb0c3de1f6fa8f866222497d321f53661bc1
+    fingerprint: c27c0588a8d5556fb2453436364d6dee514fb45181cd2f082507cc46e7520fc9
 resourcePlan:
   claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
   containerClaims:

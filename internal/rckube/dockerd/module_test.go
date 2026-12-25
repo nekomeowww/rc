@@ -300,6 +300,37 @@ func TestModule(t *testing.T) {
 		})
 	}
 
+	// ROOT CAUSE:
+	//
+	// Eager mode ran dockerd through dockerd-entrypoint.sh, whose dind
+	// script retries the cgroup v2 nesting step forever while a controller
+	// cannot be enabled, so dockerd never started. Eager mode now starts
+	// dockerd directly, and the Module's own nesting step must give up on
+	// such a controller and start dockerd anyway.
+	t.Run("starts dockerd without lazy mode when a controller never enables", func(t *testing.T) {
+		t.Parallel()
+
+		p := newDockerPod(t, runtimedef.DockerModePrivileged, false)
+		cgroup := newFakeCgroupFS("cpu io memory", "cpu", "1")
+
+		// Far more refusals than the Module retries: the controller never
+		// enables.
+		for range 100 * maxNestAttempts {
+			cgroup.failNext(subtree, "+"+controllerMemory, syscall.EBUSY)
+		}
+
+		p.cgroup = cgroup
+
+		runner := p.runner("serve")
+		start(t, runner)
+
+		require.Eventually(t, runner.Ready, settle, 10*time.Millisecond)
+		assert.Equal(t, "ping", echo(t, p.config.Socket))
+		assert.Len(t, p.pids(), 1)
+		assert.Equal(t, maxNestAttempts, lo.Count(cgroup.written(subtree), "+"+controllerMemory), "the Module retried the controller without bound")
+		assert.Contains(t, cgroup.written(subtree), "+"+controllerIO, "one refused controller blocked the others")
+	})
+
 	t.Run("restarts a crashed dockerd and keeps the run going", func(t *testing.T) {
 		t.Parallel()
 

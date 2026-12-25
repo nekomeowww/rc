@@ -547,7 +547,7 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 						Lazy:   lazy,
 						Socket: DockerSocketPath,
 					}
-					wantDaemon := []string{"dockerd-entrypoint.sh", "--host=" + DockerHostEnvValue, "--group=1000"}
+					wantDaemon := []string{"docker-init", "--", "dockerd", "--host=" + DockerHostEnvValue, "--group=1000"}
 
 					if lazy {
 						want.DaemonSocket = docker.DaemonSocketPath

@@ -37,7 +37,7 @@ resolution:
   runtime:
     definition:
       name: user-namespaces
-    fingerprint: 248722fd713cfb1feb8edb36c1db5c8d94501dd142a283d00dbc2c01bb532f6f
+    fingerprint: a57d98478710b203d41f96286c8e5708ccb052d757345007655cd2eb244f8944
 resourcePlan:
   resources: {}
 useBlockDocker: false

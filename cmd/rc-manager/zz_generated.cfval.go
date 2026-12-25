@@ -4,10 +4,10 @@ package main
 
 import (
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
-func projectKopiaEnvironment(src *storagearchive.Config, has func(string) bool) managerconfig.KopiaConfig {
+func projectKopiaEnvironment(src *archive.Config, has func(string) bool) managerconfig.KopiaConfig {
 	var out managerconfig.KopiaConfig
 	if has("RC_ARCHIVE_KOPIA_IMAGE") {
 		out.Image = src.KopiaImage
@@ -21,7 +21,7 @@ func projectKopiaEnvironment(src *storagearchive.Config, has func(string) bool) 
 	return out
 }
 
-func projectArchiveEnvironment(src *storagearchive.Config, has func(string) bool) managerconfig.StorageArchiveConfig {
+func projectArchiveEnvironment(src *archive.Config, has func(string) bool) managerconfig.StorageArchiveConfig {
 	var out managerconfig.StorageArchiveConfig
 	if has("RC_ARCHIVE_CLUSTER_NAME") {
 		out.ClusterName = src.ClusterName

@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/dave/jennifer/jen"
+	"golang.org/x/exp/collection/set"
 )
 
 // Registry binds JSON keys and typed field addresses to a domain factory.
@@ -51,7 +52,7 @@ func (g *schema) register(file *jen.File, registry Registry) error {
 
 	var entries []jen.Code
 
-	keys := map[string]bool{}
+	keys := make(set.Set[string], st.NumFields())
 	for i := range st.NumFields() {
 		member := st.Field(i)
 		tag := reflect.StructTag(st.Tag(i))
@@ -65,11 +66,12 @@ func (g *schema) register(file *jen.File, registry Registry) error {
 		if option != "" && !slices.Contains(registry.Options, option) {
 			return fmt.Errorf("unknown %s option %q on %s", registry.Tag, option, member.Name())
 		}
-		if !ok || key == "" || key == "-" || keys[key] || check != "" && !token.IsIdentifier(check) {
+		if !ok || key == "" || key == "-" || keys.Contains(key) || check != "" && !token.IsIdentifier(check) {
 			return fmt.Errorf("invalid %s binding for %s.%s", registry.Tag, registry.Type, member.Name())
 		}
 
-		keys[key] = true
+		keys.Insert(key)
+
 		typ, err := typeExpr(file, types.NewPointer(member.Type()))
 		if err != nil {
 			return err

@@ -25,27 +25,20 @@ import (
 	"sync"
 	"time"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
@@ -54,47 +47,101 @@ const (
 	// its target's idle clock is preserved.
 	Finalizer = "workspaces.rc.ayaka.io/workspace-exec"
 
+	// ConditionTargetReady reports whether the runtime Pod that runs, or will
+	// run, the command is ready. It does not count toward Ready.
+	ConditionTargetReady = "TargetReady"
+	// ConditionProcessRunning reports whether rc-kube runs the command. Ready
+	// copies it.
+	ConditionProcessRunning = "ProcessRunning"
+
 	// ReasonTargetNotReady reports a target whose runtime Pod is not ready.
 	ReasonTargetNotReady = workspaceobj.ReasonTargetNotReady
 
 	// workspaceExecWorkers bounds concurrent reconciles. Each running execution
-	// is inspected through a Pod exec every workspaceobj.DefaultDependencyRequeue, so one worker
-	// serialized every start behind every inspection. A key still runs on one
-	// worker at a time, and admission uses compare-and-swap on the Workspace.
+	// is inspected through a Pod exec every processInspectInterval, so one
+	// worker serialized every start behind every inspection. A key still runs
+	// on one worker at a time, and admission uses compare-and-swap on the
+	// Workspace.
 	workspaceExecWorkers = 8
 
+	// NOTICE: rc-kube reports process state only through an RPC into the
+	// runtime Pod; nothing in the Kubernetes API changes when a process
+	// exits. Running executions are inspected on this interval. The value
+	// keeps the inspection rate of the controller before the reconcile
+	// redesign.
+	processInspectInterval = 2 * time.Second
+
+	// resultWindow is how long a finished WorkspaceExec stays readable before
+	// the controller deletes it.
 	resultWindow = 10 * time.Minute
 
-	reasonTargetNotFound   = "TargetNotFound"
-	reasonInvalidTarget    = "InvalidTarget"
-	reasonRuntimeReplaced  = "RuntimeReplaced"
-	messageRuntimeReplaced = "The original runtime Pod no longer exists"
-	defaultCredentialName  = "default"
+	reasonTargetNotFound      = "TargetNotFound"
+	reasonInvalidTarget       = "InvalidTarget"
+	reasonTargetReady         = "TargetReady"
+	reasonRuntimeReplaced     = "RuntimeReplaced"
+	reasonRuntimeTerminated   = "RuntimeTerminated"
+	reasonPending             = "Pending"
+	reasonProcessRunning      = "ProcessRunning"
+	reasonInvalidStartRequest = "InvalidStartRequest"
+	reasonStartFailed         = "StartFailed"
+	messageRuntimeReplaced    = "The original runtime Pod no longer exists"
+	defaultCredentialName     = "default"
 )
 
+// execConditions is the WorkspaceExec condition vocabulary. Ready copies
+// ProcessRunning, which mirrors TargetReady while the command waits to start.
+var execConditions = &reconcilex.ConditionSet{
+	Ready:       workspacesv1alpha1.WorkspaceExecConditionReady,
+	ReadyReason: reasonProcessRunning,
+	Types: []*reconcilex.ConditionType{
+		{
+			Name: ConditionTargetReady,
+		},
+		{
+			Name:              ConditionProcessRunning,
+			CountsTowardReady: true,
+		},
+	},
+}
+
+// Runtime controls processes at the Pod exec system boundary.
+type Runtime interface {
+	Start(ctx context.Context, target processwire.Target, request processwire.StartRequest) (processwire.State, error)
+	Inspect(ctx context.Context, target processwire.Target, id string) (processwire.State, error)
+	Stop(ctx context.Context, target processwire.Target, id string) (processwire.State, error)
+}
+
 // WorkspaceExecReconciler reconciles an at-most-once command with rc-kube.
+//
+// Build it as a struct literal. The phase-table Reconciler is built once per
+// value, on SetupWithManager or on the first Reconcile.
 type WorkspaceExecReconciler struct {
 	client.Client
 
-	// APIReader is required. It bypasses the informer cache; SetupWithManager
-	// sets it from the manager.
+	// APIReader bypasses the informer cache; SetupWithManager sets it from
+	// the manager. It defaults to Client.
 	APIReader client.Reader
-	Scheme    *runtime.Scheme
-	Runtime   processruntime.Runtime
-	// Config is required and supplies hot-reloaded cluster-level defaults.
+	// Scheme defaults to the scheme of Client.
+	Scheme  *runtime.Scheme
+	Runtime Runtime
+	// Config supplies hot-reloaded cluster-level defaults. SetupWithManager
+	// requires it.
 	Config *managerconfig.Store
-	// Clock supplies the current time for result-window expiry; defaults to clock.RealClock{}.
+	// Clock supplies the pass time; defaults to clock.RealClock{}.
 	Clock clock.PassiveClock
 
-	runnerOnce sync.Once
-	runner     *reconcilex.Runner[*workspacesv1alpha1.WorkspaceExec]
+	buildOnce  sync.Once
+	reconciler *reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceExec]
+	buildErr   error
+	// hooks adds the reconcilex hooks the manager carries. SetupWithManager
+	// sets it before the first build.
+	hooks reconcilex.Option
 }
 
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaceexecs/finalizers,verbs=update
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces;workspaceenvironments,verbs=get;list;watch
-// +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces/status;workspaceenvironments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=configs.rc.ayaka.io,resources=agentcredentials;credentials,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods;configmaps,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;delete
@@ -102,20 +149,36 @@ type WorkspaceExecReconciler struct {
 
 // Reconcile drives one WorkspaceExec toward its desired state.
 func (r *WorkspaceExecReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return r.ensureRunner().Reconcile(ctx, req)
+	rec, err := r.build()
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return rec.Reconcile(ctx, req)
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hooks = reconcilex.WithManagerHooks(mgr)
+
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
+	}
+
+	if r.Scheme == nil {
+		r.Scheme = mgr.GetScheme()
 	}
 
 	if r.Config.Current() == nil {
 		return errors.New("manager config store must be configured")
 	}
 
-	err := mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)
+	_, err := r.build()
+	if err != nil {
+		return err
+	}
+
+	err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.TargetIndex, workspaceexecs.ExtractTargetNames)
 	if err == nil {
 		err = mgr.GetFieldIndexer().IndexField(context.Background(), &workspacesv1alpha1.WorkspaceExec{}, workspaceexecs.PodIndex, workspaceexecs.ExtractPodNames)
 	}
@@ -127,441 +190,76 @@ func (r *WorkspaceExecReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.WorkspaceExec{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.executionsForRuntimePod)).
+		Watches(&workspacesv1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.executionsForWorkspace)).
 		Watches(&workspacesv1alpha1.WorkspaceEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.executionsForEnvironment)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workspaceExecWorkers}).
 		Named("workspaces-workspaceexec").
 		Complete(r)
 }
 
-func (r *WorkspaceExecReconciler) kube() *reconcilex.Kube {
-	return reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(r.APIReader), reconcilex.WithScheme(r.Scheme))
-}
-
-func (r *WorkspaceExecReconciler) ensureRunner() *reconcilex.Runner[*workspacesv1alpha1.WorkspaceExec] {
-	r.runnerOnce.Do(func() {
-		r.runner = reconcilex.NewRunner(
-			"workspaces-workspaceexec",
-			r.kube(),
-			newWorkspaceExec,
-			reconcilex.WithFinalizer(Finalizer, r.finalize),
-			reconcilex.WithRunnerOptimisticLock[*workspacesv1alpha1.WorkspaceExec](),
-			reconcilex.WithClock[*workspacesv1alpha1.WorkspaceExec](reconcilex.NewDynamicClock(func() clock.PassiveClock { return r.Clock })),
-			reconcilex.WithOnConditionError(func(scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec], condErr *reconcilex.ConditionError) {
-				workspaceobj.SetProcessCondition(scope.Object(), workspacesv1alpha1.WorkspaceExecPhasePending, metav1.ConditionFalse, condErr.Reason, condErr.Message)
-			}),
-			reconcilex.WithReconciler(r.reconcileExecution),
-		)
-	})
-
-	return r.runner
-}
-
-func (r *WorkspaceExecReconciler) reconcileExecution(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec]) error {
-	process := ctx.Object()
-	if process.Status.Phase.Terminal() {
-		return r.reconcileTerminal(ctx)
-	}
-
-	// A claimed execution belongs to one runtime incarnation even when its
-	// phase fell back to Pending. Resolve loss before target readiness or RPCs.
-	// The Pod read here also serves the Stop and Inspect paths below.
-	var runtimePod *corev1.Pod
-
-	if process.Status.RuntimePodUID != "" {
-		var err error
-
-		runtimePod, err = findOriginalRuntimePod(ctx, process)
-
-		handled, checkErr := handleRuntimeLost(process, err)
-		if handled || checkErr != nil {
-			return checkErr
-		}
-	}
-
-	if r.Runtime == nil {
-		return errors.New("WorkspaceExec runtime client is not configured")
-	}
-
-	switch {
-	case lo.CoalesceOrEmpty(process.Spec.DesiredState, workspacesv1alpha1.WorkspaceExecDesiredStateRunning) == workspacesv1alpha1.WorkspaceExecDesiredStateStopped:
-		return r.reconcileStop(ctx, runtimePod)
-	case process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhaseRunning:
-		return r.reconcileRunning(ctx, runtimePod)
-	default:
-		return r.startProcess(ctx)
-	}
-}
-
-func (r *WorkspaceExecReconciler) reconcileTerminal(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec]) error {
-	process := ctx.Object()
-
-	err := deleteEnvSecret(ctx, process)
-	if err != nil {
-		return err
-	}
-
-	if process.Status.CompletedAt == nil {
-		now := metav1.NewTime(ctx.Now())
-		process.Status.CompletedAt = &now
-	}
-
-	err = reconcilex.AwaitUntil(process.Status.CompletedAt.Add(resultWindow), ctx.Now())
-	if err != nil {
-		return err
-	}
-
-	_, err = ctx.DeleteOne(process, client.Preconditions{UID: &process.UID})
-	if err != nil {
-		return fmt.Errorf("delete expired WorkspaceExec: %w", err)
-	}
-
-	logf.FromContext(ctx).Info("Deleted finished WorkspaceExec", "name", process.Name)
-
-	return nil
-}
-
-func (r *WorkspaceExecReconciler) reconcileStop(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec], runtimePod *corev1.Pod) error {
-	process := ctx.Object()
-	if process.Status.RuntimePodUID == "" && (process.Status.Phase == "" || process.Status.Phase == workspacesv1alpha1.WorkspaceExecPhasePending) {
-		workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseStopped, nil, "StoppedBeforeStart", "Process was stopped before it started", 0)
-		return nil
-	}
-
-	return r.syncOriginalRuntime(ctx, runtimePod, "stop", r.Runtime.Stop)
-}
-
-func (r *WorkspaceExecReconciler) reconcileRunning(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec], runtimePod *corev1.Pod) error {
-	err := deleteEnvSecret(ctx, ctx.Object())
-	if err != nil {
-		return err
-	}
-
-	err = r.syncOriginalRuntime(ctx, runtimePod, "inspect", r.Runtime.Inspect)
-	if err != nil {
-		return err
-	}
-
-	return reconcilex.RequeueAfter(workspaceobj.DefaultDependencyRequeue)
-}
-
-func (r *WorkspaceExecReconciler) syncOriginalRuntime(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec], runtimePod *corev1.Pod, verb string, call func(context.Context, processruntime.Target, string) (processruntime.State, error)) error {
-	process := ctx.Object()
-
-	target, err := buildRuntimeTarget(process, runtimePod)
-
-	handled, checkErr := handleRuntimeLost(process, err)
-	if handled || checkErr != nil {
-		return checkErr
-	}
-
-	state, err := call(ctx, target.Runtime, process.Name)
-	if errors.Is(err, processruntime.ErrNotFound) {
-		workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "ProcessMissing", "rc-kube no longer owns the original process", 0)
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("%s process through rc-kube: %w", verb, err)
-	}
-
-	return syncRuntimeState(ctx, ctx.Scope, target, state)
-}
-
-// startProcess resolves the target, claims the runtime identity, crosses the
-// durable Workspace admission fence, re-verifies the live runtime Pod, and
-// starts the process through rc-kube.
-func (r *WorkspaceExecReconciler) startProcess(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec]) error {
-	process := ctx.Object()
-
-	target, err := ResolveTarget(ctx, process)
-	if err != nil {
-		return err
-	}
-
-	if process.Status.RuntimePodUID != "" && process.Status.RuntimePodUID != target.PodUID {
-		workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, reasonRuntimeReplaced, messageRuntimeReplaced, 0)
-		return nil
-	}
-
-	if process.Status.Phase.Terminal() {
-		return errors.New("WorkspaceExec runtime claim changed before start")
-	}
-
-	workspaceobj.ClaimProcessRuntime(process, target)
-
-	err = ctx.Checkpoint()
-	if err != nil {
-		return fmt.Errorf("persist WorkspaceExec runtime claim: %w", err)
-	}
-
-	request, err := BuildStartRequest(ctx, process, target)
-	if err != nil {
-		return err
-	}
-
-	// Status writes are not synchronously reflected in the informer cache.
-	err = ctx.RefreshLive(ctx, newWorkspaceExec)
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-
-	current := ctx.Object()
-	if !current.DeletionTimestamp.IsZero() || current.Status.Phase.Terminal() {
-		return reconcilex.NextLoop()
-	}
-
-	if target.Workspace != nil {
-		admitted, admitErr := r.admitWorkspaceExecution(ctx, target.Workspace, current)
-		if admitErr != nil {
-			return admitErr
-		}
-
-		if !admitted {
-			return nil
-		}
-
-		current = ctx.Object()
-	}
-
-	_, err = findOriginalRuntimePod(ctx, current)
-
-	handled, checkErr := handleRuntimeLost(current, err)
-	if handled || checkErr != nil {
-		return checkErr
-	}
-
-	state, err := r.Runtime.Start(ctx, target.Runtime, request)
-	if errors.Is(err, processruntime.ErrNotFound) {
-		workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, "ProcessOwnershipLost", "rc-kube retained the process identity but no longer owns the original process", 0)
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("start process through rc-kube: %w", err)
-	}
-
-	logf.FromContext(ctx).Info("Started process", "name", current.Name, "runtimePod", target.Runtime.Pod)
-
-	err = syncRuntimeState(ctx, ctx.Scope, target, state)
-	if err != nil {
-		return err
-	}
-
-	err = ctx.Checkpoint()
-	if err != nil {
-		return err
-	}
-
-	err = deleteEnvSecret(ctx, ctx.Object())
-	if err != nil {
-		return err
-	}
-
-	return reconcilex.RequeueAfter(workspaceobj.DefaultDependencyRequeue)
-}
-
-func (r *WorkspaceExecReconciler) admitWorkspaceExecution(ctx *reconcilex.Context[*workspacesv1alpha1.WorkspaceExec], workspace *workspacesv1alpha1.Workspace, current *workspacesv1alpha1.WorkspaceExec) (bool, error) {
-	err := workspacesmodel.AdmitExecution(ctx, workspace, current)
-	if err != nil {
-		if errors.Is(err, workspacesmodel.ErrAdmissionClosed) || errors.Is(err, workspacesmodel.ErrAdmissionOwnerChanged) || apierrors.IsNotFound(err) {
-			workspaceobj.SetTerminalProcessStatus(current, workspacesv1alpha1.WorkspaceExecPhaseFailed, nil, "WorkspaceAdmissionRejected", err.Error(), 0)
-			return false, nil
-		}
-
-		return false, err
-	}
-
-	// Ownership is a cleanup edge, not permission to start. Direct API clients
-	// receive the same controller-owned lifetime only after admission succeeds.
-	if !metav1.IsControlledBy(current, workspace) {
-		err = controllerutil.SetControllerReference(workspace, current, r.Scheme)
+// build checks the phase table and builds the Reconciler once, so its
+// expectations and stale-read guard live as long as r.
+func (r *WorkspaceExecReconciler) build() (*reconcilex.Reconciler[*workspacesv1alpha1.WorkspaceExec], error) {
+	r.buildOnce.Do(func() {
+		kube := reconcilex.NewKube(r.Client, reconcilex.WithLiveReader(r.APIReader), reconcilex.WithScheme(r.Scheme))
+		ctl, err := r.controller()
 		if err != nil {
-			return false, fmt.Errorf("set controller reference: %w", err)
+			r.buildErr = err
+			return
 		}
 
-		err = ctx.Checkpoint()
-		if err != nil {
-			return false, fmt.Errorf("update: %w", err)
-		}
-	}
-
-	return true, nil
-}
-
-func (r *WorkspaceExecReconciler) finalize(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec]) error {
-	session := reconcilex.NewSession(ctx, scope.Kube())
-	process := scope.Object()
-
-	owner, err := workspaceexecs.ReadTarget(session, process)
-	if err != nil {
-		return err
-	}
-
-	if owner != nil && owner.GetDeletionTimestamp().IsZero() && !process.Status.Phase.Terminal() &&
-		process.Status.RuntimePodName != "" && process.Status.RuntimePodUID != "" {
-		err = r.stopDeletingProcess(session, process)
-		if err != nil {
-			return err
-		}
-	}
-
-	return syncTargetIdleClock(session, owner, process.Status.CompletedAt)
-}
-
-func (r *WorkspaceExecReconciler) stopDeletingProcess(session reconcilex.Session, process *workspacesv1alpha1.WorkspaceExec) error {
-	if r.Runtime == nil {
-		return errors.New("WorkspaceExec runtime client is not configured")
-	}
-
-	markFinished := func(phase workspacesv1alpha1.WorkspaceExecPhase, exitCode *int32) error {
-		now := metav1.Now()
-		process.Status.Phase = phase
-		process.Status.ExitCode = exitCode
-		process.Status.CompletedAt = &now
-
-		return nil
-	}
-
-	var target *Target
-
-	pod, err := findOriginalRuntimePod(session, process)
-	if err == nil {
-		target, err = buildRuntimeTarget(process, pod)
-	}
-
-	_, isLost := errors.AsType[*runtimeLostError](err)
-	if isLost {
-		return markFinished(workspacesv1alpha1.WorkspaceExecPhaseLost, nil)
-	}
-
-	if err != nil {
-		return err
-	}
-
-	state, err := r.Runtime.Stop(session, target.Runtime, process.Name)
-	if errors.Is(err, processruntime.ErrNotFound) {
-		return markFinished(workspacesv1alpha1.WorkspaceExecPhaseLost, nil)
-	}
-
-	if err != nil {
-		return fmt.Errorf("stop deleting process through rc-kube: %w", err)
-	}
-
-	phase := workspaceobj.RuntimePhase(state.Phase, state.ExitCode)
-	if !phase.Terminal() {
-		return reconcilex.RequeueAfter(workspaceobj.DefaultDependencyRequeue)
-	}
-
-	return markFinished(phase, state.ExitCode)
-}
-
-func (r *WorkspaceExecReconciler) executionsForRuntimePod(ctx context.Context, object client.Object) []reconcile.Request {
-	labels := object.GetLabels()
-	if labels[workspacesv1alpha1.WorkspaceManagedByLabel] == "" && labels[workspacesv1alpha1.EnvironmentLabel] == "" {
-		return nil
-	}
-
-	return r.enqueueIndexedExecs(ctx, object.GetNamespace(), workspaceexecs.PodIndex, object.GetName(), func(process workspacesv1alpha1.WorkspaceExec) bool {
-		return !process.Status.Phase.Terminal() && process.Status.RuntimePodName == object.GetName()
+		r.reconciler, r.buildErr = reconcilex.New("workspaces-workspaceexec", kube, ctl, reconcilex.WithClock(reconcilex.NewDynamicClock(func() clock.PassiveClock { return reconcilex.ClockOrReal(r.Clock) })), r.hooks)
 	})
+
+	return r.reconciler, r.buildErr
 }
 
-func (r *WorkspaceExecReconciler) executionsForEnvironment(ctx context.Context, object client.Object) []reconcile.Request {
-	environment, ok := object.(*workspacesv1alpha1.WorkspaceEnvironment)
-	if !ok || environment.Status.EditorPodName == "" || !conditions.ReadyAtGeneration(
-		environment.Status.Conditions,
-		workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady,
-		environment.Generation,
-		environment.Status.ObservedGeneration,
-	) {
-		return nil
-	}
-
-	return r.enqueueIndexedExecs(ctx, environment.Namespace, workspaceexecs.TargetIndex, environment.Name, func(process workspacesv1alpha1.WorkspaceExec) bool {
-		return process.Spec.TargetRef.Kind == workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment &&
-			process.Spec.TargetRef.Name == environment.Name &&
-			!process.Status.Phase.Terminal() &&
-			process.Status.RuntimePodUID == ""
-	})
-}
-
-func (r *WorkspaceExecReconciler) enqueueIndexedExecs(ctx context.Context, namespace, index, value string, keep func(workspacesv1alpha1.WorkspaceExec) bool) []reconcile.Request {
-	processes := new(workspacesv1alpha1.WorkspaceExecList)
-
-	err := r.List(ctx, processes, client.InNamespace(namespace), client.MatchingFields{index: value})
+// controller builds the WorkspaceExec phase table.
+func (r *WorkspaceExecReconciler) controller() (*reconcilex.Controller[*workspacesv1alpha1.WorkspaceExec, *execPass], error) {
+	processRunning, err := NewProcessRunningPhase()(NewProcessRunningPhaseParams{Runtime: r.Runtime})
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "Could not list WorkspaceExecs", "index", index, "value", value)
-		return nil
+		return nil, err
 	}
 
-	return lo.FilterMap(processes.Items, func(process workspacesv1alpha1.WorkspaceExec, _ int) (reconcile.Request, bool) {
-		if !keep(process) {
-			return reconcile.Request{}, false
-		}
-
-		return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&process)}, true
-	})
-}
-
-// syncTargetIdleClock monotonically advances target's LastExecutionCompletedAt
-// so removing expired WorkspaceExec history does not reset target idleness.
-func syncTargetIdleClock(session reconcilex.Session, target client.Object, completedAt *metav1.Time) error {
-	if completedAt == nil || target == nil || !target.GetDeletionTimestamp().IsZero() {
-		return nil
-	}
-
-	var last **metav1.Time
-
-	switch typed := target.(type) {
-	case *workspacesv1alpha1.Workspace:
-		last = &typed.Status.LastExecutionCompletedAt
-	case *workspacesv1alpha1.WorkspaceEnvironment:
-		last = &typed.Status.LastExecutionCompletedAt
-	default:
-		return nil
-	}
-
-	if *last != nil && !completedAt.After((*last).Time) {
-		return nil
-	}
-
-	*last = completedAt.DeepCopy()
-
-	err := session.Kube().Client().Status().Update(session, target)
-	if err != nil {
-		return fmt.Errorf("update target idle clock: %w", err)
-	}
-
-	return nil
-}
-
-// syncRuntimeState refreshes the live WorkspaceExec from the API server and
-// applies state without reopening a terminal execution.
-func syncRuntimeState(ctx context.Context, scope *reconcilex.Scope[*workspacesv1alpha1.WorkspaceExec], target *Target, state processruntime.State) error {
-	err := scope.RefreshLive(ctx, newWorkspaceExec)
-	if err != nil {
-		return fmt.Errorf("re-fetch WorkspaceExec before status update: %w", err)
-	}
-
-	workspaceobj.ApplyRuntimeState(scope.Object(), target, state)
-
-	return nil
-}
-
-func handleRuntimeLost(process *workspacesv1alpha1.WorkspaceExec, err error) (bool, error) {
-	if err == nil {
-		return false, nil
-	}
-
-	lostErr, isLost := errors.AsType[*runtimeLostError](err)
-	if isLost {
-		workspaceobj.SetTerminalProcessStatus(process, workspacesv1alpha1.WorkspaceExecPhaseLost, nil, lostErr.reason, lostErr.message, 0)
-		return true, nil
-	}
-
-	return false, err
-}
-
-func newWorkspaceExec() *workspacesv1alpha1.WorkspaceExec {
-	return new(workspacesv1alpha1.WorkspaceExec)
+	return reconcilex.NewController[*workspacesv1alpha1.WorkspaceExec, *execPass](
+		execConditions,
+		func(e *workspacesv1alpha1.WorkspaceExec) *[]metav1.Condition { return &e.Status.Conditions },
+		r.newPass,
+		[]*reconcilex.Phase[*execPass]{
+			// target_readiness.go: the target before the claim, the claimed Pod
+			// after it. Owns no status field.
+			{
+				Owns:    ConditionTargetReady,
+				Handler: reconcilex.ObserveFunc[*execPass](observeTargetReady),
+			},
+			// process_lifecycle.go: starts, follows, stops, or loses the
+			// command. It has no Needs on purpose: it follows a started
+			// command while the target reports not ready, and it checks
+			// TargetReady itself before a start (process_start.go). Owns phase,
+			// runtimePodName, runtimePodUID, transcriptPath, startedAt,
+			// completedAt, exitCode, terminationReason, attachedClients.
+			{
+				Owns: ConditionProcessRunning,
+				// target, lost, and targetMoved from TargetReady, which
+				// needs nothing, so it always observes first. A nil target
+				// means the target is not ready and holds the start.
+				After:   []string{ConditionTargetReady},
+				Handler: processRunning,
+			},
+			// process_env_secret.go: deletes the caller's environment Secret once
+			// a persisted phase shows rc-kube owns the process.
+			{
+				Name:    "ReleaseEnvSecret",
+				Handler: reconcilex.ActFunc[*execPass](releaseEnvSecret),
+			},
+			// result_window.go: deletes a finished WorkspaceExec after the
+			// result window.
+			{
+				Name:    "ExpireResult",
+				Handler: reconcilex.ActFunc[*execPass](expireResult),
+			},
+		},
+		reconcilex.WithFinalizer(Finalizer, r.finalize),
+		reconcilex.WithObservedGeneration(func(e *workspacesv1alpha1.WorkspaceExec) *int64 { return &e.Status.ObservedGeneration }),
+	), nil
 }

@@ -1,0 +1,18 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: user-namespaces
+spec:
+  match:
+    runtimeClasses:
+      - ""
+  pod:
+    hostUsers: false
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 0
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

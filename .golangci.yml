@@ -129,10 +129,16 @@ linters:
           alias: deviceobj
         - pkg: github.com/nekomeowww/rc/internal/objects/repositories
           alias: repoobj
+        - pkg: github.com/nekomeowww/rc/internal/objects/repositories/worktree
+          alias: worktreeobj
         - pkg: github.com/nekomeowww/rc/internal/objects/workspaces
           alias: workspaceobj
         - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/workspace
           alias: workspace
+        - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/archive
+          alias: archiveobj
+        - pkg: github.com/nekomeowww/rc/internal/objects/workspaces/needy
+          alias: needyobj
         - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/workspace
           alias: workspacectrl
         - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/environment
@@ -141,6 +147,20 @@ linters:
           alias: execctrl
         - pkg: github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool
           alias: warmpoolctrl
+        - pkg: github.com/nekomeowww/rc/internal/common/process
+          alias: processwire
+        - pkg: github.com/nekomeowww/rc/internal/rckube/actions
+          alias: lifecycleactions
+        - pkg: github.com/nekomeowww/rc/internal/rckube/shell
+          alias: rcshell
+        - pkg: github.com/nekomeowww/rc/internal/rckube/supervisor
+          alias: rcsupervisor
+        - pkg: github.com/nekomeowww/rc/internal/rcctl/client/workspaces
+          alias: workspaceclient
+        - pkg: github.com/nekomeowww/rc/internal/rcctl/client/repositories
+          alias: repositoryclient
+        - pkg: github.com/nekomeowww/rc/internal/rcctl/client/credentials
+          alias: credentialclient
     wsl_v5:
       allow-whole-block: true
       disable:
@@ -180,6 +200,24 @@ linters:
             - disableChecksOnMethods
             - disableChecksOnTypes
             - disableChecksOnVariables
+        # An empty map or slice is built with make(...), not map[K]V{} or []T{}.
+        # Literals with elements and `var x []T` nil slices are not reported.
+        - name: enforce-map-style
+          arguments:
+            - make
+        - name: enforce-slice-style
+          arguments:
+            - make
+    # No fmt for plain conversion. perfsprint reports single-verb calls
+    # (fmt.Sprintf("%d", n), fmt.Errorf("msg"), fmt.Sprintf("x-%s", s)). alint
+    # design/go-strconv-over-fmt reviews the rest of the owner's limit: a
+    # Sprintf of one or two plain %s strings, or an Errorf with one plain %s,
+    # becomes concatenation; anything with more verbs or %w/%q/%v stays fmt.
+    perfsprint:
+      integer-format: true
+      error-format: true
+      string-format: true
+      strconcat: true
     modernize:
       disable:
         - omitzero
@@ -205,6 +243,18 @@ linters:
       - linters:
           - noctx
         path: test/utils/
+      # Zones, rules, and exceptions are data tables, where repeated paths
+      # read better inline than as constants; go list -json names its fields
+      # after the Go struct fields.
+      - linters:
+          - goconst
+          - tagliatelle
+        path: test/arch/
+      # Tests build expected values with literals freely.
+      - linters:
+          - revive
+        path: _test\.go$
+        text: "^enforce-(map|slice)-style:"
     paths:
       - third_party$
       - builtin$

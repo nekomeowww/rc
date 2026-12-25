@@ -292,9 +292,13 @@ cmd/                                    manager, rcctl, and rc-kube entry points
 apis/kubernetes/v1alpha1/               Credential and AgentCredential APIs
 apis/kubernetes/repositories/v1alpha1/  Repository, Worktree, and RepositoryExec APIs
 apis/kubernetes/workspaces/v1alpha1/    Environment, Workspace, and WorkspaceExec APIs
-internal/controller/                    reconciliation logic by API group
-internal/cli/rcctl/                     rcctl command implementation
-internal/rckube/                        in-Pod process supervisor
+internal/controllers/                   reconciliation logic by API group
+internal/objects/, internal/models/     domain logic and Kubernetes data access
+internal/common/                        wire contract shared by the manager, rc-kube, and rcctl
+internal/rckube/                        in-Pod process supervisor and rc-kube helpers
+internal/datad/                         Data Plane Gateway and Pod-side data plane servers
+internal/k8s/                           Pod rendering and the Pod exec client
+internal/rcctl/                         rcctl command implementation
 config/                                 generated and hand-written Kubernetes manifests
 docs/                                   architecture decisions and runtime design
 test/e2e/                               isolated Kind e2e suite
@@ -329,6 +333,55 @@ var failedReasons = map[string]struct{}{
 
 A literal that fits on one line may stay on one line. Some older code still
 packs entries; reformat it when you change it.
+
+### Controller package layout
+
+Each controller package under `internal/controllers/<group>/<obj>/` uses the
+same file names, so you learn them once. These are the only single-word file
+names:
+
+| File | What it holds |
+| --- | --- |
+| `controller.go` | Read this first. The reconciler type, the condition set, the phase table (`reconcilex.NewController`), `SetupWithManager`, and reconciler options. |
+| `pass.go` | The pass state type and its constructor. |
+| `watches.go` | Field indexes, watch mappers, and predicates. |
+| `metrics.go` | Metrics, observability, and metering. |
+| `finalizer.go` | The finalizer and deletion cleanup. |
+| `doc.go` | Optional. The package doc with a map of the files. Larger packages have one. |
+
+Name every other file `${mechanism}_${part}.go`: first the mechanism it
+belongs to (for example `runtime`, `storage`, `mount`, `retention`, `replica`,
+`holdset`), then the part. `ls` then groups the files by mechanism. One file
+may hold several phases of the same mechanism, and helpers that are not
+phases also take the name of the mechanism that uses them. Use the same
+mechanism word in different packages when the mechanism is the same. Tests
+pair with their source file (`runtime_pod_test.go` tests `runtime_pod.go`).
+
+The Workspace controller looks like this:
+
+```text
+$ ls internal/controllers/workspaces/workspace | grep -v _test.go
+controller.go
+doc.go
+exec_history.go
+finalizer.go
+metrics.go
+mount_worktrees.go
+needy_leases.go
+pass.go
+retention_idle_clock.go
+retention_policy.go
+runtime_definition.go
+runtime_dependencies.go
+runtime_pod.go
+runtime_resize.go
+runtime_update.go
+runtime_warm_pool.go
+storage_home.go
+storage_resize.go
+suspend_archive.go
+watches.go
+```
 
 ## Writing docs
 

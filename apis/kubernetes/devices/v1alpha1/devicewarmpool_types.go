@@ -82,6 +82,20 @@ type DeviceWarmPoolSpec struct {
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 }
 
+// Condition types a DeviceWarmPool reports. Ready is derived from them: it
+// copies the first one that is not True.
+const (
+	// DeviceWarmPoolConditionDefinitionResolved reports whether the
+	// referenced DeviceDefinition exists.
+	DeviceWarmPoolConditionDefinitionResolved = "DefinitionResolved"
+	// DeviceWarmPoolConditionRuntimeResolved reports whether the pool's
+	// runtime resolved through the RuntimeDefinition resolver.
+	DeviceWarmPoolConditionRuntimeResolved = "RuntimeResolved"
+	// DeviceWarmPoolConditionReplicasReady reports whether spec.replicas
+	// available warm Pods are Ready.
+	DeviceWarmPoolConditionReplicasReady = "ReplicasReady"
+)
+
 // DeviceWarmPoolStatus reports the live capacity of a DeviceWarmPool.
 type DeviceWarmPoolStatus struct {
 	// ObservedGeneration is the latest spec generation processed by the controller.

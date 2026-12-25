@@ -22,7 +22,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
 
 const osWindows = "windows"
@@ -36,7 +36,7 @@ type RuntimeEnv struct {
 
 // NewRuntimeEnv resolves homeDir and workspaceDir with fallbacks to supervisor
 // roots and os.UserHomeDir.
-func NewRuntimeEnv(supervisor *rckube.Supervisor, homeDir, workspaceDir string) RuntimeEnv {
+func NewRuntimeEnv(supervisor *rcsupervisor.Supervisor, homeDir, workspaceDir string) RuntimeEnv {
 	if homeDir == "" && supervisor != nil {
 		homeDir = supervisor.HomeDir()
 	}

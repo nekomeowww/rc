@@ -30,9 +30,9 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	repositoryaccess "github.com/nekomeowww/rc/internal/repositoryaccess"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -40,6 +40,7 @@ const (
 	worktreeBootstrapJobSuffix = "-bootstrap"
 	worktreeRepositoryLabel    = metadata.LabelWorktreeRepository
 	WorktreeUIDLabel           = metadata.LabelWorktreeUID
+	WorktreeExecUIDLabel       = metadata.LabelWorktreeExecUID
 	WorktreePathAnnotation     = metadata.AnnotationWorktreePath
 	// WorktreeExpandToAnnotation on a Worktree PVC is the size the controller
 	// expands the clone to after it binds.
@@ -65,7 +66,7 @@ const (
 func WorktreeVolumeClaim(
 	worktree *repositoriesv1alpha1.Worktree,
 	claimName, sourceClaimName string,
-	plan worktrees.Plan,
+	plan worktreeobj.Plan,
 	expandable bool,
 ) *corev1.PersistentVolumeClaim {
 	size := plan.Size.DeepCopy()
@@ -80,7 +81,7 @@ func WorktreeVolumeClaim(
 	return &corev1.PersistentVolumeClaim{
 		Name:        claimName,
 		Namespace:   worktree.Namespace,
-		Finalizers:  []string{worktrees.VolumeProtectionFinalizer},
+		Finalizers:  []string{worktreeobj.VolumeProtectionFinalizer},
 		Annotations: annotations,
 		Labels: map[string]string{
 			worktreeManagedByLabel:  worktreeManagedByValue,
@@ -150,7 +151,7 @@ func WorktreeClaimExpanding(claim *corev1.PersistentVolumeClaim, target resource
 }
 
 // WorktreeClaimMatches validates immutable explicit storage intent. Clone source
-// validation moved to worktrees.CloneSourceName so recovery no longer
+// validation moved to worktreeobj.CloneSourceName so recovery no longer
 // compares committed identity to mutable Repository or Worktree status.
 // Inherited defaults belong to the existing PVC, including legacy RWX defaults.
 func WorktreeClaimMatches(claim *corev1.PersistentVolumeClaim, override *repositoriesv1alpha1.WorktreeStorageSpec) bool {
@@ -209,7 +210,7 @@ func WorktreeBootstrapJobName(worktree *repositoriesv1alpha1.Worktree) string {
 
 func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimName, runnerImage string) *batchv1.Job {
 	gitArgs := worktreeCheckoutArgs(worktree)
-	volumeRootMountPath := worktrees.VolumeRootMountPath(worktree.Name)
+	volumeRootMountPath := worktreeobj.VolumeRootMountPath(worktree.Name)
 	noCheckout := strconv.FormatBool(worktree.Spec.NoCheckout)
 
 	backoffLimit := int32(0)
@@ -233,12 +234,12 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{WorktreeUIDLabel: string(worktree.UID)}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: rcplatform.AgentPodSecurityContext(),
+					SecurityContext: podspec.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
 						Name:       "bootstrap",
 						Image:      runnerImage,
 						Command:    []string{"sh"},
-						Args:       append([]string{"-ceu", WorktreeBootstrapScript, "worktree-bootstrap", noCheckout}, gitArgs...),
+						Args:       append([]string{"-ceu", WorktreeBootstrapScript, "worktree-bootstrap", string(worktree.UID), noCheckout}, gitArgs...),
 						WorkingDir: volumeRootMountPath,
 						Env:        []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
 						SecurityContext: &corev1.SecurityContext{
@@ -288,19 +289,74 @@ func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
 	return gitArgs
 }
 
+// WorktreeBootstrapScript checks out a Worktree in the clone of its
+// Repository volume. Its arguments are the Worktree UID, the no-checkout flag,
+// and the git checkout arguments.
+//
+// NOTICE: the script records the checkout in the Git directory of the
+// volume, as the Worktree UID in rc-worktree-checkout, and does nothing when
+// the record names this Worktree. A Job recreated for a volume it already
+// checked out must not run the checkout again: it would fail on an existing
+// branch, move HEAD, or, with no-checkout, clean the user's files. A volume
+// cloned from another Worktree carries that Worktree's UID and is checked
+// out normally. A volume without a record whose HEAD is already the branch
+// that `checkout -b` or `--orphan` would create, and whose branch was born in
+// this volume, is a finished checkout from before the record existed: the
+// script records it instead of failing on the existing branch. The branch was
+// born here when it is still unborn (an orphan without commits) or when its
+// oldest reflog entry is the one `checkout -b` ("branch: Created from") or
+// the first orphan commit ("commit (initial)") writes. A fresh clone is never
+// adopted: the Repository checkout makes its branch with `reset --hard`
+// ("reset: moving to"), so the requested ref and the no-checkout clean still
+// run, and `checkout -b` on that existing branch fails.
+//
+// Source: https://github.com/git/git/blob/v2.47.0/branch.c#L628 ("branch: Created from %s")
+// Source: https://github.com/git/git/blob/v2.47.0/builtin/commit.c#L1770 ("commit (initial)")
+// Source: https://github.com/git/git/blob/v2.47.0/sequencer.c#L1287-L1288 (the ": " before the commit subject)
+//
+// NOTICE: the adoption reads the branch reflog. A volume whose reflog entry
+// expired (gc.reflogExpire, 90 days by default) is not adopted and its
+// checkout fails on the existing branch, as it did before the adoption.
 const WorktreeBootstrapScript = `
 git config --global --add safe.directory "$PWD"
-no_checkout="$1"
-shift
+worktree_uid="$1"
+no_checkout="$2"
+shift 2
+record="$(git -C "$PWD" rev-parse --absolute-git-dir)/rc-worktree-checkout"
+if [ -f "$record" ] && [ "$(cat "$record")" = "$worktree_uid" ]; then
+  echo "Worktree $worktree_uid is already checked out in this volume"
+  exit 0
+fi
+create_branch=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-b" ] || [ "$prev" = "--orphan" ]; then create_branch="$arg"; fi
+  prev="$arg"
+done
+if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
+  [ "$(git -C "$PWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$create_branch" ]; then
+  first_entry="unborn"
+  if git -C "$PWD" rev-parse --verify --quiet "refs/heads/$create_branch" >/dev/null; then
+    first_entry="$(git -C "$PWD" reflog show --format=%gs "refs/heads/$create_branch" -- 2>/dev/null | tail -n 1)"
+  fi
+  case "$first_entry" in
+  unborn | "branch: Created from "* | "commit (initial): "*)
+    echo "Worktree $worktree_uid found branch $create_branch already checked out"
+    printf '%s' "$worktree_uid" > "$record"
+    exit 0
+    ;;
+  esac
+fi
 git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
 if [ "$no_checkout" = "true" ]; then
   git -C "$PWD" read-tree --empty
   git -C "$PWD" clean -ffdx
 fi
 git -C "$PWD" rev-parse --verify HEAD || git -C "$PWD" symbolic-ref --quiet HEAD
+printf '%s' "$worktree_uid" > "$record"
 `
 
 // CloneHolder identifies a Worktree's clone reservation on its Repository.
 func CloneHolder(worktree *repositoriesv1alpha1.Worktree) holdset.Holder {
-	return repositoryaccess.Holder(repositoryaccess.KindWorktree, worktree, repositoryaccess.Clone)
+	return volumeaccess.Holder(volumeaccess.KindWorktree, worktree, volumeaccess.Clone)
 }

@@ -25,15 +25,16 @@ import (
 	k8sresource "k8s.io/component-helpers/resource"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 // resourceQoSClass returns the QoS class implied by a container's resources,
 // or empty for BestEffort so Workspaces without resources keep their existing
-// topology hash. Kubernetes forbids in-place resizes that change a Pod's QoS
-// class, so the topology hash includes this class to trigger Pod replacement
+// plan fingerprint. Kubernetes forbids in-place resizes that change a Pod's QoS
+// class, so the plan fingerprint includes this class to trigger Pod replacement
 // when a spec change crosses QoS boundaries.
 func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass {
 	class := podresize.ComputeContainerQoS(resources)
@@ -46,9 +47,10 @@ func resourceQoSClass(resources corev1.ResourceRequirements) corev1.PodQOSClass 
 
 // IsPodRebuildRequiredForResourcesChanges reports whether changing the pod's
 // resizable compute resources must rebuild the pod instead of patching
-// pods/resize in place.
-func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.ResourceRequirements) bool {
-	if !rcplatform.RuntimeClassRequiresPodRebuildForResize(pod.Spec.RuntimeClassName) {
+// pods/resize in place, because the Capabilities of def do not support
+// in-place resize.
+func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.ResourceRequirements, def *runtimedef.Definition) bool {
+	if def.SupportsInPlaceResize() {
 		return false
 	}
 
@@ -57,25 +59,19 @@ func IsPodRebuildRequiredForResourcesChanges(pod *corev1.Pod, desired corev1.Res
 	return found && plan.NeedsResize
 }
 
-// IsWorkspacePodRebuildRequiredForResourcesChanges prefers the resolved
-// RuntimeDefinition resize capability when planned for a Linux Workspace,
-// falling back to the RuntimeClass heuristic otherwise.
+// IsWorkspacePodRebuildRequiredForResourcesChanges applies the resize
+// Capability of the resolved RuntimeDefinition of a Linux Workspace. Other
+// platforms have no RuntimeDefinition and always resize in place.
 func IsWorkspacePodRebuildRequiredForResourcesChanges(
 	pod *corev1.Pod,
 	desired corev1.ResourceRequirements,
 	resolved *ResolvedWorkspace,
 ) bool {
-	if resolved != nil && resolved.RuntimeDef != nil && resolved.Runtime.OS() == corev1.Linux {
-		if resolved.RuntimeDef.Definition.SupportsInPlaceResize() {
-			return false
-		}
-
-		plan, found := PlanPodResourceResize(pod, desired)
-
-		return found && plan.NeedsResize
+	if resolved == nil || resolved.RuntimeDef == nil || resolved.Runtime.OS() != corev1.Linux {
+		return false
 	}
 
-	return IsPodRebuildRequiredForResourcesChanges(pod, desired)
+	return IsPodRebuildRequiredForResourcesChanges(pod, desired, &resolved.RuntimeDef.Definition)
 }
 
 type podResourceResizePlan struct {
@@ -107,14 +103,14 @@ func PlanPodResourceResize(pod *corev1.Pod, desired corev1.ResourceRequirements)
 	}
 
 	dockerIndex := slices.IndexFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
-		return container.Name == rcplatform.DockerContainerName
+		return container.Name == podspec.DockerContainerName
 	})
 	desiredRuntime := desired
 
 	var desiredDocker corev1.ResourceRequirements
 
 	if dockerIndex >= 0 {
-		desiredRuntime, desiredDocker = rcplatform.SplitDockerResources(desired)
+		desiredRuntime, desiredDocker = podspec.SplitDockerResources(desired)
 	}
 
 	needsResize := !podresize.InPlaceResourcesEqual(pod.Spec.Containers[runtimeIndex].Resources, desiredRuntime)
@@ -131,7 +127,21 @@ func PlanPodResourceResize(pod *corev1.Pod, desired corev1.ResourceRequirements)
 	}, true
 }
 
+// ObservedAllocatedResources returns the resources the kubelet allocated to
+// the runtime (pod-level resources, or the runtime container plus the Docker
+// sidecar), or nil when it reports none. An empty report is nil too, so a
+// container without requests or limits does not cost a status write that
+// changes nothing.
 func ObservedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
+	allocated := observedAllocatedResources(pod)
+	if allocated == nil || (len(allocated.Requests) == 0 && len(allocated.Limits) == 0 && len(allocated.Claims) == 0) {
+		return nil
+	}
+
+	return allocated
+}
+
+func observedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
 	if pod.Spec.Resources != nil {
 		return observedPodLevelAllocatedResources(pod)
 	}
@@ -145,7 +155,7 @@ func ObservedAllocatedResources(pod *corev1.Pod) *corev1.ResourceRequirements {
 
 	total := status.Resources.DeepCopy()
 	if dockerStatus, hasDocker := lo.Find(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
-		return status.Name == rcplatform.DockerContainerName
+		return status.Name == podspec.DockerContainerName
 	}); hasDocker && dockerStatus.Resources != nil {
 		podresize.AddResizableResources(total.Requests, dockerStatus.Resources.Requests)
 		podresize.AddResizableResources(total.Limits, dockerStatus.Resources.Limits)

@@ -9,11 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 
 	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -94,7 +96,7 @@ func hotMountHostRoot(workspace *workspacesv1alpha1.Workspace) string {
 func validateHotMountPaths(mounts []workspacesv1alpha1.WorkspaceMount) (string, string) {
 	for index, mount := range mounts {
 		if mount.Name == "hot-worktrees" || mount.Name == "hot-worktree-roots" {
-			return "ReservedMountName", fmt.Sprintf("Mount name %s is reserved for hot Worktree mounts", mount.Name)
+			return "ReservedMountName", "Mount name " + mount.Name + " is reserved for hot Worktree mounts"
 		}
 
 		if mount.WorktreeRef == nil {
@@ -102,7 +104,7 @@ func validateHotMountPaths(mounts []workspacesv1alpha1.WorkspaceMount) (string, 
 		}
 
 		if path.Clean(mount.Path) != mount.Path {
-			return "InvalidHotMountPath", fmt.Sprintf("Hot Worktree mount %s has a non-canonical path", mount.Name)
+			return "InvalidHotMountPath", "Hot Worktree mount " + mount.Name + " has a non-canonical path"
 		}
 
 		for otherIndex, other := range mounts {
@@ -111,7 +113,7 @@ func validateHotMountPaths(mounts []workspacesv1alpha1.WorkspaceMount) (string, 
 			}
 
 			if mount.Path == other.Path || strings.HasPrefix(mount.Path, other.Path+"/") || strings.HasPrefix(other.Path, mount.Path+"/") {
-				return "OverlappingMountPaths", fmt.Sprintf("Mount paths %s and %s overlap", mount.Path, other.Path)
+				return "OverlappingMountPaths", "Mount paths " + mount.Path + " and " + other.Path + " overlap"
 			}
 		}
 	}
@@ -129,13 +131,10 @@ func HotMountHelperName(workspace *workspacesv1alpha1.Workspace, mount HotWorktr
 
 func HotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod, image string) (*corev1.Pod, error) {
 	if helper.Spec.NodeName == "" || len(helper.Spec.Containers) == 0 {
-		return nil, fmt.Errorf("hot Worktree mount Pod %s has no node or container", helper.Name)
+		return nil, stderrors.New("hot Worktree mount Pod " + helper.Name + " has no node or container")
 	}
 
-	values := map[string]string{}
-	for _, env := range helper.Spec.Containers[0].Env {
-		values[env.Name] = env.Value
-	}
+	values := lo.SliceToMap(helper.Spec.Containers[0].Env, func(env corev1.EnvVar) (string, string) { return env.Name, env.Value })
 
 	root := hotMountHostRoot(workspace)
 	visible := values[HotMountVisibleEnv]
@@ -143,7 +142,7 @@ func HotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.
 	metadata := values[HotMountRootEnv]
 
 	if !strings.HasPrefix(visible, "/publish-visible/") || !strings.HasPrefix(metadata, "/publish-roots/") {
-		return nil, fmt.Errorf("hot Worktree mount Pod %s has invalid cleanup paths", helper.Name)
+		return nil, stderrors.New("hot Worktree mount Pod " + helper.Name + " has invalid cleanup paths")
 	}
 
 	name := helper.Name + "-clean"
@@ -154,7 +153,7 @@ func HotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.
 
 	return &corev1.Pod{
 		Name: name, Namespace: workspace.Namespace,
-		Labels: map[string]string{WorkspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: HotMountLabelValue},
+		Labels: map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: HotMountLabelValue},
 		Spec: corev1.PodSpec{
 			NodeName: helper.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
 			AutomountServiceAccountToken: &automountToken,
@@ -209,7 +208,7 @@ func HotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 
 	return &corev1.Pod{
 		Name: HotMountHelperName(workspace, mount), Namespace: workspace.Namespace,
-		Labels:      map[string]string{WorkspaceManagedByLabel: workspace.Name, HotMountHelperLabel: HotMountLabelValue},
+		Labels:      map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name, HotMountHelperLabel: HotMountLabelValue},
 		Annotations: map[string]string{HotMountSignatureAnnotation: signature, HotMountRuntimeUIDAnnotation: string(runtime.UID)},
 		Spec: corev1.PodSpec{
 			NodeName: runtime.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
@@ -255,11 +254,11 @@ const ReasonWorktreeInUse = "WorktreeInUse"
 func WorktreeModes(resolved *ResolvedWorkspace) map[string]holdset.Mode {
 	modes := make(map[string]holdset.Mode, len(resolved.WorktreeMounts))
 	for _, worktree := range resolved.WorktreeMounts {
-		modes[worktree.Name] = worktrees.Read
+		modes[worktree.Name] = worktreeobj.Read
 	}
 
 	for _, claim := range resolved.WriteClaims {
-		modes[claim.Worktree] = worktrees.Write
+		modes[claim.Worktree] = worktreeobj.Write
 	}
 
 	return modes

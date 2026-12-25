@@ -1,0 +1,49 @@
+definition:
+  capabilities:
+    docker:
+      unprivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          rebuild: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          rebuild: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    hostUsers: false
+docker:
+  EphemeralStorage: 20Gi
+  Image: docker:28-dind
+dockerMode: Unprivileged
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+hostUsers: false
+placement:
+  runtimeClassName: sysbox-runc
+resolution:
+  action: Create
+  runtime:
+    features:
+    - mode: Unprivileged
+      name: docker
+    fingerprint: 4a661e86c45054477d54ed13857f815ab0849f90122976b2ad77a57aa96cb70a
+resourcePlan:
+  resources: {}
+runtimeClassName: sysbox-runc
+useBlockDocker: false
+useLxcfs: false

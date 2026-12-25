@@ -5,5 +5,5 @@ Pinned copy of `specs/execd-api.yaml` from
 (Apache-2.0 license).
 
 - Protocol types and helpers: `pkg/execd`
-- In-Pod HTTP/SSE server implementation: `internal/datad/sandbox/protocol/execd/http`
-- In-Pod WebSocket PTY handler: `internal/datad/sandbox/protocol/execd/ws`
+- In-Pod HTTP/SSE server implementation: `internal/datad/execdserver`
+- In-Pod WebSocket PTY handler: `internal/datad/execdserver` (`pty.go`)

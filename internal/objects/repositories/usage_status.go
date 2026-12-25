@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	"github.com/nekomeowww/rc/internal/worktrees"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
@@ -17,33 +18,30 @@ func UsageReferences(holders []holdset.Holder) []repositoriesv1alpha1.UsageRefer
 		return nil
 	}
 
-	references := make([]repositoriesv1alpha1.UsageReference, 0, len(holders))
-
-	for _, holder := range holders {
+	return lo.Map(holders, func(holder holdset.Holder, _ int) repositoriesv1alpha1.UsageReference {
 		reference := repositoriesv1alpha1.UsageReference{Kind: holder.Kind, Name: holder.Name, UID: holder.UID, Mode: string(holder.Mode)}
 		if !holder.Since.IsZero() {
 			reference.Since = holder.Since.DeepCopy()
 		}
 
-		references = append(references, reference)
-	}
-
-	return references
+		return reference
+	})
 }
 
 // WorktreeInUse derives the InUse condition from holders, then from Pods
 // that use the volume outside the hold set.
-func WorktreeInUse(holders []holdset.Holder, consumers []string) (metav1.ConditionStatus, string, string) {
+func WorktreeInUse(holders []holdset.Holder, consumers []string) (metav1.ConditionStatus, repositoriesv1alpha1.WorktreeReason, string) {
+	var reason repositoriesv1alpha1.WorktreeReason
+
 	names := make([]string, 0, len(holders))
-	reason := ""
 
 	for _, holder := range holders {
 		names = append(names, fmt.Sprintf("%s/%s (%s)", holder.Kind, holder.Name, holder.Mode))
 
 		switch {
-		case holder.Kind == worktrees.KindWorkspace:
+		case holder.Kind == worktreeobj.KindWorkspace:
 			reason = repositoriesv1alpha1.WorktreeReasonMountedByWorkspace
-		case reason == "" && holder.Kind == worktrees.KindWorktreeExec:
+		case reason == "" && holder.Kind == worktreeobj.KindWorktreeExec:
 			reason = repositoriesv1alpha1.WorktreeReasonWriterExec
 		}
 	}

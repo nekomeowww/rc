@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/samber/lo"
+
 	"github.com/nekomeowww/rc/pkg/utils/humantime"
 )
 
@@ -179,12 +181,12 @@ func durationFromNumber(literal string) (uint64, uint32, error) {
 				return 0, 0, nil
 			}
 
-			return 0, 0, fmt.Errorf("invalid duration %s", literal)
+			return 0, 0, errors.New("invalid duration " + literal)
 		}
 
 		secs, err := strconv.ParseUint(literal, 10, 64)
 		if err != nil {
-			return 0, 0, fmt.Errorf("invalid duration %s", literal)
+			return 0, 0, errors.New("invalid duration " + literal)
 		}
 
 		return secs, 0, nil
@@ -192,7 +194,7 @@ func durationFromNumber(literal string) (uint64, uint32, error) {
 
 	f, err := strconv.ParseFloat(literal, 64)
 	if err != nil {
-		return 0, 0, fmt.Errorf("invalid duration %s", literal)
+		return 0, 0, errors.New("invalid duration " + literal)
 	}
 
 	return durationFromSeconds(f)
@@ -339,7 +341,7 @@ func (s *ByteSize) UnmarshalJSON(data []byte) error {
 
 		_, err := strconv.ParseUint(literal, 10, 64)
 		if err != nil || !isIntegerLiteral(literal) {
-			return fmt.Errorf("invalid size %s: expected a size such as 512MiB or 16GiB, or a number of MiB", literal)
+			return errors.New("invalid size " + literal + ": expected a size such as 512MiB or 16GiB, or a number of MiB")
 		}
 
 		*s = ByteSize{text: literal, number: true}
@@ -399,11 +401,10 @@ type Words struct {
 
 // NewWords is a list of words.
 func NewWords(words ...string) Words {
-	items := make([]json.RawMessage, 0, len(words))
-	for _, word := range words {
-		literal, _ := json.Marshal(word) //nolint:errchkjson // marshaling a Go string never fails
-		items = append(items, literal)
-	}
+	items := lo.Map(words, func(word string, _ int) json.RawMessage {
+		literal, _ := json.Marshal(word) // marshaling a Go string never fails
+		return literal
+	})
 
 	return Words{items: items}
 }
@@ -424,13 +425,10 @@ func (w Words) Values() []string {
 		return strings.FieldsFunc(w.text, unicode.IsSpace)
 	}
 
-	words := make([]string, 0, len(w.items))
-	for _, item := range w.items {
+	return lo.Map(w.items, func(item json.RawMessage, _ int) string {
 		word, _ := wordText(item)
-		words = append(words, word)
-	}
-
-	return words
+		return word
+	})
 }
 
 // MarshalJSON writes the words as written: a string, or a list.
@@ -489,7 +487,7 @@ func (w *Words) UnmarshalJSON(data []byte) error {
 
 		*w = Words{items: items}
 		if w.items == nil {
-			w.items = []json.RawMessage{}
+			w.items = make([]json.RawMessage, 0)
 		}
 
 		return nil

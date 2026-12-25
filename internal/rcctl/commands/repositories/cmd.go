@@ -8,13 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -34,16 +35,16 @@ func NewCommand() *cobra.Command {
 		Use:     "repo",
 		Aliases: []string{"repository"},
 		Short:   "Manage repositories",
-		GroupID: command.RepositoriesGroup,
+		GroupID: cli.RepositoriesGroup,
 	}
 }
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewListCommand(kubeconfigFlags, "List Repositories in the current namespace", runRepositoryList)
+	return cli.NewListCommand(kubeconfigFlags, "List Repositories in the current namespace", runRepositoryList)
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(kubeconfigFlags, "Repository", func() *repositoriesv1alpha1.Repository { return new(repositoriesv1alpha1.Repository) }, repositoryDetailFields)
+	return cli.NewGetCommand(kubeconfigFlags, "Repository", func() *repositoriesv1alpha1.Repository { return new(repositoriesv1alpha1.Repository) }, repositoryDetailFields)
 }
 
 func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -86,11 +87,9 @@ func runRepositoryList(ctx context.Context, writer io.Writer, kubeClient client.
 
 	list.Items = repositoryListItems(list.Items)
 
-	rows := make([][]any, 0, len(list.Items))
-
-	for _, row := range repositoryListRows(list.Items) {
-		rows = append(rows, []any{row.name, row.ready, row.remote, row.ref, row.volume, row.updated})
-	}
+	rows := lo.Map(repositoryListRows(list.Items), func(row repositoryListRow, _ int) []any {
+		return []any{row.name, row.ready, row.remote, row.ref, row.volume, row.updated}
+	})
 
 	return options.PrintList(writer, list, kubeClient.Scheme(), clioutput.Table{
 		Columns: []clioutput.Column{

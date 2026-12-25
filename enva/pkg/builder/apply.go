@@ -81,7 +81,7 @@ func (b *Builder) Apply(ctx context.Context, opts Options) (*ApplyResult, error)
 	}
 
 	if fields := FindUnsupportedFields(opts.Spec); len(fields) > 0 {
-		return nil, fmt.Errorf("envspec sets fields that apply does not support: %s", strings.Join(fields, ", "))
+		return nil, errors.New("envspec sets fields that apply does not support: " + strings.Join(fields, ", "))
 	}
 
 	if opts.RunStep == nil {

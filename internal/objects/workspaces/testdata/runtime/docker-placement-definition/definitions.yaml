@@ -1,0 +1,24 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: sysbox-docker-pool
+  generation: 1
+spec:
+  match:
+    runtimeClasses:
+      - sysbox-*
+  pod:
+    nodeSelector:
+      docker.example.com/ready: "true"
+    tolerations:
+      - key: docker.example.com/dedicated
+        operator: Exists
+        effect: NoSchedule
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 1
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

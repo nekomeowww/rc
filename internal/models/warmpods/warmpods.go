@@ -14,22 +14,22 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package warmpods provides stateless live Kubernetes queries, getters, and
-// CAS-guarded deletion for WorkspaceWarmPool Pods.
+// Package warmpods provides selectors, live Kubernetes queries, and getters
+// for WorkspaceWarmPool Pods.
 package warmpods
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -43,88 +43,54 @@ const (
 	StateClaimed = "claimed"
 )
 
-// FindManyAvailableLiveIn lists all available warm Pods belonging to pool
-// directly from the live APIReader.
-func FindManyAvailableLiveIn(s reconcilex.Session, pool *workspacesv1alpha1.WorkspaceWarmPool) ([]corev1.Pod, error) {
-	return FindManyAvailableLiveByName(s, pool.Namespace, pool.Name)
-}
-
-// FindManyAvailableLiveByName lists all available warm Pods for poolName in
-// namespace directly from the live APIReader.
-func FindManyAvailableLiveByName(s reconcilex.Session, namespace, poolName string) ([]corev1.Pod, error) {
-	list, err := s.Kube().ListMany[*corev1.PodList](
-		s,
+// AvailableIn selects the available warm Pods of poolName in namespace.
+func AvailableIn(namespace, poolName string) []client.ListOption {
+	return []client.ListOption{
 		client.InNamespace(namespace),
 		client.MatchingLabels{
 			PoolNameLabel: poolName,
 			StateLabel:    StateAvailable,
 		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list available warm Pods for pool %s: %w", poolName, err)
 	}
-
-	return list.Items, nil
 }
 
-// FindOneClaimedLiveOf returns an active warm Pod already adopted by ws from
-// the live APIReader, or (nil, nil) if none exists.
-func FindOneClaimedLiveOf(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) (*corev1.Pod, error) {
-	list, err := s.Kube().ListMany[*corev1.PodList](
-		s,
+// ClaimedBy selects the warm Pods labeled as claimed by ws. Callers still
+// check that ws controls each one.
+func ClaimedBy(ws *workspacesv1alpha1.Workspace) []client.ListOption {
+	return []client.ListOption{
 		client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
 			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
 			StateLabel: StateClaimed,
 		},
-	)
+	}
+}
+
+// FindManyClaimedLiveOf returns every warm Pod adopted by ws from the live
+// APIReader, terminating ones included.
+func FindManyClaimedLiveOf(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]corev1.Pod, error) {
+	list := new(corev1.PodList)
+
+	err := live.List(ctx, list, ClaimedBy(ws)...)
 	if err != nil {
 		return nil, fmt.Errorf("list claimed warm Pods for Workspace %s: %w", ws.Name, err)
 	}
 
-	for i := range list.Items {
-		pod := &list.Items[i]
-		if pod.DeletionTimestamp.IsZero() && metav1.IsControlledBy(pod, ws) {
-			return pod, nil
-		}
-	}
-
-	return nil, nil
-}
-
-// DeleteWithRV deletes an idle warm Pod with a ResourceVersion precondition so
-// a Pod concurrently claimed by a Workspace is never deleted out from under it.
-// It returns (false, nil) when the Pod was already deleted or conflicted with a
-// concurrent claim.
-func DeleteWithRV(s reconcilex.Session, pod *corev1.Pod) (bool, error) {
-	if pod == nil {
-		return false, nil
-	}
-
-	rv := pod.ResourceVersion
-
-	deleted, err := s.Kube().DeleteOne(s, pod, client.Preconditions{ResourceVersion: &rv})
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			return false, nil
-		}
-
-		return false, fmt.Errorf("delete warm Pod %s: %w", pod.Name, err)
-	}
-
-	return deleted, nil
+	return lo.Filter(list.Items, func(pod corev1.Pod, _ int) bool {
+		return metav1.IsControlledBy(&pod, ws)
+	}), nil
 }
 
 // HomeClaimName returns the name of the home PersistentVolumeClaim mounted by
 // pod, or "" if absent.
 func HomeClaimName(pod *corev1.Pod) string {
-	return volumeClaimName(pod, rcplatform.HomeVolumeName)
+	return volumeClaimName(pod, podspec.HomeVolumeName)
 }
 
 // DockerClaimName returns the name of the Docker data PersistentVolumeClaim
 // mounted by pod, or "" if absent.
 func DockerClaimName(pod *corev1.Pod) string {
-	return volumeClaimName(pod, rcplatform.DockerDataVolumeName)
+	return volumeClaimName(pod, podspec.DockerDataVolumeName)
 }
 
 func volumeClaimName(pod *corev1.Pod, volumeName string) string {

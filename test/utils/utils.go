@@ -329,7 +329,7 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 
 // CreateNamespace creates a namespace and succeeds when it already exists.
 func CreateNamespace(name string) error {
-	manifest := fmt.Sprintf("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n", name)
+	manifest := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: " + name + "\n"
 	return KubectlApply(manifest)
 }
 

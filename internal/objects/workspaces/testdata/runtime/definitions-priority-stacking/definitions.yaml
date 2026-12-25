@@ -1,0 +1,54 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: zz-low-priority
+spec:
+  priority: 10
+  match:
+    namespaces:
+      - team-*
+  pod:
+    nodeSelector:
+      pool.example.com/tier: low
+      pool.example.com/low-only: "true"
+    tolerations:
+      - key: pool.example.com/low
+        operator: Exists
+        effect: NoSchedule
+  capabilities:
+    storage:
+      lxcfs:
+        supported: false
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 0
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"
+---
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: aa-high-priority
+spec:
+  priority: 20
+  match:
+    namespaces:
+      - team-*
+  pod:
+    nodeSelector:
+      pool.example.com/tier: high
+    tolerations:
+      - key: pool.example.com/high
+        operator: Exists
+        effect: NoSchedule
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 0
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

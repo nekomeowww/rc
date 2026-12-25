@@ -17,44 +17,48 @@ limitations under the License.
 package workspaces
 
 import (
+	"context"
 	"fmt"
+
+	"golang.org/x/exp/collection/set"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 // ValidateSecretKey verifies that the referenced Secret exists in namespace and
-// contains the requested key. Missing Secrets or keys return a retryable
-// *reconcilex.ConditionError using DefaultDependencyRequeue.
+// contains the requested key. Missing Secrets or keys return a
+// *conditions.BlockedError; the Secret watch wakes the Workspace.
 func ValidateSecretKey(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	ref configsv1alpha1.SecretKeyReference,
 	owner string,
 ) error {
 	key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
 
-	secret, err := session.Kube().RequireCached[*corev1.Secret](
-		session,
+	secret, err := requireCached[corev1.Secret](
+		ctx,
+		kube,
 		key,
 		ReasonSecretNotFound,
-		fmt.Sprintf("Referenced %s Secret %s does not exist", owner, ref.Name),
-		DefaultDependencyRequeue,
+		"Referenced "+owner+" Secret "+ref.Name+" does not exist",
 	)
 	if err != nil {
 		return err
 	}
 
 	if _, ok := secret.Data[ref.Key]; !ok {
-		return reconcilex.RetryableRejection(
+		return conditions.Block(
 			ReasonSecretKeyNotFound,
 			fmt.Sprintf("Referenced %s Secret %s has no key %s", owner, ref.Name, ref.Key),
-			DefaultDependencyRequeue,
 		)
 	}
 
@@ -63,13 +67,13 @@ func ValidateSecretKey(
 
 // ResolveWorkspaceCredentials resolves Workspace-scoped AgentCredentialRefs and
 // CredentialRefs into Pod credential Secret volumes, mounts, and environment
-// variables. It performs only read queries against session.
+// variables. It reads only from kube.
 func ResolveWorkspaceCredentials(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	agentRefs []workspacesv1alpha1.LocalReference,
 	genericRefs []workspacesv1alpha1.LocalReference,
-	platform rcplatform.Runtime,
+	platform podspec.Runtime,
 ) (PodCredentials, error) {
 	projection := credentialProjection{
 		runtime: platform,
@@ -77,12 +81,12 @@ func ResolveWorkspaceCredentials(
 		envs:    make(map[string]string),
 	}
 
-	err := resolveAgentCredentials(session, namespace, agentRefs, &projection)
+	err := resolveAgentCredentials(ctx, kube, namespace, agentRefs, &projection)
 	if err != nil {
 		return PodCredentials{}, err
 	}
 
-	err = resolveGenericCredentials(session, namespace, genericRefs, &projection)
+	err = resolveGenericCredentials(ctx, kube, namespace, genericRefs, &projection)
 	if err != nil {
 		return PodCredentials{}, err
 	}
@@ -93,14 +97,14 @@ func ResolveWorkspaceCredentials(
 type credentialProjection struct {
 	PodCredentials
 
-	runtime rcplatform.Runtime
+	runtime podspec.Runtime
 	paths   map[string]string
 	envs    map[string]string
 }
 
 func (p *credentialProjection) claimPath(mountPath, credName string) error {
 	if owner, exists := p.paths[mountPath]; exists {
-		return reconcilex.PermanentRejection(
+		return conditions.Block(
 			ReasonCredentialConflict,
 			fmt.Sprintf("Credentials %s and %s project to the same path %s", owner, credName, mountPath),
 		)
@@ -112,34 +116,34 @@ func (p *credentialProjection) claimPath(mountPath, credName string) error {
 }
 
 func resolveAgentCredentials(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	agentRefs []workspacesv1alpha1.LocalReference,
 	projection *credentialProjection,
 ) error {
-	seenAgents := make(map[configsv1alpha1.AgentType]struct{}, len(agentRefs))
+	seenAgents := make(set.Set[configsv1alpha1.AgentType], len(agentRefs))
 
 	for index, ref := range agentRefs {
 		key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
 
-		agentCred, err := session.Kube().RequireCached[*configsv1alpha1.AgentCredential](
-			session,
+		agentCred, err := requireCached[configsv1alpha1.AgentCredential](
+			ctx,
+			kube,
 			key,
 			ReasonAgentCredentialNotFound,
-			fmt.Sprintf("Referenced AgentCredential %s does not exist", ref.Name),
-			DefaultDependencyRequeue,
+			"Referenced AgentCredential "+ref.Name+" does not exist",
 		)
 		if err != nil {
 			return err
 		}
 
-		err = ValidateSecretKey(session, namespace, agentCred.Spec.SecretKeyRef, "AgentCredential "+ref.Name)
+		err = ValidateSecretKey(ctx, kube, namespace, agentCred.Spec.SecretKeyRef, "AgentCredential "+ref.Name)
 		if err != nil {
 			return err
 		}
 
 		// agentCredentialRefs are ordered; only the first compatible entry per agent type is mounted.
-		if _, exists := seenAgents[agentCred.Spec.Agent]; exists {
+		if seenAgents.Contains(agentCred.Spec.Agent) {
 			continue
 		}
 
@@ -153,7 +157,7 @@ func resolveAgentCredentials(
 			return err
 		}
 
-		seenAgents[agentCred.Spec.Agent] = struct{}{}
+		seenAgents.Insert(agentCred.Spec.Agent)
 		projection.AppendSecretFile(fmt.Sprintf("agent-cred-%d", index), agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
 	}
 
@@ -161,7 +165,7 @@ func resolveAgentCredentials(
 }
 
 func resolveGenericCredentials(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	genericRefs []workspacesv1alpha1.LocalReference,
 	projection *credentialProjection,
@@ -169,12 +173,12 @@ func resolveGenericCredentials(
 	for index, ref := range genericRefs {
 		key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
 
-		cred, err := session.Kube().RequireCached[*configsv1alpha1.Credential](
-			session,
+		cred, err := requireCached[configsv1alpha1.Credential](
+			ctx,
+			kube,
 			key,
 			ReasonCredentialNotFound,
-			fmt.Sprintf("Referenced Credential %s does not exist", ref.Name),
-			DefaultDependencyRequeue,
+			"Referenced Credential "+ref.Name+" does not exist",
 		)
 		if err != nil {
 			return err
@@ -182,9 +186,9 @@ func resolveGenericCredentials(
 
 		switch cred.Spec.Type {
 		case configsv1alpha1.CredentialTypeProcess:
-			err = projectProcessCredential(session, namespace, index, ref.Name, cred.Spec.Process, projection)
+			err = projectProcessCredential(ctx, kube, namespace, index, ref.Name, cred.Spec.Process, projection)
 		case configsv1alpha1.CredentialTypeSSHPrivateKey:
-			err = projectSSHPrivateKeyCredential(session, namespace, index, ref.Name, cred.Spec.SSHPrivateKey, projection)
+			err = projectSSHPrivateKeyCredential(ctx, kube, namespace, index, ref.Name, cred.Spec.SSHPrivateKey, projection)
 		case configsv1alpha1.CredentialTypeHTTPBasicAuth,
 			configsv1alpha1.CredentialTypeHTTPBearerToken,
 			configsv1alpha1.CredentialTypeHTTPHeaders:
@@ -200,7 +204,7 @@ func resolveGenericCredentials(
 }
 
 func projectProcessCredential(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	credIndex int,
 	credName string,
@@ -208,15 +212,15 @@ func projectProcessCredential(
 	projection *credentialProjection,
 ) error {
 	if spec == nil {
-		return reconcilex.PermanentRejection(
+		return conditions.Block(
 			ReasonInvalidCredential,
-			fmt.Sprintf("Process Credential %s has no process configuration", credName),
+			"Process Credential "+credName+" has no process configuration",
 		)
 	}
 
 	label := "Credential " + credName
 	for fileIndex, file := range spec.Files {
-		err := ValidateSecretKey(session, namespace, file.DataRef, label)
+		err := ValidateSecretKey(ctx, kube, namespace, file.DataRef, label)
 		if err != nil {
 			return err
 		}
@@ -232,7 +236,7 @@ func projectProcessCredential(
 	for _, envVar := range spec.Envs {
 		if previous, exists := projection.envs[envVar.Name]; exists {
 			if previous != envVar.Value {
-				return reconcilex.PermanentRejection(
+				return conditions.Block(
 					ReasonCredentialConflict,
 					"Referenced Credentials define conflicting values for environment variable "+envVar.Name,
 				)
@@ -249,7 +253,7 @@ func projectProcessCredential(
 }
 
 func projectSSHPrivateKeyCredential(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Reader,
 	namespace string,
 	credIndex int,
 	credName string,
@@ -257,20 +261,20 @@ func projectSSHPrivateKeyCredential(
 	projection *credentialProjection,
 ) error {
 	if spec == nil {
-		return reconcilex.PermanentRejection(
+		return conditions.Block(
 			ReasonInvalidCredential,
-			fmt.Sprintf("SSHPrivateKey Credential %s has no sshPrivateKey configuration", credName),
+			"SSHPrivateKey Credential "+credName+" has no sshPrivateKey configuration",
 		)
 	}
 
 	label := "Credential " + credName
 
-	err := ValidateSecretKey(session, namespace, spec.PrivateKeyRef, label)
+	err := ValidateSecretKey(ctx, kube, namespace, spec.PrivateKeyRef, label)
 	if err != nil {
 		return err
 	}
 
-	err = ValidateSecretKey(session, namespace, spec.KnownHostsRef, label)
+	err = ValidateSecretKey(ctx, kube, namespace, spec.KnownHostsRef, label)
 	if err != nil {
 		return err
 	}
@@ -293,4 +297,24 @@ func projectSSHPrivateKeyCredential(
 	projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-kh", credIndex), spec.KnownHostsRef, "known_hosts", knownHostsPath)
 
 	return nil
+}
+
+// requireCached reads key from reader and returns a *conditions.BlockedError
+// with reason and message when it does not exist.
+func requireCached[T any, P interface {
+	*T
+	client.Object
+}](ctx context.Context, reader client.Reader, key client.ObjectKey, reason, message string) (P, error) {
+	obj := P(new(T))
+
+	err := reader.Get(ctx, key, obj)
+	if apierrors.IsNotFound(err) {
+		return nil, conditions.Block(reason, message)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("get %T %s: %w", obj, key, err)
+	}
+
+	return obj, nil
 }

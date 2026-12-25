@@ -35,23 +35,26 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
-	"github.com/nekomeowww/rc/internal/podvolume"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/storagearchive"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 )
 
 const (
 	DefaultWorkspaceServiceAccount = workspacesv1alpha1.DefaultWorkspaceServiceAccount
-	WorkspaceTopologyAnnotation    = workspacesv1alpha1.WorkspaceTopologyAnnotation
-	WorkspaceManagedByLabel        = workspacesv1alpha1.WorkspaceManagedByLabel
-	WorkspaceImageAnnotation       = workspacesv1alpha1.WorkspaceImageAnnotation
-	WorkspaceRevisionAnnotation    = workspacesv1alpha1.WorkspaceRevisionAnnotation
+	// WorkspacePlanFingerprintAnnotation records the plan fingerprint of a
+	// runtime Pod; see ComputePlanFingerprint.
+	WorkspacePlanFingerprintAnnotation = workspacesv1alpha1.WorkspacePlanFingerprintAnnotation
+	WorkspaceImageAnnotation           = workspacesv1alpha1.WorkspaceImageAnnotation
+	WorkspaceRevisionAnnotation        = workspacesv1alpha1.WorkspaceRevisionAnnotation
 	// workspaceEnvironmentAnnotation records, on a home, the Home
 	// environment it was created from.
 	workspaceEnvironmentAnnotation = workspacesv1alpha1.WorkspaceEnvironmentAnnotation
@@ -60,9 +63,7 @@ const (
 	ReasonHomeEnvironmentChanged = "HomeEnvironmentChanged"
 	// WorkspaceWriteWorktreesAnnotation lists the Worktrees a runtime Pod writes.
 	WorkspaceWriteWorktreesAnnotation = metadata.AnnotationWorkspaceWriteWorktrees
-	WorkspaceRuntimePolicyAnnotation  = metadata.AnnotationWorkspaceRuntimePolicy
-	WorkspaceRuntimePolicyVersion     = "platform-v3"
-	RuntimeContainerName              = "rc-kube"
+	RuntimeContainerName              = podmanifest.RuntimeContainerName
 	PersistentVolumeClaimKind         = "PersistentVolumeClaim"
 	ReasonStarting                    = "Starting"
 	ReasonInitializationFailed        = "InitializationFailed"
@@ -70,10 +71,10 @@ const (
 )
 
 type ResolvedWorkspace struct {
-	Runtime rcplatform.Runtime
+	Runtime podspec.Runtime
 	// Image is the image of the current or next runtime Pod. It is
 	// status.runtimeImage once that is recorded, so an image change does not
-	// change the topology hash of a running Pod.
+	// change the plan fingerprint of a running Pod.
 	Image string
 	// DesiredImage is the image that a blank Workspace asks for now: its
 	// spec.image or the controller's base image. A Workspace moves to it only
@@ -102,11 +103,11 @@ type ResolvedWorkspace struct {
 	HomeVolume           homeVolumeInput
 	HomeBlockVolume      bool
 	HomeReadWriteOncePod bool
-	RestoreArchive       *storagearchive.RestorePlan
+	RestoreArchive       *archiveobj.RestorePlan
 	StorageArchiveStatus *workspacesv1alpha1.WorkspaceStorageArchiveStatus
 	VolumeMounts         []corev1.VolumeMount
 	Volumes              []corev1.Volume
-	BlockMounts          []podvolume.BlockMount
+	BlockMounts          []blockmount.BlockMount
 	// PinnedCloneNode is the node name required by a node-local
 	// WaitForFirstConsumer clone source PVC (such as TopoLVM), merged into the
 	// runtime Pod's required NodeAffinity to avoid cross-node split-brain
@@ -118,14 +119,13 @@ type ResolvedWorkspace struct {
 	HotMounts             []HotWorktreeMount
 	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
 	Outdated              bool
-	ManagerConfigOutdated bool
 	ServiceAccount        string
 	AutomountSAToken      bool
 	WriteClaims           []WorkspaceWriteClaim
 	WorktreeMounts        []*repositoriesv1alpha1.Worktree
 	Initializers          []WorkspaceInitializer
 	BeforeStop            []lifecycle.Action
-	Services              []processruntime.Service
+	Services              []processwire.Service
 	ServiceEnvironment    []corev1.EnvVar
 	CredentialMounts      []corev1.VolumeMount
 	CredentialEnvironment []corev1.EnvVar
@@ -150,10 +150,10 @@ type ResolvedWorkspace struct {
 	// NeedyImage is set when the runtime runs a needy executor.
 	NeedyImage string
 	// DataPlane configures the E2B envd Data Plane on the runtime Pod.
-	DataPlane       *rcplatform.WorkspaceDataPlanePodConfig
+	DataPlane       *dataplane.Intent
 	DataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
 	// Docker configures the DinD Native Sidecar when spec.docker.enabled is true.
-	Docker          *rcplatform.WorkspaceDockerPodConfig
+	Docker          *podspec.WorkspaceDockerPodConfig
 	DockerClaimName string
 	// StorageReady is published as StorageReady once home storage has been
 	// evaluated in this pass; nil leaves the previous condition unchanged.
@@ -287,7 +287,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	if platform.OS() == "" {
 		var err error
 
-		platform, err = rcplatform.Resolve(rcplatform.Target{OS: workspace.Spec.OS, Placement: rcplatform.Placement{
+		platform, err = podspec.Resolve(podspec.Target{OS: workspace.Spec.OS, Placement: podspec.Placement{
 			NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
 			Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName,
 		}})
@@ -296,7 +296,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		}
 	}
 
-	topology, err := ComputeTopologyHash(workspace, resolved)
+	fingerprint, err := ComputePlanFingerprint(workspace, resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -310,8 +310,8 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		return nil, fmt.Errorf("marshal Workspace write Worktrees: %w", err)
 	}
 
-	initializers := lo.Map(resolved.Initializers, func(initializer WorkspaceInitializer, _ int) rcplatform.Initializer {
-		return rcplatform.Initializer{
+	initializers := lo.Map(resolved.Initializers, func(initializer WorkspaceInitializer, _ int) podspec.Initializer {
+		return podspec.Initializer{
 			Name:   initializer.Name,
 			Image:  initializer.Image,
 			Action: initializer.Action,
@@ -323,18 +323,14 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		hotMountRoot = hotMountHostRoot(workspace)
 	}
 
-	podLabels := map[string]string{WorkspaceManagedByLabel: workspace.Name}
+	podLabels := map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name}
 	if resolved.DataPlane != nil {
 		podLabels[metadata.LabelWorkspaceDataPlane] = "true"
 	}
 
 	podAnnotations := map[string]string{
-		WorkspaceTopologyAnnotation:       topology,
-		WorkspaceWriteWorktreesAnnotation: string(writeClaims),
-		WorkspaceRuntimePolicyAnnotation:  WorkspaceRuntimePolicyVersion,
-	}
-	if resolved.ManagerConfig.RuntimeConfigHash != "" {
-		podAnnotations[workspaceRuntimeConfigHashAnnotation] = resolved.ManagerConfig.RuntimeConfigHash
+		WorkspacePlanFingerprintAnnotation: fingerprint,
+		WorkspaceWriteWorktreesAnnotation:  string(writeClaims),
 	}
 
 	resolved.ManagerConfig.AnnotateRollouts(podAnnotations)
@@ -344,7 +340,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		devicesSecretName = deviceobj.WorkspaceDevicesSecretName(workspace.Name)
 	}
 
-	pod, err := platform.WorkspacePod(rcplatform.WorkspacePodIntent{
+	pod, err := platform.WorkspacePod(podspec.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        workspace.Name,
 			Namespace:   workspace.Namespace,
@@ -367,11 +363,14 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		Initializers:  initializers, BeforeStop: resolved.BeforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.Services, ServiceEnvironment: resolved.ServiceEnvironment,
-		LXCFSDir:    resolved.LXCFSDir,
-		RCKubeImage: resolved.RCKubeImage,
-		NeedyImage:  resolved.NeedyImage,
-		DataPlane:   resolved.DataPlane,
-		Docker:      resolved.Docker,
+		LXCFSDir:           resolved.LXCFSDir,
+		RCKubeImage:        resolved.RCKubeImage,
+		NeedyImage:         resolved.NeedyImage,
+		Features:           resolved.RuntimeDef.EnabledFeatures(),
+		RuntimeFingerprint: resolved.RuntimeDef.RuntimeFingerprint(),
+		DataPlane:          resolved.DataPlane,
+		Docker:             resolved.Docker,
+		GPUClaim:           resolved.GPUPlan.DesiredTemplate != nil,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
 		SeedHome:              resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
@@ -393,8 +392,22 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	return pod, nil
 }
 
-//nolint:tagliatelle // topology hash preserves existing Go field names
-func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (string, error) {
+// ComputePlanFingerprint returns the fingerprint of the Workspace inputs of
+// the Workspace Plan: the spec fields that shape the runtime Pod and what
+// they resolve to. BuildRuntimePod records it on the Pod. A running Pod whose
+// record differs is replaced when no process is active; a Pod without the
+// record adopts the current fingerprint (ADR 0016). The Resolved Runtime part
+// of the plan has its own fingerprint in status.runtime and its update
+// policy. Image is the image the Pod runs: ADR 0011 moves it only when a new
+// Pod is created, so an image change never changes the fingerprint.
+//
+// NOTICE: the fingerprint covers the plan, not the rendered Pod. A change in
+// how rc renders a Pod reaches running Pods only through
+// runtimedefinition.RendererVersion. A new field must be omitted when empty,
+// or every running Pod gets a new fingerprint and is replaced.
+//
+//nolint:tagliatelle // the fingerprint keeps its Go field names
+func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) (string, error) {
 	mounts := workspace.Spec.Mounts
 	if resolved.Runtime.OS() == corev1.Linux {
 		mounts = append(
@@ -422,27 +435,16 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		resources = ResolveResources(workspace.Spec, resolved.GPUResources)
 	}
 
-	// Exclude Lazy from topology hashing: toggling docker.lazy (including via
-	// progressive rollouts) is tracked via RuntimeConfigHash / Outdated=True
-	// and must apply only on the next start without replacing running Pods.
-	var dockerTopology *rcplatform.WorkspaceDockerPodConfig
-
-	if resolved.Docker != nil {
-		cp := *resolved.Docker
-		cp.Lazy = false
-		dockerTopology = &cp
-	}
-
 	// DevicesSecretName is intentionally omitted because it is derived
 	// immutably from workspace.Name; omitting it avoids replacing existing
 	// running Pods on upgrade. WorkspaceReconciler replaces an older or
 	// warm-adopted Pod once idle when a Device attaches to it.
-	topology := struct {
-		RuntimePolicy string
-		OS            corev1.OSName
-		Image         string
+	inputs := struct {
+		RendererVersion int
+		OS              corev1.OSName
+		Image           string
 		// ImagePullPolicy and ImagePullSecrets are omitted when empty so
-		// existing runtime Pods keep their hash and are not replaced.
+		// existing runtime Pods keep their fingerprint and are not replaced.
 		ImagePullPolicy  corev1.PullPolicy             `json:",omitempty"`
 		ImagePullSecrets []corev1.LocalObjectReference `json:",omitempty"`
 		Mounts           []workspacesv1alpha1.WorkspaceMount
@@ -468,38 +470,36 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		Lifecycle        *workspacesv1alpha1.WorkspaceLifecycle
 		HomeHostPath     string
 		// PriorityClassName is omitted when empty so that adding the field
-		// keeps the hash of existing runtime Pods and does not replace them.
+		// keeps the fingerprint of existing runtime Pods and does not replace them.
 		PriorityClassName string `json:",omitempty"`
-		// Omitted when empty, so Workspaces without services keep their hash.
-		Services           []processruntime.Service `json:",omitempty"`
-		ServiceEnvironment []corev1.EnvVar          `json:",omitempty"`
+		// Omitted when empty, so Workspaces without services keep their fingerprint.
+		Services           []processwire.Service `json:",omitempty"`
+		ServiceEnvironment []corev1.EnvVar       `json:",omitempty"`
 		// LXCFSDir is omitted when empty, so a controller without LXCFS keeps
-		// the hash of existing runtime Pods and does not replace them.
+		// the fingerprint of existing runtime Pods and does not replace them.
 		LXCFSDir string `json:",omitempty"`
-		// PodLevelResources is omitted when false, keeping existing Pod hashes unchanged.
+		// PodLevelResources is omitted when false, keeping existing Pod fingerprints unchanged.
 		PodLevelResources bool `json:",omitempty"`
-		// HostUsers and PodClaimsHash are omitted when unset, keeping existing Pod hashes unchanged.
+		// HostUsers and PodClaimsHash are omitted when unset, keeping existing Pod fingerprints unchanged.
 		HostUsers     *bool  `json:",omitempty"`
 		PodClaimsHash string `json:",omitempty"`
-		// RCKube is where a Linux runtime runs rc-kube from. It is not the
-		// rc-kube image: a controller upgrade does not replace running Pods.
-		// Adding the field replaced each idle Linux runtime once, so Pods
-		// that run the rc-kube of their image move to the injected one.
-		RCKube string `json:",omitempty"`
-		// DataPlane is omitted when disabled, keeping existing Pod hashes unchanged.
-		DataPlane *rcplatform.WorkspaceDataPlanePodConfig `json:",omitempty"`
-		// Docker is omitted when disabled, keeping existing Pod hashes unchanged.
-		Docker *rcplatform.WorkspaceDockerPodConfig `json:",omitempty"`
+		// DataPlane is omitted when disabled, keeping existing Pod fingerprints unchanged.
+		DataPlane *dataplane.Intent `json:",omitempty"`
+		// Docker is omitted when disabled, keeping existing Pod fingerprints
+		// unchanged. It includes Lazy: the Pod Manifest carries it, so a
+		// docker.lazy change (including through a progressive rollout)
+		// follows the update policy (decision R1 of the Pod Modules design).
+		Docker *podspec.WorkspaceDockerPodConfig `json:",omitempty"`
 		// Environments and PrefixEnvironments are omitted when empty, so
-		// Workspaces without environments keep their hash.
+		// Workspaces without environments keep their fingerprint.
 		Environments       []workspacesv1alpha1.WorkspaceEnvironmentReference `json:",omitempty"`
 		PrefixEnvironments []workspacesv1alpha1.PinnedEnvironment             `json:",omitempty"`
 		// CredentialMounts and CredentialEnvironment are omitted when empty,
-		// so Workspaces without projected credentials keep their hash.
+		// so Workspaces without projected credentials keep their fingerprint.
 		CredentialMounts      []corev1.VolumeMount `json:",omitempty"`
 		CredentialEnvironment []corev1.EnvVar      `json:",omitempty"`
 	}{
-		RuntimePolicy: WorkspaceRuntimePolicyVersion, OS: resolved.Runtime.OS(),
+		RendererVersion: runtimedefinition.RendererVersion, OS: resolved.Runtime.OS(),
 		Image: resolved.Image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
 		ImagePullSecrets: workspace.Spec.ImagePullSecrets,
 		Mounts:           mounts, ConfigMapRefs: workspace.Spec.ConfigMapRefs,
@@ -516,7 +516,7 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		HostUsers:         lo.FromPtr(resolved.RuntimeDef).HostUsers,
 		PodClaimsHash:     resolved.GPUPlan.ClaimsHash,
 		DataPlane:         resolved.DataPlane,
-		Docker:            dockerTopology,
+		Docker:            resolved.Docker,
 		Environments:      activeEnvironments,
 		PrefixEnvironments: lo.Map(resolved.Prefixes, func(prefix PrefixEnvironment, _ int) workspacesv1alpha1.PinnedEnvironment {
 			return prefix.Pinned
@@ -524,13 +524,9 @@ func ComputeTopologyHash(workspace *workspacesv1alpha1.Workspace, resolved *Reso
 		CredentialMounts:      resolved.CredentialMounts,
 		CredentialEnvironment: resolved.CredentialEnvironment,
 	}
-	if resolved.Runtime.OS() == corev1.Linux {
-		topology.RCKube = rcplatform.RCKubeDirectory
-	}
-
-	data, err := json.Marshal(topology) //nolint:musttag // topology hash preserves existing Go field names
+	data, err := json.Marshal(inputs) //nolint:musttag // the fingerprint keeps its Go field names
 	if err != nil {
-		return "", fmt.Errorf("marshal Workspace topology: %w", err)
+		return "", fmt.Errorf("marshal Workspace plan inputs: %w", err)
 	}
 
 	sum := sha256.Sum256(data)
@@ -544,9 +540,9 @@ func RuntimePlatformCondition(err error) (string, string) {
 	}
 
 	switch {
-	case stderrors.Is(err, rcplatform.ErrUnsupportedOS):
+	case stderrors.Is(err, podspec.ErrUnsupportedOS):
 		return "UnsupportedOS", "Workspace OS must be linux, windows, or darwin"
-	case stderrors.Is(err, rcplatform.ErrPlacementConflict):
+	case stderrors.Is(err, podspec.ErrPlacementConflict):
 		return "OSPlacementConflict", "Node selector operating system conflicts with the runtime OS"
 	default:
 		return "InvalidRuntimePlatform", err.Error()
@@ -569,17 +565,6 @@ func StorageClassNamePointer(name string) *string {
 	}
 
 	return &name
-}
-
-func ApplyWorkspaceResizeStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace, generation int64) {
-	if resolved.ResourcesResizingChecked {
-		current.Status.AllocatedResources = resolved.AllocatedResources
-		conditions.Sync(&current.Status.Conditions, generation, workspacesv1alpha1.WorkspaceConditionResourcesResizing, resolved.ResourcesResizing)
-	}
-
-	if resolved.StorageResizingEvaluated {
-		conditions.Sync(&current.Status.Conditions, generation, workspacesv1alpha1.WorkspaceConditionStorageResizing, resolved.StorageResizing)
-	}
 }
 
 // ImageChangePending reports whether the runtime uses an image other than the

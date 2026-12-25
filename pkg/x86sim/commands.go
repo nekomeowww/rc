@@ -133,10 +133,6 @@ func NewCommand(bin string, args ...string) *Command {
 
 // WithEnv returns a copy of Command with additional environment variable overrides applied.
 func (c *Command) WithEnv(overrides map[string]string) *Command {
-	if c == nil {
-		return nil
-	}
-
 	merged := make(map[string]string, len(c.env)+len(overrides))
 	maps.Copy(merged, c.env)
 	maps.Copy(merged, overrides)
@@ -150,17 +146,13 @@ func (c *Command) WithEnv(overrides map[string]string) *Command {
 
 // Executable returns the command's binary path.
 func (c *Command) Executable() string {
-	if c == nil {
-		return ""
-	}
-
 	return c.bin
 }
 
 // Subcommand returns the primary x86sim subcommand name (for example "ctl", "runtime"),
 // or "command" when no arguments are present.
 func (c *Command) Subcommand() string {
-	if c == nil || len(c.args) == 0 {
+	if len(c.args) == 0 {
 		return "command"
 	}
 
@@ -169,7 +161,7 @@ func (c *Command) Subcommand() string {
 
 // Args returns a freshly allocated [bin, args...] slice.
 func (c *Command) Args() []string {
-	if c == nil || c.bin == "" {
+	if c.bin == "" {
 		return nil
 	}
 
@@ -182,16 +174,12 @@ func (c *Command) Args() []string {
 
 // RawArgs returns a freshly allocated copy of the argument list excluding the executable.
 func (c *Command) RawArgs() []string {
-	if c == nil {
-		return nil
-	}
-
 	return slices.Clone(c.args)
 }
 
 // Env returns a freshly cloned copy of the command's environment overrides.
 func (c *Command) Env() map[string]string {
-	if c == nil || len(c.env) == 0 {
+	if len(c.env) == 0 {
 		return nil
 	}
 
@@ -312,14 +300,40 @@ func (cli *CLI) BuildCheckCommand() *Command {
 	return cli.cmd("check")
 }
 
-// BuildRuntimeListCommand builds `x86sim runtime list [platform]`.
-func (cli *CLI) BuildRuntimeListCommand(platform Platform) *Command {
+// RuntimeListOption configures `x86sim runtime list`.
+type RuntimeListOption func(*runtimeListConfig)
+
+type runtimeListConfig struct {
+	json bool
+}
+
+// WithRuntimeListJSON passes `--json` to `x86sim runtime list`, which prints
+// the catalog in the format ParseRuntimeList decodes.
+func WithRuntimeListJSON() RuntimeListOption {
+	return func(cfg *runtimeListConfig) {
+		cfg.json = true
+	}
+}
+
+// BuildRuntimeListCommand builds `x86sim runtime list [platform] [--json]`.
+func (cli *CLI) BuildRuntimeListCommand(platform Platform, opts ...RuntimeListOption) *Command {
+	var cfg runtimeListConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	args := []string{
 		"runtime",
 		"list",
 	}
 	if platform != "" {
 		args = append(args, string(platform))
+	}
+
+	if cfg.json {
+		args = append(args, "--json")
 	}
 
 	return cli.cmd(args...)

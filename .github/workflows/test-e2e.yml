@@ -82,6 +82,8 @@ jobs:
       - name: Running Test e2e
         env:
           E2E_SKIP_IMAGE_BUILD: '1'
+          # The images built above are tagged v0.0.1, not the commit hash the suite uses by default.
+          E2E_IMAGE_TAG: v0.0.1
           E2E_SKIP_CLEANUP: '1'
         run: make test-e2e-run
 
@@ -133,5 +135,7 @@ jobs:
       - name: Running Test e2e on kwok
         env:
           E2E_SKIP_IMAGE_BUILD: '1'
+          # The images built above are tagged v0.0.1, not the commit hash the suite uses by default.
+          E2E_IMAGE_TAG: v0.0.1
           E2E_SKIP_CLEANUP: '1'
         run: make test-e2e-kwok-run

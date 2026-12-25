@@ -17,62 +17,28 @@ limitations under the License.
 package main
 
 import (
-	"context"
-	"errors"
-
 	"github.com/spf13/cobra"
 
-	"github.com/nekomeowww/rc/internal/runtime/blockdev"
+	"github.com/nekomeowww/rc/internal/rckube/blockmount"
 )
 
-type formatBlockOptions struct {
-	blockDevice string
-}
-
-type formatBlockRunner struct {
-	opts     formatBlockOptions
-	formatFn func(ctx context.Context, devicePath string) error
-}
-
-// newFormatBlockCommand returns the `rc-kube format-block` subcommand.
-//
-// Design:
-//   - Runs as a one-shot initContainer using the rc-kube image (which ships
-//     e2fsprogs and util-linux) so sibling containers using minimal images
-//     (such as Alpine-based docker:*-dind) receive an already-formatted ext4
-//     block device and only need to mount it via syscalls.
+// newFormatBlockCommand returns the `rc-kube format-block` subcommand. The
+// runner lives in internal/rckube/blockmount.
 func newFormatBlockCommand() *cobra.Command {
-	var opts formatBlockOptions
+	var opts blockmount.FormatOptions
 
 	cmd := &cobra.Command{
 		Use:   "format-block",
 		Short: "Format a blank Block-mode PVC as ext4 without mounting it",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runFormatBlock(cmd.Context(), opts)
+			return blockmount.Format(cmd.Context(), opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.blockDevice, "block-device", "", "Raw block device path to format as ext4 if blank")
+	cmd.Flags().StringVar(&opts.BlockDevice, "block-device", "", "Raw block device path to format as ext4 if blank")
 
 	_ = cmd.MarkFlagRequired("block-device")
 
 	return cmd
-}
-
-func runFormatBlock(ctx context.Context, opts formatBlockOptions) error {
-	if opts.blockDevice == "" {
-		return errors.New("--block-device must be set")
-	}
-
-	r := &formatBlockRunner{
-		opts:     opts,
-		formatFn: blockdev.FormatExt4,
-	}
-
-	return r.run(ctx)
-}
-
-func (r *formatBlockRunner) run(ctx context.Context) error {
-	return r.formatFn(ctx, r.opts.blockDevice)
 }

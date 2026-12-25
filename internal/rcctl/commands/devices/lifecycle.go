@@ -23,6 +23,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,8 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
 )
@@ -109,7 +110,7 @@ func waitForDevicePhase(
 	spinner := progress.Start(cmd.ErrOrStderr(), fmt.Sprintf("Waiting for Device %s to reach %s", name, targetPhase))
 	defer spinner.Stop()
 
-	err := command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
+	err := cli.WaitUntil(waitCtx, cli.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 		var current devicesv1alpha1.Device
 
 		getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &current)
@@ -242,7 +243,7 @@ func runDeleteDevice(
 		waitCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		err = command.WaitUntil(waitCtx, command.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
+		err = cli.WaitUntil(waitCtx, cli.DefaultPollInterval, func(pollCtx context.Context) (bool, error) {
 			var existing devicesv1alpha1.Device
 
 			getErr := kube.Get(pollCtx, client.ObjectKey{Namespace: namespace, Name: name}, &existing)
@@ -377,14 +378,9 @@ func detachWorkspace(
 			return fmt.Errorf("get Device %s: %w", deviceName, getErr)
 		}
 
-		filtered := make([]devicesv1alpha1.DeviceWorkspaceAttachment, 0, len(dev.Spec.Attachments))
-		for _, att := range dev.Spec.Attachments {
-			if att.WorkspaceName != workspaceName {
-				filtered = append(filtered, att)
-			}
-		}
-
-		dev.Spec.Attachments = filtered
+		dev.Spec.Attachments = lo.Filter(dev.Spec.Attachments, func(att devicesv1alpha1.DeviceWorkspaceAttachment, _ int) bool {
+			return att.WorkspaceName != workspaceName
+		})
 
 		return kube.Update(ctx, &dev)
 	})

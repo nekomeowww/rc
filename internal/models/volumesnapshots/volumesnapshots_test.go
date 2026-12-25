@@ -34,7 +34,6 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/volumesnapshots"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -45,7 +44,6 @@ const (
 func TestVolumeSnapshotsLifecycle(t *testing.T) {
 	t.Parallel()
 
-	scheme := k8stest.NewScheme(t)
 	ws := &workspacesv1alpha1.Workspace{
 		Name:      testVolSnapWorkspace,
 		Namespace: testVolSnapNamespace,
@@ -53,7 +51,6 @@ func TestVolumeSnapshotsLifecycle(t *testing.T) {
 	}
 
 	cli := k8stest.NewFakeClient(t, ws)
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cli, reconcilex.WithLiveReader(cli), reconcilex.WithScheme(scheme)))
 
 	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	suspended1 := metav1.NewTime(t0)
@@ -66,7 +63,7 @@ func TestVolumeSnapshotsLifecycle(t *testing.T) {
 		volumesnapshots.WithSnapshotClassName("csi-snapclass"),
 	)
 	snap1.SetCreationTimestamp(metav1.NewTime(t0))
-	require.NoError(t, volumesnapshots.CreateOwned(session, ws, snap1))
+	require.NoError(t, volumesnapshots.CreateOwned(t.Context(), cli, ws, snap1))
 
 	t1 := t0.Add(time.Minute)
 	suspended2 := metav1.NewTime(t1)
@@ -79,7 +76,7 @@ func TestVolumeSnapshotsLifecycle(t *testing.T) {
 		volumesnapshots.WithSnapshotClassName("csi-snapclass"),
 	)
 	snap2.SetCreationTimestamp(metav1.NewTime(t1))
-	require.NoError(t, volumesnapshots.CreateOwned(session, ws, snap2))
+	require.NoError(t, volumesnapshots.CreateOwned(t.Context(), cli, ws, snap2))
 
 	t2 := t1.Add(time.Minute)
 	suspended3 := metav1.NewTime(t2)
@@ -92,14 +89,14 @@ func TestVolumeSnapshotsLifecycle(t *testing.T) {
 		volumesnapshots.WithSnapshotClassName("csi-snapclass"),
 	)
 	snap3.SetCreationTimestamp(metav1.NewTime(t2))
-	require.NoError(t, volumesnapshots.CreateOwned(session, ws, snap3))
+	require.NoError(t, volumesnapshots.CreateOwned(t.Context(), cli, ws, snap3))
 
 	for _, s := range []*unstructured.Unstructured{snap1, snap2, snap3} {
 		require.NoError(t, unstructured.SetNestedField(s.Object, true, "status", "readyToUse"))
 		require.NoError(t, cli.Update(t.Context(), s))
 	}
 
-	owned, err := volumesnapshots.ListOwnedLive(session, ws)
+	owned, err := volumesnapshots.ListOwnedLive(t.Context(), cli, ws)
 	require.NoError(t, err)
 	require.Len(t, owned, 3)
 
@@ -109,18 +106,18 @@ func TestVolumeSnapshotsLifecycle(t *testing.T) {
 	assert.True(t, volumesnapshots.IsReadyToUse(found))
 
 	// Prune keeping latest 2 while preserving snap1 (oldest) -> retains exact keepLatest=2 (snap1 + snap3).
-	require.NoError(t, volumesnapshots.PruneOldReady(session, owned, 2, snap1.GetName()))
+	require.NoError(t, volumesnapshots.PruneOldReady(t.Context(), cli, owned, 2, snap1.GetName()))
 
-	remaining, err := volumesnapshots.ListOwnedLive(session, ws)
+	remaining, err := volumesnapshots.ListOwnedLive(t.Context(), cli, ws)
 	require.NoError(t, err)
 	require.Len(t, remaining, 2)
 	assert.ElementsMatch(t, []string{snap1.GetName(), snap3.GetName()}, []string{remaining[0].GetName(), remaining[1].GetName()})
 
 	// DeleteAllOwned cleans up all remaining owned snapshots.
-	_, err = volumesnapshots.DeleteAllOwned(session, ws)
+	_, err = volumesnapshots.DeleteAllOwned(t.Context(), cli, cli, ws)
 	require.NoError(t, err)
 
-	afterDelete, err := volumesnapshots.ListOwnedLive(session, ws)
+	afterDelete, err := volumesnapshots.ListOwnedLive(t.Context(), cli, ws)
 	require.NoError(t, err)
 	assert.Empty(t, afterDelete)
 }
@@ -128,7 +125,6 @@ func TestVolumeSnapshotsLifecycle(t *testing.T) {
 func TestListOwnedLiveIgnoresMissingCRD(t *testing.T) {
 	t.Parallel()
 
-	scheme := k8stest.NewScheme(t)
 	ws := &workspacesv1alpha1.Workspace{
 		Name:      testVolSnapWorkspace,
 		Namespace: testVolSnapNamespace,
@@ -144,13 +140,11 @@ func TestListOwnedLiveIgnoresMissingCRD(t *testing.T) {
 		},
 	}).Build()
 
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cli, reconcilex.WithLiveReader(cli), reconcilex.WithScheme(scheme)))
-
-	snaps, err := volumesnapshots.ListOwnedLive(session, ws)
+	snaps, err := volumesnapshots.ListOwnedLive(t.Context(), cli, ws)
 	require.NoError(t, err)
 	assert.Empty(t, snaps)
 
-	done, err := volumesnapshots.DeleteAllOwned(session, ws)
+	done, err := volumesnapshots.DeleteAllOwned(t.Context(), cli, cli, ws)
 	require.NoError(t, err)
 	assert.True(t, done)
 }
@@ -209,8 +203,7 @@ func TestResolveSourceMode(t *testing.T) {
 	}, "spec", "volumeSnapshotRef"))
 	require.NoError(t, unstructured.SetNestedField(content.Object, "Block", "spec", "sourceVolumeMode"))
 	cli := k8stest.NewFakeClient(t, ws, snap, content)
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cli, reconcilex.WithLiveReader(cli)))
-	mode, err := volumesnapshots.ResolveSourceMode(session, ws, snap.GetName())
+	mode, err := volumesnapshots.ResolveSourceMode(t.Context(), cli, ws, snap.GetName())
 	require.NoError(t, err)
 	assert.Equal(t, corev1.PersistentVolumeBlock, mode)
 
@@ -218,6 +211,6 @@ func TestResolveSourceMode(t *testing.T) {
 	require.NoError(t, unstructured.SetNestedField(content.Object, "previous", "spec", "volumeSnapshotRef", "uid"))
 	require.NoError(t, cli.Update(t.Context(), content))
 
-	_, err = volumesnapshots.ResolveSourceMode(session, ws, snap.GetName())
+	_, err = volumesnapshots.ResolveSourceMode(t.Context(), cli, ws, snap.GetName())
 	require.ErrorContains(t, err, "binding does not match")
 }

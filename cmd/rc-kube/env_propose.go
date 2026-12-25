@@ -37,8 +37,8 @@ import (
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
 	"github.com/nekomeowww/rc/enva/pkg/fsproposal"
-	"github.com/nekomeowww/rc/internal/execution"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/rckube/editsession"
 )
 
 const (
@@ -64,7 +64,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "propose",
 		Short: "Propose an EnvSpec from the files this edit session changed",
-		Long: "Compare the files of this edit session with the baseline that rc-kube serve --edit-session took when " +
+		Long: "Compare the files of this edit session with the baseline that rc-kube run --container=rc-kube --edit-session took when " +
 			"it started, and propose how the current EnvSpec changes to stand for them: manifests that the toolchain " +
 			"detection of repositories recognizes become declarations, such as a pixi overlay from pixi.toml or the " +
 			"tools of a mise.toml, other changed text files become inline files, and the rest is listed as not " +
@@ -89,21 +89,21 @@ func newEnvProposeCommand(root string) *cobra.Command {
 				}
 			}
 
-			prefix := os.Getenv(execution.PrefixVariable)
+			prefix := os.Getenv(processwire.PrefixVariable)
 
-			baseline, err := runtime.ReadRootSnapshot(baselineFile)
+			baseline, err := editsession.ReadRootSnapshot(baselineFile)
 			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube serve --%s",
-					baselineFile, execution.EditSessionFlag)
+				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube run --container=rc-kube --%s",
+					baselineFile, processwire.EditSessionFlag)
 			}
 
 			if err != nil {
 				return err
 			}
 
-			tracking := runtime.NewSessionTracking(underRoot(root, home),
-				runtime.WithTrackedPrefix(underRoot(root, prefix)),
-				runtime.WithIgnorePatterns(ignore...),
+			tracking := editsession.NewSessionTracking(underRoot(root, home),
+				editsession.WithTrackedPrefix(underRoot(root, prefix)),
+				editsession.WithIgnorePatterns(ignore...),
 			)
 
 			session, err := tracking.ComputeChanges(baseline)
@@ -141,10 +141,10 @@ func newEnvProposeCommand(root string) *cobra.Command {
 					listed += fmt.Sprintf(" and %d more", more)
 				}
 
-				warnings = append(warnings, fmt.Sprintf("could not read %s, so what the session changed there is unknown", listed))
+				warnings = append(warnings, "could not read "+listed+", so what the session changed there is unknown")
 			}
 
-			return json.NewEncoder(command.OutOrStdout()).Encode(execution.EnvironmentProposal{
+			return json.NewEncoder(command.OutOrStdout()).Encode(processwire.EnvironmentProposal{
 				Spec:         proposal.Spec,
 				Entries:      proposal.Entries,
 				Declarations: proposal.Declarations,
@@ -154,7 +154,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 			})
 		},
 	}
-	command.Flags().StringVar(&baselineFile, "baseline", runtime.BaselineFile(), "Path to the snapshot taken when the edit session started")
+	command.Flags().StringVar(&baselineFile, "baseline", editsession.BaselineFile(), "Path to the snapshot taken when the edit session started")
 	command.Flags().StringVar(&currentFile, "current", "", "Path to the current EnvSpec as YAML or JSON, or - for standard input")
 	command.Flags().StringVar(&baseImage, "base-image", "", "Base image of the EnvSpec proposed without --current")
 	command.Flags().StringVar(&home, "home", "", "Home directory of the edit session (default the home directory)")

@@ -10,9 +10,11 @@ words:
   - apimeta
   - applyconfigurations
   - appsv1
+  - archiveobj
   - Automount
   - ayaka
   - batchv1
+  - blockmount
   - Burstable
   - cfval
   - clientset
@@ -20,7 +22,13 @@ words:
   - controllerutil
   - coordinationv1
   - corev1
+  - credentialclient
+  - dataplane
+  - deviceserver
+  - editsession
   - envd
+  - envdserver
+  - execdserver
   - execrepository
   - executorlease
   - finalizer
@@ -30,6 +38,7 @@ words:
   - gvisor
   - importcredential
   - k8sconditions
+  - k8spodspec
   - Karpenter
   - kata
   - kopia
@@ -40,6 +49,7 @@ words:
   - metav1
   - metricdata
   - musttag
+  - needyobj
   - nekomeowww
   - nestif
   - nilerr
@@ -50,18 +60,20 @@ words:
   - podresize
   - podvolume
   - portforward
-  - processruntime
+  - processwire
   - PVCRW
   - rbacv1
   - rcctl
   - rcplatform
+  - rcshell
+  - rcsupervisor
   - reconcilex
   - regcred
   - repositoriesv1alpha1
   - repositoryaccess
+  - repositoryclient
   - repositoryexec
   - repositoryexecs
-  - repositoryservice
   - repositorysyncs
   - resourceclaimtemplates
   - resourcev1
@@ -76,6 +88,7 @@ words:
   - serviceaccounts
   - spiffe
   - SPIFFEID
+  - sshserver
   - stderrors
   - storagearchive
   - storageclasses
@@ -88,9 +101,11 @@ words:
   - Tolerations
   - topolvm
   - utilrand
+  - volumeaccess
   - volumeclaim
   - warmpool
   - workspaceadmission
+  - workspaceclient
   - workspaceenvironments
   - workspaceexecs
   - workspacemodel
@@ -98,6 +113,7 @@ words:
   - workspacesv1alpha1
   - workspacewarmpools
   - Worktree
+  - worktreeobj
   - worktrees
   - devicesv1alpha1
   - devicev1alpha1

@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -181,10 +182,7 @@ func (c *DriverConfig) Validate(fldPath *field.Path) field.ErrorList {
 
 	kinds := c.activeKinds()
 	if len(kinds) > 1 {
-		names := make([]string, len(kinds))
-		for i, k := range kinds {
-			names[i] = string(k)
-		}
+		names := lo.Map(kinds, func(k DriverKind, _ int) string { return string(k) })
 
 		errs = append(errs, field.Invalid(
 			fldPath,

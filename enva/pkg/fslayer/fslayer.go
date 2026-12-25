@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/exp/collection/set"
 )
 
 // Options selects the tree to record.
@@ -52,7 +54,7 @@ func (s *Snapshot) Len() int {
 func Empty(root string) *Snapshot {
 	return &Snapshot{
 		root:    filepath.Clean(root),
-		entries: map[string]entry{},
+		entries: make(map[string]entry),
 	}
 }
 
@@ -60,17 +62,17 @@ func Empty(root string) *Snapshot {
 func Take(opts Options) (*Snapshot, error) {
 	root := filepath.Clean(opts.Root)
 
-	skip := make(map[string]struct{}, len(opts.Skip))
+	skip := make(set.Set[string], len(opts.Skip))
 
 	for _, p := range opts.Skip {
 		if rel := relPath(p); rel != "" {
-			skip[rel] = struct{}{}
+			skip.Insert(rel)
 		}
 	}
 
 	snap := &Snapshot{
 		root:    root,
-		entries: map[string]entry{},
+		entries: make(map[string]entry),
 	}
 
 	err := filepath.WalkDir(root, func(curPath string, dirEntry fs.DirEntry, err error) error {
@@ -93,7 +95,7 @@ func Take(opts Options) (*Snapshot, error) {
 		}
 
 		rel = filepath.ToSlash(rel)
-		if _, ok := skip[rel]; ok {
+		if skip.Contains(rel) {
 			if dirEntry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -207,11 +209,11 @@ func Diff(before, after *Snapshot) []Change {
 		}
 	}
 
-	deleted := map[string]struct{}{}
+	deleted := make(set.Set[string])
 
 	for p := range before.entries {
 		if _, ok := after.entries[p]; !ok {
-			deleted[p] = struct{}{}
+			deleted.Insert(p)
 		}
 	}
 
@@ -237,9 +239,9 @@ func compareChanges(a, b Change) int {
 
 // coveredByAncestor reports whether removing p is already implied by an
 // ancestor that was deleted or replaced by a non-directory.
-func coveredByAncestor(p string, deleted map[string]struct{}, after *Snapshot) bool {
+func coveredByAncestor(p string, deleted set.Set[string], after *Snapshot) bool {
 	for anc := path.Dir(p); anc != "." && anc != "/"; anc = path.Dir(anc) {
-		if _, ok := deleted[anc]; ok {
+		if deleted.Contains(anc) {
 			return true
 		}
 

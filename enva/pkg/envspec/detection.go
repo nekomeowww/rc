@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nekomeowww/rc/enva/pkg/detect"
+	"golang.org/x/exp/collection/set"
 )
 
 // NewFromDetection builds a valid EnvSpec v1 from toolchain detection
@@ -142,7 +143,7 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 	}
 
 	tools := make(map[string]string)
-	seen := make(map[string]bool)
+	seen := make(set.Set[string])
 
 	for _, res := range results.FilterByGroup(detect.GroupTool) {
 		// A tool is ignored because the default environment of an overlay
@@ -163,11 +164,11 @@ func NewFromDetection(results detect.Results, opts ...Option) (*EnvSpec, error) 
 			key = res.Name
 		}
 
-		if seen[key] {
+		if seen.Contains(key) {
 			continue
 		}
 
-		seen[key] = true
+		seen.Insert(key)
 
 		if source, ok := plugins[res.Name]; ok {
 			omitted = append(omitted, Omission{

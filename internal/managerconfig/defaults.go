@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"cel.dev/cel-go/cel"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -50,16 +51,16 @@ type RuleMatcher struct {
 	compiledWhen cel.Program `json:"-"`
 }
 
-func (m RuleMatcher) validate(fldPath *field.Path, names map[string]struct{}) field.ErrorList {
+func (m RuleMatcher) validate(fldPath *field.Path, names set.Set[string]) field.ErrorList {
 	var errs field.ErrorList
 
 	if constraints.Var(m.Name, "notblank") != nil {
 		errs = append(errs, field.Required(fldPath.Child("name"), "rule name is required"))
-	} else if _, duplicate := names[m.Name]; duplicate {
+	} else if names.Contains(m.Name) {
 		errs = append(errs, field.Duplicate(fldPath.Child("name"), m.Name))
 	}
 
-	names[m.Name] = struct{}{}
+	names.Insert(m.Name)
 
 	if constraints.Var(m.Percentage, "omitempty,gte=0,lte=100") != nil {
 		errs = append(errs, field.Invalid(fldPath.Child("percentage"), *m.Percentage, "must be between 0 and 100"))
@@ -122,13 +123,13 @@ func (m RuleMatcher) matches(ctx EvalContext) bool {
 	}
 
 	for k, want := range m.MatchLabels {
-		if ctx.Labels[k] != want {
+		if got, ok := ctx.Labels[k]; !ok || got != want {
 			return false
 		}
 	}
 
 	for k, want := range m.MatchAnnotations {
-		if ctx.Annotations[k] != want {
+		if got, ok := ctx.Annotations[k]; !ok || got != want {
 			return false
 		}
 	}
@@ -280,7 +281,7 @@ func (c DefaultsConfig) validate(fldPath *field.Path, dockerCfg DockerConfig) fi
 	errs = append(errs, c.Workspace.validate(fldPath.Child("workspace"), dockerCfg)...)
 	errs = append(errs, c.Env.validate(fldPath.Child("env"))...)
 
-	names := make(map[string]struct{}, len(c.Rules))
+	names := make(set.Set[string], len(c.Rules))
 	for i, rule := range c.Rules {
 		rulePath := fldPath.Child("rules").Index(i)
 		errs = append(errs, rule.validate(rulePath, names)...)

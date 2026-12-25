@@ -14,143 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package reconcilex provides generic Kubernetes controller-runtime reconciliation
-// primitives (conflict-retrying status patching, finalizer guards, and declarative
-// controller registration) free of project-specific CRD coupling.
 package reconcilex
 
 import (
-	"context"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
-
-// PatchOption configures PatchStatusOnConflict.
-type PatchOption func(*patchConfig)
-
-type patchConfig struct {
-	optimisticLock bool
-}
-
-// WithOptimisticLock attaches resourceVersion optimistic locking to the status
-// merge patch so stale concurrent writers retry on conflict.
-func WithOptimisticLock() PatchOption {
-	return func(cfg *patchConfig) {
-		cfg.optimisticLock = true
-	}
-}
-
-// PatchStatusOnConflict fetches key with reader, applies mutate inside a
-// retry.RetryOnConflict loop, and patches the status subresource only when
-// mutate reports changed == true. NotFound errors on Get or Patch are ignored.
-func PatchStatusOnConflict[T client.Object](
-	ctx context.Context,
-	reader client.Reader,
-	statusWriter client.SubResourceWriter,
-	key client.ObjectKey,
-	newObject func() T,
-	mutate func(current T) (bool, error),
-	opts ...PatchOption,
-) error {
-	var cfg patchConfig
-
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := newObject()
-
-		err := reader.Get(ctx, key, current)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		before, ok := current.DeepCopyObject().(T)
-		if !ok {
-			return fmt.Errorf("deep copy %T for status patch", current)
-		}
-
-		changed, err := mutate(current)
-		if err != nil {
-			return err
-		}
-
-		if !changed {
-			return nil
-		}
-
-		var patch client.Patch
-		if cfg.optimisticLock {
-			patch = client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-		} else {
-			patch = client.MergeFrom(before)
-		}
-
-		err = statusWriter.Patch(ctx, current, patch)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("patch status for %s: %w", key, err)
-	}
-
-	return nil
-}
-
-// EnsureFinalizer adds finalizer to obj and patches metadata when it is not
-// already present. It returns true when the finalizer was added.
-func EnsureFinalizer(ctx context.Context, kubeClient client.Client, obj client.Object, finalizer string) (bool, error) {
-	if controllerutil.ContainsFinalizer(obj, finalizer) {
-		return false, nil
-	}
-
-	before, ok := obj.DeepCopyObject().(client.Object)
-	if !ok {
-		return false, fmt.Errorf("deep copy %T for finalizer add", obj)
-	}
-
-	controllerutil.AddFinalizer(obj, finalizer)
-
-	err := kubeClient.Patch(ctx, obj, client.MergeFrom(before))
-	if err != nil {
-		return false, fmt.Errorf("add finalizer %q on %s/%s: %w", finalizer, obj.GetNamespace(), obj.GetName(), err)
-	}
-
-	return true, nil
-}
-
-// RemoveFinalizer removes finalizer from obj and patches metadata when present.
-// It returns true when the finalizer was removed.
-func RemoveFinalizer(ctx context.Context, kubeClient client.Client, obj client.Object, finalizer string) (bool, error) {
-	if !controllerutil.ContainsFinalizer(obj, finalizer) {
-		return false, nil
-	}
-
-	before, ok := obj.DeepCopyObject().(client.Object)
-	if !ok {
-		return false, fmt.Errorf("deep copy %T for finalizer remove", obj)
-	}
-
-	controllerutil.RemoveFinalizer(obj, finalizer)
-
-	err := kubeClient.Patch(ctx, obj, client.MergeFrom(before))
-	if err != nil {
-		return false, fmt.Errorf("remove finalizer %q on %s/%s: %w", finalizer, obj.GetNamespace(), obj.GetName(), err)
-	}
-
-	return true, nil
-}
 
 // Registration describes a named controller that can register itself with a Manager.
 type Registration struct {

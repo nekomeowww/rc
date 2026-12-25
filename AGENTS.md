@@ -7,18 +7,37 @@
 cmd/rc-manager/*               Manager entry & CLI flags (registers controllers/webhooks + data-plane-gateway)
 cmd/rc-kube/*                  In-Pod runtime daemon entry & subcommands
 cmd/rcctl/main.go              CLI entry
-apis/<group>/<version>/*       CRD schemas (+kubebuilder markers) & generated SDKs
-pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (conditions, holdset, volumeclaim)
-internal/controllers/*         Control plane reconcilers (configs, repositories, workspaces, needy)
+apis/kubernetes/<group>/<version>/*  CRD schemas (+kubebuilder markers) & generated SDKs
+apis/metadata/*.yaml           Label and annotation registry (generates apis/kubernetes/metadata)
+pkg/k8s/*                      Native Kubernetes / controller-runtime primitives (reconcilex, conditions, holdset, volumeclaim)
+internal/controllers/*         Control plane reconcilers (configs, devices, repositories, workspaces, needy), built on pkg/k8s/reconcilex
 internal/objects/*             Domain object logic & lifecycle helpers scoped by API group and object
-internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (Session-backed)
-internal/datad/*               Data Plane Gateway (manager) and sandbox protocol servers (rc-kube)
-internal/runtime/*             Pod spec builders & in-pod daemon runtime (platform, native, rckube, osprocess)
-internal/rcctl/*               rcctl CLI commands, cluster plumbing, and client wrappers
-internal/worktrees/*           Merged Worktree ownership, bootstrap, and clone storage planning
-internal/execution/*           Workspace execution runtime, activation, and service specs
+  repositories/volumeaccess    Repository volume access gate (hold set on a labeled Lease)
+  repositories/worktree        Worktree ownership, mount access hold set, bootstrap, and clone storage planning
+  workspaces/archive           Workspace storage archive planning; s3archive holds the only AWS SDK client
+  workspaces/needy             needy Actor daemon, bridge, and runner specs and daemon demand
+internal/models/*              Stateless role-based Kubernetes data access, getters, and builders (controller-runtime clients)
+internal/managerconfig/*       Manager configuration store, layering, and per-workload resolution
+internal/common/*              Wire contract shared by rc-manager, rc-kube, and rcctl: types, constants, pure encode/decode
+  podlayout                    rc-kube filesystem and endpoint layout per GOOS
+  podmanifest                  Ports, paths, and subcommand names the manager writes into Pods and rc-kube reads
+  lifecycle                    Lifecycle action wire form
+  process                      Process, activation, environment, and service wire types (alias processwire)
+internal/rckube/*              Everything rc-kube runs in the Pod
+  supervisor                   Process Supervisor, control socket, history, services (alias rcsupervisor)
+  module                       Module host (Runner), Registration, Probes, and Claims for rc-kube Modules
+  dockerd, gpucdi              The docker Module (dockerd supervision, lazy socket) and the gpu-cdi Module
+  actions, blockmount, editsession, install, osprocess, shell   Leaf helpers of rc-kube subcommands
+internal/datad/*               Data plane
+  gateway                      Manager-side Data Plane Gateway
+  sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane   Pod-side servers in rc-kube and their wiring
+internal/k8s/*                 Manager-side and rcctl Kubernetes code that knows the rc wire contract
+  podspec                      Pod rendering and OS placement (features/blockmount: Block volume wiring)
+  podexec                      Pod exec client of the rc-kube process bridge
+internal/rcctl/*               rcctl: commands/<noun> command groups, cli shared helpers, client/<noun> client wrappers, cluster, kubeconfig, progress, audit
+internal/version/*             Build version, set with -ldflags -X in the image Dockerfiles
 internal/metrics/*             Manager-only OpenTelemetry metrics
-internal/testutil/*            Shared unit-test fixtures (k8stest scheme & fake client)
+internal/testutil/*            Shared unit-test fixtures (k8stest scheme, fake client, call counters)
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
 config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
 config/samples/*               Example CRs (edit these)
@@ -27,10 +46,12 @@ PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 ```
 
 **Package naming across the three internal tiers:**
-- `internal/controllers/<group>/<obj>` uses `package <obj>ctrl` (for example `workspacectrl`, `environmentctrl`, `execctrl`, `warmpoolctrl`) so callers import controllers without ad-hoc aliases and exported reconciler names do not stutter.
-- `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `deviceobj`, `repoobj`, and `workspaceobj`.
-- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
-- `internal/models/<objs>` uses plural `package <objs>` (for example `package homeclaims`, `package runtimepods`) for stateless Kubernetes data access and builders.
+- `internal/controllers/<group>/<obj>` uses `package <obj>ctrl` (for example `workspacectrl`, `environmentctrl`, `execctrl`, `warmpoolctrl`, `worktreectrl`) so callers import controllers without ad-hoc aliases and exported reconciler names do not stutter. Helpers shared by the controllers of one group live next to them under a plain name (for example `internal/controllers/repositories/oneshot` and `repoindex`).
+- File names in `internal/controllers/<group>/<obj>` follow "Controller package layout" in `CONTRIBUTING.md`: the standard files `controller.go`, `pass.go`, `watches.go`, `metrics.go`, `finalizer.go`, and `doc.go`, and `${mechanism}_${part}.go` for everything else.
+- `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `configobj`, `deviceobj`, `repoobj`, and `workspaceobj`.
+- `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`, `package runtimedefinition`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
+- `internal/models/<objs>` uses plural `package <objs>` (for example `package homepvcs`, `package runtimepods`) for stateless Kubernetes data access and builders. Model functions take a cached `client.Client` and, only where a read must bypass the cache, a live `client.Reader`; they never import `objects`, `controllers`, or a sibling model (`test/arch/boundaries_test.go`).
+- **Process zones.** Every package belongs to one zone by path: `common` (`internal/common`, `internal/version`), `rckube`, Pod-side `datad`, manager-side `datad/gateway`, `k8s`, domain (`controllers`, `objects`, `models`, `managerconfig`, `metrics`), `rcctl`, and public (`pkg`, `apis`). `common` imports only `common` and public packages and holds no process, network, or Kubernetes client code; `rckube` imports only `common` and public packages; Pod-side `datad` adds `rckube`; `k8s` imports only `common`, `k8s`, and public packages; domain packages never import `rckube`, `datad`, or `rcctl`; rcctl may import `objects` but not controllers, models, or the manager configuration; rc-kube links only `common`, `rckube`, Pod-side `datad`, and public packages. `test/arch/boundaries_test.go` holds the zones, rules, and exceptions as data and runs in `make lint`; a new top-level `internal/` directory needs a zone there, and an exception needs a reason.
 
 **Multi-group layout** (for projects with multiple API groups):
 ```
@@ -58,13 +79,25 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | --- | --- | --- |
 | `pkg/apierrors` | Protocol-agnostic canonical `*apierrors.Error` (HTTP status, canonical `Code`, headers, cause wrapping) | Returning structured API errors before protocol-specific serialization |
 | `pkg/cdi/dind/nvidia` | Zero-CGo CNCF CDI spec generator for NVIDIA GPUs and HAMi-core vGPU propagation inside DinD sidecars | Generating `/etc/cdi/nvidia.yaml` for nested Docker containers |
+| `pkg/cliargs` | Stdlib-only GNU-style command line builder that always renders `--name=value`, and `Lookup` that reads a flag value back in either pflag form | Rendering or reading the rc-kube (or another cobra/pflag) command lines of Pod specs and Pod exec |
 | `pkg/tlsmux` | Stdlib-only TLS termination, ALPN fast-path, `PeekedConn` byte-prefix routing, `ChanListener`, and `WithHTTPFallback` | Multiplexing multiple protocols (for example SSH + HTTPS) on one TLS port |
 | `pkg/echox` | Generic Echo v5 `Response` interface (`JSON[T]`, `NoContent`, `Bytes`), `Wrap` / `WrapWithErrorMapper`, and `Register` route/mux collector | Writing Echo v5 handlers or mounting Echo + ConnectRPC / `http.Handler` routes cleanly |
+| `pkg/opshttp` | Operational HTTP server for `/healthz`, `/debug/pprof/`, and `/metrics` on a dedicated listener | Serving probes and diagnostics without exec probes or sharing the data plane listener |
+| `pkg/blockdev` | ext4 format, mount, resize, and unmount helpers for raw Block PVC devices | Preparing a Block volume filesystem inside a Pod or microVM |
 | `pkg/syncx` | `Semaphore`, close-safe `Queue[T]`, and singleflight-coalesced `Poller[T]` | Limiting concurrency, bridging close-safe queues, or coalescing readiness polling |
 | `pkg/envd` | E2B `envd` wire constants, REST payload types, `NewErrorFromAPIError`, signed file URL helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing E2B `envd` requests |
 | `pkg/execd` | OpenSandbox `execd` wire constants, SSE/command/file payload types, `NewErrorFromAPIError`, glob helpers, and `IsSimilarToHTTPRequest` heuristic | Implementing or routing OpenSandbox `execd` requests |
 | `pkg/sshproto` | Shared mTLS SSH Data Plane constants (`DefaultPort`, `ProtocolALPN`, `ErrUnauthorized`) and OpenSSH host/authorized-key helpers | Sharing SSH wire constants and key helpers between Gateway and in-Pod SSH server |
-| `pkg/k8s/conditions` | Pure Kubernetes `metav1.Condition` helpers | Reading/updating status conditions without `rc` CRD coupling |
+| `pkg/aws` | S3 archive client: prefix-scoped STS credentials and prefix deletion | Only through `internal/objects/workspaces/archive/s3archive`, so binaries other than the manager do not link the AWS SDK |
+| `pkg/cfval` | Typed configuration values that keep their origin (default, explicit, observed), plus the `cfvalgen` generator | Layering configuration and reporting where a value came from |
+| `pkg/metadatagen` | Loads the `apis/metadata` label and annotation registry and generates Go constants, catalogs, and Markdown reference docs | Adding or changing a label or annotation (`make generate`) |
+| `pkg/pki/zerotrust` | Provider-agnostic workload identity mTLS abstractions and reloading external TLS configs | Serving or dialing mTLS between the Gateway and workloads |
+| `pkg/ratelimit` | Bandwidth limiters, throttled writers, and client IP extraction | Throttling streamed transfers |
+| `pkg/telemetry` | OpenTelemetry SDK bootstrap, environment configuration, and W3C `traceparent` helpers | Starting tracing or propagating trace context |
+| `pkg/k8s/reconcilex` | Phase-table reconciler: condition sets, one status write per pass, expectations, watch indexes, `RequeueAt` deadlines | Writing or changing any controller (see "Reconcile Rules" below) |
+| `pkg/k8s/conditions` | Pure Kubernetes `metav1.Condition` helpers and `BlockedError` (`Block`, `BlockFor`, `AsBlockedError`) | Reading/updating status conditions, or reporting a blocking condition from a domain helper, without `rc` CRD coupling |
+| `pkg/k8s/devicedef` | Device driver configurations, endpoint declarations, ImageVolume assets, and form factors as `oneof`-compatible unions | Modeling DeviceDefinitions without CRD coupling |
+| `pkg/k8s/podspec` | Pure Kubernetes builders for PodSpecs, Jobs, volume and device attachments, and security audits | Building Pods or Jobs without CRD coupling |
 | `pkg/k8s/holdset` | Annotation-backed CAS holder sets and irreversible deletion fences | Serializing shared K8s object admission against deletion |
 | `pkg/k8s/k8sutils` | Pure Kubernetes DNS-1123 name formatting (`FormatDNS1123With`, `FormatDNS1123WithSuffix`) and generic `DeepCopySlice` | Truncating/normalizing K8s names or deep-copying K8s struct slices |
 | `pkg/k8s/podresize` | Pure Kubernetes Pod in-place resize and container QoS helpers | Comparing, applying, or classifying resizable vs non-resizable Pod resources |
@@ -77,20 +110,24 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/output` | CLI structured output formatting (tables, JSON, YAML) | Rendering `rcctl` CLI command output |
 | `pkg/utils/digest` | Deterministic canonical-JSON SHA-256 helpers (`SHA256JSON`, `SHA256JSONHex`, `SHA256JSONHexPrefix`) | Hashing specs or topologies without hand-rolled `json.Marshal` + `sha256` |
 | `pkg/utils/humantime` | Human-readable duration/time formatting | Formatting durations in CLI output and logs |
+| `pkg/utils/yamlx` | Sorted, stable YAML marshaling of named entries | Writing YAML that diffs cleanly |
 
-## Environment Builder Module (`envbuild/`)
+## Environment Builder Module (`enva/`)
 
-`envbuild/` is a separate Go module (`github.com/nekomeowww/rc/envbuild`) that builds EnvSpecs in place and is meant to leave this repository as its own project. Keep it self-contained: it must not import anything from rc. rc requires it through a `replace` directive in `go.mod` and the root `go.work`; run `make fmt vet test lint`, which cover both modules (`./...` in one module never reaches the other).
+`enva/` is a separate Go module (`github.com/nekomeowww/rc/enva`) that detects, plans, builds, and activates Workspace environments (EnvSpecs) and is meant to leave this repository as its own project. Keep it self-contained: it must not import anything from rc. rc requires it through a `replace` directive in `go.mod` and the root `go.work`; run `make fmt vet test lint`, which cover both modules (`GO_MODULES` in the `Makefile`; `./...` in one module never reaches the other). Its commands run inside `rc-kube` (`rc-kube env ...` and the `enva` subcommands in `cmd/rc-kube/`); `enva/` has no `cmd/` of its own.
 
 | Package | Responsibility |
 | --- | --- |
-| `envbuild/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import, repository detection, build keys |
-| `envbuild/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer (whiteouts, hardlinks, xattrs, mount point skipping) |
-| `envbuild/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
-| `envbuild/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
-| `envbuild/pkg/registry` | Registry client and appending a layer to a base image |
-| `envbuild/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
-| `envbuild/cmd/envbuild` | The `envbuild` binary run by WorkspaceSetupJob Pods (image `images/envbuild`) |
+| `enva/pkg/envspec` | EnvSpec schema, validation, devcontainer.json import (`NewFromDevcontainer`), build keys |
+| `enva/pkg/devcontainer` | Dev Container configuration model |
+| `enva/pkg/detect`, `enva/pkg/toolchains` | Toolchain detectors and running them over a repository |
+| `enva/pkg/plan`, `enva/pkg/install`, `enva/pkg/activation` | What a repository installs, installing each unit, and how a shell activates it |
+| `enva/pkg/builder` | The prepare, run, and publish stages, step planning, overlays, secret redaction |
+| `enva/pkg/fslayer` | Root filesystem snapshot, diff, and OCI layer writer |
+| `enva/pkg/feature` | Dev Container Feature fetching, validation, ordering, extraction |
+| `enva/pkg/registry` | OCI registry reads and pushes |
+| `enva/pkg/report` | BuildResult, progress events, and the termination log the controller reads |
+| `enva/pkg/fsproposal` | Proposing an EnvSpec from the files an edit session changed |
 
 ## Critical Rules
 
@@ -274,6 +311,20 @@ kubectl logs -n <project>-system deployment/<project>-controller-manager -c mana
 - **Watch secondary resources**: Use `.Owns()` or `.Watches()`, not just `RequeueAfter`
 - **Finalizers**: Clean up external resources (buckets, VMs, DNS entries)
 
+### Reconcile Rules
+
+Every rc controller runs on `pkg/k8s/reconcilex`. The rules come from [ADR 0017](docs/adr/0017-reconcile-with-watches-cache-and-one-status-write.md); the [reconcilex README](pkg/k8s/reconcilex/README.md) shows how to write a controller.
+
+- **Phase tables.** A controller declares its condition set and a phase table. Each phase owns at most one condition; `Observe` reads, `Act` writes and runs only when its `Needs` are healthy. `Ready` is derived, never owned.
+- **One status write per pass.** Phases change `pass.Object().Status` in memory; the reconciler writes status once at the end. Use `WriteAhead` only when a later act must not happen before the status is stored.
+- **Watches, not polls.** Wake a controller with `Owns`, `Watches`, and field indexes on what it reads. Do not return `RequeueAfter` to check again later.
+- **A `NOTICE:` on every `RequeueAt`.** `RequeueAt` is for a real deadline (a timeout, retention, a backoff) that no watch can report. The comment says why no watch covers it.
+- **Cached reads by default; uncached reads only before an irreversible act** (deleting storage, admitting a consumer, releasing a holder), each with a `NOTICE:`. Read your own writes through the `Pass` (`Get`, `List`), which overlays expectations on the cache.
+- **A `NOTICE:` at the call, not only on the constant.** A backoff or admission retry that calls `RequeueAt` is still a deadline and needs its own `NOTICE:`. A missing one is the most frequent `k8s/watch-cache-exceptions` finding.
+- **Check ownership of a child found by name.** Before a phase uses a child's status or runs a command in it, check `metav1.IsControlledBy`, as `Pass.Create` callers already do before a delete.
+- **Do not shadow `runtime` or `pod`.** No package or import alias named `runtime` or `pod` (ADR 0017); name the package or alias after what it models, such as `rckube` or `workspacepod`.
+- **Domain helpers take plain clients.** `internal/objects` and `internal/models` take `client.Client` and `client.Reader`, and report a blocking condition with `conditions.BlockedError`.
+
 ### Logging
 
 **Follow Kubernetes logging message style guidelines:**
@@ -415,6 +466,9 @@ Skip lines that would only repeat the code. Do not add markers to code that is s
 ### Test Names and Regression Tests
 
 - Name a test function after the unit or behavior group (`TestPrepare`, `TestOverlayMountPath`), and put the specific case in `t.Run` subtest names or table entries written as short sentences (`"rejects a nested mount path"`). Avoid test function names that are whole sentences.
+- Put every unit test of `x.go` in one `x_test.go` in the same directory, and its envtest tests in `x_integration_test.go`. Do not split a source file's tests into topic files; a test belongs to the file that holds the function or reconcile step it exercises, even when that file is in another package.
+- Besides those, a package may only have `suite_test.go`, `main_test.go`, one `helpers_test.go` (and `helpers_integration_test.go`), `example_test.go`, `export_test.go`, `doc_test.go`, and `x_<os>_test.go` (`unix`, `windows`, `linux`, `darwin`) for platform-specific tests of `x.go` or `x_<os>.go`. Test-only directories such as the e2e suites under `test/` may keep scenario files.
+- `make lint` runs `hack/check-test-layout.sh`, which fails on any other test file name. Add a file to its allowlist only with a comment that gives the reason.
 - For a bug, write the reproducing test first and watch it fail for the reported reason before you fix the code.
 - Above a regression test, record the root cause so the test still explains itself later:
 
@@ -459,7 +513,13 @@ Code also has to read top to bottom: a reader sees which options go in, what wor
 - **Options are data.** An `Option` only records a value. Work that can fail or does I/O (reading a file, building a transport, dialing) happens in the constructor or in the action that needs it and returns its error there. Do not store an error on the value for later methods to check.
 - **Methods are straight lines:** parse and validate, act, map the result, with early returns. Build a call's configuration once, in the constructor, instead of re-assembling it in a private helper on every call. Add a private helper only when it names a real concept or removes real duplication.
 - **Repeated mechanics get one utility.** Environment maps (merge, resolve, flatten to `KEY=value`), archive handling, and similar low-level work repeated across call sites belong in one named, tested helper, so domain code reads as domain steps.
-- **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, ordering, or error handling make it clearer.
+- **Use `github.com/samber/lo` for collection transforms** (`lo.Map`, `lo.Filter`, `lo.Keys`, `lo.Values`, `lo.GroupBy`, `lo.EveryBy`, `lo.Uniq`, `lo.FindOrElse`) when it states the intent better than a loop. Keep the loop when early returns, several outputs, ordering, or error handling make it clearer.
+- **A membership map is a set.** Use `set.Set[K]` from `golang.org/x/exp/collection/set` (`set.Of`, `set.Collect`, `Insert`, `Contains`, `Intersection`) for a `map[K]bool` or `map[K]struct{}` that only answers "is this key present?". A map whose values carry data stays a map.
+- **Build empty maps and slices with `make`.** Write `make(map[K]V)` and `make([]T, 0)`, not `map[K]V{}` or `[]T{}`. A literal with elements, a struct literal, and a deliberate `var x []T` nil slice are fine.
+- **No `fmt` for plain conversion.** When the only formatting is string concatenation or an integer, use `+`, `strconv.Itoa`, `strconv.FormatInt`, `strconv.Quote`, and `errors.New(...)`. Keep `fmt` for `%w`, `%v` of structs, `%x`, width, or precision.
+- **Trust your own constructors.** Do not nil-check a receiver or parameter that only the package's constructor can produce: a nil there is a programmer error and should panic. Nil checks stay for values that are nil by design (optional dependencies, a nil map meaning "none", API results) and where a nil would otherwise panic later on a hot path instead of at startup.
+
+`perfsprint` in `.golangci.yml` reports single-verb `fmt` calls. The `revive` `enforce-map-style` and `enforce-slice-style` rules are configured there but stay disabled until the existing empty literals are converted. The `design/go-*` alint rules review the rest.
 
 ### Kubernetes Struct Merging, Validation & Controller Planning
 

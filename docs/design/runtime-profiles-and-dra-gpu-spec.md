@@ -1,8 +1,28 @@
 # Specification: Runtime Definitions, Sysbox Unprivileged DinD, and Kubernetes DRA GPU
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
 - **Status**: Implemented (PRs #482–#486)
 - **Companion Design Doc**: [runtime-profiles-and-dra-gpu.md](runtime-profiles-and-dra-gpu.md)
 - **Target API Versions**: `configs.rc.ayaka.io/v1alpha1`, `workspaces.rc.ayaka.io/v1alpha1`, `config.rc.ayaka.io/v1alpha1`, `resource.k8s.io/v1`
+
+> **Migration notice (ADR 0016):** RuntimeDefinitions no longer stack.
+> Exactly one definition, the selecting one with the highest priority, applies
+> to a workload; a tie at the top fails resolution. Its Pod requirements
+> combine with the workload's by one rule per field, and conflicts fail
+> resolution. Manager config `docker.nodeSelector` and `docker.tolerations`
+> (and their flags) are removed; express them as a RuntimeDefinition. Resize
+> behavior comes only from Capabilities. See
+> [ADR 0016](../adr/0016-resolve-one-runtime-definition-per-workload.md).
+> The sections below describe the design before that decision.
 
 ---
 
@@ -154,7 +174,7 @@ func ComputePodClaimsHash(podClaims []corev1.PodResourceClaim) (string, error)
 
 - `NonResizableResources(req corev1.ResourceRequirements) corev1.ResourceRequirements` MUST deep-clone `req.Claims` onto the returned struct.
 - `ResizableOnlyResources(req corev1.ResourceRequirements) corev1.ResourceRequirements` continues to carry only `cpu` and `memory` (no `Claims`, since Kubernetes `pod.Spec.Resources` does not accept `Claims`).
-- `EqualResources` / resize diff checks MUST ignore `Claims` (claim changes are handled via topology hash Pod replacement, not `pods/resize`).
+- `EqualResources` / resize diff checks MUST ignore `Claims` (claim changes are handled via plan fingerprint Pod replacement, not `pods/resize`).
 
 ---
 

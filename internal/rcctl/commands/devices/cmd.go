@@ -26,14 +26,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/pkg/output"
 )
@@ -43,7 +45,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 	cmd := &cobra.Command{
 		Use:     "devices",
 		Aliases: []string{"device"},
-		GroupID: command.DevicesGroup,
+		GroupID: cli.DevicesGroup,
 		Short:   "Manage virtual and physical Devices",
 		Example: `  # Discover cluster-supported device profiles
   rcctl devices list-possible
@@ -136,10 +138,9 @@ func runListPossible(ctx context.Context, kube client.Client, outOpts output.Opt
 			osLabel += " (" + def.Spec.OS.Build + ")"
 		}
 
-		epNames := make([]string, 0, len(def.Spec.Endpoints))
-		for _, ep := range def.Spec.Endpoints {
-			epNames = append(epNames, fmt.Sprintf("%s:%d", ep.Name, ep.Port))
-		}
+		epNames := lo.Map(def.Spec.Endpoints, func(ep devicedef.EndpointSpec, _ int) string {
+			return fmt.Sprintf("%s:%d", ep.Name, ep.Port)
+		})
 
 		rows = append(rows, []any{
 			def.Name,
@@ -292,7 +293,7 @@ func runListDevices(
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(
+	return cli.NewGetCommand(
 		kubeconfigFlags,
 		"Device",
 		func() *devicesv1alpha1.Device {
@@ -346,6 +347,12 @@ func deviceDetailFields(dev *devicesv1alpha1.Device) []output.Field {
 		},
 	}
 
+	fields = append(fields, cli.ResolvedRuntimeFields(
+		dev.Status.Runtime,
+		apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionRuntimeResolved),
+		apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionOutdated),
+	)...)
+
 	if cond := apimeta.FindStatusCondition(dev.Status.Conditions, devicesv1alpha1.DeviceConditionReady); cond != nil {
 		val := string(cond.Status)
 		if cond.Reason != "" {
@@ -373,21 +380,15 @@ func deviceWorkspaceNames(dev *devicesv1alpha1.Device) []string {
 		return dev.Status.AttachedWorkspaces
 	}
 
-	names := make([]string, 0, len(dev.Spec.Attachments))
-	for _, att := range dev.Spec.Attachments {
-		if att.WorkspaceName != "" {
-			names = append(names, att.WorkspaceName)
-		}
-	}
-
-	return names
+	return lo.FilterMap(dev.Spec.Attachments, func(att devicesv1alpha1.DeviceWorkspaceAttachment, _ int) (string, bool) {
+		return att.WorkspaceName, att.WorkspaceName != ""
+	})
 }
 
 func formatEndpointStatusList(endpoints []devicesv1alpha1.DeviceEndpointStatus) string {
-	parts := make([]string, 0, len(endpoints))
-	for _, ep := range endpoints {
-		parts = append(parts, ep.Name+":"+strconv.Itoa(int(ep.Port)))
-	}
+	parts := lo.Map(endpoints, func(ep devicesv1alpha1.DeviceEndpointStatus, _ int) string {
+		return ep.Name + ":" + strconv.Itoa(int(ep.Port))
+	})
 
 	return strings.Join(parts, ",")
 }

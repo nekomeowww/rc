@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -21,7 +23,7 @@ type graph struct {
 // newGraph indexes UID-qualified references once so large execution histories
 // do not require repeated full-inventory walks for every candidate.
 func newGraph(inventory Inventory) graph {
-	g := graph{resources: inventory.Resources, byKey: make(map[string]Resource, len(inventory.Resources)), incomingRefs: map[string][]Reference{}, adjacent: map[string][]string{}}
+	g := graph{resources: inventory.Resources, byKey: make(map[string]Resource, len(inventory.Resources)), incomingRefs: make(map[string][]Reference), adjacent: make(map[string][]string)}
 	for _, r := range inventory.Resources {
 		g.byKey[key(r.ObjectRef)] = r
 	}
@@ -66,7 +68,7 @@ func (g graph) incoming(target Resource) []Reference { return g.incomingRefs[key
 // pvcs resolves direct storage references and UID-proven owned claims for
 // doctor. It does not construct a predicted deletion cascade or reclaim estimate.
 func (g graph) pvcs(root Resource) []Resource {
-	result := []Resource{}
+	result := make([]Resource, 0)
 
 	for _, r := range g.resources {
 		if r.Kind != pvcKind {
@@ -90,7 +92,7 @@ func (g graph) pvcs(root Resource) []Resource {
 }
 
 func (g graph) worktreeBlockers(res Resource, inventory Inventory, policy Policy) []string {
-	blockers := []string{}
+	blockers := make([]string, 0)
 	if res.Locked {
 		blockers = append(blockers, "Worktree lock intent is set")
 	}
@@ -131,22 +133,21 @@ func (g graph) worktreeBlockers(res Resource, inventory Inventory, policy Policy
 
 // holderList renders published holders as Kind/name (mode).
 func holderList(holders []repositoriesv1alpha1.UsageReference) string {
-	names := make([]string, 0, len(holders))
-	for _, holder := range holders {
-		names = append(names, holder.Kind+"/"+holder.Name+" ("+holder.Mode+")")
-	}
+	names := lo.Map(holders, func(holder repositoriesv1alpha1.UsageReference, _ int) string {
+		return holder.Kind + "/" + holder.Name + " (" + holder.Mode + ")"
+	})
 
 	return strings.Join(names, ", ")
 }
 
-func (g graph) managed() map[string]bool {
-	result := map[string]bool{}
+func (g graph) managed() set.Set[string] {
+	result := make(set.Set[string])
 
 	queue := make([]string, 0, len(g.resources))
 
 	for _, r := range g.resources {
 		if isRC(r) {
-			result[key(r.ObjectRef)] = true
+			result.Insert(key(r.ObjectRef))
 
 			queue = append(queue, key(r.ObjectRef))
 		}
@@ -154,11 +155,11 @@ func (g graph) managed() map[string]bool {
 
 	for i := 0; i < len(queue); i++ {
 		for _, neighbor := range g.adjacent[queue[i]] {
-			if result[neighbor] {
+			if result.Contains(neighbor) {
 				continue
 			}
 
-			result[neighbor] = true
+			result.Insert(neighbor)
 
 			queue = append(queue, neighbor)
 		}

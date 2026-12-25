@@ -20,19 +20,15 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"time"
+
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/lifecycle"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
-
-// DefaultDependencyRequeue is the default requeue delay used by retryable
-// Workspace domain rejections while waiting for an asynchronous dependency.
-const DefaultDependencyRequeue = 2 * time.Second
 
 // osCapabilities describes the Workspace features supported by a target OS.
 type osCapabilities struct {
@@ -48,7 +44,7 @@ type osCapabilities struct {
 
 func platformCapabilities(os corev1.OSName) osCapabilities {
 	switch os {
-	case rcplatform.Darwin:
+	case podspec.Darwin:
 		return osCapabilities{
 			SupportsEnvironments:    false,
 			SupportsMounts:          false,
@@ -84,7 +80,7 @@ func platformCapabilities(os corev1.OSName) osCapabilities {
 	}
 }
 
-func runtimeCapabilities(runtime rcplatform.Runtime) osCapabilities {
+func runtimeCapabilities(runtime podspec.Runtime) osCapabilities {
 	if runtime.IsHyperVVM() {
 		return osCapabilities{
 			SupportsEnvironments:    false,
@@ -101,6 +97,22 @@ func runtimeCapabilities(runtime rcplatform.Runtime) osCapabilities {
 	return platformCapabilities(runtime.OS())
 }
 
+// resolveWorkspacePlatform resolves the platform the Workspace runs on from
+// its OS, its own placement, and the configured RuntimeClass. The error is
+// returned as podspec reports it: RuntimePlatformCondition uses it as the
+// condition message.
+func resolveWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManagerConfig) (podspec.Runtime, error) {
+	return podspec.Resolve(podspec.Target{
+		OS: workspace.Spec.OS,
+		Placement: podspec.Placement{
+			NodeSelector:     workspace.Spec.NodeSelector,
+			Tolerations:      workspace.Spec.Tolerations,
+			Affinity:         workspace.Spec.Affinity,
+			RuntimeClassName: cfg.RuntimeClassName().ToPtr(),
+		},
+	})
+}
+
 // PlanPlatform resolves the target platform, validates OS capability
 // constraints against the Workspace spec, and populates platform-derived fields
 // on the planned workspace without performing any cluster I/O.
@@ -111,18 +123,10 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 		ManagerConfig: cfg,
 	}
 
-	platform, err := rcplatform.Resolve(rcplatform.Target{
-		OS: workspace.Spec.OS,
-		Placement: rcplatform.Placement{
-			NodeSelector:     workspace.Spec.NodeSelector,
-			Tolerations:      workspace.Spec.Tolerations,
-			Affinity:         workspace.Spec.Affinity,
-			RuntimeClassName: cfg.RuntimeClassName().ToPtr(),
-		},
-	})
+	platform, err := resolveWorkspacePlatform(workspace, cfg)
 	if err != nil {
 		reason, message := RuntimePlatformCondition(err)
-		return resolved, reconcilex.PermanentRejection(reason, message)
+		return resolved, conditions.Block(reason, message)
 	}
 
 	resolved.Runtime = platform
@@ -133,35 +137,35 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 	// VM providers can receive activation and replay inputs.
 	if !caps.SupportsEnvironments && len(workspace.Spec.Environments) > 0 {
 		if platform.IsHyperVVM() {
-			return resolved, reconcilex.PermanentRejection("UnsupportedHyperVEnvironment", "Hyper-V VM Workspaces do not support WorkspaceEnvironments")
+			return resolved, conditions.Block("UnsupportedHyperVEnvironment", "Hyper-V VM Workspaces do not support WorkspaceEnvironments")
 		}
 
-		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironments")
+		return resolved, conditions.Block("UnsupportedDarwinEnvironment", "Darwin Workspaces do not support WorkspaceEnvironments")
 	}
 
 	if !caps.SupportsMounts && len(workspace.Spec.Mounts) > 0 {
 		if platform.IsHyperVVM() {
-			return resolved, reconcilex.PermanentRejection("UnsupportedHyperVMount", "Hyper-V VM Workspaces do not support Repository or Worktree PVC mounts")
+			return resolved, conditions.Block("UnsupportedHyperVMount", "Hyper-V VM Workspaces do not support Repository or Worktree PVC mounts")
 		}
 
-		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinMount", "Darwin Workspaces do not support Repository or Worktree PVC mounts")
+		return resolved, conditions.Block("UnsupportedDarwinMount", "Darwin Workspaces do not support Repository or Worktree PVC mounts")
 	}
 
 	if !caps.SupportsProjections && (len(workspace.Spec.ConfigMapRefs) > 0 || len(workspace.Spec.SecretRefs) > 0) {
 		if platform.IsHyperVVM() {
-			return resolved, reconcilex.PermanentRejection("UnsupportedHyperVProjection", "Hyper-V VM Workspaces do not support ConfigMap or Secret volume mounts")
+			return resolved, conditions.Block("UnsupportedHyperVProjection", "Hyper-V VM Workspaces do not support ConfigMap or Secret volume mounts")
 		}
 
-		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinProjection", "Darwin Workspaces do not support ConfigMap or Secret volume mounts")
+		return resolved, conditions.Block("UnsupportedDarwinProjection", "Darwin Workspaces do not support ConfigMap or Secret volume mounts")
 	}
 
 	if !caps.SupportsServices && len(workspace.Spec.Services) > 0 {
-		return resolved, reconcilex.PermanentRejection("UnsupportedDarwinServices", "Darwin Workspaces do not support services")
+		return resolved, conditions.Block("UnsupportedDarwinServices", "Darwin Workspaces do not support services")
 	}
 
-	if platform.OS() == rcplatform.Darwin {
+	if platform.OS() == podspec.Darwin {
 		if cfg.Effective.Runtime.DarwinWorkspaceRoot == "" {
-			return resolved, reconcilex.PermanentRejection("DarwinWorkspaceRootRequired", "The controller must configure --darwin-workspace-root")
+			return resolved, conditions.Block("DarwinWorkspaceRootRequired", "The controller must configure --darwin-workspace-root")
 		}
 
 		resolved.HomeHostPath = path.Join(cfg.Effective.Runtime.DarwinWorkspaceRoot, workspace.Namespace, workspace.Name)
@@ -172,7 +176,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 		}
 
 		if resolved.Image == "" {
-			return resolved, reconcilex.PermanentRejection(ReasonImageRequired, "Darwin Workspace runtime image is empty")
+			return resolved, conditions.Block(ReasonImageRequired, "Darwin Workspace runtime image is empty")
 		}
 
 		return resolved, nil
@@ -186,7 +190,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 		}
 
 		if resolved.Image == "" {
-			return resolved, reconcilex.PermanentRejection(ReasonImageRequired, "Hyper-V VM Workspace runtime image is empty")
+			return resolved, conditions.Block(ReasonImageRequired, "Hyper-V VM Workspace runtime image is empty")
 		}
 
 		return resolved, nil
@@ -206,7 +210,7 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 // Workspace without a Home environment.
 func PlanBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) error {
 	if workspace.Spec.Storage == nil {
-		return reconcilex.PermanentRejection("StorageRequired", "A blank Workspace requires spec.storage")
+		return conditions.Block("StorageRequired", "A blank Workspace requires spec.storage")
 	}
 
 	resolved.Storage = *workspace.Spec.Storage
@@ -232,7 +236,7 @@ func PlanHomeEnvironmentMatch(home *corev1.PersistentVolumeClaim, resolved *Reso
 			resolved.Environment,
 		)
 
-		return reconcilex.PermanentRejection(ReasonHomeEnvironmentChanged, message)
+		return conditions.Block(ReasonHomeEnvironmentChanged, message)
 	}
 
 	return nil
@@ -243,14 +247,14 @@ func PlanHomeEnvironmentMatch(home *corev1.PersistentVolumeClaim, resolved *Reso
 func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.OSName, lxcfsDir string) error {
 	if platformCapabilities(os).SupportsHotMounts {
 		if reason, message := validateHotMountPaths(mounts); reason != "" {
-			return reconcilex.PermanentRejection(reason, message)
+			return conditions.Block(reason, message)
 		}
 	}
 
 	if lxcfsDir != "" {
 		for _, mount := range mounts {
-			if strings.HasPrefix(mount.Name, rcplatform.LXCFSVolumePrefix) {
-				return reconcilex.PermanentRejection("ReservedMountName", fmt.Sprintf("Mount name %s is reserved for LXCFS mounts", mount.Name))
+			if strings.HasPrefix(mount.Name, podspec.LXCFSVolumePrefix) {
+				return conditions.Block("ReservedMountName", "Mount name "+mount.Name+" is reserved for LXCFS mounts")
 			}
 		}
 	}
@@ -262,7 +266,7 @@ func PlanMountConstraints(mounts []workspacesv1alpha1.WorkspaceMount, os corev1.
 func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 	cleanPath := path.Clean(mount.Path)
 	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || path.IsAbs(mount.Path) || strings.ContainsAny(mount.Path, `\:`) {
-		return "", reconcilex.PermanentRejection("InvalidMountPath", fmt.Sprintf("Mount %s has an invalid path", mount.Name))
+		return "", conditions.Block("InvalidMountPath", "Mount "+mount.Name+" has an invalid path")
 	}
 
 	return cleanPath, nil
@@ -270,7 +274,7 @@ func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 
 // PlanServiceAccount resolves the runtime ServiceAccount and token
 // automount flag from the Workspace spec and target runtime capabilities.
-func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, runtime rcplatform.Runtime) (string, bool) {
+func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, runtime podspec.Runtime) (string, bool) {
 	automount := runtimeCapabilities(runtime).DefaultAutomountSAToken
 	if workspace.Spec.AutomountServiceAccountToken != nil {
 		automount = *workspace.Spec.AutomountServiceAccountToken

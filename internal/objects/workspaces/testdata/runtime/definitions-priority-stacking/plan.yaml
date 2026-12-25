@@ -1,0 +1,54 @@
+definition:
+  capabilities:
+    docker:
+      unsafePrivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: true
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    nodeSelector:
+      pool.example.com/tier: high
+    tolerations:
+    - effect: NoSchedule
+      key: pool.example.com/high
+      operator: Exists
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+lxcfsDir: /var/lib/lxcfs
+placement:
+  nodeSelector:
+    pool.example.com/tier: high
+  tolerations:
+  - effect: NoSchedule
+    key: pool.example.com/high
+    operator: Exists
+resolution:
+  action: Create
+  runtime:
+    definition:
+      name: aa-high-priority
+    fingerprint: 1726f3f09ef07187be91dffefb2c862ff363f0429a925c3a049bee54db7bf639
+resourcePlan:
+  resources: {}
+useBlockDocker: false
+useLxcfs: true

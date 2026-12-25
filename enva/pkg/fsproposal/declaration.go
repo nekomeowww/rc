@@ -1,8 +1,6 @@
 package fsproposal
 
 import (
-	"fmt"
-
 	"github.com/nekomeowww/rc/enva/pkg/detect"
 )
 
@@ -28,10 +26,10 @@ type Declaration struct {
 func (d Declaration) String() string {
 	switch d.Group {
 	case detect.GroupOverlay:
-		return fmt.Sprintf("%s overlay %s", d.Kind, d.Name)
+		return d.Kind + " overlay " + d.Name
 	case detect.GroupToolManager:
 		return "tool manager " + d.Name
 	default:
-		return fmt.Sprintf("tool %s %s", d.Name, d.Version)
+		return "tool " + d.Name + " " + d.Version
 	}
 }

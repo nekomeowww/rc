@@ -6,7 +6,7 @@ import (
 	"time"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
@@ -20,8 +20,8 @@ const (
 
 // Policy resolves a target's executionRetention. Retention is on by default: a
 // nil policy uses every default.
-func Policy(policy *workspacesv1alpha1.ExecutionRetentionPolicy) processruntime.HistoryPolicy {
-	resolved := processruntime.HistoryPolicy{
+func Policy(policy *workspacesv1alpha1.ExecutionRetentionPolicy) processwire.HistoryPolicy {
+	resolved := processwire.HistoryPolicy{
 		TTLAfterFinished: DefaultTTL,
 		MaxEntries:       DefaultMaxEntries,
 		TranscriptTTL:    DefaultTranscriptTTL,

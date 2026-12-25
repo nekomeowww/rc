@@ -32,8 +32,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/enva/pkg/utils"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	runtime "github.com/nekomeowww/rc/internal/runtime/rckube"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/rckube/install"
+	rcshell "github.com/nekomeowww/rc/internal/rckube/shell"
 	"github.com/nekomeowww/rc/internal/version"
 )
 
@@ -41,14 +42,14 @@ type envaOptions struct {
 	directory string
 }
 
-func (options *envaOptions) open() (*runtime.RuntimeEnvironments, error) {
+func (options *envaOptions) open() (*rcshell.RuntimeEnvironments, error) {
 	explicitDir := strings.TrimSpace(options.directory)
-	directory := cmp.Or(explicitDir, runtime.ActivationDirectory())
+	directory := cmp.Or(explicitDir, rcshell.ActivationDirectory())
 
-	environments, err := runtime.OpenRuntimeEnvironments(directory)
+	environments, err := rcshell.OpenRuntimeEnvironments(directory)
 	if err != nil {
 		if explicitDir == "" && errors.Is(err, os.ErrNotExist) {
-			return runtime.NewEmptyRuntimeEnvironments(directory), nil
+			return rcshell.NewEmptyRuntimeEnvironments(directory), nil
 		}
 
 		return nil, err
@@ -78,7 +79,7 @@ func NewEnvaCommand() *cobra.Command {
 	var options envaOptions
 
 	root := &cobra.Command{
-		Use:           runtime.EnvaName,
+		Use:           install.EnvaName,
 		Short:         "Enter or run commands in mounted Workspace environments",
 		Version:       version.Version,
 		SilenceErrors: true,
@@ -187,7 +188,7 @@ func newEnvaEnvCommand(options *envaOptions) *cobra.Command {
 				return writeEnvaJSON(command.OutOrStdout(), diff)
 			}
 
-			format, err := runtime.ParseShellFormat(shell)
+			format, err := rcshell.ParseShellFormat(shell)
 			if err != nil {
 				return err
 			}
@@ -200,7 +201,7 @@ func newEnvaEnvCommand(options *envaOptions) *cobra.Command {
 			return nil
 		},
 	}
-	command.Flags().StringVar(&shell, "shell", string(runtime.ShellFormatPOSIX), "Shell syntax for exports: posix (sh/bash/zsh), fish, or pwsh")
+	command.Flags().StringVar(&shell, "shell", string(rcshell.FormatPOSIX), "Shell syntax for exports: posix (sh/bash/zsh), fish, or pwsh")
 	command.Flags().BoolVar(&asJSON, "json", false, "Output environment changes as JSON")
 
 	return command
@@ -219,7 +220,7 @@ func newEnvaListCommand(options *envaOptions) *cobra.Command {
 				return err
 			}
 
-			active := runtime.ActiveEnvironments(os.Environ())
+			active := rcshell.ActiveEnvironments(os.Environ())
 			if asJSON {
 				return writeEnvaJSON(command.OutOrStdout(), buildEnvaListEntries(environments, active))
 			}
@@ -261,10 +262,10 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 				return err
 			}
 
-			active := runtime.ActiveEnvironments(os.Environ())
+			active := rcshell.ActiveEnvironments(os.Environ())
 			if asJSON {
 				if active == nil {
-					active = []string{}
+					active = make([]string, 0)
 				}
 
 				return writeEnvaJSON(command.OutOrStdout(), envaStatusOutput{
@@ -311,10 +312,10 @@ func newEnvaStatusCommand(options *envaOptions) *cobra.Command {
 	return command
 }
 
-func buildEnvaListEntries(environments *runtime.RuntimeEnvironments, active []string) []envaListEntry {
+func buildEnvaListEntries(environments *rcshell.RuntimeEnvironments, active []string) []envaListEntry {
 	defaultName := environments.Default()
 
-	return lo.Map(environments.Environments(), func(environment processruntime.EnvironmentActivation, _ int) envaListEntry {
+	return lo.Map(environments.Environments(), func(environment processwire.EnvironmentActivation, _ int) envaListEntry {
 		return envaListEntry{
 			Name:    environment.Name,
 			Prefix:  environment.Prefix,

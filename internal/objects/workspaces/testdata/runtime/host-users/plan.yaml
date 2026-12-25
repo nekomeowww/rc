@@ -1,0 +1,44 @@
+definition:
+  capabilities:
+    docker:
+      unsafePrivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: true
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    hostUsers: false
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+hostUsers: false
+lxcfsDir: /var/lib/lxcfs
+placement: {}
+resolution:
+  action: Create
+  runtime:
+    definition:
+      name: user-namespaces
+    fingerprint: a57d98478710b203d41f96286c8e5708ccb052d757345007655cd2eb244f8944
+resourcePlan:
+  resources: {}
+useBlockDocker: false
+useLxcfs: true

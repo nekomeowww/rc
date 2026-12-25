@@ -89,10 +89,12 @@ authoritative active set, so such a diagnostic UID adds no decision information.
 
 1. Persist the WorkspaceExec and its finalizer before admission.
 2. Immediately before `Runtime.Start`, read the parent without the informer
-   cache, check its UID and open gate, then perform a conditional status Update.
-   Keep this Update even though status is unchanged: its resourceVersion check
-   is the admission linearization point. An existing owner reference pins the
-   parent incarnation; direct API submissions gain ownership after admission.
+   cache and check its UID and open gate. This read is the admission
+   linearization point. Admission writes nothing to the parent, so the
+   Workspace controller stays the only writer of its status
+   ([ADR 0017](0017-reconcile-with-watches-cache-and-one-status-write.md)). An
+   existing owner reference pins the parent incarnation; direct API
+   submissions gain ownership after admission.
 3. Automatic deletion conditionally closes the gate, confirms the same closed
    UID/resourceVersion through a fresh API read, then lists executions without
    the cache. Any nonterminal execution cancels deletion.
@@ -101,12 +103,18 @@ authoritative active set, so such a diagnostic UID adds no decision information.
    snapshots. A successful DELETE leaves deletionTimestamp or NotFound, so the
    gate cannot reopen.
 
-If admission wins, its execution already exists before closure and appears in
-the subsequent active scan. A successful no-op admission need not advance the
-parent resourceVersion; safety comes from the persisted execution in that scan.
-If closure wins, admission sees the closed gate or its stale status Update
-conflicts, so `Runtime.Start` cannot run. A late direct API CR is an unadmitted
-submission and receives `WorkspaceAdmissionRejected`.
+If admission reads first, its execution already exists before closure and
+appears in the subsequent active scan; safety comes from the persisted
+execution in that scan. If closure is persisted first, the admission read sees
+the closed gate, so `Runtime.Start` cannot run. A late direct API CR is an
+unadmitted submission and receives `WorkspaceAdmissionRejected`.
+
+An earlier version of step 2 also wrote the unchanged status back with a
+conditional Update. That write adds nothing to the read above: a closure
+between the read and the Update is the "admission reads first" case. It made
+the WorkspaceExec controller a second writer of Workspace status, and it lost
+its optimistic lock to the Workspace controller's own status writes again and
+again, so it was removed.
 
 ProcessClient checks fenced/deleting owners for early feedback, but controller
 admission provides the protection for all clients. A parent UID/resourceVersion
@@ -123,10 +131,10 @@ retains forced-deletion semantics.
 
 Runner owns one four-quadrant matrix: unnamed/named defaults and their opposite
 explicit retention policies. CLI tests cover flag-to-policy conversion without
-constructing another Runner. The admission package owns the CAS unit tests;
-controller tests cover policy clocks and the actual deletion/runtime boundary.
-One real API CAS integration covers unchanged status Update conflicts, the
-winning-admission active scan, and DELETE rejection after reopening. A separate
+constructing another Runner. The admission package owns the admission unit
+tests; controller tests cover policy clocks and the actual deletion/runtime
+boundary. One real API integration covers the winning-admission active scan,
+rejection after closure, and DELETE rejection after reopening. A separate
 API schema case checks disabled defaults and duration validation.
 
 Expected verification commands before merging:

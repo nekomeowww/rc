@@ -26,7 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
 // ConfigOptions configures the in-cluster ConfigMap watched for hot-reloaded
@@ -108,8 +108,6 @@ func BuildExplicitOverlay(fs *pflag.FlagSet, opts Options) (managerconfig.Manage
 			RuntimeClass:              flag.value("docker-runtime-class", docker.RuntimeClass),
 			AllowUnsafeDefaultRuntime: flag.pointer("docker-allow-unsafe-default-runtime", docker.AllowUnsafeDefaultRuntime),
 			DinDImage:                 flag.value("docker-dind-image", docker.DinDImage),
-			NodeSelector:              flag.value("docker-node-selector", docker.NodeSelector),
-			Tolerations:               flag.value("docker-tolerations", docker.Tolerations),
 			StorageClass:              flag.value("docker-storage-class", docker.StorageClass),
 			StorageVolumeMode:         flag.value("docker-storage-volume-mode", docker.StorageVolumeMode),
 			DefaultStorage:            flag.pointer("docker-default-storage", docker.DefaultStorage.DeepCopy()),
@@ -133,9 +131,9 @@ func BuildExplicitOverlay(fs *pflag.FlagSet, opts Options) (managerconfig.Manage
 
 //go:generate go run generate.go
 
-// Archive credentials stay in storagearchive.Config. Only non-secret manager
+// Archive credentials stay in archiveobj.Config. Only non-secret manager
 // fields explicitly set in the environment participate in the cascade.
-func archiveEnvironment(cfg storagearchive.Config) managerconfig.ManagerConfig {
+func archiveEnvironment(cfg archiveobj.Config) managerconfig.ManagerConfig {
 	env := supplied(func(key string) bool {
 		_, ok := os.LookupEnv(key)
 		return ok
@@ -153,7 +151,7 @@ func archiveEnvironment(cfg storagearchive.Config) managerconfig.ManagerConfig {
 	return managerconfig.ManagerConfig{StorageArchive: archive}
 }
 
-func kopiaEnvResourceRequirements(envCfg storagearchive.Config) *corev1.ResourceRequirements {
+func kopiaEnvResourceRequirements(envCfg archiveobj.Config) *corev1.ResourceRequirements {
 	requests := resourceListFromCPUAndMemory(envCfg.KopiaCPURequest, envCfg.KopiaMemoryRequest)
 	limits := resourceListFromCPUAndMemory(envCfg.KopiaCPULimit, envCfg.KopiaMemoryLimit)
 

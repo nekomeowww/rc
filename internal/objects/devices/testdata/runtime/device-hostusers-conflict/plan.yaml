@@ -1,0 +1,4 @@
+error:
+  message: 'spec.pod.hostUsers: Device sets true and the built-in preset for RuntimeClass
+    "sysbox-runc" sets false'
+  reason: RuntimeSchedulingConflict

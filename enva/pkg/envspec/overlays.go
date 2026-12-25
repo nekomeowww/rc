@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
+	"golang.org/x/exp/collection/set"
 )
 
 // validateOverlays checks every overlay and then the rules between them:
@@ -11,7 +12,7 @@ import (
 func validateOverlays(at fieldPath, overlays []OverlayRef) error {
 	var errs []error
 
-	seen := make(map[string]struct{}, len(overlays))
+	seen := make(set.Set[string], len(overlays))
 
 	for i, ov := range overlays {
 		errs = append(errs, ov.validate(at.Index(i)))
@@ -20,11 +21,11 @@ func validateOverlays(at fieldPath, overlays []OverlayRef) error {
 			continue
 		}
 
-		if _, dup := seen[ov.Name]; dup {
+		if seen.Contains(ov.Name) {
 			errs = append(errs, newFieldError(at.Index(i).Field("name"), RuleUnique, "%q is duplicated", ov.Name))
 		}
 
-		seen[ov.Name] = struct{}{}
+		seen.Insert(ov.Name)
 	}
 
 	err := errors.Join(errs...)

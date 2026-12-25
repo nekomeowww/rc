@@ -17,7 +17,6 @@ limitations under the License.
 package reconcilex
 
 import (
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -63,7 +62,7 @@ func FormatAdmissionRejection(subject string, err error) string {
 	if err == nil {
 		raw = subject + " was rejected by the API server"
 	} else {
-		raw = fmt.Sprintf("%s was rejected by the API server: %s", subject, err.Error())
+		raw = subject + " was rejected by the API server: " + err.Error()
 	}
 
 	message := []rune(raw)
@@ -148,7 +147,7 @@ func (retries *AdmissionRetries) Record(key string) time.Duration {
 	now := retries.nowLocked()
 
 	if retries.entries == nil {
-		retries.entries = map[string]admissionRetryEntry{}
+		retries.entries = make(map[string]admissionRetryEntry)
 	}
 
 	// Drop entries of deleted objects and superseded generations.

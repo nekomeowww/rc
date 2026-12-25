@@ -18,23 +18,16 @@ package workspaces
 
 import (
 	"encoding/json"
-	"maps"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 )
 
 const (
-	// workspaceRuntimeConfigHashAnnotation records the manager runtime-config
-	// hash active when a Workspace Pod was created. When hot reload changes the
-	// hash, running Workspaces are marked Outdated without evicting their Pods.
-	workspaceRuntimeConfigHashAnnotation = metadata.AnnotationWorkspaceRuntimeConfigHash
 	// WorkspaceRolloutsAnnotation records non-default progressive rollout
 	// decisions active when a Workspace Pod was created for A/B attribution.
 	WorkspaceRolloutsAnnotation = metadata.AnnotationWorkspaceRollouts
@@ -42,22 +35,19 @@ const (
 
 // ReconciledManagerConfig is a single point-in-time view of cluster-level
 // manager configuration pinned at the start of a Reconcile pass so a concurrent
-// ConfigMap reload cannot cause torn reads between Pod spec construction and
-// runtime-config-hash stamping.
+// ConfigMap reload cannot cause torn reads during Pod spec construction.
 type ReconciledManagerConfig struct {
 	*managerconfig.ResolvedHomeConfig
 
-	RuntimeConfigHash string
-	Docker            DockerConfig
-	StorageArchive    storagearchive.Config
+	Docker         DockerConfig
+	StorageArchive archiveobj.Config
 }
 
-func ReconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets storagearchive.Config) ReconciledManagerConfig {
+func ReconcileHomeConfig(target *managerconfig.ResolvedHomeConfig, archiveSecrets archiveobj.Config) ReconciledManagerConfig {
 	cfg := target.Effective
 
 	return ReconciledManagerConfig{
 		ResolvedHomeConfig: target,
-		RuntimeConfigHash:  cfg.RuntimeConfigHash(),
 		Docker:             dockerConfigFromManagerConfig(cfg.Docker),
 		StorageArchive:     archiveSecrets.WithManagerConfig(cfg.StorageArchive),
 	}
@@ -91,11 +81,6 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig 
 		StorageClass:              cfg.StorageClass,
 		StorageVolumeMode:         cfg.StorageVolumeMode,
 		RegistryMirror:            cfg.RegistryMirror,
-		Tolerations:               slices.Clone(cfg.Tolerations),
-	}
-
-	if len(cfg.NodeSelector) > 0 {
-		out.NodeSelector = labels.Set(maps.Clone(cfg.NodeSelector))
 	}
 
 	if cfg.DefaultStorage != nil {
@@ -103,14 +88,4 @@ func dockerConfigFromManagerConfig(cfg managerconfig.DockerConfig) DockerConfig 
 	}
 
 	return out.WithDefaults()
-}
-
-func PodRuntimeConfigOutdated(pod *corev1.Pod, activeHash string) bool {
-	if pod == nil || activeHash == "" {
-		return false
-	}
-
-	recorded := pod.Annotations[workspaceRuntimeConfigHashAnnotation]
-
-	return recorded != "" && recorded != activeHash
 }

@@ -35,13 +35,18 @@ import (
 	"github.com/nekomeowww/rc/test/utils"
 )
 
+// managerImage and rcKubeImage are tagged by utils.ImageTag, so concurrent
+// checkouts do not load each other's images.
+var (
+	managerImage = "example.com/rc:" + utils.ImageTag()
+	// rcKubeImage is built with the manager but never pulled either.
+	rcKubeImage = "example.com/rc-kube:" + utils.ImageTag()
+)
+
 const (
-	managerImage     = "example.com/rc:v0.0.1"
 	managerNamespace = "rc-system"
 	// fakeImage is never pulled: no container runs on a kwok Node.
 	fakeImage = "registry.invalid/rc/fake-runtime:v1"
-	// rcKubeImage is built with the manager but never pulled either.
-	rcKubeImage = "example.com/rc-kube:v0.0.1"
 
 	fakeNodeName  = "kwok-node-0"
 	fakeNodeLabel = "type"

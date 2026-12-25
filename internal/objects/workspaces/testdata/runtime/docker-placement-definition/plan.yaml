@@ -1,0 +1,64 @@
+definition:
+  capabilities:
+    docker:
+      unprivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          rebuild: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          rebuild: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    hostUsers: false
+    nodeSelector:
+      docker.example.com/ready: "true"
+    tolerations:
+    - effect: NoSchedule
+      key: docker.example.com/dedicated
+      operator: Exists
+docker:
+  EphemeralStorage: 20Gi
+  Image: docker:28-dind
+dockerMode: Unprivileged
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+hostUsers: false
+placement:
+  nodeSelector:
+    docker.example.com/ready: "true"
+  runtimeClassName: sysbox-runc
+  tolerations:
+  - effect: NoSchedule
+    key: docker.example.com/dedicated
+    operator: Exists
+resolution:
+  action: Create
+  runtime:
+    definition:
+      generation: 1
+      name: sysbox-docker-pool
+    features:
+    - mode: Unprivileged
+      name: docker
+    fingerprint: d3e1bb436721e49a14541384bef01b33bd2b8661d08a8171161c3d63618bede7
+resourcePlan:
+  resources: {}
+runtimeClassName: sysbox-runc
+useBlockDocker: false
+useLxcfs: false

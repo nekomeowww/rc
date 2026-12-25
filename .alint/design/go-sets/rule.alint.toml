@@ -1,0 +1,21 @@
+name = "go-sets"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+A collection that only answers "is this key present?" is a set. Go code states that with `set.Set[K]` from `golang.org/x/exp/collection/set`: `set.Of(a, b)`, `set.Of[K]()`, or `set.Collect(seq)` to build (there is no `set.New`), `Insert`, `Delete`, `Contains`, `Len`, `All` to use, and `Union`, `Intersection`, `Difference` to combine. A hand-rolled `map[K]bool` or `map[K]struct{}` hides that intent behind value plumbing (`m[k] = true`, `_, ok := m[k]`, `struct{}{}`).
+
+Report a finding when the reviewed file declares a `map[K]struct{}` or `map[K]bool` (a local variable, a parameter, a return value, an unexported struct field, or a package variable) and every use visible in the file is membership or deduplication:
+- A `map[K]struct{}`: values are always `struct{}{}`, and reads only check presence (`_, ok := m[k]`, `len(m)`, ranging over keys).
+- A `map[K]bool`: every write stores the constant `true`, and reads only test `m[k]` or `!m[k]` as a condition. A `false` value is never written or read as different from a missing key.
+- A hand-written loop that intersects, unions, or subtracts two such maps.
+Report each such map separately, one finding per declaration. Anchor the finding on the map declaration. Name the `set.Set[K]` replacement and the calls that replace the map operations, for example `seen[k] = true` becomes `seen.Insert(k)` and `if seen[k]` becomes `if seen.Contains(k)`.
+
+Do not report:
+- A `map[K]bool` that stores `false` or a computed boolean, or reads the value to tell `false` from missing (`v, ok := m[k]` where `v` is used): the value carries data.
+- Maps whose values are anything other than `bool` or `struct{}`, including counters (`map[K]int`) and maps of slices.
+- An exported struct field, an exported function's parameter or result, or a field with serialization tags (`json:`, `yaml:`): its type is part of an API or wire format.
+- A map whose uses are not all visible in the reviewed file. An unexported field counts as fully visible when the file declares its struct, sets the field in a constructor, and every use of it in the file is membership; report it then.
+- A map type required by an external API (a Kubernetes label selector, `map[string]string` from a client library, a callback signature).
+- Code that already uses `set.Set`, and generated code.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "no finding applies", no explanations of why a call is allowed.
+"""

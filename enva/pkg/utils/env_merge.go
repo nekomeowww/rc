@@ -4,6 +4,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"golang.org/x/exp/collection/set"
 )
 
 // MergeEnv returns environ, a list of KEY=VALUE entries as os.Environ and
@@ -25,7 +27,7 @@ func MergeEnv(environ []string, env map[string]string) []string {
 	}
 
 	out := make([]string, 0, len(environ)+len(env))
-	seen := make(map[string]struct{}, len(env))
+	seen := make(set.Set[string], len(env))
 
 	for _, kv := range environ {
 		k, _, _ := strings.Cut(kv, "=")
@@ -46,11 +48,12 @@ func MergeEnv(environ []string, env map[string]string) []string {
 		}
 
 		out = append(out, k+"="+v)
-		seen[matchedKey] = struct{}{}
+
+		seen.Insert(matchedKey)
 	}
 
 	for _, k := range keys {
-		if _, ok := seen[k]; !ok {
+		if !seen.Contains(k) {
 			out = append(out, k+"="+env[k])
 		}
 	}

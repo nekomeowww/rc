@@ -1,0 +1,4 @@
+error:
+  message: 'spec.affinity: Workspace sets {"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"zone.example.com/name","operator":"In","values":["workspace-zone"]}]}]}}}
+    and RuntimeDefinition "zone-pin" sets {"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"zone.example.com/name","operator":"In","values":["definition-zone"]}]}]}}}'
+  reason: RuntimeSchedulingConflict

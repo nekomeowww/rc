@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/dave/jennifer/jen"
+	"golang.org/x/exp/collection/set"
 )
 
 // Projection maps an explicit list of fields between borrowed Go structs.
@@ -56,7 +57,7 @@ func (g *schema) structure(name string) (*types.Named, error) {
 			}
 		}
 		if pkg == nil {
-			return nil, fmt.Errorf("missing direct import for %s", name)
+			return nil, errors.New("missing direct import for " + name)
 		}
 
 		name = name[dot+1:]
@@ -69,10 +70,10 @@ func (g *schema) structure(name string) (*types.Named, error) {
 
 	named, ok := types.Unalias(obj.Type()).(*types.Named)
 	if !ok {
-		return nil, fmt.Errorf("%s must be a named struct", name)
+		return nil, errors.New(name + " must be a named struct")
 	}
 	if _, ok := named.Underlying().(*types.Struct); !ok || named.TypeParams().Len() > 0 {
-		return nil, fmt.Errorf("%s must be a non-generic struct", name)
+		return nil, errors.New(name + " must be a non-generic struct")
 	}
 
 	return named, nil
@@ -105,15 +106,15 @@ func (g *schema) project(file *jen.File, projection Projection) error {
 
 	params := []jen.Code{jen.Id("src").Op("*").Add(src)}
 	body := []jen.Code{jen.Var().Id("out").Add(dst)}
-	seen := map[string]bool{}
+	seen := make(set.Set[string])
 
 	gated := false
 	for _, mapping := range projection.Fields {
-		if seen[mapping.To] {
-			return fmt.Errorf("duplicate destination %s", mapping.To)
+		if seen.Contains(mapping.To) {
+			return errors.New("duplicate destination " + mapping.To)
 		}
 
-		seen[mapping.To] = true
+		seen.Insert(mapping.To)
 		stmt, err := g.assignment(from, to, mapping)
 		if err != nil {
 			return err
@@ -212,7 +213,7 @@ func (g *schema) selectFields(file *jen.File, selection Selection) error {
 
 	var declarations, selectors []jen.Code
 
-	keys := map[string]bool{}
+	keys := make(set.Set[string], len(selection.Fields))
 	for _, name := range selection.Fields {
 		obj, index, _ := types.LookupFieldOrMethod(named, false, g.pkg, name)
 		member, ok := obj.(*types.Var)
@@ -221,11 +222,11 @@ func (g *schema) selectFields(file *jen.File, selection Selection) error {
 		}
 
 		key, _, _ := strings.Cut(reflect.StructTag(st.Tag(index[0])).Get("json"), ",")
-		if key == "" || key == "-" || keys[key] {
+		if key == "" || key == "-" || keys.Contains(key) {
 			return fmt.Errorf("%s.%s needs a unique JSON name", named, name)
 		}
 
-		keys[key] = true
+		keys.Insert(key)
 
 		f := field{name: name, typ: member.Type(), key: key}
 		if ptr, ok := f.typ.(*types.Pointer); ok {

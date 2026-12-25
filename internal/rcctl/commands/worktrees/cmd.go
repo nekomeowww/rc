@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -16,11 +17,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -40,7 +41,7 @@ type addOptions struct {
 	size         string
 	accessModes  []string
 	wait         bool
-	labels       command.LabelOptions
+	labels       cli.LabelOptions
 }
 
 type worktreeListRow struct {
@@ -86,10 +87,7 @@ func newDeleteCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return nil
 			}
 
-			names := make([]string, 0, len(holders))
-			for _, holder := range holders {
-				names = append(names, holder.Kind+"/"+holder.Name)
-			}
+			names := lo.Map(holders, func(holder holdset.Holder, _ int) string { return holder.Kind + "/" + holder.Name })
 
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "deletion waits for %s to release it; check the DeletionBlocked condition with: kubectl get worktree %s -o wide\n", strings.Join(names, ", "), args[0])
 			if err != nil {
@@ -118,9 +116,9 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 	}
 
-	if !controllerutil.ContainsFinalizer(worktree, worktrees.DeletionFinalizer) {
+	if !controllerutil.ContainsFinalizer(worktree, worktreeobj.DeletionFinalizer) {
 		before := worktree.DeepCopy()
-		controllerutil.AddFinalizer(worktree, worktrees.DeletionFinalizer)
+		controllerutil.AddFinalizer(worktree, worktreeobj.DeletionFinalizer)
 
 		err := kubeClient.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 		if err != nil {
@@ -128,7 +126,7 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		}
 	}
 
-	blockers, err := worktrees.ListReferenceBlockers(ctx, kubeClient, namespace, name)
+	blockers, err := worktreeobj.ListReferenceBlockers(ctx, kubeClient, namespace, name)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +135,7 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		return nil, mountedWorktreeError(name, blockers)
 	}
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -159,11 +157,11 @@ func mountedWorktreeError(name string, blockers []string) error {
 }
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewListCommand(kubeconfigFlags, "List Worktrees in the current namespace", runWorktreeList)
+	return cli.NewListCommand(kubeconfigFlags, "List Worktrees in the current namespace", runWorktreeList)
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(kubeconfigFlags, "Worktree", func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) }, worktreeDetailFields)
+	return cli.NewGetCommand(kubeconfigFlags, "Worktree", func() *repositoriesv1alpha1.Worktree { return new(repositoriesv1alpha1.Worktree) }, worktreeDetailFields)
 }
 
 func runWorktreeList(ctx context.Context, writer io.Writer, kubeClient client.Client, namespace string, options clioutput.Options) error {
@@ -240,7 +238,7 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 	}
 
 	ownership := "independent (retained)"
-	if owner := worktrees.WorkspaceOwner(worktree); owner != nil {
+	if owner := worktreeobj.WorkspaceOwner(worktree); owner != nil {
 		ownership = fmt.Sprintf("Workspace %s (UID %s; cascades)", owner.Name, owner.UID)
 	} else if len(worktree.OwnerReferences) > 0 {
 		ownership = "externally owned (inspect ownerReferences)"
@@ -250,7 +248,7 @@ func worktreeDetailFields(worktree *repositoriesv1alpha1.Worktree) []clioutput.F
 		{Name: "Name", Value: worktree.Name},
 		{Name: "Namespace", Value: worktree.Namespace},
 		{Name: "Ownership", Value: ownership},
-		{Name: "Generated for (hint only)", Value: clioutput.ValueOrDash(worktree.Labels[worktrees.GeneratedForLabel])},
+		{Name: "Generated for (hint only)", Value: clioutput.ValueOrDash(worktree.Labels[worktreeobj.GeneratedForLabel])},
 		{Name: "Created", Value: clioutput.Timestamp(worktree.CreationTimestamp)},
 		{Name: "Ready", Value: meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)},
 		{Name: "Repository", Value: clioutput.ValueOrDash(worktree.Spec.RepositoryRef.Name)},
@@ -279,7 +277,7 @@ func NewCommand() *cobra.Command {
 		Use:     "worktree",
 		Aliases: []string{"worktrees"},
 		Short:   "Manage independent Git checkouts",
-		GroupID: command.WorktreesGroup,
+		GroupID: cli.WorktreesGroup,
 	}
 }
 
@@ -339,14 +337,14 @@ func runAdd(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, options addOp
 		return err
 	}
 
-	accessModes, err := command.ParseAccessModes(options.accessModes)
+	accessModes, err := cli.ParseAccessModes(options.accessModes)
 	if err != nil {
 		return err
 	}
 
-	worktreeClient := &repositoryservice.WorktreeClient{Client: kubeClient, Kubernetes: clusterClient.Kubernetes}
+	worktreeClient := &repositoryclient.WorktreeClient{Client: kubeClient, Kubernetes: clusterClient.Kubernetes}
 
-	worktree, err := worktreeClient.Start(cmd.Context(), repositoryservice.WorktreeAddRequest{
+	worktree, err := worktreeClient.Start(cmd.Context(), repositoryclient.WorktreeAddRequest{
 		Namespace:    namespace,
 		Repository:   options.repository,
 		Name:         options.name,

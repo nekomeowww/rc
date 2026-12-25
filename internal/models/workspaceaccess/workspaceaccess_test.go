@@ -30,7 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/nekomeowww/rc/internal/models/workspaceaccess"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const testNamespace = "team-a"
@@ -62,9 +61,8 @@ func TestUpsert(t *testing.T) {
 				return c.Apply(ctx, obj, opts...)
 			},
 		})
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		require.NoError(t, workspaceaccess.Upsert(s, testNamespace))
+		require.NoError(t, workspaceaccess.Upsert(context.Background(), cl, testNamespace))
 		assert.Equal(t, 3, applies)
 
 		key := client.ObjectKey{Namespace: testNamespace, Name: workspaceaccess.ServiceAccountName}
@@ -80,7 +78,7 @@ func TestUpsert(t *testing.T) {
 
 		applies = 0
 
-		require.NoError(t, workspaceaccess.Upsert(s, testNamespace))
+		require.NoError(t, workspaceaccess.Upsert(context.Background(), cl, testNamespace))
 		assert.Zero(t, applies, "converged access objects must not be rewritten")
 	})
 
@@ -89,9 +87,8 @@ func TestUpsert(t *testing.T) {
 
 		scheme := newTestScheme(t)
 		base := fake.NewClientBuilder().WithScheme(scheme).Build()
-		s := reconcilex.NewSession(context.Background(), reconcilex.NewKube(base, reconcilex.WithScheme(scheme)))
 
-		require.NoError(t, workspaceaccess.Upsert(s, testNamespace))
+		require.NoError(t, workspaceaccess.Upsert(context.Background(), base, testNamespace))
 
 		key := client.ObjectKey{Namespace: testNamespace, Name: workspaceaccess.ServiceAccountName}
 		role := new(rbacv1.Role)
@@ -107,9 +104,8 @@ func TestUpsert(t *testing.T) {
 				return c.Apply(ctx, obj, opts...)
 			},
 		})
-		s2 := reconcilex.NewSession(context.Background(), reconcilex.NewKube(cl, reconcilex.WithScheme(scheme)))
 
-		require.NoError(t, workspaceaccess.Upsert(s2, testNamespace))
+		require.NoError(t, workspaceaccess.Upsert(context.Background(), cl, testNamespace))
 		assert.Equal(t, 1, applies, "only the drifted Role should be re-applied")
 
 		require.NoError(t, base.Get(context.Background(), key, role))

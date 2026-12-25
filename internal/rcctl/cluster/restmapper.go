@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,16 +34,16 @@ import (
 
 // clusterScopedKinds lists the cluster-scoped kinds of the groups in the
 // rcctl scheme. Every other kind there is namespaced.
-var clusterScopedKinds = map[schema.GroupKind]struct{}{
-	{Group: configsv1alpha1.GroupVersion.Group, Kind: "RuntimeDefinition"}: {},
-	{Group: devicesv1alpha1.GroupVersion.Group, Kind: "DeviceDefinition"}:  {},
-	{Group: corev1.GroupName, Kind: "ComponentStatus"}:                     {},
-	{Group: corev1.GroupName, Kind: "Namespace"}:                           {},
-	{Group: corev1.GroupName, Kind: "Node"}:                                {},
-	{Group: corev1.GroupName, Kind: "PersistentVolume"}:                    {},
-	{Group: rbacv1.GroupName, Kind: "ClusterRole"}:                         {},
-	{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}:                  {},
-}
+var clusterScopedKinds = set.Of[schema.GroupKind](
+	schema.GroupKind{Group: configsv1alpha1.GroupVersion.Group, Kind: "RuntimeDefinition"},
+	schema.GroupKind{Group: devicesv1alpha1.GroupVersion.Group, Kind: "DeviceDefinition"},
+	schema.GroupKind{Group: corev1.GroupName, Kind: "ComponentStatus"},
+	schema.GroupKind{Group: corev1.GroupName, Kind: "Namespace"},
+	schema.GroupKind{Group: corev1.GroupName, Kind: "Node"},
+	schema.GroupKind{Group: corev1.GroupName, Kind: "PersistentVolume"},
+	schema.GroupKind{Group: rbacv1.GroupName, Kind: "ClusterRole"},
+	schema.GroupKind{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"},
+)
 
 // irregularResources names the resources whose plural the regular English
 // rule in meta.UnsafeGuessKindToResource gets wrong.
@@ -69,7 +70,7 @@ func newRESTMapper(scheme *runtime.Scheme, fallback meta.RESTMapper) meta.RESTMa
 		}
 
 		scope := meta.RESTScopeNamespace
-		if _, ok := clusterScopedKinds[gvk.GroupKind()]; ok {
+		if clusterScopedKinds.Contains(gvk.GroupKind()) {
 			scope = meta.RESTScopeRoot
 		}
 

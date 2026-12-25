@@ -19,6 +19,7 @@ limitations under the License.
 package workspaceexecs
 
 import (
+	"context"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -67,10 +67,11 @@ func ExtractPodNames(object client.Object) []string {
 	return []string{exec.Status.RuntimePodName}
 }
 
-// ReadTarget fetches process's target object from the live APIReader and
-// verifies controller UID ownership so same-name replacements are rejected.
-// A nil object means the original target is gone.
-func ReadTarget(session reconcilex.Session, process *workspacesv1alpha1.WorkspaceExec) (client.Object, error) {
+// ReadTarget fetches process's target object through reader and verifies
+// controller UID ownership so same-name replacements are rejected. A nil
+// object means the original target is gone. Callers that act on the result
+// irreversibly pass an uncached reader.
+func ReadTarget(ctx context.Context, reader client.Reader, process *workspacesv1alpha1.WorkspaceExec) (client.Object, error) {
 	var target client.Object
 
 	switch process.Spec.TargetRef.Kind {
@@ -87,7 +88,7 @@ func ReadTarget(session reconcilex.Session, process *workspacesv1alpha1.Workspac
 		Name:      process.Spec.TargetRef.Name,
 	}
 
-	err := session.Kube().LiveReader().Get(session, key, target)
+	err := reader.Get(ctx, key, target)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -112,8 +113,8 @@ func ReadTarget(session reconcilex.Session, process *workspacesv1alpha1.Workspac
 
 // SummarizeForWorkspace summarizes WorkspaceExec activity for workspace using
 // the informer-backed cache.
-func SummarizeForWorkspace(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
-	processes, err := FindManyInWorkspace(session, workspace)
+func SummarizeForWorkspace(ctx context.Context, kube client.Reader, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+	processes, err := FindManyInWorkspace(ctx, kube, workspace)
 	if err != nil {
 		return ProcessSummary{}, err
 	}
@@ -123,8 +124,8 @@ func SummarizeForWorkspace(session reconcilex.Session, workspace *workspacesv1al
 
 // SummarizeLiveForWorkspace summarizes WorkspaceExec activity for workspace
 // directly from the live APIReader.
-func SummarizeLiveForWorkspace(session reconcilex.Session, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
-	processes, err := FindManyLiveInWorkspace(session, workspace)
+func SummarizeLiveForWorkspace(ctx context.Context, live client.Reader, workspace *workspacesv1alpha1.Workspace) (ProcessSummary, error) {
+	processes, err := FindManyLiveInWorkspace(ctx, live, workspace)
 	if err != nil {
 		return ProcessSummary{}, err
 	}
@@ -134,20 +135,13 @@ func SummarizeLiveForWorkspace(session reconcilex.Session, workspace *workspaces
 
 func summarizeProcesses(workspace *workspacesv1alpha1.Workspace, processes []workspacesv1alpha1.WorkspaceExec) ProcessSummary {
 	summary := ProcessSummary{
-		Any:            workspace.Status.LastExecutionCompletedAt != nil,
-		LastCompletion: workspace.Status.LastExecutionCompletedAt.DeepCopy(),
+		Any:            workspace.Status.LastExecutionCompletedAt != nil || len(processes) > 0,
+		LastCompletion: LatestCompletion(workspace.Status.LastExecutionCompletedAt, processes),
 	}
 
 	for i := range processes {
-		process := &processes[i]
-		summary.Any = true
-
-		if IsActive(process) {
+		if IsActive(&processes[i]) {
 			summary.Active++
-		}
-
-		if process.Status.CompletedAt != nil && (summary.LastCompletion == nil || process.Status.CompletedAt.After(summary.LastCompletion.Time)) {
-			summary.LastCompletion = process.Status.CompletedAt.DeepCopy()
 		}
 	}
 
@@ -155,12 +149,11 @@ func summarizeProcesses(workspace *workspacesv1alpha1.Workspace, processes []wor
 }
 
 // FindManyInWorkspace lists WorkspaceExecs targeting ws from the informer cache.
-func FindManyInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
-	list, err := s.Kube().ListCachedMany[*workspacesv1alpha1.WorkspaceExecList](
-		s,
-		client.InNamespace(ws.Namespace),
-		client.MatchingFields{TargetIndex: ws.Name},
-	)
+func FindManyInWorkspace(ctx context.Context, kube client.Reader, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
+	list := new(workspacesv1alpha1.WorkspaceExecList)
+	err := kube.List(
+		ctx, list, client.InNamespace(ws.Namespace),
+		client.MatchingFields{TargetIndex: ws.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list cached WorkspaceExecs for Workspace %s: %w", ws.Name, err)
 	}
@@ -170,12 +163,11 @@ func FindManyInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace)
 
 // FindManyLiveInWorkspace lists WorkspaceExecs targeting ws directly from the
 // live APIReader (used for pod-loss fencing and deletion boundaries).
-func FindManyLiveInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
-	list, err := s.Kube().ListMany[*workspacesv1alpha1.WorkspaceExecList](
-		s,
-		client.InNamespace(ws.Namespace),
-		client.MatchingFields{TargetIndex: ws.Name},
-	)
+func FindManyLiveInWorkspace(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]workspacesv1alpha1.WorkspaceExec, error) {
+	list := new(workspacesv1alpha1.WorkspaceExecList)
+	err := live.List(
+		ctx, list, client.InNamespace(ws.Namespace),
+		client.MatchingFields{TargetIndex: ws.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list WorkspaceExecs for Workspace %s: %w", ws.Name, err)
 	}
@@ -185,17 +177,52 @@ func FindManyLiveInWorkspace(s reconcilex.Session, ws *workspacesv1alpha1.Worksp
 
 // FindManyInEnvironment lists WorkspaceExecs targeting the named
 // WorkspaceEnvironment from the informer cache.
-func FindManyInEnvironment(s reconcilex.Session, namespace, name string) ([]workspacesv1alpha1.WorkspaceExec, error) {
-	list, err := s.Kube().ListCachedMany[*workspacesv1alpha1.WorkspaceExecList](
-		s,
-		client.InNamespace(namespace),
-		client.MatchingFields{TargetIndex: name},
-	)
+func FindManyInEnvironment(ctx context.Context, kube client.Client, namespace, name string) ([]workspacesv1alpha1.WorkspaceExec, error) {
+	list := new(workspacesv1alpha1.WorkspaceExecList)
+	err := kube.List(
+		ctx, list, client.InNamespace(namespace),
+		client.MatchingFields{TargetIndex: name})
 	if err != nil {
 		return nil, fmt.Errorf("list cached WorkspaceExecs for WorkspaceEnvironment %s: %w", name, err)
 	}
 
 	return filterByTarget(list.Items, workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment, name), nil
+}
+
+// LatestCompletion returns the later of recorded and the completion times of
+// processes. A target controller records it as its idle clock
+// (status.lastExecutionCompletedAt), so the clock survives the deletion of
+// the WorkspaceExecs it came from.
+func LatestCompletion(recorded *metav1.Time, processes []workspacesv1alpha1.WorkspaceExec) *metav1.Time {
+	latest := recorded
+	for i := range processes {
+		completed := processes[i].Status.CompletedAt
+		if completed != nil && (latest == nil || completed.After(latest.Time)) {
+			latest = completed
+		}
+	}
+
+	return latest.DeepCopy()
+}
+
+// CompletionRecorded reports whether the idle clock recorded on a target
+// covers completedAt. A nil completedAt needs no record.
+//
+// NOTICE: status times are stored with second precision, so completedAt is
+// compared at that precision; a completion set in memory in this pass still
+// has nanoseconds.
+func CompletionRecorded(recorded, completedAt *metav1.Time) bool {
+	if completedAt == nil {
+		return true
+	}
+
+	return recorded != nil && !completedAt.Rfc3339Copy().After(recorded.Time)
+}
+
+// AwaitsIdleClock reports whether exec is deleting and its finalizer waits
+// until the target's idle clock covers its completion.
+func AwaitsIdleClock(exec *workspacesv1alpha1.WorkspaceExec) bool {
+	return exec != nil && !exec.DeletionTimestamp.IsZero() && exec.Status.CompletedAt != nil
 }
 
 // IsActive reports whether exec has not yet reached a terminal phase.

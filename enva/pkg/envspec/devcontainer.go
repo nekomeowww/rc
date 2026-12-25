@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/samber/lo"
+
 	"github.com/nekomeowww/rc/enva/pkg/devcontainer"
 )
 
@@ -133,10 +135,7 @@ func (f DevContainerFeature) ToDevcontainer() devcontainer.Feature {
 		return feature
 	}
 
-	feature.Options = make(map[string]any, len(f.With))
-	for name, value := range f.With {
-		feature.Options[name] = value.Any()
-	}
+	feature.Options = lo.MapValues(f.With, func(value OptionValue, _ string) any { return value.Any() })
 
 	return feature
 }

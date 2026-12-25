@@ -38,7 +38,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -136,7 +137,7 @@ staged executable in-Pod with rcodesign before installing.`,
 				return err
 			}
 
-			podExecutor, err := processruntime.NewKubernetesPodExecutor(clusterClient.Config)
+			podExecutor, err := podexec.NewKubernetesPodExecutor(clusterClient.Config)
 			if err != nil {
 				return err
 			}
@@ -207,7 +208,7 @@ func resolveInstallOptions(opts installOptions) (resolvedInstallOptions, error) 
 func runInstallDevice(
 	ctx context.Context,
 	kube client.Client,
-	execRunner processruntime.PodExecutor,
+	execRunner podexec.PodExecutor,
 	namespace string,
 	deviceName string,
 	rawSource string,
@@ -244,7 +245,7 @@ func runInstallDevice(
 		return err
 	}
 
-	execTarget := processruntime.Target{
+	execTarget := processwire.Target{
 		Namespace: namespace,
 		Pod:       dev.Status.RuntimePodName,
 		Container: deviceobj.DeviceRuntimeContainerName,
@@ -292,7 +293,7 @@ func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptio
 		return signingPlan{}, errors.New("assisted signing (--sign, --entitlements, --team-id) requires a local .app bundle, not a remote URL")
 	case installSourceArchiveFile:
 		if opts.requiresSigning() {
-			return signingPlan{}, fmt.Errorf("cannot sign %s: --sign=force, --entitlements, and --team-id require an unpacked .app bundle", source.BaseName)
+			return signingPlan{}, errors.New("cannot sign " + source.BaseName + ": --sign=force, --entitlements, and --team-id require an unpacked .app bundle")
 		}
 
 		return signingPlan{
@@ -304,13 +305,13 @@ func prepareInstallSigningPlan(source inspectedSource, opts resolvedInstallOptio
 	case installSourceAppBundle, installSourceXCArchive:
 		if source.Bundle == nil {
 			if opts.requiresSigning() {
-				return signingPlan{}, fmt.Errorf("cannot sign %s: no single readable .app bundle found inside", source.BaseName)
+				return signingPlan{}, errors.New("cannot sign " + source.BaseName + ": no single readable .app bundle found inside")
 			}
 
 			return signingPlan{
 				BundleID: bundleID,
 				Warnings: []string{
-					fmt.Sprintf("no .app bundle found inside %s; skipping rcodesign", source.BaseName),
+					"no .app bundle found inside " + source.BaseName + "; skipping rcodesign",
 				},
 			}, nil
 		}
@@ -382,8 +383,8 @@ func fetchSimulatorDeviceName(ctx context.Context, kube client.Client, namespace
 
 func runRemoteURLInstall(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
-	execTarget processruntime.Target,
+	execRunner podexec.PodExecutor,
+	execTarget processwire.Target,
 	x86CLI *x86sim.CLI,
 	deviceName string,
 	rawURL string,
@@ -415,8 +416,8 @@ func runRemoteURLInstall(
 
 func runLocalInstall(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
-	execTarget processruntime.Target,
+	execRunner podexec.PodExecutor,
+	execTarget processwire.Target,
 	x86CLI *x86sim.CLI,
 	deviceName string,
 	source inspectedSource,
@@ -492,8 +493,8 @@ func runLocalInstall(
 
 func terminateBestEffort(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
-	execTarget processruntime.Target,
+	execRunner podexec.PodExecutor,
+	execTarget processwire.Target,
 	x86CLI *x86sim.CLI,
 	bundleID string,
 ) {
@@ -504,8 +505,8 @@ func terminateBestEffort(
 
 func cleanupStageDir(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
-	execTarget processruntime.Target,
+	execRunner podexec.PodExecutor,
+	execTarget processwire.Target,
 	stageDir string,
 ) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultInstallCleanupTimeout)
@@ -669,8 +670,8 @@ func shouldSkipInstallEntry(baseName string) bool {
 
 func uploadInstallPayload(
 	ctx context.Context,
-	execRunner processruntime.PodExecutor,
-	execTarget processruntime.Target,
+	execRunner podexec.PodExecutor,
+	execTarget processwire.Target,
 	stageDir string,
 	localPath string,
 	baseName string,

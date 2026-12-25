@@ -1,0 +1,4 @@
+error:
+  message: RuntimeDefinitions "alpha", "beta" select this workload at the same priority
+    5; exactly one must have the highest priority
+  reason: RuntimeDefinitionTie

@@ -3,7 +3,7 @@ package credentials
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/nekomeowww/rc/internal/rcctl/command"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 )
 
 // NewCommand creates the credential command group.
@@ -11,6 +11,6 @@ func NewCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "credentials",
 		Short:   "Manage credentials",
-		GroupID: command.CredentialsGroup,
+		GroupID: cli.CredentialsGroup,
 	}
 }

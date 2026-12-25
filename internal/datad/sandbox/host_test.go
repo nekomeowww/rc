@@ -34,7 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/datad/sandbox"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -148,10 +148,10 @@ func TestActivityMiddleware(t *testing.T) {
 	t.Parallel()
 
 	tmp := t.TempDir()
-	supervisor := rckube.NewSupervisor(
+	supervisor := rcsupervisor.New(
 		filepath.Join(tmp, "state"),
 		2*time.Second,
-		rckube.WithRoots(filepath.Join(tmp, "home"), filepath.Join(tmp, "workspace"), filepath.Join(tmp, "run")),
+		rcsupervisor.WithRoots(filepath.Join(tmp, "home"), filepath.Join(tmp, "workspace"), filepath.Join(tmp, "run")),
 	)
 	t.Cleanup(supervisor.Shutdown)
 
@@ -186,10 +186,10 @@ func TestActivityMiddleware(t *testing.T) {
 		t.Parallel()
 
 		streamTmp := t.TempDir()
-		streamSupervisor := rckube.NewSupervisor(
+		streamSupervisor := rcsupervisor.New(
 			filepath.Join(streamTmp, "state"),
 			2*time.Second,
-			rckube.WithRoots(filepath.Join(streamTmp, "home"), filepath.Join(streamTmp, "workspace"), filepath.Join(streamTmp, "run")),
+			rcsupervisor.WithRoots(filepath.Join(streamTmp, "home"), filepath.Join(streamTmp, "workspace"), filepath.Join(streamTmp, "run")),
 		)
 		t.Cleanup(streamSupervisor.Shutdown)
 
@@ -244,10 +244,10 @@ func TestRuntimeEnv(t *testing.T) {
 		tmp := t.TempDir()
 		supHome := filepath.Join(tmp, "sup-home")
 		supWS := filepath.Join(tmp, "sup-ws")
-		supervisor := rckube.NewSupervisor(
+		supervisor := rcsupervisor.New(
 			filepath.Join(tmp, "state"),
 			2*time.Second,
-			rckube.WithRoots(supHome, supWS, filepath.Join(tmp, "run")),
+			rcsupervisor.WithRoots(supHome, supWS, filepath.Join(tmp, "run")),
 		)
 		t.Cleanup(supervisor.Shutdown)
 

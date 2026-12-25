@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -74,9 +75,7 @@ func Conditions(conditions []metav1.Condition) string {
 		return "-"
 	}
 
-	summaries := make([]string, 0, len(conditions))
-
-	for _, condition := range conditions {
+	summaries := lo.Map(conditions, func(condition metav1.Condition, _ int) string {
 		summary := fmt.Sprintf("%s=%s", condition.Type, condition.Status)
 		if condition.Reason != "" {
 			summary += " (" + condition.Reason + ")"
@@ -86,8 +85,8 @@ func Conditions(conditions []metav1.Condition) string {
 			summary += ": " + condition.Message
 		}
 
-		summaries = append(summaries, summary)
-	}
+		return summary
+	})
 
 	return strings.Join(summaries, "; ")
 }

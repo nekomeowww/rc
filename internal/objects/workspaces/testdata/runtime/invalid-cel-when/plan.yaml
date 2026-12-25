@@ -1,0 +1,45 @@
+definition:
+  capabilities:
+    docker:
+      unsafePrivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: true
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+lxcfsDir: /var/lib/lxcfs
+placement: {}
+resolution:
+  action: Create
+  runtime:
+    fingerprint: 19a931b2fa67f3e7ef51850d510bd596c4ec33a91cbc988aba29b4c43ecf8ba8
+    skipped:
+    - name: broken-when
+      reason: |-
+        spec.match.when: Invalid value: "labels[": compile CEL expression: ERROR: <input>:1:8: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', '?', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+         | labels[
+         | .......^
+resourcePlan:
+  resources: {}
+useBlockDocker: false
+useLxcfs: true

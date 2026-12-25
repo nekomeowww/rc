@@ -12,7 +12,7 @@ If you only use [`rcctl`](../connect/rcctl.md) over the Kubernetes API, skip thi
 flowchart LR
     Caller["Orchestrator / SDK<br/>(OpenSandbox execd · E2B envd · SSH · fetch)"]
     GW["rc-data-plane-gateway<br/>(Token / SSH key auth + routing)"]
-    Pod["Workspace Pod<br/>rc-kube serve"]
+    Pod["Workspace Pod<br/>rc-kube run"]
 
     Caller -- "HTTPS + Access Token<br/>or SSH + Public Key" --> GW
     GW -- "SPIFFE TLS 1.3 mTLS<br/>(:44772 execd · :49983 envd · :2222 ssh)" --> Pod
@@ -24,7 +24,7 @@ flowchart LR
 
 Key architectural properties:
 
-- **No sidecars or image changes**: `rc-kube serve` implements `execd`, `envd`, and SSH directly. The controller injects `rc-kube` into Linux Pods via `ImageVolume`, so every Linux Workspace supports the Data Plane without runner image changes.
+- **No sidecars or image changes**: `rc-kube run --container=rc-kube` implements `execd`, `envd`, and SSH directly. The controller injects `rc-kube` into Linux Pods via `ImageVolume`, so every Linux Workspace supports the Data Plane without runner image changes.
 - **SPIFFE/SPIRE TLS 1.3 mTLS**: Both the Gateway and Workspace Pods authenticate with short-lived X.509-SVIDs. Each Workspace Pod has SPIFFE ID `spiffe://<trust-domain>/ns/<namespace>/ws/<name>` and accepts connections only from `dataPlane.gatewaySPIFFEID`. The Gateway verifies the exact target Workspace SPIFFE ID on every connection. Kubernetes Secrets store no CA or TLS private keys.
 - **Per-Workspace access token and auth**: The Gateway checks caller tokens (`X-EXECD-ACCESS-TOKEN` for `execd`, `X-Access-Token` or signed `/files` URL for `envd`) in constant time. The controller never writes the token into the Pod spec, and rotating the backing Secret takes effect immediately. For SSH, the Gateway verifies OpenSSH public keys against `spec.dataPlane.ssh.authorizedKeys` and `authorizedKeysSecretRefs`.
 - **Activity and lifecycle**: Data Plane requests and running Data Plane processes count as Workspace activity and reset idle suspension timers. They are not `WorkspaceExec` resources and do not block `maxRunDuration`, topology replacement, or deletion. The Gateway never wakes a suspended Workspace automatically. It returns `503` when suspended or not ready, `404` when missing or disabled, and `401` on invalid or missing auth.

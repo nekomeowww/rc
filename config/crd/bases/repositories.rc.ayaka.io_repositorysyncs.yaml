@@ -162,6 +162,15 @@ spec:
                 description: repositoryUID identifies the Repository incarnation used
                   by this request.
                 type: string
+              submoduleFailures:
+                description: |-
+                  submoduleFailures lists the submodules the sync could not update, each
+                  as the recorded commit and the path separated by a space. The
+                  Repository controller reports them in its SubmodulesReady condition.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec

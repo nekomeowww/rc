@@ -17,8 +17,8 @@ limitations under the License.
 package workspaces
 
 import (
+	"errors"
 	"fmt"
-
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -26,7 +26,8 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/utils/digest"
@@ -72,17 +73,12 @@ func BuildWarmPoolDockerResources(
 	dockerCfg DockerConfig,
 	dockerEnabled bool,
 	rtPlan *PlannedRuntimeDefinition,
-) (*rcplatform.WorkspaceDockerPodConfig, *corev1.PersistentVolumeClaim) {
+) (*podspec.WorkspaceDockerPodConfig, *corev1.PersistentVolumeClaim) {
 	if !dockerEnabled {
 		return nil, nil
 	}
 
-	dockerPodCfg := &rcplatform.WorkspaceDockerPodConfig{
-		Image:          dockerCfg.DinDImage,
-		RegistryMirror: dockerCfg.RegistryMirror,
-		Lazy:           dockerCfg.Lazy,
-		Unprivileged:   rtPlan.DockerUnprivileged,
-	}
+	dockerPodCfg := NewDockerPodConfig(dockerCfg)
 
 	var dockerPVC *corev1.PersistentVolumeClaim
 
@@ -160,7 +156,16 @@ func WarmPoolTemplateHash(
 // WarmRuntimeHash fingerprints adoption-sensitive runtime settings shared by
 // the pool and Workspace. Compare the planned placement before scheduling
 // adds node-specific fields to a live Pod.
+//
+// It keys on the Workspace Plan fingerprint of the resolver (ADR 0016), so a
+// pool and a Workspace that resolve the same runtime share one key, and a
+// warm Pod whose plan no longer matches the pool's is recycled. rtPlan must
+// be resolved.
 func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinition) (string, error) {
+	if rtPlan == nil || rtPlan.Resolution.Plan == nil {
+		return "", errors.New("hash warm runtime: the runtime is not resolved")
+	}
+
 	dockerEnabled := cfg.DockerEnabled().ToValue()
 
 	lxcfsDir := cfg.Effective.Runtime.LXCFSDir
@@ -170,11 +175,11 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 
 	payload := struct {
 		RCKubeImage       string
-		Placement         rcplatform.Placement
+		Placement         podspec.Placement
 		HomeVolumeMode    corev1.PersistentVolumeMode
 		PodLevelResources bool
 		LXCFSDir          string
-		EffectiveRC       string
+		Fingerprint       string
 		DockerEnabled     bool
 		DockerImage       string
 		DockerRC          string
@@ -183,16 +188,14 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		DockerBlock       bool
 		DockerLazy        bool
 		DockerMirror      string
-		RuntimeDefinition runtimedef.Definition
 	}{
 		RCKubeImage:       cfg.RCKubeImage().ToValue(),
 		Placement:         rtPlan.Placement,
 		HomeVolumeMode:    rtPlan.HomeVolume.Effective,
 		PodLevelResources: cfg.PodLevelResources(),
 		LXCFSDir:          lxcfsDir,
-		EffectiveRC:       rtPlan.RuntimeClassName,
+		Fingerprint:       rtPlan.Resolution.Plan.Fingerprint,
 		DockerEnabled:     dockerEnabled,
-		RuntimeDefinition: rtPlan.Definition,
 	}
 
 	if dockerEnabled {
@@ -210,7 +213,9 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		return "", fmt.Errorf("hash warm runtime: %w", err)
 	}
 
-	return "v1:" + hash, nil
+	// NOTICE: the version prefix changes with the payload shape, so a
+	// Workspace never matches a warm Pod keyed by an older payload.
+	return "v2:" + hash, nil
 }
 
 func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {
@@ -224,11 +229,11 @@ func podVolumeClaimName(pod *corev1.Pod, volumeName string) string {
 }
 
 func PodHomeClaimName(pod *corev1.Pod) string {
-	return podVolumeClaimName(pod, rcplatform.HomeVolumeName)
+	return podVolumeClaimName(pod, podspec.HomeVolumeName)
 }
 
 func PodDockerClaimName(pod *corev1.Pod) string {
-	return podVolumeClaimName(pod, rcplatform.DockerDataVolumeName)
+	return podVolumeClaimName(pod, podspec.DockerDataVolumeName)
 }
 
 func WorkspaceWarmPoolName(workspace *workspacesv1alpha1.Workspace, defaultWarmPool string) string {
@@ -248,7 +253,7 @@ func WorkspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resol
 		return false
 	}
 
-	if workspace.Status.RuntimePodName != "" || workspace.Status.HomeVolumeClaimName != "" {
+	if workspace.Status.PodName != "" || workspace.Status.HomeVolumeClaimName != "" {
 		return false
 	}
 
@@ -298,22 +303,31 @@ func WarmPodMatchesWorkspace(
 		return false
 	}
 
+	// The Pod Manifest of a warm Pod records the plan it was rendered from:
+	// its fingerprint covers the decided Features, so an equal fingerprint
+	// means the warm Pod's Modules run in the Workspace's modes. A warm Pod
+	// rendered before the manager rendered a manifest is not claimed.
+	manifest, err := podspec.DecodeManifest(candidate, podmanifest.RuntimeContainerName)
+	if err != nil || manifest.Fingerprint != resolved.RuntimeDef.RuntimeFingerprint() {
+		return false
+	}
+
 	wantDocker := resolved.ManagerConfig.DockerEnabled().ToValue()
 	dockerIdx := slices.IndexFunc(candidate.Spec.InitContainers, func(c corev1.Container) bool {
-		return c.Name == rcplatform.DockerContainerName
+		return c.Name == podspec.DockerContainerName
 	})
 	hasDocker := dockerIdx >= 0
 
-	if wantDocker != hasDocker {
+	if wantDocker != hasDocker || wantDocker != (manifest.Docker != nil) {
 		return false
 	}
 
 	if wantDocker {
-		gotPrivileged := candidate.Spec.InitContainers[dockerIdx].SecurityContext != nil &&
-			ptr.Deref(candidate.Spec.InitContainers[dockerIdx].SecurityContext.Privileged, false)
-		wantPrivileged := !resolved.RuntimeDef.DockerUnprivileged
+		sidecar := candidate.Spec.InitContainers[dockerIdx]
+		gotPrivileged := sidecar.SecurityContext != nil && ptr.Deref(sidecar.SecurityContext.Privileged, false)
+		wantPrivileged := resolved.RuntimeDef.DockerMode != runtimedef.DockerModeUnprivileged
 
-		if wantPrivileged != gotPrivileged {
+		if wantPrivileged != gotPrivileged || manifest.Docker.Mode != resolved.RuntimeDef.DockerMode {
 			return false
 		}
 	}
@@ -328,7 +342,7 @@ func WarmPodMatchesWorkspace(
 	}
 
 	wantVolumeMode := resolved.RuntimeDef.HomeVolume.Effective
-	if (wantVolumeMode == corev1.PersistentVolumeBlock) != rcplatform.PodUsesBlockHomeVolume(candidate) {
+	if (wantVolumeMode == corev1.PersistentVolumeBlock) != podspec.PodUsesBlockHomeVolume(candidate) {
 		return false
 	}
 

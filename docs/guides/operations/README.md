@@ -60,7 +60,7 @@ Because `rc-kube` and `tini` are injected automatically, a custom Linux image on
 3. `rc-kube` on `PATH` only if you need `rcctl logs` on **suspended** Workspaces.
 4. Startup files sourcing `/run/rc/env/profile.sh` (like `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc` in the official runner) for interactive `bash`/`zsh` `PATH` recovery. See [Workspace Environments](../environments.md#activation-and-switching-per-shell).
 
-**Init systems & reaping**: When `rc-kube serve` starts as Linux PID 1, it re-execs under injected `tini` (or `$RC_KUBE_INIT` if set, as in `runner-wayland`). Windows and macOS images still bundle `rc-kube`. Verify custom images with `bash hack/test-runner-reaping.sh <runner-image>`. See [ADR 0010](../../adr/0010-inject-rc-kube-from-the-controller.md).
+**Init systems & reaping**: When `rc-kube run --container=rc-kube` starts as Linux PID 1, it re-execs under injected `tini` (or `$RC_KUBE_INIT` if set, as in `runner-wayland`). Windows and macOS images still bundle `rc-kube`. Verify custom images with `bash hack/test-runner-reaping.sh <runner-image>`. See [ADR 0010](../../adr/0010-inject-rc-kube-from-the-controller.md).
 
 ## Scheduling & runtime Pod metadata
 

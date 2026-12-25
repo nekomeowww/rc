@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -36,14 +37,15 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	devicev1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/device/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/pkg/output"
 )
 
 const (
-	defaultHardwareGRPCPort   int32 = 44775
+	defaultHardwareGRPCPort   int32 = podmanifest.DefaultHardwarePort
 	defaultHardwareRPCTimeout       = 15 * time.Second
 )
 
@@ -103,10 +105,7 @@ func runHardwareInfo(
 		return fmt.Errorf("get hardware info: %w", err)
 	}
 
-	buttons := make([]string, 0, len(resp.GetSupportedButtons()))
-	for _, btn := range resp.GetSupportedButtons() {
-		buttons = append(buttons, formatButtonName(btn))
-	}
+	buttons := lo.Map(resp.GetSupportedButtons(), func(btn devicev1alpha1.HardwareButton, _ int) string { return formatButtonName(btn) })
 
 	info := hardwareInfoOutput{
 		Model:            resp.GetModel(),
@@ -345,7 +344,7 @@ func withHardwareClient(
 			return fmt.Errorf("device %q has no running Pod (phase=%s)", deviceName, dev.Status.Phase)
 		}
 
-		localPort, stopPF, pfErr := command.StartEphemeralPortForward(
+		localPort, stopPF, pfErr := cli.StartEphemeralPortForward(
 			ctx,
 			clusterClient,
 			namespace,

@@ -17,16 +17,16 @@ limitations under the License.
 package workspaces
 
 import (
-	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/needypod"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -45,19 +45,19 @@ const (
 func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1alpha1.WorkspaceService {
 	return workspacesv1alpha1.WorkspaceService{
 		Name: NeedyExecutorServiceName,
-		Command: needy.NewCLI(needy.WithExecutable(rcplatform.NeedyDirectory+"/needy")).ExecutorRunner(
-			needy.WithExecutorName(needypod.WorkspaceRunnerName(workspace.Name)),
-			needy.WithExecutorAddress("tcp://"+needypod.DaemonAddress(workspace.Namespace)),
+		Command: needy.NewCLI(needy.WithExecutable(podspec.NeedyDirectory+"/needy")).ExecutorRunner(
+			needy.WithExecutorName(needyobj.WorkspaceRunnerName(workspace.Name)),
+			needy.WithExecutorAddress("tcp://"+needyobj.DaemonAddress(workspace.Namespace)),
 			needy.WithExecutorCredentialEnv(NeedyCredentialVariable),
-			needy.WithExecutorActivityHook(rcplatform.RCKubeDirectory+"/rc-kube process touch"),
+			needy.WithExecutorActivityHook(podspec.RCKubeDirectory+"/rc-kube process touch"),
 		).Args(),
 		Env: []corev1.EnvVar{
 			{
 				Name: NeedyCredentialVariable,
 				ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{
-						Name: needypod.ExecutorSecretName(workspace.Name),
-						Key:  needypod.CredentialKey,
+						Name: needyobj.ExecutorSecretName(workspace.Name),
+						Key:  needyobj.CredentialKey,
 					},
 				},
 			},
@@ -71,13 +71,13 @@ func needyExecutorService(workspace *workspacesv1alpha1.Workspace) workspacesv1a
 // ConfigMap stays a reference: it becomes a runtime container variable that
 // Kubernetes resolves at container start, so no secret value enters the Pod
 // spec. The result is deterministic, because it is part of the runtime
-// topology hash.
-func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]processruntime.Service, []corev1.EnvVar, string, string) {
+// plan fingerprint.
+func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]processwire.Service, []corev1.EnvVar, string, string) {
 	specified := workspace.Spec.Services
 	if workspace.Spec.Needy != nil && workspace.Spec.Needy.Executor != nil {
 		for _, service := range specified {
 			if service.Name == NeedyExecutorServiceName {
-				return nil, nil, ReasonInvalidServiceEnvironment, fmt.Sprintf("Service name %s is reserved for spec.needy.executor", NeedyExecutorServiceName)
+				return nil, nil, ReasonInvalidServiceEnvironment, "Service name " + NeedyExecutorServiceName + " is reserved for spec.needy.executor"
 			}
 		}
 
@@ -88,7 +88,7 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 		return nil, nil, "", ""
 	}
 
-	services := make([]processruntime.Service, 0, len(specified))
+	services := make([]processwire.Service, 0, len(specified))
 
 	var containerEnvironment []corev1.EnvVar
 
@@ -102,14 +102,9 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 			variables[variable.Name] = variable
 		}
 
-		names := make([]string, 0, len(variables))
-		for name := range variables {
-			names = append(names, name)
-		}
+		names := slices.Sorted(maps.Keys(variables))
 
-		slices.Sort(names)
-
-		compiled := processruntime.Service{
+		compiled := processwire.Service{
 			Name:             service.Name,
 			Command:          slices.Clone(service.Command),
 			WorkingDirectory: service.WorkingDirectory,
@@ -131,10 +126,10 @@ func CompileWorkspaceServices(workspace *workspacesv1alpha1.Workspace) ([]proces
 			}
 
 			if variable.ValueFrom.SecretKeyRef == nil && variable.ValueFrom.ConfigMapKeyRef == nil {
-				return nil, nil, ReasonInvalidServiceEnvironment, fmt.Sprintf("Service %s variable %s must come from a value, a Secret key, or a ConfigMap key", service.Name, name)
+				return nil, nil, ReasonInvalidServiceEnvironment, "Service " + service.Name + " variable " + name + " must come from a value, a Secret key, or a ConfigMap key"
 			}
 
-			containerName := processruntime.ServiceEnvironmentPrefix + strconv.Itoa(len(containerEnvironment))
+			containerName := processwire.ServiceEnvironmentPrefix + strconv.Itoa(len(containerEnvironment))
 			containerEnvironment = append(containerEnvironment, corev1.EnvVar{
 				Name:      containerName,
 				ValueFrom: variable.ValueFrom.DeepCopy(),

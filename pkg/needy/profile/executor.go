@@ -575,7 +575,7 @@ func (g *Gpus) UnmarshalJSON(data []byte) error {
 
 		return nil
 	case '[':
-		devices := []string{}
+		devices := make([]string, 0)
 
 		err := json.Unmarshal(data, &devices)
 		if err != nil {

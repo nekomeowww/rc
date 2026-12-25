@@ -93,9 +93,9 @@ func writeMarkdownTable(buf *strings.Builder, items []Item) {
 	buf.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 
 	for _, item := range items {
-		keyCell := fmt.Sprintf("`%s`", item.Name)
+		keyCell := "`" + item.Name + "`"
 		if item.Prefix {
-			keyCell = fmt.Sprintf("`%s*` (prefix)", item.Name)
+			keyCell = "`" + item.Name + "*` (prefix)"
 		}
 
 		if item.Deprecated {
@@ -130,7 +130,7 @@ func writeMarkdownTable(buf *strings.Builder, items []Item) {
 func formatCodeList(values []string) string {
 	parts := make([]string, 0, len(values))
 	for _, val := range values {
-		parts = append(parts, fmt.Sprintf("`%s`", escapeMarkdownCell(val)))
+		parts = append(parts, "`"+escapeMarkdownCell(val)+"`")
 	}
 
 	return strings.Join(parts, ", ")

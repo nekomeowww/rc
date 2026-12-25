@@ -302,6 +302,8 @@ github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/nekomeowww/bo v1.1.1 h1:IrhktSY29L4KyPJyq33ndEUbaIRE+w5GQehrRs3RIwk=
 github.com/nekomeowww/bo v1.1.1/go.mod h1:8/5NRzqlFGDdTFdGcrtr02JtzkxTtPxKevyPtV5kry4=
+github.com/nekomeowww/fo v1.8.0 h1:Ac+pi6256BLTEs06Uf7UzkIjhI9E8w6vnDylMJ001+E=
+github.com/nekomeowww/fo v1.8.0/go.mod h1:suvBSlMDm+GPD9pKJKCET1cmqJhrSSfNyCqjHtRyJ8k=
 github.com/nekomeowww/xo v1.18.1 h1:kbDygdNnnOppgxX3Y9jMZT/KxoXzWnn0t0LYJKlavQs=
 github.com/nekomeowww/xo v1.18.1/go.mod h1:ab+zgxwcrNZDIBfzs2Gtixr3BTSgs60thq1qNHT7QOs=
 github.com/onsi/ginkgo/v2 v2.40.0 h1:T/4y+DNsTrIkyvWY8FKPP/eKVDQQjCUJqF/dEL0Qmmk=
@@ -470,6 +472,8 @@ golang.org/x/crypto v0.62.0 h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=
 golang.org/x/crypto v0.62.0/go.mod h1:qywgRrkk8CUzHAezvsBJWGQjrBXHTAgebh8POubonFg=
 golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf h1:dTySm7R4Y3xsvh1JhRB0uqNeCSfpPCUuHw6BncOPYA8=
 golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf/go.mod h1:VuBSChp6hKKsNlZeim+zdYf6WqX/LiHrHn6IRHeBvM4=
+golang.org/x/exp/collection v0.0.0-20261221221335-b60be12c2001 h1:Y67vuIHSE2UbuDyDo0vVgPaEumJE6zEMqCiVmP6Vf38=
+golang.org/x/exp/collection v0.0.0-20261221221335-b60be12c2001/go.mod h1:JOMgjUl5/A9LbUOEF12f5utg8jWbczWnPeiysNI5QWw=
 golang.org/x/mod v0.6.0-dev.0.20220419223038-86c51ed26bb4/go.mod h1:jJ57K6gSWd91VN4djpZkiMVwK6gcyfeH4XE8wZrZaV4=
 golang.org/x/mod v0.44.0 h1:hg0fDBZ88WVX4qybWUskhnZCKlW/QT+FsC6RL0a8DhQ=
 golang.org/x/mod v0.44.0/go.mod h1:xvLutBHi5/CniiRvjdOQFmiqkA+6W75eqB/YrRpUnVo=

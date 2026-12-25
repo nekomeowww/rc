@@ -58,6 +58,12 @@ type RepositorySyncStatus struct {
 	// commit is the resolved Git commit after a successful sync.
 	// +optional
 	Commit string `json:"commit,omitempty"`
+	// submoduleFailures lists the submodules the sync could not update, each
+	// as the recorded commit and the path separated by a space. The
+	// Repository controller reports them in its SubmodulesReady condition.
+	// +listType=atomic
+	// +optional
+	SubmoduleFailures []string `json:"submoduleFailures,omitempty"`
 	// completedAt is the Job completion time, or the time a failure without a
 	// completed Job was recorded.
 	// +optional

@@ -33,7 +33,7 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 )
 
@@ -44,7 +44,7 @@ import (
 type Client struct {
 	Kube       client.Client
 	Kubernetes kubernetes.Interface
-	Processes  *processruntime.KubeRuntime
+	Processes  *podexec.KubeRuntime
 	Config     *rest.Config
 }
 
@@ -78,12 +78,12 @@ func New(config *rest.Config) (*Client, error) {
 		return nil, fmt.Errorf("create Kubernetes clientset: %w", err)
 	}
 
-	podExecutor, err := processruntime.NewKubernetesPodExecutor(config)
+	podExecutor, err := podexec.NewKubernetesPodExecutor(config)
 	if err != nil {
 		return nil, err
 	}
 
-	return &Client{Kube: kubeClient, Kubernetes: clientset, Processes: processruntime.NewKubeRuntime(podExecutor), Config: rest.CopyConfig(config)}, nil
+	return &Client{Kube: kubeClient, Kubernetes: clientset, Processes: podexec.NewKubeRuntime(podExecutor), Config: rest.CopyConfig(config)}, nil
 }
 
 // Connect resolves the kubeconfig flags and builds a Client for the selected

@@ -27,9 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/models/warmpods"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWarmPods(t *testing.T) {
@@ -54,11 +53,11 @@ func TestWarmPods(t *testing.T) {
 		Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{
 				{
-					Name:                  rcplatform.HomeVolumeName,
+					Name:                  podspec.HomeVolumeName,
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "pool-a-1-home"},
 				},
 				{
-					Name:                  rcplatform.DockerDataVolumeName,
+					Name:                  podspec.DockerDataVolumeName,
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "pool-a-1-docker"},
 				},
 			},
@@ -84,33 +83,21 @@ func TestWarmPods(t *testing.T) {
 	}
 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(available, claimed).Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
 
-	listed, err := warmpods.FindManyAvailableLiveIn(session, pool)
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
-	assert.Equal(t, available.Name, listed[0].Name)
-	assert.Equal(t, "pool-a-1-home", warmpods.HomeClaimName(&listed[0]))
-	assert.Equal(t, "pool-a-1-docker", warmpods.DockerClaimName(&listed[0]))
+	assert.Equal(t, "pool-a-1-home", warmpods.HomeClaimName(available))
+	assert.Equal(t, "pool-a-1-docker", warmpods.DockerClaimName(available))
 
-	gotClaimed, err := warmpods.FindOneClaimedLiveOf(session, ws)
+	gotClaimed, err := warmpods.FindManyClaimedLiveOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
-	require.NotNil(t, gotClaimed)
-	assert.Equal(t, claimed.Name, gotClaimed.Name)
+	require.Len(t, gotClaimed, 1)
+	assert.Equal(t, claimed.Name, gotClaimed[0].Name)
 
-	noneClaimed, err := warmpods.FindOneClaimedLiveOf(session, &workspacesv1alpha1.Workspace{Name: "other", Namespace: testNamespace})
+	noneClaimed, err := warmpods.FindManyClaimedLiveOf(t.Context(), kubeClient, &workspacesv1alpha1.Workspace{Name: "other", Namespace: testNamespace})
 	require.NoError(t, err)
-	assert.Nil(t, noneClaimed)
+	assert.Empty(t, noneClaimed)
 
-	// Stale RV returns (false, nil) without deleting the Pod.
-	stale := listed[0].DeepCopy()
-	stale.ResourceVersion = "99999"
-	deleted, err := warmpods.DeleteWithRV(session, stale)
-	require.NoError(t, err)
-	assert.False(t, deleted)
-
-	// Matching RV deletes the Pod.
-	deleted, err = warmpods.DeleteWithRV(session, &listed[0])
-	require.NoError(t, err)
-	assert.True(t, deleted)
+	pods := new(corev1.PodList)
+	require.NoError(t, kubeClient.List(t.Context(), pods, warmpods.AvailableIn(testNamespace, pool.Name)...))
+	require.Len(t, pods.Items, 1)
+	assert.Equal(t, available.Name, pods.Items[0].Name)
 }

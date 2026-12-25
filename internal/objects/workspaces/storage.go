@@ -24,8 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 func ObservedPVCResizeCondition(
@@ -43,7 +42,7 @@ func ObservedPVCResizeCondition(
 		case corev1.PersistentVolumeClaimResizing:
 			message := condition.Message
 			if message == "" {
-				message = fmt.Sprintf("PersistentVolumeClaim %s is expanding to %s", claim.Name, desired.String())
+				message = "PersistentVolumeClaim " + claim.Name + " is expanding to " + desired.String()
 			}
 
 			return &metav1.Condition{
@@ -55,7 +54,7 @@ func ObservedPVCResizeCondition(
 		case corev1.PersistentVolumeClaimFileSystemResizePending:
 			message := condition.Message
 			if message == "" {
-				message = fmt.Sprintf("PersistentVolumeClaim %s is waiting for online filesystem expansion to %s", claim.Name, desired.String())
+				message = "PersistentVolumeClaim " + claim.Name + " is waiting for online filesystem expansion to " + desired.String()
 			}
 
 			return &metav1.Condition{
@@ -80,7 +79,7 @@ func ObservedPVCResizeCondition(
 	return nil
 }
 
-func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) rcplatform.Placement {
+func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) podspec.Placement {
 	if resolved != nil && resolved.RuntimeDef != nil {
 		placement := resolved.RuntimeDef.Placement
 		// Archive hold Pods and push/restore Jobs always run on native runc.
@@ -89,18 +88,16 @@ func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha
 		return placement
 	}
 
-	// Suspended Workspaces may have no active runtime plan. Keep the Docker
-	// node constraints without inheriting the runner's RuntimeClass.
+	// Suspended Workspaces may have no active runtime plan. Keep the
+	// Workspace's own node constraints without inheriting the runner's
+	// RuntimeClass.
 	in := runtimeDefinitionInput{
 		NodeSelector: workspace.Spec.NodeSelector,
 		Tolerations:  workspace.Spec.Tolerations,
 		Affinity:     workspace.Spec.Affinity,
 	}
-	if cfg.DockerEnabled().ToValue() {
-		in.Docker = &cfg.Docker
-	}
 
-	return in.resolvePlacement(runtimedef.PodRequirements{})
+	return in.requestedPlacement()
 }
 
 func ApplyStorageArchiveStatus(current *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) {

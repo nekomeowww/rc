@@ -12,7 +12,7 @@ Windows container nodes:
 
 - each Pod maps 1:1 to a Generation 2 Windows VM backed by a per-Pod
   differencing VHDX from a read-only golden template;
-- `rc-kube.exe serve` runs inside the guest's Interactive Desktop Session 1
+- `rc-kube.exe run --container=rc-kube` runs inside the guest's Interactive Desktop Session 1
   (`AutoAdminLogon` + Task Scheduler `-LogonType Interactive -AtLogOn`),
   enabling DWM/DXGI desktop capture, GUI automation, and optional Hyper-V GPU
   Partitioning (GPU-P);

@@ -140,3 +140,41 @@ func TestFormatDNS1123LabelWithHash(t *testing.T) {
 		assert.Empty(t, validation.IsDNS1123Label(upper))
 	})
 }
+
+func TestFormatDNS1123With(t *testing.T) {
+	t.Parallel()
+
+	t.Run("applies modifier and trims trailing separators after truncation", func(t *testing.T) {
+		t.Parallel()
+
+		got := k8sutils.FormatDNS1123With("%s-%s", strings.ToLower, "WS", "GPU")
+		assert.Equal(t, "ws-gpu", got)
+
+		long := strings.Repeat("a", validation.DNS1123SubdomainMaxLength-1) + "--b"
+		truncated := k8sutils.FormatDNS1123With("%s", nil, long)
+		assert.LessOrEqual(t, len(truncated), validation.DNS1123SubdomainMaxLength)
+		assert.Empty(t, validation.IsDNS1123Subdomain(truncated))
+	})
+}
+
+func TestFormatDNS1123WithSuffix(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves suffix on long prefix", func(t *testing.T) {
+		t.Parallel()
+
+		suffix := "-gpu-deadbeef"
+		got := k8sutils.FormatDNS1123WithSuffix(strings.Repeat("a", 300), suffix)
+		assert.LessOrEqual(t, len(got), validation.DNS1123SubdomainMaxLength)
+		assert.True(t, strings.HasSuffix(got, suffix))
+		assert.Empty(t, validation.IsDNS1123Subdomain(got))
+	})
+
+	t.Run("falls back to suffix without leading separator when prefix trims to empty", func(t *testing.T) {
+		t.Parallel()
+
+		got := k8sutils.FormatDNS1123WithSuffix("---...", "-gpu-deadbeef")
+		assert.Equal(t, "gpu-deadbeef", got)
+		assert.Empty(t, validation.IsDNS1123Subdomain(got))
+	})
+}

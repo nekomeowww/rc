@@ -1,0 +1,42 @@
+action: Create
+definition:
+  capabilities:
+    docker:
+      unprivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          rebuild: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          rebuild: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    hostUsers: false
+    nodeSelector:
+      pool.example.com/name: sysbox
+      zone.example.com/name: zone-a
+runtime:
+  definition:
+    generation: 4
+    name: sysbox-pool
+  fingerprint: 0f154c9c976c81742703bc88994f2903acc549a2464c066aaf3239b77547b880
+  skipped:
+  - name: broken-when
+    reason: |-
+      spec.match.when: Invalid value: "labels[": compile CEL expression: ERROR: <input>:1:8: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', '?', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+       | labels[
+       | .......^
+runtimeClassName: sysbox-runc

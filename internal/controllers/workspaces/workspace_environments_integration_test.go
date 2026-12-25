@@ -20,10 +20,10 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -182,11 +182,11 @@ var _ = Describe("Workspaces with several environments", func() {
 
 		return claim
 	}
-	activation := func(key types.NamespacedName) (processruntime.RuntimeActivation, *corev1.ConfigMap) {
+	activation := func(key types.NamespacedName) (processwire.RuntimeActivation, *corev1.ConfigMap) {
 		configMap := new(corev1.ConfigMap)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: key.Name + "-environments", Namespace: namespace}, configMap)).To(Succeed())
 
-		var activation processruntime.RuntimeActivation
+		var activation processwire.RuntimeActivation
 		Expect(json.Unmarshal([]byte(configMap.Data[workspaceobj.EnvironmentActivationKey]), &activation)).To(Succeed())
 
 		return activation, configMap
@@ -218,13 +218,13 @@ var _ = Describe("Workspaces with several environments", func() {
 		Expect(clone.Spec.DataSource.Name).To(Equal(testPrefixEarlier))
 		Expect(metav1.IsControlledBy(clone, workspace)).To(BeTrue())
 		Expect(volume(pod, testEnvironmentVolume).PersistentVolumeClaim.ReadOnly).To(BeTrue())
-		Expect(pod.Spec.Containers[0].Args).To(ContainElements("--activation-file", "/run/rc/environments/activation.json"))
+		Expect(pod.Spec.Containers[0].Args).To(ContainElement("--activation-file=/run/rc/environments/activation.json"))
 
 		runtimeActivation, configMap := activation(key)
 		Expect(metav1.IsControlledBy(configMap, workspace)).To(BeTrue())
 		Expect(runtimeActivation.Default).To(Equal("py"))
 		Expect(runtimeActivation.Environments).To(HaveLen(1))
-		Expect(runtimeActivation.Environments[0].Activation.Env).To(ConsistOf(processruntime.ActivationVariable{
+		Expect(runtimeActivation.Environments[0].Activation.Env).To(ConsistOf(processwire.ActivationVariable{
 			Name:  testCondaPrefix,
 			Value: "/opt/rc/envs/py/.pixi/envs/default",
 		}))
@@ -331,7 +331,7 @@ var _ = Describe("Workspaces with several environments", func() {
 		}))
 		Expect(claim(workspace.Status.HomeVolumeClaimName).Spec.DataSource).To(BeNil())
 		Expect(pod.Spec.Containers[0].Image).To(Equal(testCapturedImage))
-		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", rcplatform.SeedHomeContainerName)))
+		Expect(pod.Spec.InitContainers).To(ContainElement(HaveField("Name", podspec.SeedHomeContainerName)))
 	})
 
 	DescribeTable("reports environments that cannot run together without starting the runtime",

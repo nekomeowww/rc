@@ -458,7 +458,7 @@ func (b *Builder) publishOverlays(
 
 		built, ok := built[planned.Overlay.Name]
 		if !ok {
-			return nil, fmt.Errorf("overlay %s was not built", planned.Overlay.Name)
+			return nil, errors.New("overlay " + planned.Overlay.Name + " was not built")
 		}
 
 		label, err := json.Marshal(OverlayLabel{

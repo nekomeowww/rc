@@ -27,6 +27,8 @@ package volumesnapshots
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -45,7 +47,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 const (
@@ -150,7 +151,7 @@ func New(
 		spec["volumeSnapshotClassName"] = cfg.snapshotClassName
 	}
 
-	annotations := map[string]string{}
+	annotations := make(map[string]string)
 	if cfg.homeUID != "" {
 		annotations[ArchiveHomeUIDAnnotation] = string(cfg.homeUID)
 	}
@@ -180,13 +181,13 @@ func New(
 }
 
 // CreateOwned sets ws as controller owner of snap and creates it.
-func CreateOwned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, snap *unstructured.Unstructured) error {
-	err := controllerutil.SetControllerReference(ws, snap, session.Kube().Scheme())
+func CreateOwned(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, snap *unstructured.Unstructured) error {
+	err := controllerutil.SetControllerReference(ws, snap, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set Workspace owner on VolumeSnapshot %s: %w", snap.GetName(), err)
 	}
 
-	err = session.Kube().Client().Create(session, snap)
+	err = kube.Create(ctx, snap)
 	if err != nil {
 		return fmt.Errorf("create VolumeSnapshot %s: %w", snap.GetName(), err)
 	}
@@ -198,12 +199,12 @@ func CreateOwned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, s
 // directly from the live APIReader. When the CSI VolumeSnapshot CRD is not
 // installed in the cluster, it treats NoMatch/NotFound as an empty list so
 // S3-archived Workspaces on clusters without external-snapshotter never block.
-func ListOwnedLive(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) ([]unstructured.Unstructured, error) {
+func ListOwnedLive(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace) ([]unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(ListGVK)
 
-	err := session.Kube().LiveReader().List(
-		session,
+	err := live.List(
+		ctx,
 		list,
 		client.InNamespace(ws.Namespace),
 		client.MatchingLabels{
@@ -283,38 +284,38 @@ func FindForArchiveCycle(
 // ResolveSourceMode reads the bound CSI content for archives created before
 // the controller recorded the source volume mode. Check both sides of the
 // binding before trusting a cluster-scoped object referenced by name.
-func ResolveSourceMode(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, name string) (corev1.PersistentVolumeMode, error) {
-	reader := session.Kube().LiveReader()
+func ResolveSourceMode(ctx context.Context, live client.Reader, ws *workspacesv1alpha1.Workspace, name string) (corev1.PersistentVolumeMode, error) {
+	reader := live
 	snap := new(unstructured.Unstructured)
 	snap.SetGroupVersionKind(GVK)
-	err := reader.Get(session, client.ObjectKey{Namespace: ws.Namespace, Name: name}, snap)
+	err := reader.Get(ctx, client.ObjectKey{Namespace: ws.Namespace, Name: name}, snap)
 	if err != nil {
 		return "", fmt.Errorf("get restore VolumeSnapshot %s: %w", name, err)
 	}
 	if !metav1.IsControlledBy(snap, ws) || !IsReadyToUse(snap) || snap.GetDeletionTimestamp() != nil || snap.GetUID() == "" {
-		return "", fmt.Errorf("VolumeSnapshot %s is not a ready Workspace archive", name)
+		return "", errors.New("VolumeSnapshot " + name + " is not a ready Workspace archive")
 	}
 
 	bound, _, err := unstructured.NestedString(snap.Object, "status", "boundVolumeSnapshotContentName")
 	if err != nil || bound == "" {
-		return "", fmt.Errorf("VolumeSnapshot %s has no bound content", name)
+		return "", errors.New("VolumeSnapshot " + name + " has no bound content")
 	}
 
 	content := new(unstructured.Unstructured)
 	content.SetGroupVersionKind(GVK.GroupVersion().WithKind("VolumeSnapshotContent"))
-	err = reader.Get(session, client.ObjectKey{Name: bound}, content)
+	err = reader.Get(ctx, client.ObjectKey{Name: bound}, content)
 	if err != nil {
 		return "", fmt.Errorf("get content for VolumeSnapshot %s: %w", name, err)
 	}
 
 	ref, _, err := unstructured.NestedMap(content.Object, "spec", "volumeSnapshotRef")
 	if err != nil || ref["namespace"] != ws.Namespace || ref["name"] != name || ref["uid"] != string(snap.GetUID()) || content.GetDeletionTimestamp() != nil {
-		return "", fmt.Errorf("VolumeSnapshot %s content binding does not match", name)
+		return "", errors.New("VolumeSnapshot " + name + " content binding does not match")
 	}
 
 	mode, _, err := unstructured.NestedString(content.Object, "spec", "sourceVolumeMode")
 	if err != nil || (mode != string(corev1.PersistentVolumeBlock) && mode != string(corev1.PersistentVolumeFilesystem)) {
-		return "", fmt.Errorf("VolumeSnapshot %s has no valid source volume mode", name)
+		return "", errors.New("VolumeSnapshot " + name + " has no valid source volume mode")
 	}
 
 	return corev1.PersistentVolumeMode(mode), nil
@@ -347,7 +348,7 @@ func ErrorMessage(snap *unstructured.Unstructured) string {
 
 // Delete deletes snap if it is not already absent, returning whether removal
 // has completed (true when already NotFound).
-func Delete(session reconcilex.Session, snap *unstructured.Unstructured) (bool, error) {
+func Delete(ctx context.Context, kube client.Client, snap *unstructured.Unstructured) (bool, error) {
 	if snap == nil {
 		return true, nil
 	}
@@ -355,7 +356,7 @@ func Delete(session reconcilex.Session, snap *unstructured.Unstructured) (bool, 
 		return false, nil
 	}
 
-	err := session.Kube().Client().Delete(session, snap)
+	err := kube.Delete(ctx, snap)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return true, nil
@@ -370,7 +371,7 @@ func Delete(session reconcilex.Session, snap *unstructured.Unstructured) (bool, 
 // PruneOldReady deletes older ready VolumeSnapshots beyond keepLatest while
 // always preserving preserveName, retaining at most keepLatest ready snapshots.
 func PruneOldReady(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	snaps []unstructured.Unstructured,
 	keepLatest int,
 	preserveName string,
@@ -402,7 +403,7 @@ func PruneOldReady(
 	}
 
 	for i := otherQuota; i < len(others); i++ {
-		_, err := Delete(session, &others[i])
+		_, err := Delete(ctx, kube, &others[i])
 		if err != nil {
 			return err
 		}
@@ -413,8 +414,8 @@ func PruneOldReady(
 
 // DeleteAllOwned deletes every VolumeSnapshot owned by ws and returns true once
 // none remain.
-func DeleteAllOwned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace) (bool, error) {
-	snaps, err := ListOwnedLive(session, ws)
+func DeleteAllOwned(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace) (bool, error) {
+	snaps, err := ListOwnedLive(ctx, live, ws)
 	if err != nil {
 		return false, err
 	}
@@ -424,7 +425,7 @@ func DeleteAllOwned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace
 
 	allRemoved := true
 	for i := range snaps {
-		removed, err := Delete(session, &snaps[i])
+		removed, err := Delete(ctx, kube, &snaps[i])
 		if err != nil {
 			return false, err
 		}

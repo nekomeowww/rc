@@ -81,7 +81,7 @@ type FeatureMetadata config.FeatureConfig
 // may contain comments and trailing commas, and requires its id.
 func ParseFeatureMetadata(data []byte) (*FeatureMetadata, error) {
 	if len(data) == 0 {
-		return nil, fmt.Errorf("%s is empty", FeatureMetadataFile)
+		return nil, errors.New(FeatureMetadataFile + " is empty")
 	}
 
 	var meta FeatureMetadata
@@ -92,7 +92,7 @@ func ParseFeatureMetadata(data []byte) (*FeatureMetadata, error) {
 	}
 
 	if strings.TrimSpace(meta.ID) == "" {
-		return nil, fmt.Errorf("%s is missing required field \"id\"", FeatureMetadataFile)
+		return nil, errors.New(FeatureMetadataFile + " is missing required field \"id\"")
 	}
 
 	return &meta, nil

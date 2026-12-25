@@ -40,7 +40,7 @@ func MarshalSorted[T any](key string, entries []T, name func(T) string) ([]byte,
 	}
 
 	if sorted == nil {
-		sorted = []T{}
+		sorted = make([]T, 0)
 	}
 
 	data, err := yaml.Marshal(map[string][]T{key: sorted})

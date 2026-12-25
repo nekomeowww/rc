@@ -3,15 +3,15 @@ package devcontainer
 import (
 	"errors"
 	"slices"
+
+	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 )
 
 // SortByInstallOrder returns items in the install order of the Features
 // feature returns for them. See ComputeInstallOrder.
 func SortByInstallOrder[T any](items []T, feature func(T) Feature) ([]T, error) {
-	features := make([]Feature, 0, len(items))
-	for _, item := range items {
-		features = append(features, feature(item))
-	}
+	features := lo.Map(items, func(item T, _ int) Feature { return feature(item) })
 
 	order, err := ComputeInstallOrder(features)
 	if err != nil {
@@ -75,7 +75,7 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 
 	adj := make([][]int, n)
 	inDegree := make([]int, n)
-	seenEdge := make(map[[2]int]struct{})
+	seenEdge := make(set.Set[[2]int])
 
 	for target, f := range features {
 		for _, dep := range f.Dependencies() {
@@ -88,11 +88,11 @@ func ComputeInstallOrder(features []Feature) ([]int, error) {
 				source,
 				target,
 			}
-			if _, dup := seenEdge[edge]; dup {
+			if seenEdge.Contains(edge) {
 				continue
 			}
 
-			seenEdge[edge] = struct{}{}
+			seenEdge.Insert(edge)
 
 			adj[source] = append(adj[source], target)
 			inDegree[target]++

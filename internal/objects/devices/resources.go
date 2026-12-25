@@ -26,8 +26,9 @@ import (
 
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -35,8 +36,18 @@ const (
 	DeviceGPUClaimName   = "rc-gpu"
 )
 
-func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
+// planResources plans the Device Pod's resources and GPU claims. gpuMode is
+// the GPU Feature mode the resolver decided; manager config supplies the GPU
+// path and its settings, never the mode.
+func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDeviceConfig, gpuMode runtimedef.GPUMode) (resourceclaim.PodPlan, *resourcev1.ResourceClaimTemplate, error) {
 	gpu := cfg.GPU.ToPtr()
+	if gpu != nil && gpu.Count > 0 && cfg.GPUConfig != nil {
+		err := runtimedefinition.CheckGPUModeServed(cfg.GPUConfig, gpuMode)
+		if err != nil {
+			return resourceclaim.PodPlan{}, nil, reject(runtimedefinition.ReasonGPUModeUnserved, err.Error())
+		}
+	}
+
 	input := resourceclaim.PodPlanInput{
 		BaseResources: cfg.Resources,
 		UserClaims:    cfg.Claims,
@@ -65,7 +76,7 @@ func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDevi
 
 	plan, err := resourceclaim.PlanForPod(input)
 	if err != nil {
-		return resourceclaim.PodPlan{}, nil, reconcilex.PermanentRejection(ReasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
+		return resourceclaim.PodPlan{}, nil, reject(ReasonInvalidDriverConfig, fmt.Sprintf("plan DRA resource claims: %v", err))
 	}
 
 	return plan, tmpl, nil
@@ -73,7 +84,7 @@ func planResources(in managerconfig.DeviceInput, cfg *managerconfig.ResolvedDevi
 
 func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceGPU, dra managerconfig.GPUDRAConfig) (*resourcev1.ResourceClaimTemplate, error) {
 	if dra.DeviceClassName == "" {
-		return nil, reconcilex.PermanentRejection(
+		return nil, reject(
 			reasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
 		)
@@ -84,7 +95,7 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 	kind, label := "Device", LabelDeviceName
 	if in.WarmPool != nil {
 		target = &in.WarmPool.ObjectMeta
-		kind, label = "DeviceWarmPool", LabelWarmPoolName
+		kind, label = kindDeviceWarmPool, LabelWarmPoolName
 	} else {
 		target = &in.Device.ObjectMeta
 	}
@@ -113,7 +124,7 @@ func buildGPUTemplate(in managerconfig.DeviceInput, gpu *devicesv1alpha1.DeviceG
 		Labels: map[string]string{label: target.Name},
 	})
 	if err != nil {
-		return nil, reconcilex.PermanentRejection(reasonDRAPlanInvalid, err.Error())
+		return nil, reject(reasonDRAPlanInvalid, err.Error())
 	}
 
 	return tmpl, nil

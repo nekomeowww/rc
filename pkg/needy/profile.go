@@ -130,15 +130,15 @@ func preparePlacementProfile(text string, cfg profileConfig) (*profile.Profile, 
 
 	for _, name := range slices.Sorted(maps.Keys(decoded.Executors)) {
 		if decoded.Executors[name].Runner != nil {
-			return nil, fmt.Errorf("profile executor %s sets runner; rc chooses executor runners", name)
+			return nil, errors.New("profile executor " + name + " sets runner; rc chooses executor runners")
 		}
 
 		if decoded.Executors[name].Endpoint != nil {
-			return nil, fmt.Errorf("profile executor %s sets endpoint; rc chooses executor endpoints", name)
+			return nil, errors.New("profile executor " + name + " sets endpoint; rc chooses executor endpoints")
 		}
 
 		if _, bound := cfg.executors[name]; !bound {
-			return nil, fmt.Errorf("profile executor %s is not bound to a Workspace or endpoint", name)
+			return nil, errors.New("profile executor " + name + " is not bound to a Workspace or endpoint")
 		}
 	}
 
@@ -163,7 +163,7 @@ func preparePlacementProfile(text string, cfg profileConfig) (*profile.Profile, 
 
 			executor.Runner = &profile.RunnerSelector{Name: binding.Runner}
 		default:
-			return nil, fmt.Errorf("executor binding %s has neither runner nor endpoint", name)
+			return nil, errors.New("executor binding " + name + " has neither runner nor endpoint")
 		}
 
 		decoded.Executors[name] = executor

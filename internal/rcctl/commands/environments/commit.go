@@ -41,13 +41,14 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	"github.com/nekomeowww/rc/internal/execution"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
 
@@ -61,7 +62,7 @@ type commitOptions struct {
 // draftProposer proposes an EnvSpec from the files an edit session changed
 // inside the draft of environment.
 type draftProposer interface {
-	Propose(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*execution.EnvironmentProposal, error)
+	Propose(ctx context.Context, environment *workspacesv1alpha1.WorkspaceEnvironment, current []byte) (*processwire.EnvironmentProposal, error)
 }
 
 // commitTerminal is the interactive TTY and external editor boundary of `env
@@ -186,7 +187,7 @@ func commitEnvironment(
 
 	if proposal.EmptyPrefix != "" && !options.dryRun {
 		return fmt.Errorf("the directory %s of Prefix environment %s is empty, so the commit would give Workspaces nothing; install into $%s and commit again",
-			proposal.EmptyPrefix, environment.Name, execution.PrefixVariable)
+			proposal.EmptyPrefix, environment.Name, processwire.PrefixVariable)
 	}
 
 	if options.dryRun {
@@ -226,7 +227,7 @@ func commitEnvironment(
 				"review with --dry-run, then pass --yes", key.Name)
 		}
 
-		accepted, err := command.PromptConfirm(prompts, cmd.ErrOrStderr(), fmt.Sprintf("Commit this EnvSpec to %s? [y/N] ", key.Name))
+		accepted, err := cli.PromptConfirm(prompts, cmd.ErrOrStderr(), "Commit this EnvSpec to "+key.Name+"? [y/N] ")
 		if err != nil {
 			return err
 		}
@@ -280,7 +281,7 @@ func writeCommitWarnings(w io.Writer, environment *workspacesv1alpha1.WorkspaceE
 
 	switch {
 	case environment.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix:
-		warning = fmt.Sprintf("The EnvSpec changes the system, but Prefix environment %s never applies the system part; move it to the Home environment", environment.Name)
+		warning = "The EnvSpec changes the system, but Prefix environment " + environment.Name + " never applies the system part; move it to the Home environment"
 	case environment.Spec.Distribution == nil || environment.Spec.Distribution.Image == nil:
 		warning = fmt.Sprintf("The EnvSpec changes the system, but WorkspaceEnvironment %s has no spec.distribution.image, so no image captures the system part "+
 			"and Workspaces refuse the revision; set spec.distribution.image, or drop the system part with --edit", environment.Name)
@@ -321,8 +322,8 @@ func (p podDraftProposer) Propose(
 	ctx context.Context,
 	environment *workspacesv1alpha1.WorkspaceEnvironment,
 	current []byte,
-) (*execution.EnvironmentProposal, error) {
-	platform, err := rcplatform.Resolve(rcplatform.Target{
+) (*processwire.EnvironmentProposal, error) {
+	platform, err := podspec.Resolve(podspec.Target{
 		OS: environment.Spec.OS,
 	})
 	if err != nil {
@@ -332,25 +333,18 @@ func (p podDraftProposer) Propose(
 	// injects rc-kube, so the platform's executable is the one it runs.
 	executable := platform.ProcessTarget(environment.Namespace, "", "").Executable
 
-	processCommand := []string{
-		executable,
-		"env",
-		"propose",
-		"--output",
-		"json",
-	}
-	if len(current) > 0 {
-		processCommand = append(processCommand, "--current", "-")
-	} else {
-		processCommand = append(processCommand, "--base-image", environment.EditorImage())
-	}
+	processCommand := cliargs.New(executable, "env", "propose").
+		String("output", "json").
+		StringIf(len(current) > 0, "current", "-").
+		StringIf(len(current) == 0, "base-image", environment.EditorImage()).
+		Strings()
 
-	processClient := &workspaceservice.ProcessClient{
+	processClient := &workspaceclient.ProcessClient{
 		Kube:    p.clusterClient.Kube,
 		Runtime: p.clusterClient.Processes,
 		Config:  p.clusterClient.Config,
 	}
-	request := workspaceservice.ProcessStartRequest{
+	request := workspaceclient.ProcessStartRequest{
 		Namespace: environment.Namespace,
 		Target: workspacesv1alpha1.WorkspaceExecTargetReference{
 			Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
@@ -362,7 +356,7 @@ func (p podDraftProposer) Propose(
 	}
 	output := new(bytes.Buffer)
 
-	streams := workspaceservice.AttachStreams{
+	streams := workspaceclient.AttachStreams{
 		Input:           bytes.NewReader(current),
 		Output:          output,
 		ErrorOutput:     p.status,
@@ -375,7 +369,7 @@ func (p podDraftProposer) Propose(
 		return nil, fmt.Errorf("propose EnvSpec in Environment draft: %w: %s", err, strings.TrimSpace(output.String()))
 	}
 
-	proposal := new(execution.EnvironmentProposal)
+	proposal := new(processwire.EnvironmentProposal)
 
 	err = json.Unmarshal(output.Bytes(), proposal)
 	if err != nil {
@@ -432,7 +426,7 @@ func editEnvSpec(status io.Writer, prompts *bufio.Reader, edit func(string) erro
 			return nil, fmt.Errorf("fprintf: %w", err)
 		}
 
-		again, err := command.PromptConfirm(prompts, status, "Edit it again? [y/N] ")
+		again, err := cli.PromptConfirm(prompts, status, "Edit it again? [y/N] ")
 		if err != nil {
 			return nil, err
 		}
@@ -536,7 +530,7 @@ func requestCommit(ctx context.Context, kube client.Client, key client.ObjectKey
 func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey, requested int64) (int64, error) {
 	var revision int64
 
-	err := command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
+	err := cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kube.Get(ctx, key, current)
@@ -549,12 +543,9 @@ func waitCommitted(ctx context.Context, kube client.Client, key client.ObjectKey
 			return true, nil
 		}
 
-		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionDraftReady)
-		if condition != nil && condition.ObservedGeneration == current.Generation {
-			switch condition.Reason {
-			case "NoDraft", "ActiveProcesses", "DraftMissing", "InvalidPendingCommit", "UnsupportedRuntime", "UnsupportedEnvSpecFields", "OverlaysNeedPrefix", "CaptureFailed":
-				return false, fmt.Errorf("environment commit rejected: %s", condition.Message)
-			}
+		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceEnvironmentConditionCommitted)
+		if condition != nil && condition.ObservedGeneration == current.Generation && workspacesv1alpha1.IsEnvironmentCommitRejection(condition.Reason) {
+			return false, errors.New("environment commit rejected: " + condition.Message)
 		}
 
 		return false, nil

@@ -162,54 +162,6 @@ func (f FieldIndex[T]) EnqueueMapper(
 	}
 }
 
-// EnqueueMatching returns a handler.MapFunc that lists objects of list type L
-// (scoped to the watched object's namespace when namespaced) and enqueues a
-// reconcile.Request for every item of type T where match returns true.
-func EnqueueMatching[L client.ObjectList, T client.Object](
-	reader client.Reader,
-	match func(T, client.Object) bool,
-) handler.MapFunc {
-	return func(ctx context.Context, trigger client.Object) []reconcile.Request {
-		if trigger == nil || reader == nil || match == nil {
-			return nil
-		}
-
-		var opts []client.ListOption
-		if ns := trigger.GetNamespace(); ns != "" {
-			opts = append(opts, client.InNamespace(ns))
-		}
-
-		list := newObject[L]()
-
-		err := reader.List(ctx, list, opts...)
-		if err != nil {
-			logf.FromContext(ctx).Error(err, "Could not list objects for watch mapper", "listType", fmt.Sprintf("%T", list))
-			return nil
-		}
-
-		var requests []reconcile.Request
-
-		err = apimeta.EachListItem(list, func(item runtime.Object) error {
-			typed, ok := item.(T)
-			if !ok || !match(typed, trigger) {
-				return nil
-			}
-
-			requests = append(requests, reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(typed),
-			})
-
-			return nil
-		})
-		if err != nil {
-			logf.FromContext(ctx).Error(err, "Could not iterate objects for watch mapper", "listType", fmt.Sprintf("%T", list))
-			return nil
-		}
-
-		return requests
-	}
-}
-
 // NewWatchHandler creates an EventHandler for watches on objects of type T.
 // Create, Delete, and Generic events pass the matched object; Update events
 // pass both the old and new objects so matchers that narrow or widen still

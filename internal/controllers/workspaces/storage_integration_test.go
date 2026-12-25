@@ -4,7 +4,6 @@ package workspaces_test
 
 import (
 	"context"
-	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,7 +26,8 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	repositorycontrollers "github.com/nekomeowww/rc/internal/controllers/repositories"
+	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
+	worktreectrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktree"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
@@ -167,16 +167,9 @@ var _ = Describe("PVC isolation", func() {
 		}
 		Expect(k8sClient.Create(ctx, process)).To(Succeed())
 
-		execSession := reconcilex.NewSession(
-			ctx,
-			reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())),
-		)
-
-		var condErr *reconcilex.ConditionError
-
-		_, err := execctrl.ResolveTarget(execSession, process)
-		Expect(errors.As(err, &condErr)).To(BeTrue())
-		Expect(condErr.Reason).To(Equal(execctrl.ReasonTargetNotReady))
+		readiness, err := execctrl.ObserveTarget(ctx, k8sClient, process)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readiness.Reason).To(Equal(execctrl.ReasonTargetNotReady))
 
 		Eventually(func(g Gomega) {
 			g.Expect(reconcileEnvironment()).To(Succeed())
@@ -184,10 +177,9 @@ var _ = Describe("PVC isolation", func() {
 			g.Expect(environment.Status.DraftVolumeClaimName).To(Equal("environment-shared-draft-2"))
 		}).Should(Succeed())
 
-		condErr = nil
-		_, err = execctrl.ResolveTarget(execSession, process)
-		Expect(errors.As(err, &condErr)).To(BeTrue())
-		Expect(condErr.Reason).To(Equal(execctrl.ReasonTargetNotReady))
+		readiness, err = execctrl.ObserveTarget(ctx, k8sClient, process)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readiness.Reason).To(Equal(execctrl.ReasonTargetNotReady))
 
 		draft := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: environment.Status.DraftVolumeClaimName}, draft)).To(Succeed())
@@ -219,10 +211,16 @@ func isolationResource(ctx context.Context, kind, name, namespace string) (clien
 			Remote:  repositoriesv1alpha1.RepositoryRemoteSpec{URL: "https://example.test/repository.git"},
 			Storage: repositoriesv1alpha1.RepositoryStorageSpec{StorageClassName: isolationStorageClass, Size: resource.MustParse("1Gi")},
 		}}
-		controller = &repositorycontrollers.RepositoryReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		repositories, err := repositoryctrl.New(reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())), testRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
+
+		controller = repositories
 	case isolationWorktree:
 		object = &repositoriesv1alpha1.Worktree{ObjectMeta: metadata, Spec: repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: "clone-source"}, Branch: isolationStorageClass}}
-		controller = &repositorycontrollers.WorktreeReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: testRunnerImage}
+		worktrees, err := worktreectrl.New(reconcilex.NewKube(k8sClient, reconcilex.WithLiveReader(k8sClient), reconcilex.WithScheme(k8sClient.Scheme())), testRunnerImage)
+		Expect(err).NotTo(HaveOccurred())
+
+		controller = worktrees
 	case isolationWorkspace:
 		object = &workspacesv1alpha1.Workspace{ObjectMeta: metadata, Spec: workspacesv1alpha1.WorkspaceSpec{Image: testRunnerImage, Storage: &storage}}
 		controller = &workspacectrl.WorkspaceReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Config: mustTestManagerConfigStore()}
@@ -396,8 +394,10 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		Expect(storagev1.AddToScheme(scheme)).To(Succeed())
 		Expect(workspacesv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(repositoriesv1alpha1.AddToScheme(scheme)).To(Succeed())
-		liveClient, err := client.New(cfg, client.Options{Scheme: scheme})
+		direct, err := client.New(cfg, client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
+
+		liveClient := withCacheIndexes(direct)
 
 		reconciler := &workspacectrl.WorkspaceReconciler{
 			Client:    liveClient,
@@ -521,6 +521,6 @@ var _ = Describe("Workspace and WorkspaceEnvironment resize API and reconciliati
 		Expect(k8sClient.Get(ctx, key, workspace)).To(Succeed())
 		Expect(workspace.Status.HomeStorageCapacity).NotTo(BeNil())
 		Expect(*workspace.Status.HomeStorageCapacity).To(Equal(resource.MustParse("50Gi")))
-		Expect(meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing)).To(BeNil())
+		Expect(meta.IsStatusConditionFalse(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionStorageResizing)).To(BeTrue())
 	})
 })

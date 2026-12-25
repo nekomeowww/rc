@@ -32,7 +32,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 )
@@ -93,13 +93,13 @@ func WithShutdownTimeout(d time.Duration) Option {
 // Host owns shared HTTP/mTLS listener lifecycle and Echo middleware helpers
 // for in-Pod sandbox protocol servers.
 type Host struct {
-	supervisor        *rckube.Supervisor
+	supervisor        *rcsupervisor.Supervisor
 	readHeaderTimeout time.Duration
 	shutdownTimeout   time.Duration
 }
 
 // NewHost creates a Host bound to supervisor with optional timeout overrides.
-func NewHost(supervisor *rckube.Supervisor, opts ...Option) *Host {
+func NewHost(supervisor *rcsupervisor.Supervisor, opts ...Option) *Host {
 	h := &Host{
 		supervisor:        supervisor,
 		readHeaderTimeout: defaultReadHeaderTimeout,
@@ -211,7 +211,7 @@ func (h *Host) ActivityMiddleware(versionHeader, versionValue string, skipPaths 
 
 // ActivityMiddleware returns an Echo middleware that stamps versionHeader and
 // touches supervisor before and after requests whose GET path is not in skipPaths.
-func ActivityMiddleware(supervisor *rckube.Supervisor, versionHeader, versionValue string, skipPaths ...string) echo.MiddlewareFunc {
+func ActivityMiddleware(supervisor *rcsupervisor.Supervisor, versionHeader, versionValue string, skipPaths ...string) echo.MiddlewareFunc {
 	return NewHost(supervisor).ActivityMiddleware(versionHeader, versionValue, skipPaths...)
 }
 

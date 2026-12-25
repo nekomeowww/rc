@@ -19,20 +19,24 @@ package workspaces
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
-	"github.com/nekomeowww/rc/internal/lifecycle"
-	"github.com/nekomeowww/rc/internal/podvolume"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/pkg/cliargs"
 )
 
 const (
@@ -87,7 +91,7 @@ func ValidateEnvironments(workspace *workspacesv1alpha1.Workspace, os corev1.OSN
 	var homes []string
 
 	for index, environment := range environments {
-		platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS})
+		platform, err := podspec.Resolve(podspec.Target{OS: environment.Spec.OS})
 		if err != nil {
 			return "UnsupportedOS", err.Error()
 		}
@@ -102,7 +106,7 @@ func ValidateEnvironments(workspace *workspacesv1alpha1.Workspace, os corev1.OSN
 
 		homes = append(homes, environment.Name)
 		if workspace.Spec.Environments[index].Default {
-			return ReasonDefaultHomeEnvironment, fmt.Sprintf("WorkspaceEnvironment %s is a Home environment, which is always active; only a Prefix environment can be the default", environment.Name)
+			return ReasonDefaultHomeEnvironment, "WorkspaceEnvironment " + environment.Name + " is a Home environment, which is always active; only a Prefix environment can be the default"
 		}
 	}
 
@@ -264,7 +268,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 				PullPolicy: corev1.PullIfNotPresent,
 			}
 			// The captured image holds the environment at its own path.
-			mount.SubPath = strings.TrimPrefix(path.Join(rcplatform.EnvironmentRoot, name), "/")
+			mount.SubPath = strings.TrimPrefix(path.Join(podspec.EnvironmentRoot, name), "/")
 		case workspacesv1alpha1.EnvironmentMaterializationReplay:
 			// The replay initializer shares the runtime's mounts and writes
 			// the volume.
@@ -274,19 +278,12 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			resolved.Initializers = append(resolved.Initializers, WorkspaceInitializer{
 				Name:  fmt.Sprintf("rc-env-replay-%d", index),
 				Image: resolved.Image,
-				Action: lifecycle.Action{Command: []string{
-					runtime.Executable(),
-					"env",
-					"apply",
-					"--" + processruntime.EnvConfigFlag,
-					runtime.EnvironmentConfigFile(EnvironmentReplayConfigKey(name)),
-					"--" + processruntime.EnvResultFlag,
-					runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, name, environmentReplayResult)),
-					"--" + processruntime.EnvMarkerFlag,
-					runtime.MountPath(path.Join(rcplatform.EnvironmentRoot, name, environmentReplayMarker)),
-					"--" + processruntime.EnvPrefixFlag,
-					runtime.EnvironmentMountPath(name),
-				}},
+				Action: lifecycle.Action{Command: cliargs.New(runtime.Executable(), "env", "apply").
+					String(processwire.EnvConfigFlag, runtime.EnvironmentConfigFile(EnvironmentReplayConfigKey(name))).
+					String(processwire.EnvResultFlag, runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayResult))).
+					String(processwire.EnvMarkerFlag, runtime.MountPath(path.Join(podspec.EnvironmentRoot, name, environmentReplayMarker))).
+					String(processwire.EnvPrefixFlag, runtime.EnvironmentMountPath(name)).
+					Strings()},
 			})
 		default:
 			return fmt.Errorf("WorkspaceEnvironment %s has unknown materialization %q", name, prefix.Pinned.Materialization)
@@ -296,19 +293,19 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 
 		if isBlock {
 			if runtime.OS() != corev1.Linux {
-				return reconcilex.PermanentRejection(
+				return conditions.Block(
 					ReasonIncompatibleRuntimeCapabilities,
-					fmt.Sprintf("WorkspaceEnvironment %s uses Block volumeMode, which requires a Linux runtime", name),
+					"WorkspaceEnvironment "+name+" uses Block volumeMode, which requires a Linux runtime",
 				)
 			}
 
-			blockMount := podvolume.BlockMount{
+			blockMount := blockmount.BlockMount{
 				Name:          fmt.Sprintf("env-%d", index),
 				PVCVolumeName: volume.Name,
 				MountPath:     runtime.EnvironmentMountPath(name),
 				RCKubeImage:   resolved.RCKubeImage,
-				UID:           rcplatform.AgentUserID,
-				GID:           rcplatform.AgentUserID,
+				UID:           podspec.AgentUserID,
+				GID:           podspec.AgentUserID,
 				ReadOnly:      prefix.Pinned.Materialization == workspacesv1alpha1.EnvironmentMaterializationClone,
 			}
 
@@ -320,7 +317,7 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 			parentDir := blockMount.ParentDir()
 			previous, exists := blockParentDirs[parentDir]
 			if exists {
-				return reconcilex.PermanentRejection(
+				return conditions.Block(
 					ReasonEnvironmentMountPathConflict,
 					fmt.Sprintf(
 						"WorkspaceEnvironments %s and %s both use Block volumeMode under %s; a Workspace supports at most one Block-mode Prefix environment",
@@ -356,8 +353,8 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 		// EnvToolsDirectory, and an image volume mounts the image's root.
 		resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{
 			Name:      EnvironmentToolsVolumeName,
-			MountPath: rcplatform.EnvToolsDirectory,
-			SubPath:   strings.TrimPrefix(rcplatform.EnvToolsDirectory, "/"),
+			MountPath: podspec.EnvToolsDirectory,
+			SubPath:   strings.TrimPrefix(podspec.EnvToolsDirectory, "/"),
 			ReadOnly:  true,
 		})
 	}
@@ -396,17 +393,22 @@ func ActivatedWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *Resol
 // PinEnvironments returns the pins of workspace's environments: an existing
 // pin is kept, the Home environment is pinned once its home exists, and
 // every Prefix environment once it is resolved. Pins of environments no
-// longer in spec.environments are dropped.
+// longer in spec.environments are dropped. The Home pin comes first and the
+// Prefix pins follow spec.environments, so a pin recorded in a later pass
+// does not reorder status.
 func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1.Workspace) []workspacesv1alpha1.PinnedEnvironment {
-	listed := lo.SliceToMap(workspace.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference) (string, bool) {
-		return entry.Name, true
-	})
+	order := make(map[string]int, len(workspace.Spec.Environments))
+	for index, entry := range workspace.Spec.Environments {
+		order[entry.Name] = index
+	}
+
 	pins := lo.Filter(workspace.Status.Environments, func(pinned workspacesv1alpha1.PinnedEnvironment, _ int) bool {
-		return listed[pinned.Name]
+		_, listed := order[pinned.Name]
+		return listed
 	})
 
-	pinned := lo.SliceToMap(pins, func(pin workspacesv1alpha1.PinnedEnvironment) (string, bool) { return pin.Name, true })
-	if resolved.Environment != "" && resolved.HomeClaimName != "" && !pinned[resolved.Environment] {
+	pinned := set.Of(lo.Map(pins, func(pin workspacesv1alpha1.PinnedEnvironment, _ int) string { return pin.Name })...)
+	if resolved.Environment != "" && resolved.HomeClaimName != "" && !pinned.Contains(resolved.Environment) {
 		pins = append(pins, workspacesv1alpha1.PinnedEnvironment{
 			Name:            resolved.Environment,
 			Revision:        resolved.Revision,
@@ -417,10 +419,21 @@ func (resolved *ResolvedWorkspace) PinEnvironments(workspace *workspacesv1alpha1
 	}
 
 	for _, prefix := range resolved.Prefixes {
-		if !pinned[prefix.Pinned.Name] {
+		if !pinned.Contains(prefix.Pinned.Name) {
 			pins = append(pins, prefix.Pinned)
 		}
 	}
+
+	rank := func(pin workspacesv1alpha1.PinnedEnvironment) int {
+		if pin.Name == resolved.Environment {
+			return -1
+		}
+
+		return order[pin.Name]
+	}
+	slices.SortStableFunc(pins, func(left, right workspacesv1alpha1.PinnedEnvironment) int {
+		return rank(left) - rank(right)
+	})
 
 	return pins
 }

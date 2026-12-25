@@ -16,7 +16,11 @@ limitations under the License.
 
 package syncx
 
-import "sync"
+import (
+	"sync"
+
+	"golang.org/x/exp/collection/set"
+)
 
 const defaultBroadcasterBufferSize = 64
 
@@ -26,7 +30,7 @@ const defaultBroadcasterBufferSize = 64
 type Broadcaster[T any] struct {
 	mu          sync.RWMutex
 	bufferSize  int
-	subscribers map[chan T]struct{}
+	subscribers set.Set[chan T]
 	closed      bool
 }
 
@@ -39,7 +43,7 @@ func NewBroadcaster[T any](bufferSize int) *Broadcaster[T] {
 
 	return &Broadcaster[T]{
 		bufferSize:  bufferSize,
-		subscribers: make(map[chan T]struct{}),
+		subscribers: make(set.Set[chan T]),
 	}
 }
 
@@ -58,7 +62,7 @@ func (b *Broadcaster[T]) Subscribe() (<-chan T, func()) {
 	}
 
 	ch := make(chan T, b.bufferSize)
-	b.subscribers[ch] = struct{}{}
+	b.subscribers.Insert(ch)
 
 	var once sync.Once
 
@@ -67,8 +71,8 @@ func (b *Broadcaster[T]) Subscribe() (<-chan T, func()) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 
-			if _, ok := b.subscribers[ch]; ok {
-				delete(b.subscribers, ch)
+			if b.subscribers.Contains(ch) {
+				b.subscribers.Delete(ch)
 				close(ch)
 			}
 		})

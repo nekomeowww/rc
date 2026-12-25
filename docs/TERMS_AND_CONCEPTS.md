@@ -59,6 +59,26 @@ See [ADR 0002: initialize Worktrees in cloned Repository roots](adr/0002-initial
 A user-requested execution of an arbitrary command against a Worktree child
 PVC.
 
+### Hold Set
+
+The record of who may use a Repository or Worktree volume now: one holder per
+consumer incarnation (a Workspace, a WorktreeExec, a clone, a sync) with its
+mode, and an irreversible Closed fence that deletion sets. A Worktree keeps
+its hold set in the `repositories.rc.ayaka.io/holders` annotation; a
+Repository keeps it on its labeled access Lease. Consumers are admitted before
+they start and release only after they stop. `status.usedBy` and
+`status.access` mirror the hold set; they are never locks. See
+[ADR 0006](adr/0006-workspace-worktree-ownership.md).
+
+*Avoid*: mount holders, mount lease, write lease.
+
+### Checkout Record
+
+The Worktree UID that the bootstrap Job writes into the Git directory of a
+Worktree volume after a successful checkout. A bootstrap Job that finds its own
+Worktree's record does nothing, so running it again on a populated volume is
+safe. `CheckoutReady` on the Worktree reports the same fact in status.
+
 ## Remote Credentials
 
 See [Using rcctl](guides/connect/rcctl.md) for creating and attaching credentials.
@@ -163,7 +183,7 @@ captured image, or a replay of its Environment Spec.
 
 The execution image containing `rc-kube`, `rcctl`, Git, a shell, certificates,
 system libraries, and common system tools. On Linux the controller injects the
-`rc-kube` and `tini` that runtime Pods run from the rc-kube image, so Workspace
+`rc-kube` and `tini` that Workspace Pods run from the rc-kube image, so Workspace
 Environment images can select a different system foundation without them.
 See [ADR 0010](adr/0010-inject-rc-kube-from-the-controller.md) and
 [ADR 0011](adr/0011-workspace-image-upgrades.md).
@@ -192,6 +212,14 @@ snapshot or image. The commands that changed the files are not recorded; the
 reviewed Environment Spec is what a revision keeps.
 
 *Avoid*: environment recording.
+
+### Environment Build
+
+Running an Environment Spec to produce a new state of a Workspace
+Environment, for example with `rcctl env build`. It replaces the Workspace
+Setup and Workspace Setup Job concepts of ADR 0004 and ADR 0014.
+
+*Avoid*: Workspace Setup, setup job.
 
 ### Environment Revision
 
@@ -269,6 +297,166 @@ a new Workspace first. Both support terminal, attached, and detached execution.
 Persistent configuration, cache, and session state shared by processes
 that use the same Agent Type and Agent Credential in one Workspace. Credential
 material is not part of the Agent Home.
+
+## Runtimes, Capabilities, and Features
+
+See the [runtime profiles design](design/runtime-profiles-and-dra-gpu.md).
+[ADR 0016](adr/0016-resolve-one-runtime-definition-per-workload.md) decides
+how one Runtime Definition is resolved per workload. Feature and Feature Gate
+are **proposed** terms without their own API yet; the resolver models today's
+Features (Docker, GPU, Data Plane identity) and the
+`docker.allowUnsafeDefaultRuntime` gate.
+
+### Runtime Definition
+
+A cluster-scoped description of how workloads run on one container runtime
+build, such as gVisor, Kata, sysbox, or runc: the Capabilities of that runtime
+and the Pod requirements it needs. Several Runtime Definitions can be
+candidates for one workload; exactly one applies.
+
+*Avoid*: runtime profile, runtime config.
+
+### Resolved Runtime
+
+The runtime settings that apply to one Workspace or Device: the applied
+Runtime Definition combined with the workload's own scheduling requirements.
+Its summary is published in `status.runtime`: the applied definition, the
+fingerprint of the plan, the enabled Features, and the skipped definitions.
+
+*Avoid*: runtime target, runtime plan.
+
+### Workspace Plan
+
+**Proposed.** Everything rc decided for one Workspace before it changes the
+cluster: its Resolved Runtime, its home volume, and whether each Feature is
+on and in which mode. A Workspace becomes Outdated when its current Workspace
+Plan differs from the one its Workspace Pod was created with.
+
+*Avoid*: resolved Workspace, program.
+
+### Workspace Pod
+
+The Kubernetes Pod that runs a Workspace. It is replaceable: the Workspace,
+not its Pod, owns the home, process records, and Worktree claims.
+
+*Avoid*: runtime Pod, Agent Pod.
+
+### Supervisor
+
+`rc-kube` running in a Workspace Pod. It starts and supervises processes,
+keeps their transcripts, runs resident services, and serves the Workspace
+Data Plane.
+
+*Avoid*: agent, daemon, runtime.
+
+### Capability
+
+Something a container runtime can provide to the workloads it runs, such as
+nested Docker, a shared GPU, or in-place resize. A Runtime Definition declares
+the Capabilities of one runtime.
+
+*Avoid*: feature (for what a runtime can do), runtime support.
+
+### Feature
+
+**Proposed.** An optional behavior that a Workspace turns on, together with
+the mode it runs in, such as Docker in rootless mode or a GPU through dynamic
+resource allocation. A Workspace can use a Feature only when its runtime has
+the required Capability and a Feature Gate allows it.
+
+*Avoid*: trait, add-on, module, Dev Container Feature.
+
+### Feature Gate
+
+**Proposed.** A cluster operator's decision whether a Feature, or one of its
+modes, may be used, either in the whole cluster or by a selected subset of
+Workspaces.
+
+*Avoid*: policy, Kubernetes component feature gate.
+
+### Dev Container Feature
+
+A reusable, self-contained installation unit from the Dev Container
+specification that an Environment Spec can reference. Always use the full
+name.
+
+*Avoid*: Feature.
+
+### Pod Manifest
+
+The typed, versioned document (`internal/common/podmanifest`) that tells
+`rc-kube` which Modules run in each container of a Pod, and in which mode.
+It holds no secrets and only values that the WarmPool claim match covers.
+The manager renders one manifest per Pod from the enabled Features of the
+Resolved Runtime, through one Feature renderer per Feature
+(`internal/k8s/podspec/features`), and passes the same document to every
+`rc-kube run --container=NAME --manifest=...` of the Pod. Each enabled Feature
+has exactly one entry, in the same mode.
+
+*Avoid*: Pod config, runtime manifest.
+
+### Module
+
+One part of `rc-kube` inside a Pod that can be checked, started, and
+reported, such as the Supervisor or an SSH Data Plane listener
+(`internal/rckube/module`). A Feature can need several Modules. Core Modules
+belong to no Feature. The Runner starts the Modules of one container in
+dependency order and stops them in reverse; `rc-kube modules` lists them.
+
+*Avoid*: plugin, unit, service, Feature.
+
+### Probe
+
+A read-only check of the host a Pod runs on. It verifies that the host
+provides what the Runtime Definition claims for the decided mode, and reports
+the facts it observed. `rc-kube modules --probe` runs the catalogue
+(`internal/rckube/module`) as a report; Modules will run their Probe before
+they start.
+
+*Avoid*: health check, condition.
+
+### Module State
+
+Where a Module is in its life in one container run:
+`Disabled` (not in the Pod Manifest, or a Core Module without settings),
+`Unavailable` (cannot run here),
+`Starting`, `Running`, or `Failed`. Each state except `Starting` and
+`Running` has a reason from a closed set.
+
+*Avoid*: status, phase.
+
+Module terms are defined in the [Pod Modules design](ai/references/workspaces/2026-12-25-pod-modules-design.md).
+
+## Reconciliation
+
+See [ADR 0017](adr/0017-reconcile-with-watches-cache-and-one-status-write.md)
+and the [reconcilex README](../pkg/k8s/reconcilex/README.md).
+
+### Phase
+
+One row of a controller's phase table: an `Observe` step that reports one
+owned condition from cached reads, and an `Act` step that makes writes when
+the conditions it needs are healthy. A phase that owns no condition does
+housekeeping.
+
+*Avoid*: step, runner, scope.
+
+### Pass
+
+One reconcile of one object. A Pass reads through the cache with the
+controller's own recent writes overlaid, collects every status change, and
+writes status once at its end.
+
+*Avoid*: session.
+
+### Blocked
+
+A condition a phase cannot make healthy until something outside the
+controller changes, such as a missing Secret or a conflicting
+RuntimeDefinition. Domain helpers report it with `conditions.BlockedError`;
+the watch on the missing input wakes the controller, not a timer.
+
+*Avoid*: permanent rejection, retryable rejection.
 
 ## needy Actors
 

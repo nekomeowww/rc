@@ -27,6 +27,7 @@ import (
 
 const (
 	testCmdCtl      = "ctl"
+	testCmdRuntime  = "runtime"
 	testCmdSimtouch = "simtouch"
 	testCmdLaunch   = "launch"
 	testBundleID    = "com.example.app"
@@ -55,10 +56,25 @@ func TestCLI(t *testing.T) {
 
 		assert.Equal(t, []string{
 			DefaultExecutable,
-			"runtime",
+			testCmdRuntime,
 			"fetch",
 			"24A00001",
 		}, cli.BuildRuntimeFetchCommand("24A00001").Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testCmdRuntime,
+			"list",
+			"ios",
+		}, cli.BuildRuntimeListCommand(PlatformIOS).Args())
+
+		assert.Equal(t, []string{
+			DefaultExecutable,
+			testCmdRuntime,
+			"list",
+			"ios",
+			"--json",
+		}, cli.BuildRuntimeListCommand(PlatformIOS, WithRuntimeListJSON()).Args())
 
 		assert.Equal(t, []string{
 			DefaultExecutable,

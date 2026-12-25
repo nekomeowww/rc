@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
+	"golang.org/x/exp/collection/set"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,6 +32,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // RegisterWorkspaceMetricsObserver registers an OpenTelemetry observable gauge
@@ -117,14 +119,11 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 	}
 
 	if ws.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		if ready != nil && (ready.Reason == workspaceobj.ReasonStopping || ready.Reason == workspaceobj.ReasonUnmounting || ready.Reason == "ActiveProcesses") {
+		if ready != nil && (ready.Reason == workspaceobj.ReasonStopping || ready.Reason == workspaceobj.ReasonUnmounting || ready.Reason == string(workspacesv1alpha1.WorkspaceReasonActiveProcesses)) {
 			return metrics.WorkspacePhaseSuspending
 		}
 
 		return metrics.WorkspacePhaseSuspended
-	}
-	if meta.IsStatusConditionTrue(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded) {
-		return metrics.WorkspacePhaseDegraded
 	}
 	if ready == nil {
 		return metrics.WorkspacePhasePending
@@ -151,8 +150,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 type startAttempt struct {
 	kind             string
 	startedAt        time.Time
-	generation       int64
-	recordedFailures map[string]struct{}
+	recordedFailures set.Set[string]
 }
 
 type suspendAttempt struct {
@@ -168,21 +166,24 @@ type workspaceMetricsTracker struct {
 	suspends map[types.NamespacedName]suspendAttempt
 }
 
-func (t *workspaceMetricsTracker) markStart(key types.NamespacedName, kind string, startedAt time.Time, generation int64) {
+// markStart begins a resume. Transitions are recorded only from written
+// status, so each resume is seen once and replaces any start the tracker
+// holds.
+func (t *workspaceMetricsTracker) markStart(key types.NamespacedName, kind string, startedAt time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	if t.starts == nil {
 		t.starts = make(map[types.NamespacedName]startAttempt)
 	}
-	if existing, ok := t.starts[key]; ok && existing.generation == generation && existing.kind == kind {
-		return
-	}
 
-	t.starts[key] = startAttempt{kind: kind, startedAt: startedAt, generation: generation}
+	t.starts[key] = startAttempt{kind: kind, startedAt: startedAt}
 }
 
-func (t *workspaceMetricsTracker) markStartIfUntracked(key types.NamespacedName, kind string, startedAt time.Time, generation int64) {
+// markStartIfUntracked keeps the start a pass already tracks: a resume
+// marked in the same transition, or the first Starting of a start that
+// cycles through a failure (InitializationFailed -> Starting) before Ready.
+func (t *workspaceMetricsTracker) markStartIfUntracked(key types.NamespacedName, kind string, startedAt time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -193,9 +194,12 @@ func (t *workspaceMetricsTracker) markStartIfUntracked(key types.NamespacedName,
 		t.starts = make(map[types.NamespacedName]startAttempt)
 	}
 
-	t.starts[key] = startAttempt{kind: kind, startedAt: startedAt, generation: generation}
+	t.starts[key] = startAttempt{kind: kind, startedAt: startedAt}
 }
 
+// markStartFailure counts each failure reason once per start, so a start
+// that cycles InitializationFailed -> Starting -> InitializationFailed
+// counts one failure.
 func (t *workspaceMetricsTracker) markStartFailure(key types.NamespacedName, errType string) (startAttempt, bool, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -205,13 +209,13 @@ func (t *workspaceMetricsTracker) markStartFailure(key types.NamespacedName, err
 		return startAttempt{}, false, false
 	}
 	if attempt.recordedFailures == nil {
-		attempt.recordedFailures = make(map[string]struct{})
+		attempt.recordedFailures = make(set.Set[string])
 	}
-	if _, seen := attempt.recordedFailures[errType]; seen {
+	if attempt.recordedFailures.Contains(errType) {
 		return attempt, true, false
 	}
 
-	attempt.recordedFailures[errType] = struct{}{}
+	attempt.recordedFailures.Insert(errType)
 	t.starts[key] = attempt
 
 	return attempt, true, true
@@ -227,6 +231,9 @@ func (t *workspaceMetricsTracker) popStart(key types.NamespacedName) (startAttem
 	return attempt, ok
 }
 
+// markSuspend keeps the time a suspension began while it passes through
+// several suspending reasons, such as Stopping and Unmounting, in one
+// generation.
 func (t *workspaceMetricsTracker) markSuspend(key types.NamespacedName, startedAt time.Time, generation int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -284,6 +291,32 @@ func captureWorkspaceStatusSnapshot(ws *workspacesv1alpha1.Workspace) workspaceS
 	return snap
 }
 
+// recordTransition records the lifecycle transition that a pass wrote to
+// status. before is the Workspace as the pass read it and after is the
+// Workspace as it was written.
+func (r *WorkspaceReconciler) recordTransition(pass *reconcilex.Pass[*workspacesv1alpha1.Workspace], before, after *workspacesv1alpha1.Workspace) {
+	if r.Metrics == nil {
+		return
+	}
+
+	recorded := captureWorkspaceStatusSnapshot(before)
+	written := captureWorkspaceStatusSnapshot(after)
+
+	if written.ready == nil || recorded.equal(written) {
+		return
+	}
+
+	r.recordWorkspaceTransition(pass, pass.Key(), recorded, after, written.ready.Status, written.ready.Reason, pass.Generation(), pass.Now())
+}
+
+func (s workspaceStatusSnapshot) equal(other workspaceStatusSnapshot) bool {
+	sameReady := (s.ready == nil) == (other.ready == nil) &&
+		(s.ready == nil || (s.ready.Status == other.ready.Status && s.ready.Reason == other.ready.Reason))
+
+	return sameReady && s.observedGeneration == other.observedGeneration &&
+		s.suspendedAt.Equal(other.suspendedAt) && s.runningSince.Equal(other.runningSince)
+}
+
 func (r *WorkspaceReconciler) recordWorkspaceTransition(
 	ctx context.Context,
 	key types.NamespacedName,
@@ -310,13 +343,13 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 			r.Metrics.RecordStateDuration(ctx, metrics.WorkspaceStateSuspended, now.Sub(before.ready.LastTransitionTime.Time))
 		}
 
-		r.metricsTracker.markStart(key, metrics.WorkspaceStartKindResume, now, after.Generation)
+		r.metricsTracker.markStart(key, metrics.WorkspaceStartKindResume, now)
 	}
 
 	if !desiredSuspended && readyStatus == metav1.ConditionFalse &&
 		(reason == workspaceobj.ReasonStarting || reason == workspaceobj.ReasonProvisioning) &&
 		(before.ready == nil || before.ready.Status != metav1.ConditionTrue) {
-		r.metricsTracker.markStartIfUntracked(key, metrics.WorkspaceStartKindCold, now, after.Generation)
+		r.metricsTracker.markStartIfUntracked(key, metrics.WorkspaceStartKindCold, now)
 	}
 
 	switch {

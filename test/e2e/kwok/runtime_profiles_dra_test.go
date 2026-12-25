@@ -74,7 +74,7 @@ handler: runsc
 
 		waitReady(testNS, name, timeoutShort)
 
-		pod, err := utils.GetJSONPath(testNS, "workspace", name, "{.status.runtimePodName}")
+		pod, err := utils.GetJSONPath(testNS, "workspace", name, "{.status.podName}")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pod).NotTo(BeEmpty())
 
@@ -113,6 +113,11 @@ spec:
       kwok-overlay: applied
 `, rdefName, testNS))).To(Succeed())
 
+		// Only an accepted RuntimeDefinition is a candidate, so create the
+		// Workspace after the RuntimeDefinition controller accepted it.
+		_, err := utils.Kubectl("wait", "--for=condition=Accepted", "runtimedefinition/"+rdefName, "--timeout=1m")
+		Expect(err).NotTo(HaveOccurred())
+
 		Expect(utils.KubectlApply(fmt.Sprintf(`apiVersion: workspaces.rc.ayaka.io/v1alpha1
 kind: Workspace
 metadata:
@@ -129,7 +134,7 @@ spec:
 %s`, wsName, testNS, fakeImage, storageClassName, sysboxRuntimeClassName, placement))).To(Succeed())
 
 		Eventually(func(g Gomega) {
-			pod := utils.Field(g, testNS, "workspace", wsName, "{.status.runtimePodName}")
+			pod := utils.Field(g, testNS, "workspace", wsName, "{.status.podName}")
 			g.Expect(pod).NotTo(BeEmpty())
 			g.Expect(utils.Field(g, testNS, "pod", pod, "{.spec.nodeSelector.kwok-overlay}")).To(Equal("applied"))
 		}).WithTimeout(timeoutShort).WithPolling(pollInterval).Should(Succeed())
@@ -150,7 +155,7 @@ spec:
 				"{.status.conditions[?(@.type=='Ready')].reason}")).To(Equal("IncompatibleRuntimeCapabilities"))
 		}).WithTimeout(timeoutShort).WithPolling(pollInterval).Should(Succeed())
 
-		Expect(utils.GetJSONPath(testNS, "workspace", name, "{.status.runtimePodName}")).To(BeEmpty())
+		Expect(utils.GetJSONPath(testNS, "workspace", name, "{.status.podName}")).To(BeEmpty())
 	})
 
 	It("attaches generic spec.resourceClaims to both rc-kube and docker sidecar containers", func() {
@@ -185,7 +190,7 @@ spec:
 `, sysboxRuntimeClassName, templateName)))).To(Succeed())
 
 		Eventually(func(g Gomega) {
-			pod := utils.Field(g, testNS, "workspace", name, "{.status.runtimePodName}")
+			pod := utils.Field(g, testNS, "workspace", name, "{.status.podName}")
 			g.Expect(pod).NotTo(BeEmpty())
 			g.Expect(utils.Field(g, testNS, "pod", pod, "{.spec.resourceClaims[0].name}")).To(Equal("shared-gpu"))
 			g.Expect(utils.Field(g, testNS, "pod", pod, "{.spec.resourceClaims[0].resourceClaimTemplateName}")).To(Equal(templateName))

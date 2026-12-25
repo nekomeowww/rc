@@ -38,7 +38,7 @@ import (
 func TestIsAdmissionRejected(t *testing.T) {
 	t.Parallel()
 
-	podGR := schema.GroupResource{Resource: "pods"}
+	podGR := schema.GroupResource{Resource: testPodsResource}
 
 	t.Run("classifies Forbidden and Invalid as admission rejections", func(t *testing.T) {
 		t.Parallel()

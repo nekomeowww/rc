@@ -28,7 +28,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 type submoduleMode string
@@ -186,7 +186,7 @@ func BuildCheckoutJob(
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{repositoryNameLabel: repository.Name}},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
-					SecurityContext: rcplatform.AgentPodSecurityContext(),
+					SecurityContext: podspec.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
 						Name:       RepositoryCheckoutContainer,
 						Image:      runnerImage,

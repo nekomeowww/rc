@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Command emulator starts a self-contained local Workspace Data Plane stack
-// (rckube.Supervisor + mTLS execd/http+ws + mTLS envd/connectrpc + Data Plane
-// Gateway) for SDK conformance and E2E testing without a Kubernetes cluster.
+// (rcsupervisor.Supervisor + mTLS execdserver HTTP and WebSocket + mTLS
+// envdserver + Data Plane Gateway) for SDK conformance and E2E testing without
+// a Kubernetes cluster.
 package main
 
 import (
@@ -35,10 +36,10 @@ import (
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
+	"github.com/nekomeowww/rc/internal/datad/envdserver"
+	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	envdconnectrpc "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/envd/connectrpc"
-	execdhttp "github.com/nekomeowww/rc/internal/datad/sandbox/protocol/execd/http"
-	"github.com/nekomeowww/rc/internal/runtime/rckube"
+	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -130,7 +131,7 @@ func run() error {
 
 	token := base64.RawURLEncoding.EncodeToString(rawToken)
 
-	supervisor := rckube.NewSupervisor(stateDir, 2*time.Second, rckube.WithRoots(homeDir, workspaceDir, runDir))
+	supervisor := rcsupervisor.New(stateDir, 2*time.Second, rcsupervisor.WithRoots(homeDir, workspaceDir, runDir))
 	defer supervisor.Shutdown()
 
 	var listenConfig net.ListenConfig
@@ -150,11 +151,11 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 
-	execdSrv := execdhttp.NewServer(supervisor, homeDir, workspaceDir, "")
-	envdSrv := envdconnectrpc.NewServer(supervisor, homeDir, "")
+	execdSrv := execdserver.NewServer(supervisor, homeDir, workspaceDir, "")
+	envdSrv := envdserver.NewServer(supervisor, homeDir, "")
 
 	go func() {
-		_ = execdSrv.ServeListener(ctx, execdLn, execdhttp.Config{
+		_ = execdSrv.ServeListener(ctx, execdLn, execdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,
@@ -162,7 +163,7 @@ func run() error {
 		})
 	}()
 	go func() {
-		_ = envdSrv.ServeListener(ctx, envdLn, envdconnectrpc.Config{
+		_ = envdSrv.ServeListener(ctx, envdLn, envdserver.Config{
 			SPIFFESource:          wsSrc,
 			AllowedClientSPIFFEID: gwID,
 			HomeDir:               homeDir,

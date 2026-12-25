@@ -1,0 +1,22 @@
+name = "go-no-constructor-nil-checks"
+builtInAgent = "basic-coding-agent"
+instruction = """
+Principle:
+A value that only the package's own constructor creates is never nil in a correct program. A nil check on it hides a programmer error behind a silent no-op or a made-up error, and a panic at the first use is the expected result. Go code trusts its own constructors and checks for nil only where nil is a real state.
+
+Report a finding when the reviewed file checks a receiver, parameter, or unexported field against `nil` (`if x == nil { return ... }`, or a `nil` guard that returns an error), and all of these hold:
+- The value's type is a pointer to a struct with unexported fields, built by a `New...`/`new...` constructor that never returns a nil value without an error. API, CRD, config, and wire types (structs with `json:` or `protobuf:` tags, types from `apis/` or another module) never qualify, and neither does a pointer read from a field of such a type.
+- The checked value is a method receiver on that type, an unexported function's parameter, or an unexported field that the constructor always sets.
+- Nothing makes nil a real state: no comment or doc comment says nil is allowed or disables something, no other nil check on the same type in the file, no exported struct field holds that type (callers may leave an exported field unset, so nil is a real state for it), and no code in the repository assigns, passes, or returns a nil value of that type (including tests, `var x *T`, and struct literals that leave the field unset).
+
+A test that only calls the method on a typed nil to exercise this same guard is not a nil source; report the check and name that test. Use the repository only to settle the last point. First find candidate nil checks in the reviewed file; if there are none, or the file alone shows nil is a real state, report nothing and read nothing else. Otherwise search the package and the constructor's callers (at most 5 files) for a nil value of that type, and stop as soon as you find one.
+
+Before you report, check every condition again and drop the candidate if any one fails. Anchor the finding on the `if` statement. Say which constructor always produces the value and that the check should be removed so a misuse panics.
+
+Do not report:
+- Values that are nil by design: optional dependencies, a nil recorder, logger, or hook that turns a feature off, a nil map or slice meaning "none", a nil pointer field meaning "unset" in a config, API, or CRD struct, a lazily initialized field.
+- Values from outside the package's control: exported function or method parameters, interface values, results of calls to other packages, API or client responses, decoded input, map lookups, type assertions, and `error` values.
+- A nil check whose comment says it keeps a nil from panicking later on a hot path (a request handler, a reconcile loop) instead of at startup.
+- Nil-receiver methods on types documented as safe to call on nil, `String()` and `Error()` methods, generated code, and tests.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "no finding applies", no explanations of why a call is allowed.
+"""

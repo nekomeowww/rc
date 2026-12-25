@@ -1,0 +1,39 @@
+definition:
+  capabilities:
+    docker:
+      disabled: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          rebuild: {}
+      gpu:
+        nvproxy: {}
+      memory:
+        resizeBehavior:
+          rebuild: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+placement:
+  runtimeClassName: gvisor
+resolution:
+  action: Create
+  runtime:
+    fingerprint: e19b9139d3977b2aa84a1a0e2f13cdeeafa87547484e4b934c338cbe72eca3fb
+resourcePlan:
+  resources: {}
+runtimeClassName: gvisor
+useBlockDocker: false
+useLxcfs: false

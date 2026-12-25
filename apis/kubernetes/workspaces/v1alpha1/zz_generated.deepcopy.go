@@ -21,6 +21,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -948,6 +949,10 @@ func (in *WorkspaceEnvironmentStatus) DeepCopyInto(out *WorkspaceEnvironmentStat
 		in, out := &in.LastExecutionCompletedAt, &out.LastExecutionCompletedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.LastHistoryPruneTime != nil {
+		in, out := &in.LastHistoryPruneTime, &out.LastHistoryPruneTime
+		*out = (*in).DeepCopy()
+	}
 	if in.StorageCapacity != nil {
 		in, out := &in.StorageCapacity, &out.StorageCapacity
 		x := (*in).DeepCopy()
@@ -1601,6 +1606,11 @@ func (in *WorkspaceStatus) DeepCopyInto(out *WorkspaceStatus) {
 		in, out := &in.HomeStorageCapacity, &out.HomeStorageCapacity
 		x := (*in).DeepCopy()
 		*out = &x
+	}
+	if in.Runtime != nil {
+		in, out := &in.Runtime, &out.Runtime
+		*out = new(runtimedef.ResolvedRuntime)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.AllocatedResources != nil {
 		in, out := &in.AllocatedResources, &out.AllocatedResources

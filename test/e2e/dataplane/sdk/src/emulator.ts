@@ -22,8 +22,8 @@ export interface EmulatorInstance extends EmulatorReadyInfo {
 const REPO_ROOT = resolve(import.meta.dirname, '../../../../..')
 
 /**
- * Compiles and launches the local Go Data Plane emulator (rckube.Supervisor +
- * mTLS execd/http+ws + mTLS envd/connectrpc + Data Plane Gateway).
+ * Compiles and launches the local Go Data Plane emulator (rcsupervisor.Supervisor +
+ * mTLS execdserver HTTP and WebSocket + mTLS envdserver + Data Plane Gateway).
  */
 export async function startEmulator(): Promise<EmulatorInstance> {
   const binaryPath = join(tmpdir(), `rc-dataplane-emulator-${process.pid}-${Date.now()}`)

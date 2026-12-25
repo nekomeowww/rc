@@ -1,5 +1,15 @@
 # Workspace 控制平面 —— Go 生态选型与依赖裁决评审
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
 > **范围**：面向 `internal/controllers/workspaces/` 重构，基于实证对 Go 1.27.4 标准库、现有 `go.mod` 直接/间接依赖以及同类 Go Kubernetes Operator（`cloudnative-pg`、`cluster-api`、`envoyproxy/gateway`、`kubevirt`、`openkruise`、`fluxcd`、`kubernetes-sigs/agent-sandbox`）进行生态摸底与裁决。
 > **配套文档**：[正式 Spec](2026-12-18-workspaces-controller-refactor-spec.md) | [架构设计](2026-12-18-workspaces-controller-refactor-design.md)
 

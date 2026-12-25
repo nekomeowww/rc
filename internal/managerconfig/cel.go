@@ -107,7 +107,7 @@ func compileWhenExpression(expr string) (cel.Program, error) {
 	}
 
 	if ast.OutputType() != cel.BoolType {
-		return nil, fmt.Errorf("CEL expression must return bool, got %s", ast.OutputType().String())
+		return nil, errors.New("CEL expression must return bool, got " + ast.OutputType().String())
 	}
 
 	prog, err := env.Program(ast, cel.CostLimit(rolloutCELCostLimit))
@@ -136,12 +136,12 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 
 	labels := ctx.Labels
 	if labels == nil {
-		labels = map[string]string{}
+		labels = make(map[string]string)
 	}
 
 	annotations := ctx.Annotations
 	if annotations == nil {
-		annotations = map[string]string{}
+		annotations = make(map[string]string)
 	}
 
 	target := map[string]any{

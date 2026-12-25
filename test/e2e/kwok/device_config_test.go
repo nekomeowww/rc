@@ -28,7 +28,7 @@ import (
 )
 
 var _ = Describe("Device configuration on kwok Nodes", func() {
-	It("applies CEL placement and inherits storage class independently of requested size", func() {
+	It("applies CEL placement, inherits storage class independently of requested size, and runs the device Module", func() {
 		const (
 			namespace  = "rc-e2e-device-config"
 			definition = "example-device"
@@ -55,8 +55,14 @@ spec:
     tolerations:
     - key: %[5]s
       operator: Exists
----
-apiVersion: devices.rc.ayaka.io/v1alpha1
+`, namespace, definition, fakeNodeLabel, fakeNodeValue, fakeNodeTaint))).To(Succeed())
+
+		// Only an accepted RuntimeDefinition is a candidate, so create the
+		// Device after the RuntimeDefinition controller accepted it.
+		_, err := utils.Kubectl("wait", "--for=condition=Accepted", "runtimedefinition/"+definition, "--timeout=1m")
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(utils.KubectlApply(fmt.Sprintf(`apiVersion: devices.rc.ayaka.io/v1alpha1
 kind: DeviceDefinition
 metadata:
   name: %[2]s
@@ -72,12 +78,12 @@ spec:
   os:
     name: iOS
     version: "27.2"
-  image: %[6]s
+  image: %[3]s
   formFactor:
     category: FoldablePhone
   defaults:
     storageSize: 512Mi
-    storageClassName: %[7]s
+    storageClassName: %[4]s
 ---
 apiVersion: devices.rc.ayaka.io/v1alpha1
 kind: Device
@@ -92,10 +98,14 @@ spec:
   desiredState: Running
   storage:
     size: 1Gi
-`, namespace, definition, fakeNodeLabel, fakeNodeValue, fakeNodeTaint, fakeImage, storageClassName))).To(Succeed())
+`, namespace, definition, fakeImage, storageClassName))).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.nodeName}")).To(Equal(fakeNodeName))
+			// The x86sim Device container runs the device Module from the
+			// Pod Manifest.
+			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.containers[?(@.name=='device')].command[1]}")).To(Equal("run"))
+			g.Expect(utils.Field(g, namespace, "pod", "rc-device-probe", "{.spec.containers[?(@.name=='device')].args[0]}")).To(Equal("--container=device"))
 			g.Expect(utils.Field(g, namespace, "pvc", "rc-device-probe-state", "{.spec.storageClassName}")).To(Equal(storageClassName))
 			g.Expect(utils.Field(g, namespace, "pvc", "rc-device-probe-state", "{.spec.resources.requests.storage}")).To(Equal("1Gi"))
 			g.Expect(utils.Field(g, namespace, "device", "probe", "{.status.conditions[?(@.type=='StorageReady')].status}")).To(Equal("True"))

@@ -17,22 +17,16 @@ limitations under the License.
 package hotmountpods_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/hotmountpods"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestHotMountPods(t *testing.T) {
@@ -72,69 +66,37 @@ func TestHotMountPods(t *testing.T) {
 		},
 	}
 
-	var seenUID types.UID
-
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(helper, cleanup, other).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				var delOpts client.DeleteOptions
-				for _, opt := range opts {
-					opt.ApplyToDelete(&delOpts)
-				}
-
-				if delOpts.Preconditions != nil && delOpts.Preconditions.UID != nil {
-					seenUID = *delOpts.Preconditions.UID
-				}
-
-				return c.Delete(ctx, obj, opts...)
-			},
-		}).
 		Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient, reconcilex.WithScheme(scheme)))
 
-	cachedHelpers, err := hotmountpods.FindManyHelpersOf(session, ws)
+	cachedHelpers, err := hotmountpods.FindManyHelpersOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, cachedHelpers, 1)
 	assert.Equal(t, helper.Name, cachedHelpers[0].Name)
 
-	cachedCleanups, err := hotmountpods.FindManyCleanupsOf(session, ws)
+	cachedCleanups, err := hotmountpods.FindManyCleanupsOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, cachedCleanups, 1)
 	assert.Equal(t, cleanup.Name, cachedCleanups[0].Name)
 
-	helpers, err := hotmountpods.FindManyHelpersLiveOf(session, ws)
+	helpers, err := hotmountpods.FindManyHelpersLiveOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, helpers, 1)
 	assert.Equal(t, helper.Name, helpers[0].Name)
 
-	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(session, ws)
+	cleanups, err := hotmountpods.FindManyCleanupsLiveOf(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, cleanups, 1)
 	assert.Equal(t, cleanup.Name, cleanups[0].Name)
 
-	gotCleanup, err := hotmountpods.FindOneCleanupLive(session, testNamespace, cleanup.Name)
+	gotCleanup, err := hotmountpods.FindOneCleanupLive(t.Context(), kubeClient, testNamespace, cleanup.Name)
 	require.NoError(t, err)
 	require.NotNil(t, gotCleanup)
 	assert.Equal(t, cleanup.UID, gotCleanup.UID)
 
-	missingCleanup, err := hotmountpods.FindOneCleanupLive(session, testNamespace, "missing-clean")
+	missingCleanup, err := hotmountpods.FindOneCleanupLive(t.Context(), kubeClient, testNamespace, "missing-clean")
 	require.NoError(t, err)
 	assert.Nil(t, missingCleanup)
-
-	created := &corev1.Pod{
-		Name:      "ws-1-helper-new",
-		Namespace: testNamespace,
-		Labels: map[string]string{
-			workspacesv1alpha1.WorkspaceManagedByLabel: ws.Name,
-			hotmountpods.HelperLabel:                   hotmountpods.LabelValue,
-		},
-	}
-	require.NoError(t, hotmountpods.Create(session, ws, created))
-	assert.True(t, metav1.IsControlledBy(created, ws))
-
-	require.NoError(t, hotmountpods.Delete(session, helper))
-	assert.Equal(t, helper.UID, seenUID)
-	require.NoError(t, hotmountpods.Delete(session, helper))
 }

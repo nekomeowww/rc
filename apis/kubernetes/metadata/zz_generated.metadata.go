@@ -4,6 +4,18 @@ package metadata
 
 // Kubernetes label keys owned by rc.
 const (
+	// LabelSecretConsumer: Marks a Secret that rc reads through its informer
+	// cache, and names the domain that reads it. The Credential and
+	// AgentCredential controllers add it to the Secrets they reference, and the
+	// needy controllers add it to the Secrets they create. The Workspace
+	// controller adds it to the Secrets a Workspace references (spec.secretRefs,
+	// service variables, and the Data Plane access token) and to the Data Plane
+	// token Secret it creates. The Device controller adds it to the token and
+	// Workspace devices Secrets it creates. rcctl adds it to the environment
+	// Secret of a WorkspaceExec. The manager caches only Secrets that carry this
+	// key, so a Secret without it is invisible to cached reads. rc adds the label
+	// only when the key is absent and never removes it.
+	LabelSecretConsumer = "rc.ayaka.io/secret-consumer"
 	// LabelDeviceDefinition: Identifies the DeviceDefinition backing a Device or
 	// DeviceWarmPool sub-resource.
 	LabelDeviceDefinition = "devices.rc.ayaka.io/definition"
@@ -44,6 +56,10 @@ const (
 	// LabelRepositoryUID: Records the owning Repository UID on RepositoryExec Jobs
 	// and Pods.
 	LabelRepositoryUID = "repositories.rc.ayaka.io/repository-uid"
+	// LabelWorktreeExecUID: Records the owning WorktreeExec UID on the Pods of its
+	// command Job, so the Pods of a lost Job can be told apart from the Pods of
+	// another Job with the same name.
+	LabelWorktreeExecUID = "repositories.rc.ayaka.io/worktree-exec-uid"
 	// LabelWorktreeUID: Records the owning Worktree UID on Worktree bootstrap Jobs
 	// and Pods.
 	LabelWorktreeUID = "repositories.rc.ayaka.io/worktree-uid"
@@ -55,9 +71,6 @@ const (
 	// was generated as checkout provenance and a bootstrap hint; ownership is
 	// still governed by OwnerReferences.
 	LabelWorktreeGeneratedFor = "workspaces.rc.ayaka.io/generated-for"
-	// LabelWorktreeLegacyWriteHolder: Deprecated label naming the holder resource
-	// on a pre-holdset Worktree write Lease.
-	LabelWorktreeLegacyWriteHolder = "workspaces.rc.ayaka.io/write-holder"
 	// LabelWorkspaceDataPlane: Marks Workspace runtime Pods that have the data
 	// plane enabled, used by workload identity selectors such as SPIRE
 	// ClusterSPIFFEID.
@@ -112,6 +125,10 @@ const (
 	// AnnotationNeedyCredentialRevoked: Records on an Actor that its needy runner
 	// credential has been revoked after its runner Pod ended.
 	AnnotationNeedyCredentialRevoked = "workspaces.rc.ayaka.io/needy-credential-revoked"
+	// AnnotationNeedyDesiredHash: Records the digest of the fields rc last set on
+	// a namespace needy object, so a field removed from the desired state is
+	// patched even when the stored object still holds the old value.
+	AnnotationNeedyDesiredHash = "workspaces.rc.ayaka.io/needy-desired-hash"
 	// AnnotationRepositoryAccess: Stores the JSON hold set coordinating exclusive
 	// write, shared mount, and shared clone access on a Repository access Lease.
 	AnnotationRepositoryAccess = "repositories.rc.ayaka.io/access"
@@ -122,14 +139,6 @@ const (
 	// Workspace and WorktreeExec holders and the irreversible deletion fence on a
 	// Worktree.
 	AnnotationWorktreeHolders = "repositories.rc.ayaka.io/holders"
-	// AnnotationWorktreeLegacyMountHolders: Deprecated pre-holdset annotation
-	// tracking Worktree mount holders; migrated into
-	// repositories.rc.ayaka.io/holders on write.
-	AnnotationWorktreeLegacyMountHolders = "repositories.rc.ayaka.io/mount-holders"
-	// AnnotationWorktreeLegacyMountsClosed: Deprecated pre-holdset deletion fence
-	// annotation on a Worktree; migrated into repositories.rc.ayaka.io/holders on
-	// write.
-	AnnotationWorktreeLegacyMountsClosed = "repositories.rc.ayaka.io/mounts-closed"
 	// AnnotationWorktreePath: Records the initialized repository mount path on a
 	// Worktree bootstrap Job.
 	AnnotationWorktreePath = "repositories.rc.ayaka.io/worktree-path"
@@ -166,6 +175,10 @@ const (
 	// AnnotationHotMountSignature: Records the mount specification signature on a
 	// hot-mount helper Pod.
 	AnnotationHotMountSignature = "workspaces.rc.ayaka.io/hot-mount-signature"
+	// AnnotationWorkspacePlanFingerprint: Records the fingerprint of the Workspace
+	// inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod
+	// without it adopts the current plan.
+	AnnotationWorkspacePlanFingerprint = "workspaces.rc.ayaka.io/plan-fingerprint"
 	// AnnotationWorkspacePodMetadataKeys: Records the JSON list of user-supplied
 	// spec.podMetadata label and annotation keys applied to a Workspace runtime
 	// Pod so removed keys can be pruned safely.
@@ -177,36 +190,19 @@ const (
 	// decisions active when a Workspace or WorkspaceWarmPool Pod was created,
 	// serialized as JSON for A/B attribution.
 	AnnotationWorkspaceRollouts = "workspaces.rc.ayaka.io/rollouts"
-	// AnnotationWorkspaceRuntimeConfigHash: Records the manager runtime
-	// configuration hash active when a Workspace Pod was created to detect
-	// outdated Pods across hot reloads.
-	AnnotationWorkspaceRuntimeConfigHash = "workspaces.rc.ayaka.io/runtime-config-hash"
 	// AnnotationWorkspaceRuntimeImage: Records the pinned runtime container image
 	// on a Workspace home PersistentVolumeClaim.
 	AnnotationWorkspaceRuntimeImage = "workspaces.rc.ayaka.io/runtime-image"
-	// AnnotationWorkspaceRuntimePolicy: Records the runtime Pod contract policy
-	// version used to construct a Workspace Pod.
-	AnnotationWorkspaceRuntimePolicy = "workspaces.rc.ayaka.io/runtime-policy"
 	// AnnotationWorkspaceSourceEnvironment: Records the source Home
 	// WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim.
 	AnnotationWorkspaceSourceEnvironment = "workspaces.rc.ayaka.io/source-environment"
 	// AnnotationWorkspaceSourceRevision: Records the source WorkspaceEnvironment
 	// revision number on a Workspace home or prefix PersistentVolumeClaim.
 	AnnotationWorkspaceSourceRevision = "workspaces.rc.ayaka.io/source-revision"
-	// AnnotationWorkspaceTopology: Records the desired runtime topology hash on a
-	// Workspace runtime Pod.
-	AnnotationWorkspaceTopology = "workspaces.rc.ayaka.io/topology"
 	// AnnotationWarmPoolTemplateHash: Records the warm pool template digest on a
 	// WorkspaceWarmPool Pod to detect template drift and match adoption
 	// candidates.
 	AnnotationWarmPoolTemplateHash = "workspaces.rc.ayaka.io/warm-pool-template-hash"
-	// AnnotationWarmPoolTopologyPending: Marks a warm-pool Pod whose topology
-	// stamp is pending finalization after Workspace adoption.
-	AnnotationWarmPoolTopologyPending = "workspaces.rc.ayaka.io/warm-pool-topology-pending"
-	// AnnotationWorkspaceWorktreeMountGeneration: Checkpoints the Workspace
-	// generation whose Worktree mount holders have been reconciled on a runtime
-	// Pod.
-	AnnotationWorkspaceWorktreeMountGeneration = "workspaces.rc.ayaka.io/worktree-mount-generation"
 	// AnnotationWorkspaceWriteWorktrees: Records the JSON list of Worktree names
 	// mounted read-write by a Workspace runtime Pod.
 	AnnotationWorkspaceWriteWorktrees = "workspaces.rc.ayaka.io/write-worktrees"
@@ -223,6 +219,15 @@ func AllAnnotations() []Instance {
 }
 
 var allLabels = []Instance{
+	{
+		Description: "Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. The Workspace controller adds it to the Secrets a Workspace references (spec.secretRefs, service variables, and the Data Plane access token) and to the Data Plane token Secret it creates. The Device controller adds it to the token and Workspace devices Secrets it creates. rcctl adds it to the environment Secret of a WorkspaceExec. The manager caches only Secrets that carry this key, so a Secret without it is invisible to cached reads. rc adds the label only when the key is absent and never removes it.",
+		Group:       "configs",
+		Kind:        KindLabel,
+		Name:        LabelSecretConsumer,
+		Resources:   []string{"Secret"},
+		Stage:       StageAlpha,
+		Values:      []string{"credentials", "devices", "needy", "workspaceexec", "workspaces"},
+	},
 	{
 		Description: "Identifies the DeviceDefinition backing a Device or DeviceWarmPool sub-resource.",
 		Group:       "devices",
@@ -336,6 +341,15 @@ var allLabels = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
+		Description:  "Records the owning WorktreeExec UID on the Pods of its command Job, so the Pods of a lost Job can be told apart from the Pods of another Job with the same name.",
+		Group:        "repositories",
+		InternalOnly: true,
+		Kind:         KindLabel,
+		Name:         LabelWorktreeExecUID,
+		Resources:    []string{"Pod"},
+		Stage:        StageAlpha,
+	},
+	{
 		Description:  "Records the owning Worktree UID on Worktree bootstrap Jobs and Pods.",
 		Group:        "repositories",
 		InternalOnly: true,
@@ -361,16 +375,6 @@ var allLabels = []Instance{
 		Name:        LabelWorktreeGeneratedFor,
 		Resources:   []string{"Worktree"},
 		Stage:       StageAlpha,
-	},
-	{
-		Deprecated:   true,
-		Description:  "Deprecated label naming the holder resource on a pre-holdset Worktree write Lease.",
-		Group:        "repositories",
-		InternalOnly: true,
-		Kind:         KindLabel,
-		Name:         LabelWorktreeLegacyWriteHolder,
-		Resources:    []string{"Lease"},
-		Stage:        StageAlpha,
 	},
 	{
 		Description: "Marks Workspace runtime Pods that have the data plane enabled, used by workload identity selectors such as SPIRE ClusterSPIFFEID.",
@@ -512,6 +516,15 @@ var allAnnotations = []Instance{
 		Values:       []string{"true"},
 	},
 	{
+		Description:  "Records the digest of the fields rc last set on a namespace needy object, so a field removed from the desired state is patched even when the stored object still holds the old value.",
+		Group:        "needy",
+		InternalOnly: true,
+		Kind:         KindAnnotation,
+		Name:         AnnotationNeedyDesiredHash,
+		Resources:    []string{"Deployment", "Service", "Secret", "NetworkPolicy"},
+		Stage:        StageAlpha,
+	},
+	{
 		Description:  "Stores the JSON hold set coordinating exclusive write, shared mount, and shared clone access on a Repository access Lease.",
 		Group:        "repositories",
 		InternalOnly: true,
@@ -535,26 +548,6 @@ var allAnnotations = []Instance{
 		InternalOnly: true,
 		Kind:         KindAnnotation,
 		Name:         AnnotationWorktreeHolders,
-		Resources:    []string{"Worktree"},
-		Stage:        StageAlpha,
-	},
-	{
-		Deprecated:   true,
-		Description:  "Deprecated pre-holdset annotation tracking Worktree mount holders; migrated into repositories.rc.ayaka.io/holders on write.",
-		Group:        "repositories",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorktreeLegacyMountHolders,
-		Resources:    []string{"Worktree"},
-		Stage:        StageAlpha,
-	},
-	{
-		Deprecated:   true,
-		Description:  "Deprecated pre-holdset deletion fence annotation on a Worktree; migrated into repositories.rc.ayaka.io/holders on write.",
-		Group:        "repositories",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorktreeLegacyMountsClosed,
 		Resources:    []string{"Worktree"},
 		Stage:        StageAlpha,
 	},
@@ -668,6 +661,15 @@ var allAnnotations = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
+		Description:  "Records the fingerprint of the Workspace inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod without it adopts the current plan.",
+		Group:        "workspaces",
+		InternalOnly: true,
+		Kind:         KindAnnotation,
+		Name:         AnnotationWorkspacePlanFingerprint,
+		Resources:    []string{"Pod"},
+		Stage:        StageAlpha,
+	},
+	{
 		Description:  "Records the JSON list of user-supplied spec.podMetadata label and annotation keys applied to a Workspace runtime Pod so removed keys can be pruned safely.",
 		Group:        "workspaces",
 		InternalOnly: true,
@@ -694,31 +696,12 @@ var allAnnotations = []Instance{
 		Stage:       StageAlpha,
 	},
 	{
-		Description:  "Records the manager runtime configuration hash active when a Workspace Pod was created to detect outdated Pods across hot reloads.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceRuntimeConfigHash,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-	},
-	{
 		Description: "Records the pinned runtime container image on a Workspace home PersistentVolumeClaim.",
 		Group:       "workspaces",
 		Kind:        KindAnnotation,
 		Name:        AnnotationWorkspaceRuntimeImage,
 		Resources:   []string{"PersistentVolumeClaim"},
 		Stage:       StageAlpha,
-	},
-	{
-		Description:  "Records the runtime Pod contract policy version used to construct a Workspace Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceRuntimePolicy,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-		Values:       []string{"platform-v3"},
 	},
 	{
 		Description: "Records the source Home WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim.",
@@ -737,39 +720,11 @@ var allAnnotations = []Instance{
 		Stage:       StageAlpha,
 	},
 	{
-		Description:  "Records the desired runtime topology hash on a Workspace runtime Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceTopology,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-	},
-	{
 		Description:  "Records the warm pool template digest on a WorkspaceWarmPool Pod to detect template drift and match adoption candidates.",
 		Group:        "workspaces",
 		InternalOnly: true,
 		Kind:         KindAnnotation,
 		Name:         AnnotationWarmPoolTemplateHash,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-	},
-	{
-		Description:  "Marks a warm-pool Pod whose topology stamp is pending finalization after Workspace adoption.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWarmPoolTopologyPending,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-		Values:       []string{"pending"},
-	},
-	{
-		Description:  "Checkpoints the Workspace generation whose Worktree mount holders have been reconciled on a runtime Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationWorkspaceWorktreeMountGeneration,
 		Resources:    []string{"Pod"},
 		Stage:        StageAlpha,
 	},

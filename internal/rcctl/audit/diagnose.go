@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -22,7 +23,7 @@ const (
 )
 
 func diagnose(inventory Inventory, policy Policy) []Finding {
-	findings := []Finding{}
+	findings := make([]Finding, 0)
 
 	for _, observation := range inventory.Coverage {
 		if !observation.Complete {
@@ -34,7 +35,7 @@ func diagnose(inventory Inventory, policy Policy) []Finding {
 
 	managed := g.managed()
 	for _, r := range inventory.Resources {
-		if !managed[key(r.ObjectRef)] && r.Kind != pvcKind {
+		if !managed.Contains(key(r.ObjectRef)) && r.Kind != pvcKind {
 			continue
 		}
 
@@ -45,7 +46,7 @@ func diagnose(inventory Inventory, policy Policy) []Finding {
 }
 
 func resourceFindings(res Resource, depGraph graph, inventory Inventory, policy Policy) []Finding {
-	findings := []Finding{}
+	findings := make([]Finding, 0)
 
 	add := func(code, severity, message string, related ...ObjectRef) {
 		findings = append(findings, Finding{Code: code, Severity: severity, Resource: res.ObjectRef, Message: message, Related: related})
@@ -143,22 +144,18 @@ func age(since metav1.Time, now time.Time) string {
 }
 
 // dependencyFindings reports storage and runtime failures that the controller
-// published in StorageReady/VolumeReady and Ready. It keeps one direct
+// published in StorageReady/VolumeReady and RuntimeReady. It keeps one direct
 // existence check of the PVC and Pod named in status: a stale Ready condition
 // from a controller that is down cannot establish that they exist.
 func dependencyFindings(res Resource, graph graph, inventory Inventory) []Finding {
-	result := []Finding{}
+	result := make([]Finding, 0)
 	// missing records relations the controller already reports as absent, so
 	// the existence check does not repeat them.
-	missing := map[string]bool{}
+	missing := make(map[string]bool)
 	add := func(code, relation, message string) {
-		related := []ObjectRef{}
-
-		for _, ref := range res.References {
-			if ref.Relation == relation {
-				related = append(related, ref.Target)
-			}
-		}
+		related := lo.FilterMap(res.References, func(ref Reference, _ int) (ObjectRef, bool) {
+			return ref.Target, ref.Relation == relation
+		})
 
 		missing[relation] = missing[relation] || code == missingStorageCode || code == missingRuntimeCode
 		result = append(result, Finding{Code: code, Severity: "warning", Resource: res.ObjectRef, Message: message, Related: related})
@@ -173,17 +170,13 @@ func dependencyFindings(res Resource, graph graph, inventory Inventory) []Findin
 		}
 	}
 
-	if ready := meta.FindStatusCondition(res.Conditions, readyCondition); res.Kind == workspaceKind && ready != nil && ready.Status != metav1.ConditionTrue {
-		switch ready.Reason {
+	if runtime := meta.FindStatusCondition(res.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeReady); res.Kind == workspaceKind && runtime != nil && runtime.Status != metav1.ConditionTrue {
+		switch runtime.Reason {
 		case workspacesv1alpha1.WorkspaceReasonRuntimeMissing:
-			add(missingRuntimeCode, runtimeRelation, "Ready="+ready.Reason+": "+ready.Message)
+			add(missingRuntimeCode, runtimeRelation, runtime.Type+"="+runtime.Reason+": "+runtime.Message)
 		case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
-			detail := ready.Reason
-			if degraded := meta.FindStatusCondition(res.Conditions, workspacesv1alpha1.WorkspaceConditionDegraded); degraded != nil && degraded.Status == metav1.ConditionTrue {
-				detail = degraded.Reason
-			}
-
-			add("TerminalRuntimePod", runtimeRelation, "Ready="+ready.Reason+" ("+detail+"): "+ready.Message)
+			// The message tells whether the runtime completed or failed, and why.
+			add("TerminalRuntimePod", runtimeRelation, runtime.Type+"="+runtime.Reason+": "+runtime.Message)
 		}
 	}
 

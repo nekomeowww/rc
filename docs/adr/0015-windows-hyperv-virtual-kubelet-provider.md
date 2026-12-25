@@ -149,7 +149,7 @@ Adopt a standalone **Windows Hyper-V Virtual Kubelet Provider (`hyperv-vk`)** th
 - **Host privilege and network boundary:** The `hyperv-vk` service runs as `LocalSystem` with a node-scoped kubeconfig and manages a host-local subnet on `--vswitch`. Operators must restrict access to the provider's kubeconfig, TLS keys, and SSH private key with `SYSTEM`/`Administrators`-only ACLs, and route the VM subnet cleanly to the cluster control plane.
 - **No automatic `rc-kube` injection from the controller:** Unlike Linux Pods ([ADR 0010](0010-inject-rc-kube-from-the-controller.md)), Windows VMs run the `rc-kube.exe` staged inside the template VHDX (or copied during Pod setup). Upgrading the `rc` manager with breaking `rc-kube` CLI flags requires updating `rc-kube.exe` in the template.
 - **Follow-up tasks:**
-  1. Add optional controller-side validation or node-capability detection if Hyper-V VM Workspaces need explicit early rejection of unsupported CSI PVC / ConfigMap / Secret volume mounts (mirroring `darwin` boundaries in `internal/runtime/platform/platform.go`).
+  1. Add optional controller-side validation or node-capability detection if Hyper-V VM Workspaces need explicit early rejection of unsupported CSI PVC / ConfigMap / Secret volume mounts (mirroring `darwin` boundaries in `internal/runtime/platform/platform.go` (now `internal/k8s/podspec/platform.go`)).
   2. Add periodic VM health reconciliation and orphan VM / stale VHDX garbage collection in `hyperv-vk` after unexpected host reboots.
   3. Evaluate mounting a per-Workspace persistent data VHDX or SMB share into the guest (`C:\home\agent`) so Workspace state survives suspend/resume cycles.
 
@@ -165,7 +165,7 @@ Adopt a standalone **Windows Hyper-V Virtual Kubelet Provider (`hyperv-vk`)** th
   - `internal/guest/`: Guest SSH readiness polling, Interactive Session 1 `rc-kube-serve` Scheduled Task registration (`-AtLogOn`, `-LogonType Interactive`, `-ExecutionTimeLimit ([TimeSpan]::Zero)`, `-MultipleInstances IgnoreNew`, `-RestartCount 3`), exact-argv `Exec` via `rc-vm-exec.exe`, and TCP `PortForward`.
   - `scripts/`: Parameterized elevated PowerShell setup script for offline DISM template VHDX creation, unattended OOBE sealing, VC++ runtime and `HostDriverStore` pre-provisioning, and WinSW service installation.
 - **Existing `rc` repository touchpoints (unchanged for V1):**
-  - `internal/runtime/platform/platform.go`: Continues compiling `spec.os: windows` Workspaces to `rc-kube.exe serve --socket \\.\pipe\rc-kube` and `rc-kube.exe health` without requiring Hyper-V-specific branches.
+  - `internal/runtime/platform/platform.go` (now `internal/k8s/podspec/platform.go`): Continues compiling `spec.os: windows` Workspaces to `rc-kube.exe serve --socket \\.\pipe\rc-kube` and `rc-kube.exe health` without requiring Hyper-V-specific branches.
   - `docs/guides/windows-workspaces.md` and `docs/guides/experimental-windows-11-worker.md`: Continue documenting the native Windows Container node path; cross-link this ADR once accepted and implemented in-tree or as an official companion package.
 
 ### Patterns to follow and avoid

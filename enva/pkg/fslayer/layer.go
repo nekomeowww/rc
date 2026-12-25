@@ -54,7 +54,7 @@ func WriteLayer(w io.Writer, after *Snapshot, changes []Change) (Stats, error) {
 	var stats Stats
 
 	tw := tar.NewWriter(w)
-	links := map[inodeKey]string{}
+	links := make(map[inodeKey]string)
 
 	for _, c := range sorted {
 		if c.Kind == Deleted {

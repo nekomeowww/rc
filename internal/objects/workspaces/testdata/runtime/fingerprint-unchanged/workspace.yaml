@@ -1,0 +1,13 @@
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: Workspace
+metadata:
+  name: golden
+  namespace: team-a
+  uid: 00000000-0000-0000-0000-000000000001
+spec:
+  storage:
+    size: 10Gi
+status:
+  podName: golden-pod
+  runtime:
+    fingerprint: 19a931b2fa67f3e7ef51850d510bd596c4ec33a91cbc988aba29b4c43ecf8ba8

@@ -1,5 +1,15 @@
 # Workspaces 导出 API、控制流与 `pkg/k8s/reconcilex` Operator 框架演进
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
 > **范围**：重构后 Workspace 相关包的精确 Go API 契约与单错误控制流蓝图，并配套面向跨控制器（`workspaces/`、`repositories/`、`configs/`、`needy/`、`devices/`）的 `pkg/k8s/reconcilex` 及兄弟 `pkg/k8s/*` 包演进方案。
 > **配套文档**：[正式 Spec](2026-12-18-workspaces-controller-refactor-spec.md) | [架构设计](2026-12-18-workspaces-controller-refactor-design.md) | [Go 生态选型评审](2026-12-18-workspaces-ecosystem-scouting-review.md)
 

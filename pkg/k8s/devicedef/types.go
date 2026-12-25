@@ -17,6 +17,7 @@ limitations under the License.
 package devicedef
 
 import (
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -263,7 +264,7 @@ type AssetProvenance struct {
 }
 
 // NOTICE: reservedInternalLifecyclePort matches
-// internal/datad/sandbox/device.DefaultInternalLifecyclePort; pkg/ packages
+// internal/common/podmanifest.DefaultInternalLifecyclePort; pkg/ packages
 // cannot import internal/.
 const reservedInternalLifecyclePort int32 = 44774
 
@@ -272,17 +273,18 @@ const reservedInternalLifecyclePort int32 = 44774
 func ValidateEndpoints(fldPath *field.Path, endpoints []EndpointSpec) field.ErrorList {
 	var errs field.ErrorList
 
-	seenNames := make(map[string]struct{}, len(endpoints))
-	seenPorts := make(map[int32]struct{}, len(endpoints))
+	seenNames := make(set.Set[string], len(endpoints))
+	seenPorts := make(set.Set[int32], len(endpoints))
 
 	for i, ep := range endpoints {
 		p := fldPath.Index(i)
-		if ep.Name == "" {
+		switch {
+		case ep.Name == "":
 			errs = append(errs, field.Required(p.Child("name"), "endpoint name is required"))
-		} else if _, dup := seenNames[ep.Name]; dup {
+		case seenNames.Contains(ep.Name):
 			errs = append(errs, field.Duplicate(p.Child("name"), ep.Name))
-		} else {
-			seenNames[ep.Name] = struct{}{}
+		default:
+			seenNames.Insert(ep.Name)
 		}
 
 		switch {
@@ -291,10 +293,10 @@ func ValidateEndpoints(fldPath *field.Path, endpoints []EndpointSpec) field.Erro
 		case ep.Port == reservedInternalLifecyclePort:
 			errs = append(errs, field.Invalid(p.Child("port"), ep.Port, "port 44774 is reserved for internal device lifecycle"))
 		default:
-			if _, dup := seenPorts[ep.Port]; dup {
+			if seenPorts.Contains(ep.Port) {
 				errs = append(errs, field.Duplicate(p.Child("port"), ep.Port))
 			} else {
-				seenPorts[ep.Port] = struct{}{}
+				seenPorts.Insert(ep.Port)
 			}
 		}
 	}
@@ -307,29 +309,31 @@ func ValidateEndpoints(fldPath *field.Path, endpoints []EndpointSpec) field.Erro
 func ValidateAssets(fldPath *field.Path, assets []ImageAsset) field.ErrorList {
 	var errs field.ErrorList
 
-	seenNames := make(map[string]struct{}, len(assets))
-	seenMountPaths := make(map[string]struct{}, len(assets))
+	seenNames := make(set.Set[string], len(assets))
+	seenMountPaths := make(set.Set[string], len(assets))
 
 	for i, asset := range assets {
 		p := fldPath.Index(i)
-		if asset.Name == "" {
+		switch {
+		case asset.Name == "":
 			errs = append(errs, field.Required(p.Child("name"), "asset name is required"))
-		} else if _, dup := seenNames[asset.Name]; dup {
+		case seenNames.Contains(asset.Name):
 			errs = append(errs, field.Duplicate(p.Child("name"), asset.Name))
-		} else {
-			seenNames[asset.Name] = struct{}{}
+		default:
+			seenNames.Insert(asset.Name)
 		}
 
 		if asset.Image == "" {
 			errs = append(errs, field.Required(p.Child("image"), "asset image is required"))
 		}
 
-		if asset.MountPath == "" {
+		switch {
+		case asset.MountPath == "":
 			errs = append(errs, field.Required(p.Child("mountPath"), "asset mountPath is required"))
-		} else if _, dup := seenMountPaths[asset.MountPath]; dup {
+		case seenMountPaths.Contains(asset.MountPath):
 			errs = append(errs, field.Duplicate(p.Child("mountPath"), asset.MountPath))
-		} else {
-			seenMountPaths[asset.MountPath] = struct{}{}
+		default:
+			seenMountPaths.Insert(asset.MountPath)
 		}
 	}
 

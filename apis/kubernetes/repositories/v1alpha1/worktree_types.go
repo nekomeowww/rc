@@ -29,8 +29,16 @@ const (
 	// runtime initializes their Git branch.
 	WorktreeConditionVolumeReady = "VolumeReady"
 
+	// WorktreeConditionCheckoutReady reports whether the isolated Git checkout
+	// in the child volume is initialized, by the bootstrap Job or by the
+	// Workspace runtime of a Temporary Workspace Worktree. Once True it stays
+	// True: the checkout is never redone.
+	WorktreeConditionCheckoutReady = "CheckoutReady"
+
 	// WorktreeConditionReady reports whether the child volume and its isolated
-	// Git checkout are ready for a workload to mount.
+	// Git checkout are ready for a workload to mount. It is derived from
+	// VolumeReady and CheckoutReady, and copies the reason of the first one
+	// that is not True.
 	WorktreeConditionReady = "Ready"
 
 	// WorktreeConditionDeletionBlocked is True only while the Worktree has a
@@ -41,31 +49,6 @@ const (
 	// WorktreeConditionInUse reports whether a Workspace, a WorktreeExec or a
 	// Pod currently uses the Worktree. status.usedBy lists admitted holders.
 	WorktreeConditionInUse = "InUse"
-)
-
-// Reasons of the InUse condition.
-const (
-	// WorktreeReasonMountedByWorkspace means a Workspace holds a mount.
-	WorktreeReasonMountedByWorkspace = "MountedByWorkspace"
-	// WorktreeReasonWriterExec means a WorktreeExec holds the Worktree writer.
-	WorktreeReasonWriterExec = "WriterExec"
-	// WorktreeReasonPodConsumer means only a Pod outside rc's hold set uses
-	// the volume.
-	WorktreeReasonPodConsumer = "PodConsumer"
-	// WorktreeReasonIdle means nothing uses the Worktree.
-	WorktreeReasonIdle = "Idle"
-)
-
-// Storage failure reasons. Both VolumeReady and Ready are False with these
-// reasons. Other storage-owning kinds use the same reason names on their
-// storage condition (for example StorageReady).
-const (
-	// WorktreeReasonVolumeClaimLost means the recorded child PVC is missing.
-	// The controller does not create a replacement checkout.
-	WorktreeReasonVolumeClaimLost = "VolumeClaimLost"
-	// WorktreeReasonVolumeClaimConflict means the PVC selected for this
-	// Worktree is not controlled by this Worktree incarnation.
-	WorktreeReasonVolumeClaimConflict = "VolumeClaimConflict"
 )
 
 // WorktreeStorageSpec optionally overrides the storage inherited from the

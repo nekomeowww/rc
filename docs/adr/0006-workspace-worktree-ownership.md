@@ -93,13 +93,18 @@ hot-mount helper. The Workspace controller rejects `deletionTimestamp` and the
 storage fence, even if cached Ready conditions are still true.
 
 Stable Ready reconciliation only re-admits current mounts idempotently; it does
-not enumerate namespace Worktrees. `ReleaseExcept` receives explicit candidate
-objects and rechecks their UIDs. The Workspace controller discovers candidates
-during runtime teardown or a mount-generation transition. The runtime Pod records
-`workspaces.rc.ayaka.io/worktree-mount-generation` only after helpers converge and
-unused reservations are released. This checkpoint survives controller restarts
-and intermediate status updates; a failed checkpoint retries cleanup. Reverting
-a partially admitted spec advances generation again, so it cannot skip release.
+not enumerate namespace Worktrees. `Retain` receives explicit candidate
+objects and rechecks their UIDs. The Workspace controller finds candidates in
+the cache, through the Worktree holder index, on every pass after hot-mount
+helpers converge, and skips a cached hold the current mounts still allow, so a
+stable pass reads nothing live. A hold the cache does not show yet is released
+by the pass its Worktree event starts: only the Workspace adds or upgrades its
+own hold, and the Worktree watch maps every holder to its Workspace.
+
+The runtime Pod no longer records a
+`workspaces.rc.ayaka.io/worktree-mount-generation` checkpoint. That checkpoint
+made every later pass at the same generation skip release, so a hold the cache
+delivered after the checkpoint stayed held until suspend or delete.
 
 1. Admission and closing the gate patch the same Worktree with optimistic locking.
    If DELETE or gate closure wins, a stale admission patch conflicts and its retry
@@ -206,7 +211,7 @@ kind create cluster --name rc-ownership-gc --image kindest/node:v1.36.1 \
   --kubeconfig "$PWD/bin/ownership-gc/kubeconfig"
 kubectl --kubeconfig "$PWD/bin/ownership-gc/kubeconfig" apply -f config/crd/bases
 RC_OWNERSHIP_KUBECONFIG="$PWD/bin/ownership-gc/kubeconfig" \
-  go test -tags=ownershipgc ./internal/controller/repositories \
+  go test -tags=ownershipgc ./internal/controllers/repositories/worktree \
   -run 'TestWorkspaceOwnershipWithRealGC|TestLivePVCDeletionWithRealAPI' -count=2 -v
 kind delete cluster --name rc-ownership-gc
 ```
@@ -224,9 +229,11 @@ holders, a WorktreeExec is a `write` holder, at most one writer is admitted, and
 Close is the only deletion fence. WorktreeExec admission is a CAS on the same
 object, closing the earlier plain-read gap. rcctl no longer creates Leases: a
 mount only patches Workspace spec, and `worktree delete` checks references and
-deletes. Legacy `mount-holders`/`mounts-closed` annotations and live
-`rc-worktree-*` Leases are still honored for one release so an upgraded cluster
-keeps every writer an older controller admitted. Holders whose owner is gone
+deletes. The controller no longer reads the legacy `mount-holders` and
+`mounts-closed` annotations, the pre-holdset `role/uid/name` encoding of the
+Repository access Lease, or legacy `rc-worktree-*` write Leases: the reconcile
+redesign removed those migration paths, so every consumer that an older
+controller admitted must finish before the upgrade. Holders whose owner is gone
 are swept only when no Pod uses the volume. Worktree `status.usedBy` with the
 `InUse` condition, and Repository `status.access`, mirror the hold sets for
 users and `rcctl doctor`; they are outputs, never locks. A single leader-elected

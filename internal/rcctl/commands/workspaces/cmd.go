@@ -44,14 +44,15 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/fspath"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	repositoryclient "github.com/nekomeowww/rc/internal/rcctl/client/repositories"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
-	repositoryservice "github.com/nekomeowww/rc/internal/rcctl/repositories"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
-	"github.com/nekomeowww/rc/internal/worktrees"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
@@ -60,10 +61,10 @@ import (
 const darwinOSName corev1.OSName = "darwin"
 
 type createOptions struct {
-	placement        command.PlacementOptions
-	runtimePod       command.RuntimePodOptions
-	labels           command.LabelOptions
-	compute          command.ComputeOptions
+	placement        cli.PlacementOptions
+	runtimePod       cli.RuntimePodOptions
+	labels           cli.LabelOptions
+	compute          cli.ComputeOptions
 	environments     []string
 	defaultEnv       string
 	image            string
@@ -77,9 +78,9 @@ type createOptions struct {
 	defaultCwd       string
 	serviceAccount   string
 	noServiceAccount bool
-	lifecycle        command.LifecycleOptions
+	lifecycle        cli.LifecycleOptions
 	wait             bool
-	gpu              command.GPUOptions
+	gpu              cli.GPUOptions
 	npmRegistry      string
 }
 
@@ -112,7 +113,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 }
 
 func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	root := &cobra.Command{Use: "workspace", Aliases: []string{"workspaces"}, Short: "Manage persistent development machines", GroupID: command.WorkspacesGroup}
+	root := &cobra.Command{Use: "workspace", Aliases: []string{"workspaces"}, Short: "Manage persistent development machines", GroupID: cli.WorkspacesGroup}
 	root.AddCommand(newCreateCommand(kubeconfigFlags), newMountCommand(kubeconfigFlags), newUnmountCommand(kubeconfigFlags), newStateCommand(kubeconfigFlags, true), newStateCommand(kubeconfigFlags, false), newDeleteCommand(kubeconfigFlags), newPortForwardCommand(kubeconfigFlags), newDefaultCommand(kubeconfigFlags), newListCommand(kubeconfigFlags), newGetCommand(kubeconfigFlags))
 
 	return root
@@ -144,7 +145,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return err
 			}
 
-			isHyperVVM := rcplatform.IsHyperVVMPlacement(osName, options.placement.NodeSelector, tolerations)
+			isHyperVVM := podspec.IsHyperVVMPlacement(osName, options.placement.NodeSelector, tolerations)
 
 			if osName == darwinOSName && len(options.environments) > 0 {
 				return errors.New("darwin Workspaces do not support --env")
@@ -207,9 +208,9 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				Spec: workspacesv1alpha1.WorkspaceSpec{
 					DesiredState:         workspacesv1alpha1.WorkspaceDesiredStateRunning,
 					RetentionPolicy:      workspacesv1alpha1.WorkspaceRetentionPolicyRetain,
-					IdleTimeout:          command.Duration(options.lifecycle.IdleTimeout),
-					MaxRunDuration:       command.Duration(options.lifecycle.MaxRunDuration),
-					DeleteAfterSuspended: command.Duration(options.lifecycle.DeleteAfterSuspended),
+					IdleTimeout:          cli.Duration(options.lifecycle.IdleTimeout),
+					MaxRunDuration:       cli.Duration(options.lifecycle.MaxRunDuration),
+					DeleteAfterSuspended: cli.Duration(options.lifecycle.DeleteAfterSuspended),
 					OS:                   osName, NodeSelector: options.placement.NodeSelector, Tolerations: tolerations,
 					Image: options.image, DefaultWorkingDirectory: options.defaultCwd,
 					ServiceAccountName: options.serviceAccount,
@@ -258,7 +259,7 @@ func newCreateCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 			// Workspace keeps its own storage. Darwin and Hyper-V VM Workspaces
 			// use node-local VM storage and do not allocate a Home PVC.
 			if (placement == nil || placement.Spec.Scope == workspacesv1alpha1.EnvironmentScopePrefix) && osName != darwinOSName && !isHyperVVM {
-				size, err := command.ParsePositiveSize(options.size)
+				size, err := cli.ParsePositiveSize(options.size)
 				if err != nil {
 					return fmt.Errorf("parse --size: %w", err)
 				}
@@ -367,7 +368,7 @@ func parseWorkspaceVolumeMode(raw string) (*corev1.PersistentVolumeMode, error) 
 }
 
 func applyWorkspaceNPMRegistry(workspace *workspacesv1alpha1.Workspace, value string) error {
-	environment, err := workspaceservice.NPMRegistryEnvironment(value)
+	environment, err := workspaceclient.NPMRegistryEnvironment(value)
 	if err != nil {
 		return err
 	}
@@ -455,7 +456,7 @@ func addMountFlags(cmd *cobra.Command, options *mountOptions) {
 }
 
 func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, selector string, options mountOptions) error {
-	accessModes, err := command.ParseAccessModes(options.accessModes)
+	accessModes, err := cli.ParseAccessModes(options.accessModes)
 	if err != nil {
 		return err
 	}
@@ -479,7 +480,7 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 		return err
 	}
 
-	repository, err := repositoryservice.ResolveRepository(cmd.Context(), clusterClient.Kube, namespace, selector)
+	repository, err := repositoryclient.ResolveRepository(cmd.Context(), clusterClient.Kube, namespace, selector)
 	if err != nil {
 		return err
 	}
@@ -521,7 +522,7 @@ func mountRepository(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags, sele
 			return fmt.Errorf("create mounted Worktree: %w", err)
 		}
 
-		worktreeClient := &repositoryservice.WorktreeClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
+		worktreeClient := &repositoryclient.WorktreeClient{Client: clusterClient.Kube, Kubernetes: clusterClient.Kubernetes}
 
 		err = worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout())
 		if err != nil {
@@ -561,7 +562,7 @@ func generatedWorkspaceWorktree(
 ) *repositoriesv1alpha1.Worktree {
 	worktree := &repositoriesv1alpha1.Worktree{
 		Name: boundedName(workspace.Name + "-" + mountName), Namespace: repository.Namespace, Labels: map[string]string{
-			worktrees.EagerLabel: "true",
+			worktreeobj.EagerLabel: "true",
 		},
 		Spec: repositoriesv1alpha1.WorktreeSpec{
 			RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repository.Name}, Branch: "rc/" + workspace.Name + "/" + mountName,
@@ -573,7 +574,7 @@ func generatedWorkspaceWorktree(
 		}
 	}
 
-	worktrees.InitializeGenerated(workspace, worktree)
+	worktreeobj.InitializeGenerated(workspace, worktree)
 
 	return worktree
 }
@@ -650,7 +651,7 @@ func applyWorktreeMounts(
 		}
 
 		if repositorySelector != "" {
-			repository, err := repositoryservice.ResolveRepository(ctx, kubeClient, namespace, repositorySelector)
+			repository, err := repositoryclient.ResolveRepository(ctx, kubeClient, namespace, repositorySelector)
 			if err != nil {
 				return workspaceMountResult{}, err
 			}
@@ -787,7 +788,7 @@ func applyWorkspaceMounts(
 			return workspaceMountResult{}, rollbackWorkspaceMounts(ctx, kubeClient, key, mounts, err)
 		}
 
-		hot = meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) && !worktrees.Deferred(worktree)
+		hot = meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady) && !worktreeobj.Deferred(worktree)
 	}
 
 	if hot {
@@ -819,7 +820,7 @@ func otherWorktreeWriters(ctx context.Context, kubeClient client.Client, workspa
 		return nil, fmt.Errorf("get Worktree %q holders: %w", mount.WorktreeRef.Name, err)
 	}
 
-	state, err := worktrees.Decode(worktree)
+	state, err := worktreeobj.Decode(worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +828,7 @@ func otherWorktreeWriters(ctx context.Context, kubeClient client.Client, workspa
 	writers := make([]string, 0)
 
 	for _, holder := range state.Holders {
-		if holder.Mode == worktrees.Write && holder.UID != workspace.UID {
+		if holder.Mode == worktreeobj.Write && holder.UID != workspace.UID {
 			writers = append(writers, holder.Kind+"/"+holder.Name)
 		}
 	}
@@ -921,7 +922,7 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 		return fmt.Errorf("get mounted Worktree %q: %w", mount.WorktreeRef.Name, err)
 	}
 
-	if worktrees.MountsClosed(worktree) {
+	if worktreeobj.MountsClosed(worktree) {
 		return fmt.Errorf("worktree %q is being deleted", worktree.Name)
 	}
 
@@ -930,8 +931,8 @@ func validateWorkspaceMountSource(ctx context.Context, kubeClient client.Client,
 	volumeReady := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
 	// Deferred checkouts become Ready only after their owner's writable mount
 	// starts the initializer. Accept current volume readiness for that transition.
-	canInitialize := worktrees.Deferred(worktree) &&
-		worktree.Labels[worktrees.GeneratedForLabel] == workspace.Name && !mount.ReadOnly &&
+	canInitialize := worktreeobj.Deferred(worktree) &&
+		worktree.Labels[worktreeobj.GeneratedForLabel] == workspace.Name && !mount.ReadOnly &&
 		volumeReady != nil && volumeReady.Status == metav1.ConditionTrue && volumeReady.ObservedGeneration >= worktree.Generation
 	if worktree.Status.ObservedGeneration < worktree.Generation || (!worktreeReady && !canInitialize) || worktree.Status.VolumeClaimName == "" {
 		return fmt.Errorf("worktree %q is not Ready", worktree.Name)
@@ -1176,8 +1177,8 @@ func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, work
 	report := make([]string, 0, len(list.Items))
 	for index := range list.Items {
 		worktree := &list.Items[index]
-		if worktrees.IsOwnedBy(worktree, workspace) {
-			blockers, err := worktrees.ListReferenceBlockers(ctx, kubeClient, workspace.Namespace, worktree.Name)
+		if worktreeobj.IsOwnedBy(worktree, workspace) {
+			blockers, err := worktreeobj.ListReferenceBlockers(ctx, kubeClient, workspace.Namespace, worktree.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -1187,19 +1188,19 @@ func reviewWorkspaceDeletion(ctx context.Context, kubeClient client.Client, work
 				return nil, fmt.Errorf("worktree %q is also mounted by Workspaces %q; unmount there or run rcctl worktree detach %s --workspace %s before deleting the owner", worktree.Name, strings.Join(blockers, ", "), worktree.Name, workspace.Name)
 			}
 
-			report = append(report, fmt.Sprintf("cascade delete worktree/%s (Workspace-owned; asynchronous GC)", worktree.Name))
+			report = append(report, "cascade delete worktree/"+worktree.Name+" (Workspace-owned; asynchronous GC)")
 
 			continue
 		}
 
-		if worktree.Labels[worktrees.GeneratedForLabel] == workspace.Name {
-			report = append(report, fmt.Sprintf("retain worktree/%s (legacy label is not ownership; use worktree adopt explicitly)", worktree.Name))
+		if worktree.Labels[worktreeobj.GeneratedForLabel] == workspace.Name {
+			report = append(report, "retain worktree/"+worktree.Name+" (legacy label is not ownership; use worktree adopt explicitly)")
 			continue
 		}
 
 		for _, mount := range workspace.Spec.Mounts {
 			if mount.WorktreeRef != nil && mount.WorktreeRef.Name == worktree.Name {
-				report = append(report, fmt.Sprintf("retain worktree/%s (not owned by this Workspace)", worktree.Name))
+				report = append(report, "retain worktree/"+worktree.Name+" (not owned by this Workspace)")
 				break
 			}
 		}
@@ -1224,7 +1225,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("get: %w", err)
 			}
 
-			if workspace.Status.RuntimePodName == "" {
+			if workspace.Status.PodName == "" {
 				return fmt.Errorf("workspace %q has no running Pod", workspace.Name)
 			}
 
@@ -1238,7 +1239,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return fmt.Errorf("parse: %w", err)
 			}
 
-			serverURL.Path = fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", namespace, workspace.Status.RuntimePodName)
+			serverURL.Path = "/api/v1/namespaces/" + namespace + "/pods/" + workspace.Status.PodName + "/portforward"
 			dialer := spdy.NewDialer(upgrader, &http.Client{Transport: roundTripper}, http.MethodPost, serverURL)
 
 			port := args[1]
@@ -1262,7 +1263,7 @@ func newPortForwardCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewDefaultCommand(kubeconfigFlags, "Set the XDG default Workspace for the current context and namespace", func(defaults *workspaceservice.Defaults, name string) {
+	return cli.NewDefaultCommand(kubeconfigFlags, "Set the XDG default Workspace for the current context and namespace", func(defaults *workspaceclient.Defaults, name string) {
 		defaults.Workspace = name
 	})
 }
@@ -1302,7 +1303,7 @@ func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 }
 
 func newGetCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewGetCommand(kubeconfigFlags, "Workspace", func() *workspacesv1alpha1.Workspace { return new(workspacesv1alpha1.Workspace) }, workspaceDetailFields)
+	return cli.NewGetCommand(kubeconfigFlags, "Workspace", func() *workspacesv1alpha1.Workspace { return new(workspacesv1alpha1.Workspace) }, workspaceDetailFields)
 }
 
 func workspaceListItems(workspaces []workspacesv1alpha1.Workspace) []workspacesv1alpha1.Workspace {
@@ -1324,7 +1325,7 @@ func workspaceListTable(workspaces []workspacesv1alpha1.Workspace, now time.Time
 
 		rows = append(rows, []any{
 			workspace.Name, clioutput.ValueOrDash(string(workspace.Spec.DesiredState)), ready, workspace.Spec.EffectiveRetentionPolicy(),
-			environment, clioutput.ValueOrDash(workspace.Status.RuntimeImage), clioutput.ValueOrDash(workspace.Status.RuntimePodName), age,
+			environment, clioutput.ValueOrDash(workspace.Status.RuntimeImage), clioutput.ValueOrDash(workspace.Status.PodName), age,
 		})
 	}
 
@@ -1379,7 +1380,7 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		status = &workspacesv1alpha1.WorkspaceLifecycleStatus{}
 	}
 
-	return []clioutput.Field{
+	fields := []clioutput.Field{
 		{Name: "Name", Value: workspace.Name},
 		{Name: "Namespace", Value: workspace.Namespace},
 		{Name: "Created", Value: clioutput.Timestamp(workspace.CreationTimestamp)},
@@ -1392,7 +1393,7 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Runtime image", Value: clioutput.ValueOrDash(workspace.Status.RuntimeImage)},
 		{Name: "Storage", Value: storage},
 		{Name: "Home volume", Value: clioutput.ValueOrDash(workspace.Status.HomeVolumeClaimName)},
-		{Name: "Runtime Pod", Value: clioutput.ValueOrDash(workspace.Status.RuntimePodName)},
+		{Name: "Runtime Pod", Value: clioutput.ValueOrDash(workspace.Status.PodName)},
 		{Name: "Default working directory", Value: clioutput.ValueOrDash(workspace.Spec.DefaultWorkingDirectory)},
 		{Name: "Service account", Value: clioutput.ValueOrDash(workspace.Spec.ServiceAccountName)},
 		{Name: "Automount service account token", Value: automountToken},
@@ -1418,8 +1419,15 @@ func workspaceDetailFields(workspace *workspacesv1alpha1.Workspace) []clioutput.
 		{Name: "Environment variables", Value: workspaceEnvironmentNames(workspace.Spec.Env)},
 		{Name: "Lifecycle", Value: lifecycle},
 		{Name: "Services", Value: workspaceServiceSummary(workspace.Spec.Services)},
-		{Name: "Conditions", Value: clioutput.Conditions(workspace.Status.Conditions)},
 	}
+
+	fields = append(fields, cli.ResolvedRuntimeFields(
+		workspace.Status.Runtime,
+		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeResolved),
+		meta.FindStatusCondition(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionOutdated),
+	)...)
+
+	return append(fields, clioutput.Field{Name: "Conditions", Value: clioutput.Conditions(workspace.Status.Conditions)})
 }
 
 // podMetadataSummary renders key=value pairs sorted by key.
@@ -1433,10 +1441,7 @@ func podMetadataSummary(values map[string]string) string {
 }
 
 func workspaceEnvironmentNames(environment []corev1.EnvVar) string {
-	names := make([]string, len(environment))
-	for index, variable := range environment {
-		names[index] = variable.Name
-	}
+	names := lo.Map(environment, func(variable corev1.EnvVar, _ int) string { return variable.Name })
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }
@@ -1444,47 +1449,41 @@ func workspaceEnvironmentNames(environment []corev1.EnvVar) string {
 // workspaceServiceSummary names each service with its command. Environment
 // values are left out, as for the Workspace env.
 func workspaceServiceSummary(services []workspacesv1alpha1.WorkspaceService) string {
-	summaries := make([]string, len(services))
-	for index, service := range services {
-		summaries[index] = fmt.Sprintf("%s (%s)", service.Name, strings.Join(service.Command, " "))
-	}
+	summaries := lo.Map(services, func(service workspacesv1alpha1.WorkspaceService, _ int) string {
+		return service.Name + " (" + strings.Join(service.Command, " ") + ")"
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func workspaceEnvironmentSummary(entries []workspacesv1alpha1.WorkspaceEnvironmentReference) string {
-	summaries := make([]string, len(entries))
-	for index, entry := range entries {
-		summaries[index] = entry.Name
+	summaries := lo.Map(entries, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference, _ int) string {
 		if entry.Default {
-			summaries[index] += " (default)"
+			return entry.Name + " (default)"
 		}
-	}
+
+		return entry.Name
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func pinnedEnvironmentSummary(pinned []workspacesv1alpha1.PinnedEnvironment) string {
-	summaries := make([]string, len(pinned))
-	for index, environment := range pinned {
-		summaries[index] = fmt.Sprintf("%s@%d (%s)", environment.Name, environment.Revision, clioutput.ValueOrDash(string(environment.Materialization)))
-	}
+	summaries := lo.Map(pinned, func(environment workspacesv1alpha1.PinnedEnvironment, _ int) string {
+		return fmt.Sprintf("%s@%d (%s)", environment.Name, environment.Revision, clioutput.ValueOrDash(string(environment.Materialization)))
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func workspaceStorageSummary(storage workspacesv1alpha1.PersistentStorageSpec) string {
-	modes := make([]string, len(storage.AccessModes))
-	for index, mode := range storage.AccessModes {
-		modes[index] = string(mode)
-	}
+	modes := lo.Map(storage.AccessModes, func(mode corev1.PersistentVolumeAccessMode, _ int) string { return string(mode) })
 
 	return fmt.Sprintf("class=%s, size=%s, access=%s", clioutput.ValueOrDash(storage.StorageClassName), storage.Size.String(), clioutput.ValueOrDash(strings.Join(modes, ",")))
 }
 
 func workspaceMountSummary(mounts []workspacesv1alpha1.WorkspaceMount) string {
-	summaries := make([]string, 0, len(mounts))
-	for _, mount := range mounts {
+	summaries := lo.Map(mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) string {
 		source := "-"
 		if mount.WorktreeRef != nil {
 			source = "worktree/" + mount.WorktreeRef.Name
@@ -1494,17 +1493,14 @@ func workspaceMountSummary(mounts []workspacesv1alpha1.WorkspaceMount) string {
 			source = "repository/" + mount.RepositoryRef.Name
 		}
 
-		summaries = append(summaries, fmt.Sprintf("%s=%s@%s (readOnly=%t)", mount.Name, source, mount.Path, mount.ReadOnly))
-	}
+		return fmt.Sprintf("%s=%s@%s (readOnly=%t)", mount.Name, source, mount.Path, mount.ReadOnly)
+	})
 
 	return clioutput.ValueOrDash(strings.Join(summaries, ", "))
 }
 
 func workspaceReferenceNames(references []workspacesv1alpha1.LocalReference) string {
-	names := make([]string, len(references))
-	for index, reference := range references {
-		names[index] = reference.Name
-	}
+	names := lo.Map(references, func(reference workspacesv1alpha1.LocalReference, _ int) string { return reference.Name })
 
 	return clioutput.ValueOrDash(strings.Join(names, ", "))
 }
@@ -1512,12 +1508,12 @@ func workspaceReferenceNames(references []workspacesv1alpha1.LocalReference) str
 func selectedWorkspace(ctx context.Context, kubeClient client.Client, namespace string, contextName string, explicit string) (*workspacesv1alpha1.Workspace, error) {
 	name := explicit
 	if name == "" {
-		path, err := workspaceservice.DefaultConfigPath()
+		path, err := workspaceclient.DefaultConfigPath()
 		if err != nil {
 			return nil, err
 		}
 
-		defaults, err := (workspaceservice.DefaultStore{Path: path}).Get(contextName, namespace)
+		defaults, err := (workspaceclient.DefaultStore{Path: path}).Get(contextName, namespace)
 		if err != nil {
 			return nil, err
 		}
@@ -1548,7 +1544,7 @@ func stopForTopologyChange(ctx context.Context, clusterClient *cluster.Client, w
 	}
 
 	stopped := make([]string, 0)
-	processClient := &workspaceservice.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: clusterClient.Config}
+	processClient := &workspaceclient.ProcessClient{Kube: clusterClient.Kube, Runtime: clusterClient.Processes, Config: clusterClient.Config}
 
 	for index := range processes.Items {
 		process := &processes.Items[index]
@@ -1593,7 +1589,7 @@ func waitWorkspaceReady(ctx context.Context, kubeClient client.Client, workspace
 func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, generation int64, warn func(string)) error {
 	unschedulable := ""
 
-	err := command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
+	err := cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.Workspace)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
@@ -1601,36 +1597,33 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		if workspaceReadyForGeneration(current, generation) {
+		readiness := workspaceclient.ClassifyReadiness(current, generation)
+		if readiness.State != workspaceclient.ReadinessUnschedulable {
+			unschedulable = ""
+		}
+
+		switch readiness.State {
+		case workspaceclient.ReadinessReady:
 			return true, nil
-		}
-
-		condition := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == reasonWorktreeInUse {
-			return false, &worktreeInUseError{workspace: current.Name, message: condition.Message}
-		}
-
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == workspacesv1alpha1.WorkspaceReasonAdmissionRejected {
-			return false, admissionRejectedError(current.Name, condition.Message)
-		}
-
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && condition.Reason == workspacesv1alpha1.WorkspaceReasonUnschedulable {
+		case workspaceclient.ReadinessWorktreeInUse:
+			return false, &worktreeInUseError{workspace: current.Name, message: readiness.Condition.Message}
+		case workspaceclient.ReadinessAdmissionRejected:
+			return false, admissionRejectedError(current.Name, readiness.Condition.Message)
+		case workspaceclient.ReadinessRuntimeUnresolved:
+			return false, fmt.Errorf("workspace %q runtime cannot be resolved for generation %d: %s: %s", current.Name, generation, readiness.Condition.Reason, readiness.Condition.Message)
+		case workspaceclient.ReadinessUnschedulable:
 			if unschedulable == "" && warn != nil {
-				warn(fmt.Sprintf("warning: workspace/%s keeps waiting for a node that can run it; check its resource requests and node selector: %s", current.Name, condition.Message))
+				warn("warning: workspace/" + current.Name + " keeps waiting for a node that can run it; check its resource requests and node selector: " + readiness.Condition.Message)
 			}
 
-			unschedulable = condition.Message
+			unschedulable = readiness.Condition.Message
 
 			return false, nil
+		case workspaceclient.ReadinessFailed:
+			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, readiness.Condition.Message)
+		default:
+			return false, nil
 		}
-
-		unschedulable = ""
-
-		if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration >= generation && !workspaceReadinessTransient(condition.Reason) {
-			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, condition.Message)
-		}
-
-		return false, nil
 	})
 	if err != nil && unschedulable != "" && ctx.Err() != nil {
 		return fmt.Errorf("workspace %q stayed Pending: %s: %w", workspace.Name, unschedulable, err)
@@ -1645,33 +1638,9 @@ func admissionRejectedError(workspace, message string) error {
 	return fmt.Errorf("workspace %q cannot start until the cause is fixed; rc keeps retrying: %s", workspace, message)
 }
 
-func workspaceReadinessTransient(reason string) bool {
-	switch reason {
-	case "Provisioning",
-		"DockerVolumeProvisioning",
-		"Restoring",
-		"Starting",
-		"Replacing",
-		"Stopping",
-		"Mounting",
-		"Unmounting",
-		"HotMountCleanup",
-		"WorktreeNotReady",
-		"RepositoryNotReady",
-		reasonWorktreeInUse:
-		return true
-	default:
-		return false
-	}
-}
-
-func workspaceReadyForGeneration(workspace *workspacesv1alpha1.Workspace, generation int64) bool {
-	return conditions.ReadyAtGeneration(workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady, generation, workspace.Status.ObservedGeneration)
-}
-
 // reasonWorktreeInUse is the Workspace Ready reason for a writable mount whose
 // Worktree another writer holds. The mount stays in spec and starts later.
-const reasonWorktreeInUse = "WorktreeInUse"
+const reasonWorktreeInUse = workspaceobj.ReasonWorktreeInUse
 
 // worktreeInUseError ends a wait: the mount is accepted but pending.
 type worktreeInUseError struct {
@@ -1732,7 +1701,7 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 		return fmt.Errorf("get ready Workspace runtime: %w", err)
 	}
 
-	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.RuntimePodName, result.workspace.Generation)
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s runtime pod/%s Ready for generation %d\n", current.Name, current.Status.PodName, result.workspace.Generation)
 	if err != nil {
 		return fmt.Errorf("fprintf: %w", err)
 	}

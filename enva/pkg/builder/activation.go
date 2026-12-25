@@ -143,11 +143,7 @@ func ReadActivation(
 
 		_, err := os.Stat(dir)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf(
-				"overlay %s: %s is not installed here, so its activation is left out",
-				overlay.Name,
-				dir,
-			))
+			warnings = append(warnings, "overlay "+overlay.Name+": "+dir+" is not installed here, so its activation is left out")
 
 			continue
 		}

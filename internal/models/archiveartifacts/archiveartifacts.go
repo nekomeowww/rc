@@ -20,6 +20,7 @@ limitations under the License.
 package archiveartifacts
 
 import (
+	"context"
 	"fmt"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -30,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 // CheckOwner verifies that obj is controlled by ws. Archive names can be reused
@@ -46,8 +46,8 @@ func CheckOwner(ws *workspacesv1alpha1.Workspace, obj client.Object) error {
 
 // FindOneLive reads dst directly from the live APIReader. It returns (false,
 // nil) when the object does not exist.
-func FindOneLive(session reconcilex.Session, key client.ObjectKey, dst client.Object) (bool, error) {
-	err := session.Kube().LiveReader().Get(session, key, dst)
+func FindOneLive(ctx context.Context, live client.Reader, key client.ObjectKey, dst client.Object) (bool, error) {
+	err := live.Get(ctx, key, dst)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -61,13 +61,13 @@ func FindOneLive(session reconcilex.Session, key client.ObjectKey, dst client.Ob
 
 // CreateOwned sets ws as the controller owner of obj and creates it, ignoring
 // AlreadyExists so concurrent passes converge idempotently.
-func CreateOwned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, obj client.Object, kind string) error {
-	err := controllerutil.SetControllerReference(ws, obj, session.Kube().Scheme())
+func CreateOwned(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace, obj client.Object, kind string) error {
+	err := controllerutil.SetControllerReference(ws, obj, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("set Workspace owner on %s: %w", kind, err)
 	}
 
-	err = session.Kube().Client().Create(session, obj)
+	err = kube.Create(ctx, obj)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create %s: %w", kind, err)
 	}
@@ -81,7 +81,7 @@ func CreateOwned(session reconcilex.Session, ws *workspacesv1alpha1.Workspace, o
 // unrelated object never blocks finalizer removal), and (false, nil) while
 // deletion is in flight.
 func DeleteObservedOwned(
-	session reconcilex.Session,
+	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	obj client.Object,
 	kind string,
@@ -107,7 +107,7 @@ func DeleteObservedOwned(
 		opts = append(opts, client.PropagationPolicy(metav1.DeletePropagationBackground))
 	}
 
-	err = session.Kube().Client().Delete(session, obj, opts...)
+	err = kube.Delete(ctx, obj, opts...)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return false, fmt.Errorf("delete %s: %w", kind, err)
 	}
@@ -117,13 +117,18 @@ func DeleteObservedOwned(
 
 // DeleteOwnedLive looks up key directly from the live APIReader and deletes it
 // via DeleteObservedOwned. It returns (true, nil) once the object is absent.
-func DeleteOwnedLive[T client.Object](
-	session reconcilex.Session,
+func DeleteOwnedLive[T any, P interface {
+	*T
+	client.Object
+}](
+	ctx context.Context, kube client.Client, live client.Reader,
 	owner *workspacesv1alpha1.Workspace,
 	key client.ObjectKey,
 	description string,
 ) (bool, error) {
-	obj, err := session.Kube().GetOne[T](session, key)
+	obj := P(new(T))
+
+	err := live.Get(ctx, key, obj)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return true, nil
@@ -132,18 +137,23 @@ func DeleteOwnedLive[T client.Object](
 		return false, fmt.Errorf("get %s: %w", description, err)
 	}
 
-	return DeleteObservedOwned(session, owner, obj, description)
+	return DeleteObservedOwned(ctx, kube, owner, obj, description)
 }
 
 // DeleteSecret deletes the named archive credential Secret in namespace,
 // ignoring NotFound errors.
-func DeleteSecret(session reconcilex.Session, namespace, name string) error {
+//
+// REVIEW: the delete has no UID precondition and no owner check. The name is
+// deterministic, so a Secret of that name that another controller made is
+// deleted too; ensureCredsSecret refuses to write such a Secret, but this
+// delete does not. Read it and check the owner, or take the observed UID.
+func DeleteSecret(ctx context.Context, kube client.Client, namespace, name string) error {
 	secret := &corev1.Secret{
 		Namespace: namespace,
 		Name:      name,
 	}
 
-	err := session.Kube().Client().Delete(session, secret)
+	err := kube.Delete(ctx, secret)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete archive creds Secret: %w", err)
 	}
@@ -154,14 +164,14 @@ func DeleteSecret(session reconcilex.Session, namespace, name string) error {
 // FindJobTerminatedStatusLive lists Pods belonging to job via the live
 // APIReader and returns the first terminated container state matching match.
 func FindJobTerminatedStatusLive(
-	session reconcilex.Session,
+	ctx context.Context, live client.Reader,
 	job *batchv1.Job,
 	match func(*corev1.ContainerStateTerminated) bool,
 ) *corev1.ContainerStateTerminated {
 	pods := new(corev1.PodList)
 
-	err := session.Kube().LiveReader().List(
-		session,
+	err := live.List(
+		ctx,
 		pods,
 		client.InNamespace(job.Namespace),
 		client.MatchingLabels{"job-name": job.Name},

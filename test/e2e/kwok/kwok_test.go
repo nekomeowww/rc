@@ -86,6 +86,16 @@ globalDefault: false
 				"{.metadata.labels.e2e\\.example\\.com/team}")).To(Equal("alpha"))
 		})
 
+		It("runs the runtime container through rc-kube run with the Pod Manifest", func() {
+			pod := podName(name)
+			Expect(utils.GetJSONPath(workspaceNamespace, "pod", pod,
+				"{.spec.containers[?(@.name=='rc-kube')].command[1]}")).To(Equal("run"))
+			Expect(utils.GetJSONPath(workspaceNamespace, "pod", pod,
+				"{.spec.containers[?(@.name=='rc-kube')].args[0]}")).To(Equal("--container=rc-kube"))
+			Expect(utils.GetJSONPath(workspaceNamespace, "pod", pod,
+				"{.spec.containers[?(@.name=='rc-kube')].args[1]}")).To(HavePrefix("--manifest="))
+		})
+
 		It("patches runtime Pod labels in place", func() {
 			uid := podUID(name)
 			_, err := utils.Kubectl("patch", "workspace", name, "-n", workspaceNamespace, "--type=merge",
@@ -110,7 +120,7 @@ globalDefault: false
 			Expect(err).NotTo(HaveOccurred())
 
 			Eventually(func(g Gomega) {
-				pod := utils.Field(g, workspaceNamespace, "workspace", name, "{.status.runtimePodName}")
+				pod := utils.Field(g, workspaceNamespace, "workspace", name, "{.status.podName}")
 				g.Expect(utils.Field(g, workspaceNamespace, "pod", pod, "{.metadata.uid}")).NotTo(Equal(uid))
 				g.Expect(utils.Field(g, workspaceNamespace, "pod", pod, "{.spec.priorityClassName}")).To(Equal(priorityClass))
 				g.Expect(readyStatus(g, workspaceNamespace, name)).To(Equal("True"))
@@ -345,7 +355,7 @@ func text(name, jsonPath string) string {
 
 func podName(name string) string {
 	GinkgoHelper()
-	pod := text(name, "{.status.runtimePodName}")
+	pod := text(name, "{.status.podName}")
 	Expect(pod).NotTo(BeEmpty())
 	return pod
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"go.opentelemetry.io/otel"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +41,8 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -51,21 +54,35 @@ import (
 	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	configscontroller "github.com/nekomeowww/rc/internal/controllers/configs"
-	devicescontroller "github.com/nekomeowww/rc/internal/controllers/devices"
-	needycontroller "github.com/nekomeowww/rc/internal/controllers/needy"
-	repositoriescontroller "github.com/nekomeowww/rc/internal/controllers/repositories"
+	agentcredentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/agentcredential"
+	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
+	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
+	devicectrl "github.com/nekomeowww/rc/internal/controllers/devices/device"
+	devicedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicedefinition"
+	devicewarmpoolctrl "github.com/nekomeowww/rc/internal/controllers/devices/devicewarmpool"
+	actorctrl "github.com/nekomeowww/rc/internal/controllers/needy/actor"
+	daemonctrl "github.com/nekomeowww/rc/internal/controllers/needy/daemon"
+	repositoryctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repository"
+	repositoryexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositoryexec"
+	repositorysyncctrl "github.com/nekomeowww/rc/internal/controllers/repositories/repositorysync"
+	worktreectrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktree"
+	worktreeexecctrl "github.com/nekomeowww/rc/internal/controllers/repositories/worktreeexec"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
 	warmpoolctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/warmpool"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/datad/gateway"
-	processruntime "github.com/nekomeowww/rc/internal/execution"
+	"github.com/nekomeowww/rc/internal/k8s/podexec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
-	"github.com/nekomeowww/rc/internal/storagearchive"
+	configobj "github.com/nekomeowww/rc/internal/objects/configs"
+	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/archive/s3archive"
+	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 	// +kubebuilder:scaffold:imports
 )
@@ -214,19 +231,39 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		HealthProbeBindAddress: mgrOpts.Server.ProbeAddr,
 		LeaderElection:         mgrOpts.Server.EnableLeaderElection,
 		LeaderElectionID:       "9a17169b.rc.ayaka.io",
+		// NOTICE: the manager caches only Secrets labeled
+		// metadata.LabelSecretConsumer, so it does not hold every Secret in
+		// the cluster in memory (ADR 0017). Every Secret rc reads through the
+		// cache carries the label: the controller that reads or creates it
+		// adds it. Other Secrets are read live, right before use. Likewise,
+		// only Repository access Leases are cached; the Gate labels every
+		// Lease it creates.
+		//
+		// rc does not write Events and cannot label them, so the Event cache
+		// is filtered by field instead: it holds only Warning Events about
+		// PVCs, the one signal of a failed provisioning. A future cached read
+		// of Normal Events, or of Events about any other kind, silently sees
+		// nothing; widen volumeclaim.WarningEventCacheSelector or read live.
+		Cache: cache.Options{
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Secret{}:        {Label: configobj.SecretCacheSelector()},
+				&coordinationv1.Lease{}: {Label: volumeaccess.LeaseCacheSelector()},
+				&corev1.Event{}:         {Field: volumeclaim.WarningEventCacheSelector()},
+			},
+		},
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
 	}
 
-	podExecutor, err := processruntime.NewKubernetesPodExecutor(mgr.GetConfig())
+	podExecutor, err := podexec.NewKubernetesPodExecutor(mgr.GetConfig())
 	if err != nil {
 		setupLog.Error(err, "Failed to create process Pod executor")
 		os.Exit(1)
 	}
 
-	processRuntime := processruntime.NewKubeRuntime(podExecutor)
+	processRuntime := podexec.NewKubeRuntime(podExecutor)
 
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 	if err != nil {
@@ -253,7 +290,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		}
 	}
 
-	archiveConfig, err := storagearchive.LoadConfigFromEnv()
+	archiveConfig, err := archiveobj.LoadConfigFromEnv()
 	if err != nil {
 		setupLog.Error(err, "Invalid storage archive configuration")
 		os.Exit(1)
@@ -275,14 +312,27 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	startup := cfgRuntime.store.Current().Config
 	effectiveArchiveConfig := archiveConfig.WithManagerConfig(startup.StorageArchive)
 
-	archiveClient, err := effectiveArchiveConfig.NewClient(context.Background())
+	archiveClient, err := s3archive.NewFromConfig(context.Background(), effectiveArchiveConfig)
 	if err != nil {
 		setupLog.Error(err, "Unable to initialize storage archive client")
 		os.Exit(1)
 	}
 
+	reconcileMetrics, err := metrics.NewReconcileMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize reconcile metrics")
+		os.Exit(1)
+	}
+
+	// Every reconcilex controller traces and meters its passes and phase
+	// steps: each SetupWithManager passes reconcilex.WithManagerHooks(mgr).
+	controllerMgr := reconcilex.AttachHooks(mgr,
+		metrics.NewReconcileTraceHook(otel.GetTracerProvider()),
+		reconcileMetrics.Hook(),
+	)
+
 	registrations := buildControllerRegistrations(controllerRegistrationDeps{
-		mgr:            mgr,
+		mgr:            controllerMgr,
 		clientset:      clientset,
 		configMap:      mgrOpts.Config,
 		cfgRuntime:     cfgRuntime,
@@ -293,7 +343,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		processRuntime: processRuntime,
 	})
 
-	err = reconcilex.RegisterAll(mgr, registrations...)
+	err = reconcilex.RegisterAll(controllerMgr, registrations...)
 	if err != nil {
 		setupLog.Error(err, "Failed to create controller")
 		os.Exit(1)
@@ -338,10 +388,10 @@ type controllerRegistrationDeps struct {
 	cfgRuntime managerConfigRuntime
 	// Repository and Worktree Jobs hold the startup image until manager restart.
 	runnerImage    string
-	archiveConfig  storagearchive.Config
-	archiveClient  storagearchive.Client
+	archiveConfig  archiveobj.Config
+	archiveClient  archiveobj.Client
 	wsMetrics      *metrics.WorkspaceMetrics
-	processRuntime *processruntime.KubeRuntime
+	processRuntime *podexec.KubeRuntime
 }
 
 func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.Registration {
@@ -350,42 +400,30 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 
 	return []reconcilex.Registration{
 		{
-			Name: "agentcredential",
-			Setup: (&configscontroller.AgentCredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  agentcredentialctrl.Name,
+			Setup: agentcredentialctrl.SetupWithManager,
 		},
 		{
-			Name: "credential",
-			Setup: (&configscontroller.CredentialReconciler{
-				Client: mgr.GetClient(),
-				Scheme: mgr.GetScheme(),
-			}).SetupWithManager,
+			Name:  credentialctrl.Name,
+			Setup: credentialctrl.SetupWithManager,
 		},
 		{
-			Name: "repositories-repository",
-			Setup: (&repositoriescontroller.RepositoryReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Name:  runtimedefinitionctrl.Name,
+			Setup: runtimedefinitionctrl.SetupWithManager,
+		},
+		{
+			Name:  "repositories-repository",
+			Setup: func(manager ctrl.Manager) error { return repositoryctrl.SetupWithManager(manager, deps.runnerImage) },
 		},
 		{
 			Name: "repositories-repositoryexec",
-			Setup: (&repositoriescontroller.RepositoryExecReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Setup: func(manager ctrl.Manager) error {
+				return repositoryexecctrl.SetupWithManager(manager, deps.runnerImage)
+			},
 		},
 		{
-			Name: "repositories-worktree",
-			Setup: (&repositoriescontroller.WorktreeReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Name:  "repositories-worktree",
+			Setup: func(manager ctrl.Manager) error { return worktreectrl.SetupWithManager(manager, deps.runnerImage) },
 		},
 		{
 			Name: "workspaces-workspaceenvironment",
@@ -394,6 +432,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
 				PodLogs:   environmentctrl.NewPodLogReader(deps.clientset),
+				History:   deps.processRuntime,
 				Config:    cfgRuntime.store,
 			}).SetupWithManager,
 		},
@@ -408,6 +447,9 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 				Config:               cfgRuntime.store,
 				RolloutMetrics:       cfgRuntime.rolloutMetrics,
 				ConfigReloadEvents:   cfgRuntime.reloadEvents,
+				EventRecorder:        mgr.GetEventRecorder("workspaces-workspace"),
+				History:              deps.processRuntime,
+				Activity:             deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
@@ -422,7 +464,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-devicedefinition",
-			Setup: (&devicescontroller.DeviceDefinitionReconciler{
+			Setup: (&devicedefinitionctrl.DeviceDefinitionReconciler{
 				Client:   mgr.GetClient(),
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorder("devices-devicedefinition"),
@@ -430,7 +472,7 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-device",
-			Setup: (&devicescontroller.DeviceReconciler{
+			Setup: (&devicectrl.DeviceReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
@@ -440,28 +482,12 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 		},
 		{
 			Name: "devices-warmpool",
-			Setup: (&devicescontroller.DeviceWarmPoolReconciler{
+			Setup: (&devicewarmpoolctrl.DeviceWarmPoolReconciler{
 				Client:    mgr.GetClient(),
 				APIReader: mgr.GetAPIReader(),
 				Scheme:    mgr.GetScheme(),
 				Recorder:  mgr.GetEventRecorder("devices-warmpool"),
 				Config:    cfgRuntime.store,
-			}).SetupWithManager,
-		},
-		{
-			Name: "workspaces-workspace-retention",
-			Setup: (&workspacectrl.WorkspaceRetentionReconciler{
-				Client:   mgr.GetClient(),
-				History:  deps.processRuntime,
-				Activity: deps.processRuntime,
-				Config:   cfgRuntime.store,
-			}).SetupWithManager,
-		},
-		{
-			Name: "workspaces-environment-retention",
-			Setup: (&environmentctrl.WorkspaceEnvironmentRetentionReconciler{
-				Client:  mgr.GetClient(),
-				History: deps.processRuntime,
 			}).SetupWithManager,
 		},
 		{
@@ -474,37 +500,31 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			}).SetupWithManager,
 		},
 		{
-			Name: "repositories-worktreeexec",
-			Setup: (&repositoriescontroller.WorktreeExecReconciler{
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-				RunnerImage: deps.runnerImage,
-			}).SetupWithManager,
+			Name:  "repositories-worktreeexec",
+			Setup: func(manager ctrl.Manager) error { return worktreeexecctrl.SetupWithManager(manager, deps.runnerImage) },
 		},
 		{
 			Name: "repositories-repositorysync",
-			Setup: (&repositoriescontroller.RepositorySyncReconciler{
-				RunnerImage: deps.runnerImage,
-				Client:      mgr.GetClient(),
-				Scheme:      mgr.GetScheme(),
-			}).SetupWithManager,
+			Setup: func(manager ctrl.Manager) error {
+				return repositorysyncctrl.SetupWithManager(manager, deps.runnerImage)
+			},
 		},
 		{
 			Name: "workspaces-actor",
-			Setup: needycontroller.NewActorReconciler(
+			Setup: actorctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needycontroller.Config{},
-				needycontroller.WithActorManagerConfig(cfgRuntime.store),
+				needyobj.Config{},
+				actorctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
 		{
 			Name: "workspaces-needy",
-			Setup: needycontroller.NewReconciler(
+			Setup: daemonctrl.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetScheme(),
-				needycontroller.Config{},
-				needycontroller.WithManagerConfig(cfgRuntime.store),
+				needyobj.Config{},
+				daemonctrl.WithManagerConfig(cfgRuntime.store),
 			).SetupWithManager,
 		},
 		reconcilex.RegisterIf(cfgRuntime.watchConfigMap, "rc-manager-config", (&managerconfig.ConfigMapReconciler{

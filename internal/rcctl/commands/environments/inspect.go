@@ -35,8 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	clioutput "github.com/nekomeowww/rc/pkg/output"
 )
@@ -54,7 +54,7 @@ var genericBuiltReasons = []string{
 const shortDigestLength = 12
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewListCommand(kubeconfigFlags, "List WorkspaceEnvironments in the current namespace", listEnvironments)
+	return cli.NewListCommand(kubeconfigFlags, "List WorkspaceEnvironments in the current namespace", listEnvironments)
 }
 
 // listEnvironments prints the environments in namespace, sorted by name.
@@ -200,7 +200,7 @@ func countPinnedWorkspaces(ctx context.Context, kube client.Client, environment 
 		return nil, fmt.Errorf("list Workspaces: %w", err)
 	}
 
-	pinned := map[int64]int{}
+	pinned := make(map[int64]int)
 
 	for _, workspace := range workspaces.Items {
 		for _, pin := range workspace.Status.Environments {
@@ -268,7 +268,7 @@ func environmentDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironmen
 		},
 		{
 			Name:  "Storage",
-			Value: fmt.Sprintf("class=%s, size=%s", clioutput.ValueOrDash(environment.Spec.Storage.StorageClassName), environment.Spec.Storage.Size.String()),
+			Value: "class=" + clioutput.ValueOrDash(environment.Spec.Storage.StorageClassName) + ", size=" + environment.Spec.Storage.Size.String(),
 		},
 		{
 			Name:  "EnvSpec",

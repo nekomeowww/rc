@@ -36,17 +36,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/rcctl/cli"
+	workspaceclient "github.com/nekomeowww/rc/internal/rcctl/client/workspaces"
 	"github.com/nekomeowww/rc/internal/rcctl/cluster"
-	"github.com/nekomeowww/rc/internal/rcctl/command"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
 	"github.com/nekomeowww/rc/internal/rcctl/progress"
-	workspaceservice "github.com/nekomeowww/rc/internal/rcctl/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 type createOptions struct {
-	placement    command.PlacementOptions
-	labels       command.LabelOptions
+	placement    cli.PlacementOptions
+	labels       cli.LabelOptions
 	image        string
 	storageClass string
 	volumeMode   string
@@ -73,7 +73,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 }
 
 func NewCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	root := &cobra.Command{Use: "env", Aliases: []string{"environment", "environments"}, Short: "Manage reusable Workspace Environments", GroupID: command.EnvironmentsGroup}
+	root := &cobra.Command{Use: "env", Aliases: []string{"environment", "environments"}, Short: "Manage reusable Workspace Environments", GroupID: cli.EnvironmentsGroup}
 	root.AddCommand(
 		newCreateCommand(kubeconfigFlags),
 		newListCommand(kubeconfigFlags),
@@ -180,7 +180,7 @@ func createEnvironment(
 		return nil, err
 	}
 
-	size, err := command.ParsePositiveSize(options.size)
+	size, err := cli.ParsePositiveSize(options.size)
 	if err != nil {
 		return nil, fmt.Errorf("parse --size: %w", err)
 	}
@@ -472,24 +472,24 @@ func runEnvironmentProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags
 		return fmt.Errorf("workspace environment %q is not Ready", name)
 	}
 
-	files, err := workspaceservice.ReadEnvironmentFiles(options.environmentFiles)
+	files, err := workspaceclient.ReadEnvironmentFiles(options.environmentFiles)
 	if err != nil {
 		return err
 	}
 
-	values, err := workspaceservice.BuildProcessEnvironment(workspaceservice.EnvironmentOptions{
+	values, err := workspaceclient.BuildProcessEnvironment(workspaceclient.EnvironmentOptions{
 		Caller: os.Environ(), NoPassthrough: options.noPassthrough, Files: files, Explicit: options.environment, Lookup: os.LookupEnv,
 	})
 	if err != nil {
 		return err
 	}
 
-	processClient := &workspaceservice.ProcessClient{
+	processClient := &workspaceclient.ProcessClient{
 		Kube:    clusterClient.Kube,
 		Runtime: clusterClient.Processes,
 		Config:  clusterClient.Config,
 	}
-	request := workspaceservice.ProcessStartRequest{
+	request := workspaceclient.ProcessStartRequest{
 		Namespace: namespace,
 		Target: workspacesv1alpha1.WorkspaceExecTargetReference{
 			Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspaceEnvironment,
@@ -499,12 +499,12 @@ func runEnvironmentProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags
 		WorkingDirectory: options.cwd,
 		TTY:              tty,
 		Stdin:            true,
-		AgentType:        workspaceservice.AgentTypeForCommand(processCommand[0]),
+		AgentType:        workspaceclient.AgentTypeForCommand(processCommand[0]),
 		AgentCredential:  options.agentCredential,
 		Credentials:      options.credentials,
 		Environment:      values,
 	}
-	streams := workspaceservice.AttachStreams{
+	streams := workspaceclient.AttachStreams{
 		Input:           cmd.InOrStdin(),
 		Output:          cmd.OutOrStdout(),
 		ErrorOutput:     cmd.ErrOrStderr(),
@@ -520,9 +520,9 @@ func runEnvironmentProcess(cmd *cobra.Command, kubeconfigFlags *kubeconfig.Flags
 // WorkspaceExec name and its progress to streams.ErrorOutput.
 func runDraftProcess(
 	ctx context.Context,
-	processClient *workspaceservice.ProcessClient,
-	request workspaceservice.ProcessStartRequest,
-	streams workspaceservice.AttachStreams,
+	processClient *workspaceclient.ProcessClient,
+	request workspaceclient.ProcessStartRequest,
+	streams workspaceclient.AttachStreams,
 ) error {
 	process, err := processClient.Start(ctx, request)
 	if err != nil {
@@ -563,7 +563,7 @@ func runDraftProcess(
 		}
 	}
 
-	return workspaceservice.ResultError(finished)
+	return workspaceclient.ResultError(finished)
 }
 
 func newStopCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
@@ -649,7 +649,7 @@ func deleteEnvironment(ctx context.Context, kube client.Client, key client.Objec
 			return fmt.Errorf("refusing to delete WorkspaceEnvironment %q without confirmation: standard input is not a terminal; pass --yes", key.Name)
 		}
 
-		accepted, err := command.PromptConfirm(input, status, fmt.Sprintf("Delete WorkspaceEnvironment %s with its revisions and volumes? [y/N] ", key.Name))
+		accepted, err := cli.PromptConfirm(input, status, "Delete WorkspaceEnvironment "+key.Name+" with its revisions and volumes? [y/N] ")
 		if err != nil || !accepted {
 			return err
 		}
@@ -666,13 +666,13 @@ func deleteEnvironment(ctx context.Context, kube client.Client, key client.Objec
 }
 
 func newDefaultCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	return command.NewDefaultCommand(kubeconfigFlags, "Set the XDG default Environment for the current context and namespace", func(defaults *workspaceservice.Defaults, name string) {
+	return cli.NewDefaultCommand(kubeconfigFlags, "Set the XDG default Environment for the current context and namespace", func(defaults *workspaceclient.Defaults, name string) {
 		defaults.Environment = name
 	})
 }
 
 func waitEnvironmentReady(ctx context.Context, kubeClient client.Client, environment *workspacesv1alpha1.WorkspaceEnvironment) error {
-	return command.WaitUntil(ctx, command.DefaultPollInterval, func(ctx context.Context) (bool, error) {
+	return cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
 		current := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(environment), current)

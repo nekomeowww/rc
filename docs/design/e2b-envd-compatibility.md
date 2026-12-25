@@ -22,7 +22,7 @@ workarounds.
 
 ## Solution
 
-A Workspace can enable a **Workspace Data Plane**. `rc-kube serve` implements
+A Workspace can enable a **Workspace Data Plane**. `rc-kube run --container=rc-kube` implements
 the E2B runtime `envd` wire contract: the `envd.yaml` REST endpoints,
 `filesystem.proto`, and `process.proto`. A **Data Plane Gateway** is the single
 cluster entry point. It authenticates each request with the Workspace's access
@@ -77,7 +77,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
     cannot keep compute forever.
 14. As a Workspace operator, I want the Data Plane to be opt-in per Workspace,
     so that a Workspace without it keeps its current Pod, security posture, and
-    topology hash.
+    plan fingerprint.
 15. As a Workspace operator, I want every request except `GET /health` to need
     the Workspace access token, so that nobody can reach files or processes
     anonymously.
@@ -186,7 +186,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
 
 ### Runtime listener and mTLS (Linux and Windows)
 
-- With the Data Plane enabled, `rc-kube serve` listens on `:49983` and accepts
+- With the Data Plane enabled, `rc-kube run --container=rc-kube` listens on `:49983` and accepts
   only TLS with a client certificate signed by the Data Plane CA. It does not
   receive the access token or any value derived from it.
 - The server certificate of each Workspace has the name
@@ -208,7 +208,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
   cluster, and it has no container variables or Secret volumes.
 - The gateway reaches a Darwin runtime through a long-lived Pod exec of an
   `rc-kube` bridge command. That command forwards HTTP/2 to the `envd` server
-  inside `rc-kube serve`. Kubernetes RBAC for Pod exec authorizes this hop, so
+  inside `rc-kube run --container=rc-kube`. Kubernetes RBAC for Pod exec authorizes this hop, so
   it needs no mTLS.
 
 ### Data Plane Gateway
@@ -245,8 +245,8 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
   exit codes, streamed output, HTTP and Connect status codes, and activity and
   lifecycle effects. They do not check supervisor maps or private helpers.
 - **Seams, highest first**:
-  1. **`rc-kube serve` Data Plane**:
-     - Start `serve` with the listener on `127.0.0.1:0`, a test CA, and a
+  1. **`rc-kube run --container=rc-kube` Data Plane**:
+     - Start the Data Plane Modules with the listener on `127.0.0.1:0`, a test CA, and a
        temporary home.
      - Exercise `/health`, `/files` (multipart, octet-stream, gzip,
        metadata), every `filesystem.Filesystem` and `process.Process` RPC
@@ -264,7 +264,7 @@ control-plane API, so `Sandbox.create()` and `Sandbox.connect()` against
   3. **Controller (envtest)**:
      - Enabling the Data Plane adds the port, the certificate volume, and the
        listener argument.
-     - A Workspace without it is unchanged, including its topology hash.
+     - A Workspace without it is unchanged, including its plan fingerprint.
      - Token generation and the blocking conditions.
      - Certificate issue and rotation with the internal CA.
      - The editor rejection.

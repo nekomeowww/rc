@@ -27,8 +27,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/samber/lo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -285,7 +287,7 @@ func (m *RolloutMetrics) Record(ctx context.Context, flag, rule, variant string)
 func (s RolloutSpec[T]) Validate(fldPath *field.Path) field.ErrorList {
 	errs := make(field.ErrorList, 0, len(s.Rules))
 
-	names := make(map[string]struct{}, len(s.Rules))
+	names := make(set.Set[string], len(s.Rules))
 	for i, rule := range s.Rules {
 		errs = append(errs, rule.validate(fldPath.Child("rules").Index(i), names)...)
 	}
@@ -301,13 +303,12 @@ func (s RolloutSpec[T]) Clone() RolloutSpec[T] {
 	}
 
 	if s.Rules != nil {
-		out.Rules = make([]RolloutRule[T], len(s.Rules))
-		for i, r := range s.Rules {
-			out.Rules[i] = RolloutRule[T]{
+		out.Rules = lo.Map(s.Rules, func(r RolloutRule[T], _ int) RolloutRule[T] {
+			return RolloutRule[T]{
 				RuleMatcher: r.clone(),
 				Value:       r.Value,
 			}
-		}
+		})
 	}
 
 	return out
@@ -485,12 +486,12 @@ func (c ManagerConfig) ResolveForWorkspaceWithDefaults(
 	runtime, docker, archive := &effective.Runtime, &effective.Docker, &effective.StorageArchive
 	// NOTICE: HomeVolumeMode intentionally evaluates into a local variable instead
 	// of writing back to effective.Defaults.Workspace.Storage.VolumeMode.
-	// Root cause: RuntimeConfigHash hashes effective.Defaults to detect Pod-bound
-	// config drift, whereas home PVC VolumeMode is creation-bound and immutable
-	// once a Workspace's home PVC exists. Writing the rollout back to effective
-	// would change RuntimeConfigHash on homeVolumeMode ramps/toggles and falsely
-	// mark running Workspaces Outdated=True even though recreating their Pod
-	// cannot alter an existing PVC. Consumers read the decision from
+	// Root cause: RuntimeConfigHash hashes effective.Defaults to find the
+	// Workspaces a hot reload affects, whereas home PVC VolumeMode is
+	// creation-bound and immutable once a Workspace's home PVC exists. Writing
+	// the rollout back to effective would change RuntimeConfigHash on
+	// homeVolumeMode ramps/toggles and enqueue every Workspace although
+	// recreating their Pod cannot alter an existing PVC. Consumers read the decision from
 	// ResolvedRollouts.HomeVolumeMode (surfaced via ResolvedHomeConfig.HomeVolumeMode);
 	// WarmPool hashes it directly in WarmRuntimeHash so idle warm Pods recycle.
 	// Reference: `docs/design/manager-configmap-rollouts-and-hardening-spec.md` (Section 4.3).
@@ -633,6 +634,13 @@ func (out *RolloutsConfig) apply(src RolloutsConfig, record func(string)) {
 		out.Features[key] = spec.Clone()
 		record("features." + key)
 	}
+}
+
+// HasGlob reports whether pattern uses path.Match syntax, including the
+// backslash escape, so a caller cannot look it up as a literal value. It
+// matches the patterns MatchesAnyGlob accepts.
+func HasGlob(pattern string) bool {
+	return strings.ContainsAny(pattern, `*?[\`)
 }
 
 // MatchesAnyGlob reports whether value matches any path.Match glob in patterns.

@@ -19,6 +19,8 @@ package workspaces
 import (
 	"fmt"
 
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -28,8 +30,10 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
+	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -39,6 +43,9 @@ const (
 
 	ReasonDRAPlanInvalid    = "InvalidDRAConfiguration"
 	ReasonDRATemplateFailed = "DRATemplateConflict"
+	// ReasonGPUModeUnserved: the configured GPU path cannot serve the GPU
+	// mode the resolver decided.
+	ReasonGPUModeUnserved = runtimedefinition.ReasonGPUModeUnserved
 )
 
 // GPUResourceNames are the extended resources that a Workspace's spec.gpu
@@ -91,10 +98,30 @@ type PlannedWorkspaceGPU struct {
 // PlanGPU computes the Workspace's container resources, optional
 // synthesized DRA ResourceClaimTemplate, merged Pod/Container claims, and
 // order-independent claims hash without performing any cluster I/O.
+//
+// mode is the GPU Feature mode the resolver decided, or GPUModeUnset when the
+// plan has no GPU Feature. Manager config supplies the GPU path (DRA or
+// extended resources) and its settings; a decided mode that path cannot
+// serve is a blocking condition, never a claim for another mode.
 func PlanGPU(
 	workspace *workspacesv1alpha1.Workspace,
+	mode runtimedef.GPUMode,
 	gpu managerconfig.GPUConfig,
 ) (PlannedWorkspaceGPU, error) {
+	if workspace.Spec.GPU != nil && workspace.Spec.GPU.Count > 0 {
+		// NOTICE: a workload outside Linux has no Resolved Runtime, so mode
+		// is GPUModeUnset there and the configured GPU path applies as is.
+		err := runtimedefinition.CheckGPUModeServed(&gpu, mode)
+		if err != nil {
+			return PlannedWorkspaceGPU{}, conditions.Block(ReasonGPUModeUnserved, err.Error())
+		}
+	}
+
+	// TODO: HostDevice, NVProxy, and VFIO render the same DRA claim or the
+	// same extended resources (decision R8 of the Pod Modules design).
+	// Render a mode differently only with evidence from a runtime build
+	// that needs another Pod change for it.
+
 	var (
 		desiredTemplate *resourcev1.ResourceClaimTemplate
 		synthesized     *corev1.PodResourceClaim
@@ -125,7 +152,7 @@ func PlanGPU(
 		UserClaims:        workspace.Spec.ResourceClaims,
 	})
 	if err != nil {
-		return PlannedWorkspaceGPU{}, reconcilex.PermanentRejection(ReasonDRAPlanInvalid, err.Error())
+		return PlannedWorkspaceGPU{}, conditions.Block(ReasonDRAPlanInvalid, err.Error())
 	}
 
 	return PlannedWorkspaceGPU{
@@ -139,7 +166,7 @@ func buildWorkspaceGPUTemplate(
 	draCfg managerconfig.GPUDRAConfig,
 ) (*resourcev1.ResourceClaimTemplate, error) {
 	if draCfg.DeviceClassName == "" {
-		return nil, reconcilex.PermanentRejection(
+		return nil, conditions.Block(
 			ReasonDRAPlanInvalid,
 			"gpu.mode is DRA but neither spec.gpu.deviceClassName nor manager gpu.dra.deviceClassName is set",
 		)
@@ -165,11 +192,11 @@ func buildWorkspaceGPUTemplate(
 			CoresCapacityKey:  draCfg.CoresCapacityKey,
 		},
 		Labels: map[string]string{
-			WorkspaceManagedByLabel: workspace.Name,
+			archiveobj.WorkspaceManagedByLabel: workspace.Name,
 		},
 	})
 	if err != nil {
-		return nil, reconcilex.PermanentRejection(ReasonDRAPlanInvalid, err.Error())
+		return nil, conditions.Block(ReasonDRAPlanInvalid, err.Error())
 	}
 
 	return tmpl, nil
@@ -177,7 +204,7 @@ func buildWorkspaceGPUTemplate(
 
 // ResolveResources returns spec.resources with spec.gpu added to both the
 // requests and the limits under names. Without spec.gpu it returns
-// spec.resources unchanged, so the runtime topology hash stays the same.
+// spec.resources unchanged, so the runtime plan fingerprint stays the same.
 func ResolveResources(spec workspacesv1alpha1.WorkspaceSpec, names GPUResourceNames) corev1.ResourceRequirements {
 	added := extendedGPUResources(spec.GPU, names)
 	if len(added) == 0 {

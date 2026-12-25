@@ -27,23 +27,23 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/enva/pkg/builder"
 	"github.com/nekomeowww/rc/enva/pkg/envspec"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 // EditorPodOption configures optional behavior when building a
 // WorkspaceEnvironment editor Pod.
-type EditorPodOption func(*rcplatform.EditorPodIntent)
+type EditorPodOption func(*podspec.EditorPodIntent)
 
 // WithEditorBlockVolume attaches the draft PVC as a raw block device mounted
 // via a mount-home Native Sidecar on Linux.
 func WithEditorBlockVolume(blockVolume bool) EditorPodOption {
-	return func(intent *rcplatform.EditorPodIntent) {
+	return func(intent *podspec.EditorPodIntent) {
 		intent.BlockVolume = blockVolume
 	}
 }
 
 func NewEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftClaimName, image, rcKubeImage string, opts ...EditorPodOption) (*corev1.Pod, error) {
-	platform, err := rcplatform.Resolve(rcplatform.Target{OS: environment.Spec.OS, Placement: rcplatform.Placement{
+	platform, err := podspec.Resolve(podspec.Target{OS: environment.Spec.OS, Placement: podspec.Placement{
 		NodeSelector: environment.Spec.NodeSelector, Tolerations: environment.Spec.Tolerations,
 	}})
 	if err != nil {
@@ -55,7 +55,7 @@ func NewEditorPod(environment *workspacesv1alpha1.WorkspaceEnvironment, draftCla
 		return nil, err
 	}
 
-	intent := rcplatform.EditorPodIntent{
+	intent := podspec.EditorPodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:      environment.Name + "-editor",
 			Namespace: environment.Namespace,

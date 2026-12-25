@@ -1,0 +1,47 @@
+definition:
+  capabilities:
+    docker:
+      privileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          inPlace: {}
+      gpu:
+        vfio: {}
+      memory:
+        resizeBehavior:
+          inPlace: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+        - Block
+    trust:
+      spiffe:
+        modes:
+        - PodCertificate
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+placement:
+  runtimeClassName: kata-qemu
+resolution:
+  action: Create
+  runtime:
+    definition:
+      name: kata-in-place-resize
+    fingerprint: bf21ca3eb3c3f4461dcb26bb7dd94a3228169637731804bd5f54f2f16a34305f
+resourcePlan:
+  resources:
+    limits:
+      cpu: "2"
+      memory: 4Gi
+    requests:
+      cpu: "2"
+      memory: 4Gi
+runtimeClassName: kata-qemu
+useBlockDocker: false
+useLxcfs: false

@@ -34,7 +34,6 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
-	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
 func TestWorkspaceExecs(t *testing.T) {
@@ -109,20 +108,18 @@ func TestWorkspaceExecs(t *testing.T) {
 		WithObjects(wsActive, wsDone, envExec).
 		Build()
 
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(kubeClient))
-
-	wsItems, err := workspaceexecs.FindManyInWorkspace(session, ws)
+	wsItems, err := workspaceexecs.FindManyInWorkspace(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, wsItems, 2)
 	assert.True(t, workspaceexecs.HasActive(wsItems))
 	assert.True(t, workspaceexecs.HasActiveOnPod(wsItems, pod))
 	assert.False(t, workspaceexecs.HasActiveOnPod(wsItems, &corev1.Pod{Name: pod.Name, UID: "other-uid"}))
 
-	liveItems, err := workspaceexecs.FindManyLiveInWorkspace(session, ws)
+	liveItems, err := workspaceexecs.FindManyLiveInWorkspace(t.Context(), kubeClient, ws)
 	require.NoError(t, err)
 	require.Len(t, liveItems, 2)
 
-	envItems, err := workspaceexecs.FindManyInEnvironment(session, testNamespace, targetName)
+	envItems, err := workspaceexecs.FindManyInEnvironment(t.Context(), kubeClient, testNamespace, targetName)
 	require.NoError(t, err)
 	require.Len(t, envItems, 1)
 	assert.Equal(t, envExec.Name, envItems[0].Name)
@@ -182,10 +179,7 @@ func TestReadTarget(t *testing.T) {
 		UID:       types.UID("env-uid-1"),
 	}
 
-	// Keep cached client empty to prove ReadTarget uses the live reader.
-	cachedClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, env).Build()
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
 
 	t.Run("returns Workspace when controller UID matches", func(t *testing.T) {
 		t.Parallel()
@@ -210,7 +204,7 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(session, exec)
+		target, err := workspaceexecs.ReadTarget(t.Context(), liveClient, exec)
 		require.NoError(t, err)
 
 		gotWS, ok := target.(*workspacesv1alpha1.Workspace)
@@ -241,7 +235,7 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(session, exec)
+		target, err := workspaceexecs.ReadTarget(t.Context(), liveClient, exec)
 		require.NoError(t, err)
 
 		gotEnv, ok := target.(*workspacesv1alpha1.WorkspaceEnvironment)
@@ -272,19 +266,19 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(session, mismatched)
+		target, err := workspaceexecs.ReadTarget(t.Context(), liveClient, mismatched)
 		require.NoError(t, err)
 		assert.Nil(t, target)
 
 		missing := mismatched.DeepCopy()
 		missing.Spec.TargetRef.Name = "does-not-exist"
-		target, err = workspaceexecs.ReadTarget(session, missing)
+		target, err = workspaceexecs.ReadTarget(t.Context(), liveClient, missing)
 		require.NoError(t, err)
 		assert.Nil(t, target)
 
 		unknownKind := mismatched.DeepCopy()
 		unknownKind.Spec.TargetRef.Kind = "Unknown"
-		target, err = workspaceexecs.ReadTarget(session, unknownKind)
+		target, err = workspaceexecs.ReadTarget(t.Context(), liveClient, unknownKind)
 		require.NoError(t, err)
 		assert.Nil(t, target)
 	})
@@ -301,7 +295,6 @@ func TestReadTarget(t *testing.T) {
 				},
 			}).
 			Build()
-		errSession := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(errReader)))
 
 		exec := &workspacesv1alpha1.WorkspaceExec{
 			Namespace: testNamespace,
@@ -314,7 +307,7 @@ func TestReadTarget(t *testing.T) {
 			},
 		}
 
-		target, err := workspaceexecs.ReadTarget(errSession, exec)
+		target, err := workspaceexecs.ReadTarget(t.Context(), errReader, exec)
 		assert.Nil(t, target)
 		require.ErrorIs(t, err, boom)
 	})
@@ -396,10 +389,8 @@ func TestSummarizeForWorkspace(t *testing.T) {
 		WithObjects(cachedExec, liveActive, liveNewerDone).
 		Build()
 
-	session := reconcilex.NewSession(t.Context(), reconcilex.NewKube(cachedClient, reconcilex.WithLiveReader(liveClient)))
-
 	// Cached summary reads only cachedClient (0 active, t1 completion).
-	cachedSummary, err := workspaceexecs.SummarizeForWorkspace(session, ws)
+	cachedSummary, err := workspaceexecs.SummarizeForWorkspace(t.Context(), cachedClient, ws)
 	require.NoError(t, err)
 	assert.Equal(t, 0, cachedSummary.Active)
 	assert.True(t, cachedSummary.Any)
@@ -407,7 +398,7 @@ func TestSummarizeForWorkspace(t *testing.T) {
 	assert.True(t, cachedSummary.LastCompletion.Equal(&t1))
 
 	// Live summary reads liveClient (1 active, t2 completion).
-	liveSummary, err := workspaceexecs.SummarizeLiveForWorkspace(session, ws)
+	liveSummary, err := workspaceexecs.SummarizeLiveForWorkspace(t.Context(), liveClient, ws)
 	require.NoError(t, err)
 	assert.Equal(t, 1, liveSummary.Active)
 	assert.True(t, liveSummary.Any)
@@ -423,10 +414,39 @@ func TestSummarizeForWorkspace(t *testing.T) {
 		},
 	}
 
-	historySummary, err := workspaceexecs.SummarizeForWorkspace(session, emptyWS)
+	historySummary, err := workspaceexecs.SummarizeForWorkspace(t.Context(), cachedClient, emptyWS)
 	require.NoError(t, err)
 	assert.Equal(t, 0, historySummary.Active)
 	assert.True(t, historySummary.Any)
 	require.NotNil(t, historySummary.LastCompletion)
 	assert.True(t, historySummary.LastCompletion.Equal(&t0))
+}
+
+func TestIdleClock(t *testing.T) {
+	t.Parallel()
+
+	earlier := metav1.NewTime(time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
+	later := metav1.NewTime(earlier.Add(time.Hour))
+	completedAt := func(at metav1.Time) workspacesv1alpha1.WorkspaceExec {
+		return workspacesv1alpha1.WorkspaceExec{Status: workspacesv1alpha1.WorkspaceExecStatus{CompletedAt: &at}}
+	}
+
+	t.Run("never moves the recorded clock back", func(t *testing.T) {
+		t.Parallel()
+
+		older := metav1.NewTime(earlier.Add(-time.Minute))
+		assert.True(t, workspaceexecs.LatestCompletion(&earlier, []workspacesv1alpha1.WorkspaceExec{completedAt(older)}).Equal(&earlier))
+		assert.True(t, workspaceexecs.LatestCompletion(&earlier, []workspacesv1alpha1.WorkspaceExec{completedAt(later), {}}).Equal(&later))
+		assert.Nil(t, workspaceexecs.LatestCompletion(nil, nil))
+	})
+
+	t.Run("compares a completion at the precision status stores", func(t *testing.T) {
+		t.Parallel()
+
+		inMemory := metav1.NewTime(earlier.Add(300 * time.Millisecond))
+		assert.True(t, workspaceexecs.CompletionRecorded(&earlier, &inMemory))
+		assert.False(t, workspaceexecs.CompletionRecorded(&earlier, &later))
+		assert.False(t, workspaceexecs.CompletionRecorded(nil, &earlier))
+		assert.True(t, workspaceexecs.CompletionRecorded(nil, nil), "an execution that never completed needs no record")
+	})
 }

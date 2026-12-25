@@ -1,0 +1,4 @@
+error:
+  message: 'spec.nodeSelector[pool.example.com/name]: Workspace sets "workspace-choice"
+    and RuntimeDefinition "pool-pin" sets "definition-choice"'
+  reason: RuntimeSchedulingConflict

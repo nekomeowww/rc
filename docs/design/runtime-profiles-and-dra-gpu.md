@@ -1,5 +1,25 @@
 # Runtime Definitions, Sysbox DinD, and Kubernetes DRA GPU Support
 
+> **Migration notice (2026-12-25):** the `internal/` package paths below predate the
+> process-zone restructure. `internal/runtime/platform` is now `internal/k8s/podspec`,
+> `internal/runtime/rckube` is `internal/rckube/supervisor` (with `shell`, `editsession`,
+> and `install` split out), `internal/execution` is `internal/common/process` and
+> `internal/k8s/podexec`, `internal/lifecycle` is `internal/common/lifecycle` and
+> `internal/rckube/actions`, `internal/storagearchive` is `internal/objects/workspaces/archive`,
+> `internal/repositoryaccess` and `internal/worktrees` are under `internal/objects/repositories/`,
+> and the Pod-side protocol servers are `internal/datad/{envdserver,execdserver,sshserver,deviceserver}`.
+> See the AGENTS.md project structure for the current layout.
+
+> **Migration notice (ADR 0016):** RuntimeDefinitions no longer stack.
+> Exactly one definition, the selecting one with the highest priority, applies
+> to a workload; a tie at the top fails resolution. Its Pod requirements
+> combine with the workload's by one rule per field, and conflicts fail
+> resolution. Manager config `docker.nodeSelector` and `docker.tolerations`
+> (and their flags) are removed; express them as a RuntimeDefinition. Resize
+> behavior comes only from Capabilities. See
+> [ADR 0016](../adr/0016-resolve-one-runtime-definition-per-workload.md).
+> The sections below describe the design before that decision.
+
 ## Context
 
 `rc` originally assumed a narrow set of runtime pairings:
@@ -101,7 +121,7 @@ Support both the concise GPU shorthand and generic DRA passthrough:
 
 - **Naming & ownership**: Synthesized templates are named `<workspace>-gpu-<hash8>` (truncated safely to the DNS-1123 subdomain limit), carry a controller `OwnerReference` to the `Workspace` plus the `workspaces.rc.ayaka.io/workspace` label, and are watched via `.Owns(&resourcev1.ResourceClaimTemplate{})`.
 - **Ownership & termination safety**: Before adopting an existing template with the computed name, the controller verifies `metav1.IsControlledBy` (rejecting foreign collisions) and checks `DeletionTimestamp` (retrying if terminating).
-- **Create / update / mode switch**: Because `ResourceClaimTemplate.spec` is immutable, changing `spec.gpu` computes a new `<hash8>`, updates the Pod topology hash (`PodClaimsHash`), and garbage-collects superseded Workspace-owned templates once no runtime Pod references them — including when switching `gpu.mode` from `DRA` back to `Extended`.
+- **Create / update / mode switch**: Because `ResourceClaimTemplate.spec` is immutable, changing `spec.gpu` computes a new `<hash8>`, updates the Pod plan fingerprint (`PodClaimsHash`), and garbage-collects superseded Workspace-owned templates once no runtime Pod references them — including when switching `gpu.mode` from `DRA` back to `Extended`.
 - **Suspend / delete**: Suspending deletes the runtime Pod so Kubernetes releases the template-derived `ResourceClaim`; deleting the Workspace cascades template deletion via `OwnerReference`.
 
 ### Container Claim Fan-Out

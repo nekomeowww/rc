@@ -83,7 +83,7 @@ type OrderSummary struct {
 // alint-expect: fallible helper returns non-trivial struct by value on error
 func loadSummary(path string) (OrderSummary, error) {
 	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) { // alint-expect: unguarded error classification before `if err != nil`
+	if errors.Is(err, os.ErrNotExist) {
 		return OrderSummary{}, nil
 	}
 	if err != nil {

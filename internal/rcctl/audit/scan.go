@@ -18,7 +18,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	rcplatform "github.com/nekomeowww/rc/internal/runtime/platform"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
 const (
@@ -60,7 +60,7 @@ func Scan(ctx context.Context, reader client.Reader, namespace string, policy Po
 
 // scanInventory performs doctor's single pass over every evidence kind.
 func scanInventory(ctx context.Context, reader client.Reader, namespace string, now time.Time) (Inventory, error) {
-	inventory := Inventory{Namespace: namespace, ObservedAt: metav1.NewTime(now.UTC().Truncate(time.Second)), Complete: true, Resources: []Resource{}, Coverage: []Observation{}}
+	inventory := Inventory{Namespace: namespace, ObservedAt: metav1.NewTime(now.UTC().Truncate(time.Second)), Complete: true, Resources: make([]Resource, 0), Coverage: make([]Observation, 0)}
 
 	for _, list := range evidenceLists() {
 		err := ctx.Err()
@@ -178,11 +178,11 @@ func projectRC(res *Resource, object client.Object) {
 		res.Conditions, res.ObservedGeneration, res.Phase = opts.Status.Conditions, opts.Status.ObservedGeneration, string(opts.Spec.DesiredState)
 		res.Lifecycle = opts.Status.Lifecycle
 		// Darwin and Hyper-V VM Workspaces use node-local VM storage and publish no PVC.
-		if opts.Spec.OS != rcplatform.Darwin && !rcplatform.IsHyperVVMPlacement(opts.Spec.OS, opts.Spec.NodeSelector, opts.Spec.Tolerations) {
+		if opts.Spec.OS != podspec.Darwin && !podspec.IsHyperVVMPlacement(opts.Spec.OS, opts.Spec.NodeSelector, opts.Spec.Tolerations) {
 			res.storage(opts.Status.HomeVolumeClaimName)
 		}
 
-		res.reference("v1", podKind, opts.Status.RuntimePodName, runtimeRelation)
+		res.reference("v1", podKind, opts.Status.PodName, runtimeRelation)
 
 		for _, mount := range opts.Spec.Mounts {
 			if mount.WorktreeRef != nil {

@@ -20,14 +20,12 @@ package workspaces
 // WorkspaceExec, and WorkspaceWarmPool reconcilers and domain helpers.
 const (
 	// Workspace lifecycle and runtime condition reasons.
-	ReasonWorkspaceReady        = "WorkspaceReady"
-	ReasonProvisioning          = "Provisioning"
-	ReasonStopping              = "Stopping"
-	ReasonReplacing             = "Replacing"
-	ReasonNotReady              = "NotReady"
-	ReasonTopologyChangeBlocked = "TopologyChangeBlocked"
-	ReasonRuntimePodConflict    = "RuntimePodConflict"
-	ReasonManagerConfigChanged  = "ManagerConfigChanged"
+	ReasonWorkspaceReady     = "WorkspaceReady"
+	ReasonProvisioning       = "Provisioning"
+	ReasonStopping           = "Stopping"
+	ReasonReplacing          = "Replacing"
+	ReasonNotReady           = "NotReady"
+	ReasonRuntimePodConflict = "RuntimePodConflict"
 
 	// Hot mount condition reasons.
 	ReasonMounting          = "Mounting"
@@ -42,6 +40,8 @@ const (
 	ReasonConfigMapNotFound            = "ConfigMapNotFound"
 	ReasonSecretNotFound               = "SecretNotFound"
 	ReasonSecretKeyNotFound            = "SecretKeyNotFound"
+	ReasonSecretLabeled                = "SecretLabeled"
+	ReasonSecretNotLabeled             = "SecretNotLabeled"
 	ReasonWorktreeNotFound             = "WorktreeNotFound"
 	ReasonWorktreeNotReady             = "WorktreeNotReady"
 	ReasonWorktreeDeleting             = "WorktreeDeleting"

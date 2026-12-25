@@ -24,4 +24,8 @@ Do not report:
 - Options structs passed to a single call when the package already uses that form consistently.
 - Where a conversion lives, or which package imports which. A separate rule judges those.
 - Tests.
+- A name that already starts with a verb.
+- The two-stage constructors this repository uses on purpose: `NewXxxPhase() func(NewXxxPhaseParams) (*XxxPhase, error)` for reconcilex phase handlers, and module builders of the same form.
+- A helper with a noun name that neither returns an error nor performs I/O.
+- A free function whose owning type lives in another package, such as an API type under `apis/`, or a generic function, which Go cannot write as a method.
 """

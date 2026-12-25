@@ -18,6 +18,7 @@ package workspacectrl
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -27,10 +28,15 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdkmetricdata "go.opentelemetry.io/otel/sdk/metric/metricdata"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
@@ -1154,5 +1160,80 @@ func TestWorkspaceStartDuration(t *testing.T) {
 		require.True(t, found)
 		assert.Equal(t, uint64(1), resumeDur.Count)
 		assert.InDelta(t, 5.0, resumeDur.Sum, 1e-6)
+	})
+}
+
+// ROOT CAUSE:
+//
+// RecordMetrics ran as the last row of the phase table, before the runner
+// wrote status. A pass whose status write conflicted had already recorded the
+// transition it computed, and the next pass recorded the same transition
+// again, so resuming a suspended Workspace recorded its suspended duration
+// twice.
+//
+// Transitions are now recorded with reconcilex.WithStatusWritten, only after
+// the status write succeeds.
+func TestTransitionMetricsAfterStatusWrite(t *testing.T) {
+	t.Parallel()
+
+	t.Run("records a resume once when the first status write conflicts", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		suspendedAt := metav1.NewTime(now.Add(-10 * time.Minute))
+		ws := lifecycleWorkspace(now)
+		ws.Generation = 1
+		ws.Status = workspacesv1alpha1.WorkspaceStatus{
+			ObservedGeneration: 1,
+			SuspendedAt:        &suspendedAt,
+			Conditions: []metav1.Condition{
+				{
+					Type:               workspacesv1alpha1.WorkspaceConditionReady,
+					Status:             metav1.ConditionFalse,
+					Reason:             workspaceobj.ReasonSuspended,
+					LastTransitionTime: suspendedAt,
+				},
+			},
+		}
+
+		base := newRetentionTestClient(t, ws)
+		conflicts := 1
+		cached := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if conflicts > 0 {
+					conflicts--
+					return apierrors.NewConflict(workspacesv1alpha1.GroupVersion.WithResource("workspaces").GroupResource(), obj.GetName(), errors.New("the object has been modified"))
+				}
+
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+
+		r.Client = cached
+		r.APIReader = cached
+		r.Clock = clocktesting.NewFakePassiveClock(now)
+		r = withRetentionDefaults(t, r)
+
+		_, err := r.Reconcile(context.Background(), requestFor(ws))
+		require.NoError(t, err)
+		require.Zero(t, conflicts, "the first pass must reach the status write")
+
+		_, err = r.Reconcile(context.Background(), requestFor(ws))
+		require.NoError(t, err)
+
+		var written workspacesv1alpha1.Workspace
+		require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(ws), &written))
+		ready := meta.FindStatusCondition(written.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+		require.NotNil(t, ready)
+		require.NotEqual(t, workspaceobj.ReasonSuspended, ready.Reason, "the second pass must record the resume")
+
+		collected := collectControllerMetrics(t, reader)
+		stateDPs := collected[metrics.MetricWorkspaceStateDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
+		suspended, found := findCtrlHistDP(t, stateDPs, metrics.AttrWorkspaceState.String(metrics.WorkspaceStateSuspended))
+		require.True(t, found)
+		assert.Equal(t, uint64(1), suspended.Count, "a conflicting status write must not record the transition")
+		assert.InDelta(t, 600.0, suspended.Sum, 1e-6)
 	})
 }

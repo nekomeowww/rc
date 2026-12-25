@@ -1,0 +1,67 @@
+definition:
+  capabilities:
+    docker:
+      unprivileged: {}
+    resources:
+      cpu:
+        resizeBehavior:
+          rebuild: {}
+      gpu:
+        hostDevice: {}
+      memory:
+        resizeBehavior:
+          rebuild: {}
+    storage:
+      lxcfs:
+        supported: false
+      volume:
+        modes:
+        - Filesystem
+    trust:
+      spiffe:
+        modes:
+        - CSI
+        - PodCertificate
+  pod:
+    hostUsers: false
+docker:
+  EphemeralStorage: 20Gi
+  Image: docker:28-dind
+dockerMode: Unprivileged
+homeVolume:
+  effective: Filesystem
+  requested: Filesystem
+  requestedSource: Builtin
+hostUsers: false
+placement:
+  runtimeClassName: sysbox-runc
+resolution:
+  action: Create
+  runtime:
+    features:
+    - mode: Unprivileged
+      name: docker
+    - mode: HostDevice
+      name: gpu
+    fingerprint: c4817fd15b3af2b9b31d5404533825cf47f0ef1f77243c790019f99e411915da
+resourcePlan:
+  claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
+  containerClaims:
+  - name: rc-gpu
+  desiredTemplate:
+    metadata: {}
+    spec:
+      devices:
+        requests:
+        - exactly:
+            allocationMode: ExactCount
+            count: 1
+            deviceClassName: gpu.example.com
+          name: gpu
+  podClaims:
+  - name: rc-gpu
+    resourceClaimTemplateName: golden-gpu-69112b45
+  resources: {}
+runtimeClassName: sysbox-runc
+useBlockDocker: false
+useLxcfs: false

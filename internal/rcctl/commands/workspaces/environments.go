@@ -18,6 +18,7 @@ package workspaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -43,11 +44,11 @@ func resolveEnvironments(
 	defaultName string,
 ) ([]workspacesv1alpha1.WorkspaceEnvironmentReference, *workspacesv1alpha1.WorkspaceEnvironment, error) {
 	if duplicates := lo.FindDuplicates(names); len(duplicates) > 0 {
-		return nil, nil, fmt.Errorf("--env %s is given twice", duplicates[0])
+		return nil, nil, errors.New("--env " + duplicates[0] + " is given twice")
 	}
 
 	if defaultName != "" && !slices.Contains(names, defaultName) {
-		return nil, nil, fmt.Errorf("--default-env %s must be one of --env", defaultName)
+		return nil, nil, errors.New("--default-env " + defaultName + " must be one of --env")
 	}
 
 	var (
@@ -74,7 +75,7 @@ func resolveEnvironments(
 		}
 
 		if name == defaultName && !prefix {
-			return nil, nil, fmt.Errorf("--default-env %s is a Home environment, which is always active; name a Prefix environment", name)
+			return nil, nil, errors.New("--default-env " + name + " is a Home environment, which is always active; name a Prefix environment")
 		}
 
 		if !prefix {

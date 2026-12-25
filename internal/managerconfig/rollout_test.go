@@ -1066,3 +1066,18 @@ rollouts:
 	require.ErrorContains(t, err, "rollouts.runnerImage.rules[0].value")
 	assert.Same(t, current, store.Current())
 }
+
+func TestHasGlob(t *testing.T) {
+	t.Parallel()
+
+	for pattern, want := range map[string]bool{
+		"ns-a":    false,
+		"ns-*":    true,
+		"ns-?":    true,
+		"ns-[ab]": true,
+		`ns\-a`:   true,
+		"":        false,
+	} {
+		assert.Equal(t, want, HasGlob(pattern), pattern)
+	}
+}

@@ -22,6 +22,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -291,7 +293,7 @@ func (p *Pod) BuildSpec() (corev1.PodSpec, error) {
 		}
 	}
 
-	seenContainers := make(map[string]struct{}, len(p.initContainers)+len(p.containers))
+	seenContainers := make(set.Set[string], len(p.initContainers)+len(p.containers))
 
 	if len(p.initContainers) > 0 {
 		out.InitContainers = make([]corev1.Container, 0, len(p.initContainers))
@@ -411,29 +413,24 @@ func (r *volumeRegistry) volumes() []corev1.Volume {
 		return nil
 	}
 
-	out := make([]corev1.Volume, 0, len(r.order))
-	for _, name := range r.order {
-		out = append(out, r.byName[name])
-	}
-
-	return out
+	return lo.Map(r.order, func(name string, _ int) corev1.Volume { return r.byName[name] })
 }
 
 func compileContainer(
 	containerSpec *Container,
 	volumes *volumeRegistry,
-	seenContainers map[string]struct{},
+	seenContainers set.Set[string],
 ) (corev1.Container, error) {
 	container := *containerSpec.container.DeepCopy()
 	if container.Name == "" {
 		return corev1.Container{}, errors.New("podspec: container name must not be empty")
 	}
 
-	if _, dup := seenContainers[container.Name]; dup {
+	if seenContainers.Contains(container.Name) {
 		return corev1.Container{}, fmt.Errorf("podspec: duplicate container name %q", container.Name)
 	}
 
-	seenContainers[container.Name] = struct{}{}
+	seenContainers.Insert(container.Name)
 
 	for _, decl := range containerSpec.extraVols {
 		err := volumes.register(decl)
@@ -467,35 +464,35 @@ func compileContainer(
 	return container, nil
 }
 
-func indexMountPaths(containerName string, mounts []corev1.VolumeMount) (map[string]struct{}, error) {
-	paths := make(map[string]struct{}, len(mounts))
+func indexMountPaths(containerName string, mounts []corev1.VolumeMount) (set.Set[string], error) {
+	paths := make(set.Set[string], len(mounts))
 	for _, existing := range mounts {
 		if existing.MountPath == "" {
 			return nil, fmt.Errorf("podspec: container %q has empty mountPath", containerName)
 		}
 
-		if _, dup := paths[existing.MountPath]; dup {
+		if paths.Contains(existing.MountPath) {
 			return nil, fmt.Errorf("podspec: container %q has duplicate mountPath %q", containerName, existing.MountPath)
 		}
 
-		paths[existing.MountPath] = struct{}{}
+		paths.Insert(existing.MountPath)
 	}
 
 	return paths, nil
 }
 
-func indexDevicePaths(containerName string, devices []corev1.VolumeDevice) (map[string]struct{}, error) {
-	paths := make(map[string]struct{}, len(devices))
+func indexDevicePaths(containerName string, devices []corev1.VolumeDevice) (set.Set[string], error) {
+	paths := make(set.Set[string], len(devices))
 	for _, existing := range devices {
 		if existing.DevicePath == "" {
 			return nil, fmt.Errorf("podspec: container %q has empty devicePath", containerName)
 		}
 
-		if _, dup := paths[existing.DevicePath]; dup {
+		if paths.Contains(existing.DevicePath) {
 			return nil, fmt.Errorf("podspec: container %q has duplicate devicePath %q", containerName, existing.DevicePath)
 		}
 
-		paths[existing.DevicePath] = struct{}{}
+		paths.Insert(existing.DevicePath)
 	}
 
 	return paths, nil
@@ -504,19 +501,19 @@ func indexDevicePaths(containerName string, devices []corev1.VolumeDevice) (map[
 func applyAttachment(
 	container *corev1.Container,
 	att Attachment,
-	mountPaths map[string]struct{},
-	devicePaths map[string]struct{},
+	mountPaths set.Set[string],
+	devicePaths set.Set[string],
 ) error {
 	if att.mount != nil {
 		if att.mount.MountPath == "" {
 			return fmt.Errorf("podspec: container %q has empty mountPath for volume %q", container.Name, att.volume.Name())
 		}
 
-		if _, dup := mountPaths[att.mount.MountPath]; dup {
+		if mountPaths.Contains(att.mount.MountPath) {
 			return fmt.Errorf("podspec: container %q has duplicate mountPath %q", container.Name, att.mount.MountPath)
 		}
 
-		mountPaths[att.mount.MountPath] = struct{}{}
+		mountPaths.Insert(att.mount.MountPath)
 		container.VolumeMounts = append(container.VolumeMounts, *att.mount.DeepCopy())
 	}
 
@@ -525,11 +522,11 @@ func applyAttachment(
 			return fmt.Errorf("podspec: container %q has empty devicePath for volume %q", container.Name, att.volume.Name())
 		}
 
-		if _, dup := devicePaths[att.device.DevicePath]; dup {
+		if devicePaths.Contains(att.device.DevicePath) {
 			return fmt.Errorf("podspec: container %q has duplicate devicePath %q", container.Name, att.device.DevicePath)
 		}
 
-		devicePaths[att.device.DevicePath] = struct{}{}
+		devicePaths.Insert(att.device.DevicePath)
 		container.VolumeDevices = append(container.VolumeDevices, *att.device.DeepCopy())
 	}
 

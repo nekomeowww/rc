@@ -6,7 +6,15 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **62** (**26** labels, **36** annotations) across **5** domains.
+Total registered keys: **58** (**27** labels, **31** annotations) across **6** domains.
+
+## Configs
+
+### Labels
+
+| Key | Applies To | Internal-Only | Stage | Values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `rc.ayaka.io/secret-consumer` | `Secret` | No | Alpha | `credentials`, `devices`, `needy`, `workspaceexec`, `workspaces` | Marks a Secret that rc reads through its informer cache, and names the domain that reads it. The Credential and AgentCredential controllers add it to the Secrets they reference, and the needy controllers add it to the Secrets they create. The Workspace controller adds it to the Secrets a Workspace references (spec.secretRefs, service variables, and the Data Plane access token) and to the Data Plane token Secret it creates. The Device controller adds it to the token and Workspace devices Secrets it creates. rcctl adds it to the environment Secret of a WorkspaceExec. The manager caches only Secrets that carry this key, so a Secret without it is invisible to cached reads. rc adds the label only when the key is absent and never removes it. |
 
 ## Devices
 
@@ -46,6 +54,7 @@ Total registered keys: **62** (**26** labels, **36** annotations) across **5** d
 | `workspaces.rc.ayaka.io/executor-idle-generation` | `Workspace` | Yes | Alpha | — | Records the Workspace generation suspended by idle policy so needy Actors may automatically wake it unless the owner edits the spec. |
 | `workspaces.rc.ayaka.io/executor-use-*` (prefix) | `Workspace` | Yes | Alpha | — | Key prefix (workspaces.rc.ayaka.io/executor-use-<actor-uid>) for per-Actor JSON executor lease annotations on a Workspace. |
 | `workspaces.rc.ayaka.io/needy-credential-revoked` | `Actor` | Yes | Alpha | `true` | Records on an Actor that its needy runner credential has been revoked after its runner Pod ended. |
+| `workspaces.rc.ayaka.io/needy-desired-hash` | `Deployment`, `Service`, `Secret`, `NetworkPolicy` | Yes | Alpha | — | Records the digest of the fields rc last set on a namespace needy object, so a field removed from the desired state is patched even when the stored object still holds the old value. |
 
 ## Repositories & Worktrees
 
@@ -57,10 +66,10 @@ Total registered keys: **62** (**26** labels, **36** annotations) across **5** d
 | `rc.ayaka.io/worktree-repository` | `PersistentVolumeClaim`, `Job` | No | Alpha | — | Identifies the source Repository name on a Worktree PersistentVolumeClaim and bootstrap Job. |
 | `repositories.rc.ayaka.io/access-gate` | `Lease` | Yes | Alpha | `true` | Marks a coordination Lease used as a Repository volume access gate. |
 | `repositories.rc.ayaka.io/repository-uid` | `Job`, `Pod` | Yes | Alpha | — | Records the owning Repository UID on RepositoryExec Jobs and Pods. |
+| `repositories.rc.ayaka.io/worktree-exec-uid` | `Pod` | Yes | Alpha | — | Records the owning WorktreeExec UID on the Pods of its command Job, so the Pods of a lost Job can be told apart from the Pods of another Job with the same name. |
 | `repositories.rc.ayaka.io/worktree-uid` | `Job`, `Pod` | Yes | Alpha | — | Records the owning Worktree UID on Worktree bootstrap Jobs and Pods. |
 | `workspaces.rc.ayaka.io/eager-bootstrap` | `Worktree` | Yes | Alpha | `true` | Opts a generated Worktree into a standalone bootstrap Job instead of deferred initialization inside the consuming Workspace Pod. |
 | `workspaces.rc.ayaka.io/generated-for` | `Worktree` | No | Alpha | — | Records the Workspace name for which a Worktree was generated as checkout provenance and a bootstrap hint; ownership is still governed by OwnerReferences. |
-| `workspaces.rc.ayaka.io/write-holder` _(deprecated)_ | `Lease` | Yes | Alpha | — | Deprecated label naming the holder resource on a pre-holdset Worktree write Lease. |
 
 ### Annotations
 
@@ -69,8 +78,6 @@ Total registered keys: **62** (**26** labels, **36** annotations) across **5** d
 | `repositories.rc.ayaka.io/access` | `Lease` | Yes | Alpha | — | Stores the JSON hold set coordinating exclusive write, shared mount, and shared clone access on a Repository access Lease. |
 | `repositories.rc.ayaka.io/expand-to` | `PersistentVolumeClaim` | Yes | Alpha | — | Records the target storage size to expand a cloned Worktree PersistentVolumeClaim to after it binds. |
 | `repositories.rc.ayaka.io/holders` | `Worktree` | Yes | Alpha | — | Stores the JSON hold set tracking active Workspace and WorktreeExec holders and the irreversible deletion fence on a Worktree. |
-| `repositories.rc.ayaka.io/mount-holders` _(deprecated)_ | `Worktree` | Yes | Alpha | — | Deprecated pre-holdset annotation tracking Worktree mount holders; migrated into repositories.rc.ayaka.io/holders on write. |
-| `repositories.rc.ayaka.io/mounts-closed` _(deprecated)_ | `Worktree` | Yes | Alpha | — | Deprecated pre-holdset deletion fence annotation on a Worktree; migrated into repositories.rc.ayaka.io/holders on write. |
 | `repositories.rc.ayaka.io/worktree-path` | `Job` | Yes | Alpha | — | Records the initialized repository mount path on a Worktree bootstrap Job. |
 
 ## Storage Archive
@@ -111,16 +118,12 @@ Total registered keys: **62** (**26** labels, **36** annotations) across **5** d
 | `workspaces.rc.ayaka.io/envspec-digest` | `Pod`, `ConfigMap` | Yes | Alpha | — | Records the canonical EnvSpec digest on a WorkspaceEnvironment build Pod and its builder ConfigMap. |
 | `workspaces.rc.ayaka.io/hot-mount-runtime-uid` | `Pod` | Yes | Alpha | — | Records the target Workspace runtime Pod UID on a hot-mount helper Pod. |
 | `workspaces.rc.ayaka.io/hot-mount-signature` | `Pod` | Yes | Alpha | — | Records the mount specification signature on a hot-mount helper Pod. |
+| `workspaces.rc.ayaka.io/plan-fingerprint` | `Pod` | Yes | Alpha | — | Records the fingerprint of the Workspace inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod without it adopts the current plan. |
 | `workspaces.rc.ayaka.io/pod-metadata-keys` | `Pod` | Yes | Alpha | — | Records the JSON list of user-supplied spec.podMetadata label and annotation keys applied to a Workspace runtime Pod so removed keys can be pruned safely. |
 | `workspaces.rc.ayaka.io/revision-image` | `ConfigMap` | Yes | Alpha | — | Records the captured container image reference on an immutable WorkspaceEnvironment revision ConfigMap. |
 | `workspaces.rc.ayaka.io/rollouts` | `Pod` | No | Alpha | — | Records non-default progressive rollout decisions active when a Workspace or WorkspaceWarmPool Pod was created, serialized as JSON for A/B attribution. |
-| `workspaces.rc.ayaka.io/runtime-config-hash` | `Pod` | Yes | Alpha | — | Records the manager runtime configuration hash active when a Workspace Pod was created to detect outdated Pods across hot reloads. |
 | `workspaces.rc.ayaka.io/runtime-image` | `PersistentVolumeClaim` | No | Alpha | — | Records the pinned runtime container image on a Workspace home PersistentVolumeClaim. |
-| `workspaces.rc.ayaka.io/runtime-policy` | `Pod` | Yes | Alpha | `platform-v3` | Records the runtime Pod contract policy version used to construct a Workspace Pod. |
 | `workspaces.rc.ayaka.io/source-environment` | `PersistentVolumeClaim` | No | Alpha | — | Records the source Home WorkspaceEnvironment name on a Workspace home PersistentVolumeClaim. |
 | `workspaces.rc.ayaka.io/source-revision` | `PersistentVolumeClaim` | No | Alpha | — | Records the source WorkspaceEnvironment revision number on a Workspace home or prefix PersistentVolumeClaim. |
-| `workspaces.rc.ayaka.io/topology` | `Pod` | Yes | Alpha | — | Records the desired runtime topology hash on a Workspace runtime Pod. |
 | `workspaces.rc.ayaka.io/warm-pool-template-hash` | `Pod` | Yes | Alpha | — | Records the warm pool template digest on a WorkspaceWarmPool Pod to detect template drift and match adoption candidates. |
-| `workspaces.rc.ayaka.io/warm-pool-topology-pending` | `Pod` | Yes | Alpha | `pending` | Marks a warm-pool Pod whose topology stamp is pending finalization after Workspace adoption. |
-| `workspaces.rc.ayaka.io/worktree-mount-generation` | `Pod` | Yes | Alpha | — | Checkpoints the Workspace generation whose Worktree mount holders have been reconciled on a runtime Pod. |
 | `workspaces.rc.ayaka.io/write-worktrees` | `Pod` | Yes | Alpha | — | Records the JSON list of Worktree names mounted read-write by a Workspace runtime Pod. |

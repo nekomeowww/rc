@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 )
 
@@ -54,6 +55,18 @@ func PlanTerminalRuntime(pod *corev1.Pod, boundActiveExec bool) *TerminalRuntime
 	return plan
 }
 
+// terminationDiagnosis renders a container's termination message for the
+// diagnosis: a Module table becomes the one line of
+// podmanifest.DescribeTermination, and other messages pass unchanged.
+func terminationDiagnosis(terminated *corev1.ContainerStateTerminated) string {
+	line, ok := podmanifest.DescribeTermination(terminated.ExitCode, terminated.Message)
+	if !ok {
+		return terminated.Message
+	}
+
+	return line
+}
+
 // RuntimePodDiagnosis retains node disruptions even when a graceful supervisor
 // exit produces Succeeded with no Pod-level reason. No workload logs are copied
 // into status; transcripts remain on home storage and Pod logs need a log sink.
@@ -77,7 +90,7 @@ func RuntimePodDiagnosis(pod *corev1.Pod) string {
 			}
 
 			if terminated != nil {
-				parts = append(parts, fmt.Sprintf("container %s exitCode=%d signal=%d reason=%s finishedAt=%s: %s", status.Name, terminated.ExitCode, terminated.Signal, terminated.Reason, terminated.FinishedAt.UTC().Format(time.RFC3339), terminated.Message))
+				parts = append(parts, fmt.Sprintf("container %s exitCode=%d signal=%d reason=%s finishedAt=%s: %s", status.Name, terminated.ExitCode, terminated.Signal, terminated.Reason, terminated.FinishedAt.UTC().Format(time.RFC3339), terminationDiagnosis(terminated)))
 			}
 
 			if waiting := status.State.Waiting; waiting != nil {

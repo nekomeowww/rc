@@ -103,7 +103,7 @@ func packEntry(writer *tar.Writer, name, archiveName string, info fs.FileInfo) e
 		link = target
 	case info.Mode().IsRegular(), info.IsDir():
 	default:
-		return fmt.Errorf("cannot copy %s: only files, directories, and symbolic links are supported", name)
+		return errors.New("cannot copy " + name + ": only files, directories, and symbolic links are supported")
 	}
 
 	header, err := tar.FileInfoHeader(info, link)

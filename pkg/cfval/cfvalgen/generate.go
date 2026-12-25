@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 
 	"github.com/dave/jennifer/jen"
+	"golang.org/x/exp/collection/set"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -54,8 +55,8 @@ func Generate(config Config) ([]byte, error) {
 	model := schema{
 		pkg:       pkg,
 		config:    config,
-		visiting:  map[string]bool{},
-		generated: map[string]bool{},
+		visiting:  make(set.Set[string]),
+		generated: make(set.Set[string]),
 	}
 	if config.Type != "" {
 		root, err := model.structure(config.Type)
@@ -63,7 +64,7 @@ func Generate(config Config) ([]byte, error) {
 			return nil, err
 		}
 		if root.Obj().Pkg() != pkg {
-			return nil, fmt.Errorf("root %s must be local", config.Type)
+			return nil, errors.New("root " + config.Type + " must be local")
 		}
 
 		err = model.collect(root)

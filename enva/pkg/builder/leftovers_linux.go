@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/prometheus/procfs"
+	"github.com/samber/lo"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,10 +32,7 @@ func stopLeftovers(int) []string {
 		return nil
 	}
 
-	names := make([]string, 0, len(initial))
-	for _, p := range initial {
-		names = append(names, p.name)
-	}
+	names := lo.Map(initial, func(p proc, _ int) string { return p.name })
 
 	signalAll(initial, syscall.SIGTERM)
 
@@ -89,7 +87,7 @@ func descendants() []proc {
 		return nil
 	}
 
-	children := map[int][]proc{}
+	children := make(map[int][]proc, len(procs))
 
 	for _, entry := range procs {
 		// A process that exited since the listing, or a stat file missing

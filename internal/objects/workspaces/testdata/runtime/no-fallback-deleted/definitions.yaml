@@ -1,0 +1,20 @@
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: RuntimeDefinition
+metadata:
+  name: other-pool
+  generation: 1
+spec:
+  match:
+    namespaces:
+      - team-*
+  pod:
+    nodeSelector:
+      pool.example.com/name: other
+status:
+  conditions:
+    - type: Accepted
+      status: "True"
+      observedGeneration: 1
+      reason: Accepted
+      message: RuntimeDefinition is valid
+      lastTransitionTime: "2026-01-01T00:00:00Z"

@@ -1,0 +1,4 @@
+error:
+  message: 'spec.docker: Feature Gate docker.allowUnsafeDefaultRuntime does not allow
+    docker mode UnsafePrivileged, the mode RuntimeClass "" provides'
+  reason: FeatureGateRefused

@@ -1,0 +1,11 @@
+runtime:
+  runnerImage: registry.example.com/rc/runner:golden
+  rcKubeImage: registry.example.com/rc/rc-kube:golden
+  envToolsImage: registry.example.com/rc/env-tools:golden
+  lxcfsDir: /var/lib/lxcfs
+docker:
+  runtimeClass: sysbox-runc
+gpu:
+  mode: DRA
+  dra:
+    deviceClassName: gpu.example.com

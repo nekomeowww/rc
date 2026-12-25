@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -32,7 +33,7 @@ func ParseList(items []string) ([]corev1.PodResourceClaim, error) {
 	}
 
 	claims := make([]corev1.PodResourceClaim, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
+	seen := make(set.Set[string], len(items))
 
 	for _, raw := range items {
 		claim, err := Parse(raw)
@@ -40,11 +41,11 @@ func ParseList(items []string) ([]corev1.PodResourceClaim, error) {
 			return nil, err
 		}
 
-		if _, exists := seen[claim.Name]; exists {
+		if seen.Contains(claim.Name) {
 			return nil, fmt.Errorf("name %q is given more than once", claim.Name)
 		}
 
-		seen[claim.Name] = struct{}{}
+		seen.Insert(claim.Name)
 		claims = append(claims, claim)
 	}
 
@@ -61,7 +62,7 @@ func Parse(raw string) (corev1.PodResourceClaim, error) {
 	)
 
 	if strings.Contains(raw, ",") {
-		seenKeys := make(map[string]struct{}, 2)
+		seenKeys := make(set.Set[string], 2)
 
 		for part := range strings.SplitSeq(raw, ",") {
 			key, value, found := strings.Cut(part, "=")
@@ -69,11 +70,11 @@ func Parse(raw string) (corev1.PodResourceClaim, error) {
 				return corev1.PodResourceClaim{}, fmt.Errorf("%q: use NAME=TEMPLATE, name=NAME,template=TEMPLATE, or name=NAME,claim=CLAIM", raw)
 			}
 
-			if _, exists := seenKeys[key]; exists {
+			if seenKeys.Contains(key) {
 				return corev1.PodResourceClaim{}, fmt.Errorf("%q: duplicate key %q", raw, key)
 			}
 
-			seenKeys[key] = struct{}{}
+			seenKeys.Insert(key)
 
 			switch key {
 			case "name":

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
@@ -72,7 +73,9 @@ func (p *DependenciesPhase) Observe(state *workspaceState) (reconcilex.Observati
 
 // Act labels the user Secrets the Workspace reads from the cache
 // (workspaceobj.CachedUserSecretNames), so the label-filtered Secret cache
-// holds them and their changes wake the Workspace.
+// holds them and their changes wake the Workspace. A label patch that the API
+// server refuses (Forbidden or Invalid) reports SecretNotLabeled and lets the
+// pass go on; any other failure is an error.
 //
 // NOTICE: rc labels these user Secrets instead of reading them live, as the
 // Actor and WorkspaceExec controllers do. Those read a Secret's value once,
@@ -118,7 +121,22 @@ func (p *DependenciesPhase) Act(state *workspaceState) (reconcilex.Observation, 
 		// resourceVersion read, so a stale copy fails with 409, and adding the label
 		// again changes nothing.
 		err = configobj.LabelSecretForCache(state, state.Kube().Client(), secret, configobj.SecretConsumerWorkspaces)
-		if err != nil {
+
+		switch {
+		case err == nil:
+		case apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
+			// A refusal that lasts is an observation, not an error: an error
+			// ends the pass, so Retention would never suspend or delete this
+			// Workspace.
+			//
+			// NOTICE: neither an RBAC fix nor a change to the unlabeled Secret
+			// makes a watch event here, so the label is retried at the
+			// missingSecretRecheck deadline.
+			state.RequeueAt(state.Now().Add(missingSecretRecheck))
+
+			return reconcilex.Unhealthy(workspaceobj.ReasonSecretNotLabeled, "Could not add label %s to Secret %s: %s",
+				metadata.LabelSecretConsumer, name, apiStatusError(err).Error()), nil
+		default:
 			return reconcilex.Observation{}, reconcilex.Fail(workspaceobj.ReasonSecretNotLabeled, err)
 		}
 	}

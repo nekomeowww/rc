@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -54,6 +56,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -2493,6 +2496,86 @@ func TestWorkspaceEnvironments(t *testing.T) {
 
 			require.NoError(t, json.Unmarshal([]byte(restored.Data[workspaceobj.EnvironmentActivationKey]), &activation))
 			assert.Equal(t, "py", activation.Default)
+		})
+
+		// ROOT CAUSE:
+		//
+		// SyncEnvironmentConfigMap ran controllerutil.CreateOrPatch on the raw
+		// client, which reads the cache and records no expectation. The pass
+		// after the one that created the ConfigMap can run before the cache
+		// shows it; it created the ConfigMap again, got AlreadyExists, and
+		// failed, so Ready went Unknown with ReconcileError and the Workspace
+		// backed off.
+		//
+		// The ConfigMap is now read and created through the pass, which reads
+		// its own creates before the cache does.
+		t.Run("creates the Environment ConfigMap once while the cache lags its create", func(t *testing.T) {
+			t.Parallel()
+
+			cloned := testPrefixEnvironment("py", workspacesv1alpha1.EnvironmentRevision{
+				Revision:        3,
+				VolumeClaimName: testPrefixRevision,
+				Activation: &workspacesv1alpha1.EnvironmentActivation{
+					PathPrepend: []string{testEnvironmentPyBin},
+				},
+			})
+			fixture := newEnvironmentsFixture(
+				t,
+				environmentsWorkspace(workspacesv1alpha1.WorkspaceEnvironmentReference{Name: cloned.Name, Default: true}),
+				cloned,
+			)
+
+			// The cache never shows a ConfigMap created in this test.
+			var (
+				mutex   sync.Mutex
+				creates int
+			)
+
+			watching, ok := fixture.client.(client.WithWatch)
+			require.True(t, ok, "the fixture client is a fake client")
+
+			created := make(map[client.ObjectKey]bool)
+			lagging := interceptor.NewClient(watching, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, isConfigMap := obj.(*corev1.ConfigMap); isConfigMap {
+						mutex.Lock()
+						creates++
+						created[client.ObjectKeyFromObject(obj)] = true
+						mutex.Unlock()
+					}
+
+					return c.Create(ctx, obj, opts...)
+				},
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					mutex.Lock()
+					hidden := created[key]
+					mutex.Unlock()
+
+					if _, isConfigMap := obj.(*corev1.ConfigMap); isConfigMap && hidden {
+						return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
+					}
+
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			fixture.reconciler = withClients(fixture.reconciler, lagging, fixture.client)
+
+			fixture.start()
+			fixture.markPodReady()
+			// start creates the ConfigMap; this pass reads it while the cache
+			// still lacks it.
+			_, err := fixture.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: fixture.key})
+			require.NoError(t, err)
+
+			assert.Equal(t, 1, creates, "a lagging cache does not create the ConfigMap twice")
+			assert.NotEqual(t, reconcilex.ReasonReconcileError, fixture.ready().Reason)
+
+			var activation processwire.RuntimeActivation
+
+			configMap := fixture.configMap()
+			require.NoError(t, json.Unmarshal([]byte(configMap.Data[workspaceobj.EnvironmentActivationKey]), &activation))
+			assert.Equal(t, "py", activation.Default)
+			assert.True(t, metav1.IsControlledBy(configMap, fixture.workspace()))
 		})
 	})
 }

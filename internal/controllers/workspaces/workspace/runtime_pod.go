@@ -258,7 +258,9 @@ func (p *RuntimePhase) createRuntimePod(state *workspaceState) (reconcilex.Obser
 
 	for _, step := range []func() error{
 		func() error { return ws.CreateEnvironmentClaims(state, state.Kube().Client()) },
-		func() error { return ws.SyncEnvironmentConfigMap(state, state.Kube().Client()) },
+		func() error {
+			return ws.SyncEnvironmentConfigMap(state, state.Kube().Client(), childAccess{state.workspacePass})
+		},
 		func() error {
 			return p.archiver.PrepareWake(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 		},
@@ -364,7 +366,9 @@ func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observa
 	}
 
 	for _, step := range []func() error{
-		func() error { return ws.SyncEnvironmentConfigMap(state, state.Kube().Client()) },
+		func() error {
+			return ws.SyncEnvironmentConfigMap(state, state.Kube().Client(), childAccess{state.workspacePass})
+		},
 		func() error { return ws.SyncPodResources(state, state.Kube().Client()) },
 	} {
 		err = step()

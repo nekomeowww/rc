@@ -191,17 +191,23 @@ func (s *workspaceState) deletePod(pod *corev1.Pod) error {
 }
 
 // childAccess backs the domain helpers that write children of the Workspace
-// with the pass: the warm pool claim (workspace.WarmPoolAccess) and the hot
-// mounts (workspace.ChildAccess). Pods and PVCs it created or adopted are
-// listed and read before the cache shows them.
+// with the pass: the warm pool claim (workspace.WarmPoolAccess), the hot
+// mounts (workspace.ChildAccess), and the environments ConfigMap
+// (workspace.ConfigMapAccess). Children it created or adopted are listed and
+// read before the cache shows them.
 type childAccess struct {
 	pass *workspacePass
 }
 
 var (
-	_ workspace.WarmPoolAccess = childAccess{}
-	_ workspace.ChildAccess    = childAccess{}
+	_ workspace.WarmPoolAccess  = childAccess{}
+	_ workspace.ChildAccess     = childAccess{}
+	_ workspace.ConfigMapAccess = childAccess{}
 )
+
+func (a childAccess) GetConfigMap(key client.ObjectKey) (*corev1.ConfigMap, error) {
+	return a.pass.Get[corev1.ConfigMap](key)
+}
 
 func (a childAccess) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
 	list, err := a.pass.List[corev1.PodList](opts...)

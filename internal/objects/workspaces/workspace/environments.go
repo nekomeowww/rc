@@ -32,6 +32,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -264,10 +265,25 @@ func (ws *Workspace) resolvePrefixCloneMode(
 	return mode, nil
 }
 
+// ConfigMapAccess reads and creates the ConfigMaps a Workspace controls, with
+// the reads of the controller's own writes. The Workspace controller backs it
+// with its reconcilex pass, so a ConfigMap one pass created is read by the
+// next pass before the cache shows it.
+type ConfigMapAccess interface {
+	// GetConfigMap reads key from the cache, including a ConfigMap this
+	// controller created and the cache does not show yet. It returns nil when
+	// the ConfigMap does not exist.
+	GetConfigMap(key client.ObjectKey) (*corev1.ConfigMap, error)
+	// Create makes the reconciled Workspace the controller owner of child and
+	// creates it.
+	Create(child client.Object) error
+}
+
 // SyncEnvironmentConfigMap renders the environments ConfigMap (runtime
 // activation and replay builder configs) and keeps it converged without
-// issuing writes when unchanged.
-func (ws *Workspace) SyncEnvironmentConfigMap(ctx context.Context, kube client.Client) error {
+// issuing writes when unchanged. It reads and creates the ConfigMap through
+// access and patches a ConfigMap that differs from the plan through kube.
+func (ws *Workspace) SyncEnvironmentConfigMap(ctx context.Context, kube client.Client, access ConfigMapAccess) error {
 	raw, resolved := ws.Raw, ws.Plan
 	if len(raw.Spec.Environments) == 0 {
 		return nil
@@ -307,25 +323,49 @@ func (ws *Workspace) SyncEnvironmentConfigMap(ctx context.Context, kube client.C
 
 	data[workspaceobj.EnvironmentActivationKey] = string(encoded)
 
-	configMap := &corev1.ConfigMap{
-		Name:      workspaceobj.EnvironmentConfigMapName(raw),
-		Namespace: raw.Namespace,
+	key := client.ObjectKey{Namespace: raw.Namespace, Name: workspaceobj.EnvironmentConfigMapName(raw)}
+	labels := map[string]string{archiveobj.WorkspaceManagedByLabel: raw.Name}
+
+	current, err := access.GetConfigMap(key)
+	if err != nil {
+		return fmt.Errorf("get Workspace environments ConfigMap: %w", err)
 	}
 
-	// REVIEW: raw CreateOrPatch, with no expectation. The data must follow the
-	// plan, which Pass.Apply does not sync. CreateOrPatch reads the cache, so a
-	// pass that runs before the cache shows the ConfigMap an earlier pass created
-	// tries to create it again and fails with AlreadyExists; the retry patches.
-	// This is the race the hot mount helpers had; consider Pass.Create for the
-	// create and treating AlreadyExists as a retry.
-	_, err = controllerutil.CreateOrPatch(ctx, kube, configMap, func() error {
-		configMap.Labels = map[string]string{archiveobj.WorkspaceManagedByLabel: raw.Name}
-		configMap.Data = data
+	if current == nil {
+		err = access.Create(&corev1.ConfigMap{
+			Name:      key.Name,
+			Namespace: key.Namespace,
+			Labels:    labels,
+			Data:      data,
+		})
+		if err != nil {
+			return fmt.Errorf("create Workspace environments ConfigMap: %w", err)
+		}
 
-		return controllerutil.SetControllerReference(raw, configMap, kube.Scheme())
-	})
+		return nil
+	}
+
+	desired := current.DeepCopy()
+	desired.Labels = labels
+	desired.Data = data
+
+	err = controllerutil.SetControllerReference(raw, desired, kube.Scheme())
 	if err != nil {
 		return fmt.Errorf("render Workspace environments ConfigMap: %w", err)
+	}
+
+	if equality.Semantic.DeepEqual(current, desired) {
+		return nil
+	}
+
+	// NOTICE: the data must follow the plan, which Pass.Apply does not sync,
+	// so the patch goes through the raw client. It carries no optimistic
+	// lock: the Workspace is the only writer of the ConfigMap, and a patch
+	// computed from a copy the cache has not refreshed still converges on a
+	// later pass.
+	err = kube.Patch(ctx, desired, client.MergeFrom(current))
+	if err != nil {
+		return fmt.Errorf("patch Workspace environments ConfigMap: %w", err)
 	}
 
 	return nil

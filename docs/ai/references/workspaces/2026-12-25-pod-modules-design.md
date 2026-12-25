@@ -717,6 +717,64 @@ Nothing else changes. Given `--features` (the JSON of
   show the change as a reviewed diff.
 - Done when: no Module reads a legacy flag.
 
+- As built:
+  - `internal/k8s/podspec/features/dataplane`, `docker`, and `gpu` each
+    export `Render(feature, intent)`. Each returns the manifest entry, and
+    `dataplane` and `docker` also return a small Patch (ports, volumes, and
+    mounts for the Data Plane; the dockerd command, startup probe, and
+    security context for the sidecar). A renderer cannot return a
+    `podspec.Patch`, because `podspec` imports the renderers; so `podspec`
+    applies each Patch where it builds the container. The `gpu` renderer
+    has no Patch: GPU Pod changes still come from the GPU resource plan
+    (R8). The Docker storage volumes and `mount-docker-data` stay in
+    `podspec` (R5).
+  - `podspec` renders once per Pod (`renderFeatures`) and passes the same
+    encoded manifest, with `--container`, to the runtime container and the
+    Docker sidecar. A Feature without a renderer, a Docker Feature without
+    Docker config (or the reverse), and a Data Plane on a runtime that does
+    not resolve the `dataPlane` Feature are render errors. Before M5, a
+    Data Plane config on a non-Linux runtime rendered flags that the
+    identity Module then rejected at start.
+  - The manifest gains a top-level `gpu` entry, so each enabled Feature has
+    exactly one entry. The `docker.gpu` field becomes `gpu.dockerCdi`: the
+    sidecar writes its CDI spec only for HostDevice or NVProxy, and only when
+    the sidecar receives the GPU claim.
+  - The manifest fingerprint is the Resolved Runtime fingerprint
+    (`status.runtime.fingerprint`), as for Device Pods. A WarmPool Pod is
+    claimed only when its runtime manifest carries the fingerprint of the
+    Workspace, so two Workspaces that can claim the same warm Pod render
+    byte-identical manifests.
+  - The runtime container runs `rc-kube run --container=rc-kube
+    --manifest=...`. `rc-kube serve` is removed, not wrapped, and so are
+    the flags the manifest owns: `--execd-listen`, `--data-plane-listen`,
+    `--ssh-listen`, `--spiffe-socket`, `--spiffe-credential-dir`,
+    `--gateway-spiffe-id`, and `--data-plane-insecure`. The runtime settings
+    that are not Features (socket, state dir, health listener, transcript
+    scope, services, initialize actions, activation file, edit session)
+    stay flags of `run`, accepted only with `--container=rc-kube`. The
+    Wayland runner wrapper and the Windows runner default command take
+    `run`.
+  - R1: Docker `lazy` now joins the plan fingerprint, so toggling it
+    follows the update policy. A test changes each non-mode manifest
+    setting (lazy, block storage, registry mirror, gateway SPIFFE ID, SPIFFE
+    socket dir and file, PodCertificate signer, SSH, execd port, envd,
+    insecure) and checks that the plan fingerprint changes.
+  - R6: `--data-plane-insecure` is now the `development.insecureDataPlane`
+    manifest field, written only by `dataplane.RenderInsecure`.
+  - R9: RendererVersion is 4. The golden files change in their
+    fingerprints, the runtime command (`serve` to `run`), the two leading
+    `--container` and `--manifest` args, the Docker sidecar manifest (now
+    with the fingerprint and the `gpu` entry), and the Docker config of the
+    plan (no `Mode` or `GPU`; the mode comes only from the Feature). The
+    `fingerprint-unchanged` case resolved to `ReplaceWhenIdle` with its old
+    recorded fingerprint and was pinned to the new one.
+  - The kind e2e checks that the runtime container runs `rc-kube run
+    --container=rc-kube` and that the runtime and Docker sidecar manifests
+    carry the Resolved Runtime fingerprint and one entry per enabled
+    Feature. The kwok e2e checks the rendered command.
+  - The kwok lifecycle bench is unchanged: 6.8 REST per Workspace operation,
+    sequential and concurrent, the same as M2, M3, and M4.
+
 **Question (R9), decided in section 12.** M5 changes Pod args, which ADR 0016 does not count in the
 plan fingerprint. Decide whether M5 bumps `RendererVersion` so running Pods
 are replaced when idle, or new Pods pick it up naturally.

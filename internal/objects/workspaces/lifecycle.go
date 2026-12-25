@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/managerconfig"
 )
 
 // IsSuspendedArchiveReason reports whether reason, a Ready reason, means the
@@ -80,11 +81,106 @@ type LifecycleTimeouts struct {
 	TempCleanupDelay time.Duration
 }
 
+// DefaultLifecycleTimeouts returns the built-in lifecycle timeouts.
 func DefaultLifecycleTimeouts() LifecycleTimeouts {
 	return LifecycleTimeouts{
 		StartTimeout:     WorkspaceStartTimeout,
 		TempStartTimeout: TemporaryWorkspaceStartTimeout,
 		TempCleanupDelay: TemporaryWorkspaceCleanupDelay,
+	}
+}
+
+// NewLifecycleTimeoutsFromConfig returns the lifecycle timeouts of a manager
+// config. A timeout the config leaves unset, or sets to zero or less, keeps
+// its default.
+func NewLifecycleTimeoutsFromConfig(lc managerconfig.LifecycleConfig) LifecycleTimeouts {
+	timeouts := DefaultLifecycleTimeouts()
+
+	if lc.WorkspaceStartTimeout != nil && lc.WorkspaceStartTimeout.Duration > 0 {
+		timeouts.StartTimeout = lc.WorkspaceStartTimeout.Duration
+	}
+
+	if lc.TemporaryWorkspaceStartTimeout != nil && lc.TemporaryWorkspaceStartTimeout.Duration > 0 {
+		timeouts.TempStartTimeout = lc.TemporaryWorkspaceStartTimeout.Duration
+	}
+
+	if lc.TemporaryWorkspaceCleanupDelay != nil && lc.TemporaryWorkspaceCleanupDelay.Duration > 0 {
+		timeouts.TempCleanupDelay = lc.TemporaryWorkspaceCleanupDelay.Duration
+	}
+
+	return timeouts
+}
+
+// RecordActivity keeps the activity clocks in status, so a controller
+// restart does not reset the idle or deletion window, and returns the
+// deadlines they set.
+func RecordActivity(
+	ws *workspacesv1alpha1.Workspace,
+	processes WorkspaceProcesses,
+	now time.Time,
+	leaseExpiry time.Time,
+	timeouts LifecycleTimeouts,
+) WorkspaceDeadlines {
+	previousLifecycle := ws.Status.Lifecycle
+	active := processes.Active > 0
+
+	activity := ws.CreationTimestamp.Time
+	if previous := ws.Status.LastActivityTime; previous != nil && previous.After(activity) {
+		activity = previous.Time
+	}
+
+	ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	if ready != nil && ready.Status == metav1.ConditionTrue && ready.LastTransitionTime.After(activity) {
+		activity = ready.LastTransitionTime.Time
+	}
+
+	if completion := processes.LastCompletion; completion != nil && completion.After(activity) {
+		activity = completion.Time
+	}
+
+	RecordRun(ws, ready)
+
+	if ws.Status.SuspendedAt != nil && (ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active ||
+		(ready != nil && (ready.Status == metav1.ConditionTrue || ready.Reason == ReasonStopping))) {
+		ws.Status.SuspendedAt = nil
+		activity = now
+	}
+
+	if activity.IsZero() {
+		activity = now
+	}
+
+	if !ws.Status.LastActivityTime.Equal(&metav1.Time{Time: activity}) {
+		stamp := metav1.NewTime(activity)
+		ws.Status.LastActivityTime = &stamp
+	}
+
+	// Stamp SuspendedAt once suspension is confirmed at the current
+	// generation, so a confirmed suspension keeps its own durable clock.
+	if !active && !ws.Spec.IsTemporary() && ws.Status.SuspendedAt == nil && IsSuspendedConfirmed(ws) {
+		stamp := metav1.NewTime(now)
+		ws.Status.SuspendedAt = &stamp
+	}
+
+	deadlines := LifecycleDeadlinesWithTimeouts(ws, processes, timeouts)
+	if !leaseExpiry.IsZero() && ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		deadlines.IdleSuspendAt = nil
+		deadlines.Recheck = leaseExpiry.Sub(now)
+	}
+
+	ws.Status.Lifecycle = deadlines.Status(processes.Active, previousLifecycle)
+
+	return deadlines
+}
+
+// RecordPostponedIdle records that the Supervisor reported activity at
+// activityTime, which moves the idle suspension to deadline.
+func RecordPostponedIdle(ws *workspacesv1alpha1.Workspace, activityTime, deadline time.Time) {
+	stamp := metav1.NewTime(activityTime)
+	ws.Status.LastActivityTime = &stamp
+
+	if ws.Status.Lifecycle != nil {
+		ws.Status.Lifecycle.IdleSuspendAt = CeilSecond(&deadline)
 	}
 }
 

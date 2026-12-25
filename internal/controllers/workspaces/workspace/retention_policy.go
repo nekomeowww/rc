@@ -84,7 +84,7 @@ func (p *RetentionPhase) Act(state *workspaceState) (reconcilex.Observation, err
 		Any:            state.processes.Any,
 		LastCompletion: state.processes.LastCompletion,
 	}
-	deadlines := recordActivity(raw, processes, now, leaseExpiry, state.timeouts)
+	deadlines := workspaceobj.RecordActivity(raw, processes, now, leaseExpiry, state.timeouts)
 
 	// A fence left closed by an interrupted deletion reopens; deleteExpired
 	// closes it again when the deadline still applies.
@@ -141,101 +141,16 @@ func (s *workspaceState) projectReady() {
 // config, or the defaults without one. The config is hot-reloaded, so a pass
 // reads it once, in newState.
 func lifecycleTimeouts(config *managerconfig.Store) workspaceobj.LifecycleTimeouts {
-	timeouts := workspaceobj.DefaultLifecycleTimeouts()
 	if config == nil {
-		return timeouts
+		return workspaceobj.DefaultLifecycleTimeouts()
 	}
 
 	snap := config.Current()
 	if snap == nil {
-		return timeouts
+		return workspaceobj.DefaultLifecycleTimeouts()
 	}
 
-	lc := snap.Config.Lifecycle
-	if lc.WorkspaceStartTimeout != nil && lc.WorkspaceStartTimeout.Duration > 0 {
-		timeouts.StartTimeout = lc.WorkspaceStartTimeout.Duration
-	}
-
-	if lc.TemporaryWorkspaceStartTimeout != nil && lc.TemporaryWorkspaceStartTimeout.Duration > 0 {
-		timeouts.TempStartTimeout = lc.TemporaryWorkspaceStartTimeout.Duration
-	}
-
-	if lc.TemporaryWorkspaceCleanupDelay != nil && lc.TemporaryWorkspaceCleanupDelay.Duration > 0 {
-		timeouts.TempCleanupDelay = lc.TemporaryWorkspaceCleanupDelay.Duration
-	}
-
-	return timeouts
-}
-
-// recordActivity keeps the activity clocks in status, so a controller
-// restart does not reset the idle or deletion window, and returns the
-// deadlines they set.
-func recordActivity(
-	ws *workspacesv1alpha1.Workspace,
-	processes workspaceobj.WorkspaceProcesses,
-	now time.Time,
-	leaseExpiry time.Time,
-	timeouts workspaceobj.LifecycleTimeouts,
-) workspaceobj.WorkspaceDeadlines {
-	previousLifecycle := ws.Status.Lifecycle
-	active := processes.Active > 0
-
-	activity := ws.CreationTimestamp.Time
-	if previous := ws.Status.LastActivityTime; previous != nil && previous.After(activity) {
-		activity = previous.Time
-	}
-
-	ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-	if ready != nil && ready.Status == metav1.ConditionTrue && ready.LastTransitionTime.After(activity) {
-		activity = ready.LastTransitionTime.Time
-	}
-
-	if completion := processes.LastCompletion; completion != nil && completion.After(activity) {
-		activity = completion.Time
-	}
-
-	workspaceobj.RecordRun(ws, ready)
-
-	if ws.Status.SuspendedAt != nil && (ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended || active ||
-		(ready != nil && (ready.Status == metav1.ConditionTrue || ready.Reason == workspaceobj.ReasonStopping))) {
-		ws.Status.SuspendedAt = nil
-		activity = now
-	}
-
-	if activity.IsZero() {
-		activity = now
-	}
-
-	if !ws.Status.LastActivityTime.Equal(&metav1.Time{Time: activity}) {
-		stamp := metav1.NewTime(activity)
-		ws.Status.LastActivityTime = &stamp
-	}
-
-	// Stamp SuspendedAt once suspension is confirmed at the current
-	// generation, so a confirmed suspension keeps its own durable clock.
-	if !active && !ws.Spec.IsTemporary() && ws.Status.SuspendedAt == nil && workspaceobj.IsSuspendedConfirmed(ws) {
-		stamp := metav1.NewTime(now)
-		ws.Status.SuspendedAt = &stamp
-	}
-
-	deadlines := workspaceobj.LifecycleDeadlinesWithTimeouts(ws, processes, timeouts)
-	if !leaseExpiry.IsZero() && ws.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		deadlines.IdleSuspendAt = nil
-		deadlines.Recheck = leaseExpiry.Sub(now)
-	}
-
-	ws.Status.Lifecycle = deadlines.Status(processes.Active, previousLifecycle)
-
-	return deadlines
-}
-
-func recordPostponedIdle(ws *workspacesv1alpha1.Workspace, activityTime, deadline time.Time) {
-	stamp := metav1.NewTime(activityTime)
-	ws.Status.LastActivityTime = &stamp
-
-	if ws.Status.Lifecycle != nil {
-		ws.Status.Lifecycle.IdleSuspendAt = workspaceobj.CeilSecond(&deadline)
-	}
+	return workspaceobj.NewLifecycleTimeoutsFromConfig(snap.Config.Lifecycle)
 }
 
 // postponeForRuntimeActivity asks the running supervisor, at the idle
@@ -266,7 +181,7 @@ func (p *RetentionPhase) postponeForRuntimeActivity(state *workspaceState) (time
 		// idle timeout, recorded in status, rather than suspending work it
 		// cannot see. The deadline is a point in time no watch reports.
 		deadline := now.Add(ws.Spec.IdleTimeout.Duration)
-		recordPostponedIdle(ws, now, deadline)
+		workspaceobj.RecordPostponedIdle(ws, now, deadline)
 		logf.FromContext(state).Info("Postponed idle Workspace suspension: runtime activity could not be read", "name", ws.Name, "idleSuspendAt", deadline, "error", err.Error())
 
 		return deadline, nil
@@ -281,7 +196,7 @@ func (p *RetentionPhase) postponeForRuntimeActivity(state *workspaceState) (time
 		return time.Time{}, nil
 	}
 
-	recordPostponedIdle(ws, *activity.LastActivity, deadline)
+	workspaceobj.RecordPostponedIdle(ws, *activity.LastActivity, deadline)
 	logf.FromContext(state).V(1).Info("Postponed idle Workspace suspension for runtime activity", "name", ws.Name, "idleSuspendAt", deadline)
 
 	return deadline, nil

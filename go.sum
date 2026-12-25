@@ -302,8 +302,8 @@ github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/nekomeowww/bo v1.1.1 h1:IrhktSY29L4KyPJyq33ndEUbaIRE+w5GQehrRs3RIwk=
 github.com/nekomeowww/bo v1.1.1/go.mod h1:8/5NRzqlFGDdTFdGcrtr02JtzkxTtPxKevyPtV5kry4=
-github.com/nekomeowww/fo v1.7.0 h1:ZcZGCanQGeNjA+k9LK+Bqqrr60fv82KdCiruhlc+4FM=
-github.com/nekomeowww/fo v1.7.0/go.mod h1:1sJI9SxOIVeSelGD/CGrsfeeGOJiR0NAjSuSaglsIBg=
+github.com/nekomeowww/fo v1.8.0 h1:Ac+pi6256BLTEs06Uf7UzkIjhI9E8w6vnDylMJ001+E=
+github.com/nekomeowww/fo v1.8.0/go.mod h1:suvBSlMDm+GPD9pKJKCET1cmqJhrSSfNyCqjHtRyJ8k=
 github.com/nekomeowww/xo v1.18.1 h1:kbDygdNnnOppgxX3Y9jMZT/KxoXzWnn0t0LYJKlavQs=
 github.com/nekomeowww/xo v1.18.1/go.mod h1:ab+zgxwcrNZDIBfzs2Gtixr3BTSgs60thq1qNHT7QOs=
 github.com/onsi/ginkgo/v2 v2.39.0 h1:ZI11qEiinxEpIbwX6iIT0Zj36P2sN/Gape3UvKnS/F4=

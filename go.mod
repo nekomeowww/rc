@@ -35,7 +35,7 @@ require (
 	github.com/maypok86/otter/v2 v2.4.0
 	github.com/moby/sys/mountinfo v0.8.0
 	github.com/nekomeowww/bo v1.1.1
-	github.com/nekomeowww/fo v1.7.0
+	github.com/nekomeowww/fo v1.8.0
 	github.com/nekomeowww/rc/enva v0.0.0
 	github.com/nekomeowww/xo v1.18.1
 	github.com/onsi/ginkgo/v2 v2.39.0

@@ -253,56 +253,37 @@ type phaseHandlers struct {
 // newPhaseHandlers builds the phase handlers from the collaborators r holds.
 // ensureCollaborators must have run.
 func (r *WorkspaceReconciler) newPhaseHandlers(kube *reconcilex.Kube) (*phaseHandlers, error) {
-	var (
-		handlers phaseHandlers
-		err      error
-	)
-
 	may := fo.NewMay0()
+	handlers := &phaseHandlers{
+		executionClock:         may.May(NewExecutionClockPhase()(NewExecutionClockPhaseParams{})),
+		executorLeases:         may.May(NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})),
+		runtimeResolved:        may.May(NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})),
+		dependencies:           may.May(NewDependenciesPhase()(NewDependenciesPhaseParams{})),
+		recoverTerminalRuntime: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})),
+		claimWarmPod:           may.May(NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})),
+		storage:                may.May(NewStoragePhase()(NewStoragePhaseParams{Archiver: r.storageArchiver, AdmissionRetries: r.admissionRetries})),
+		suspended:              may.May(NewSuspendedPhase()(NewSuspendedPhaseParams{Archiver: r.storageArchiver, HotMounter: r.hotMounter})),
+		runtime: may.May(NewRuntimePhase()(NewRuntimePhaseParams{
+			Archiver:         r.storageArchiver,
+			HotMounter:       r.hotMounter,
+			AdmissionRetries: r.admissionRetries,
+		})),
+		mounts:            may.May(NewMountsPhase()(NewMountsPhaseParams{HotMounter: r.hotMounter})),
+		resourcesResizing: may.May(NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})),
+		storageResizing:   may.May(NewStorageResizingPhase()(NewStorageResizingPhaseParams{})),
+		outdated:          may.May(NewOutdatedPhase()(NewOutdatedPhaseParams{})),
+		retention:         may.May(NewRetentionPhase()(NewRetentionPhaseParams{Activity: r.Activity})),
+		historyPruning: may.May(NewHistoryPruningPhase()(NewHistoryPruningPhaseParams{
+			History: workspaceobj.NewHistoryRetention(kube.Client(), r.History, r.clock),
+		})),
+	}
 
-	handlers.executionClock, err = NewExecutionClockPhase()(NewExecutionClockPhaseParams{})
-	may.Invoke(err)
-	handlers.executorLeases, err = NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})
-	may.Invoke(err)
-	handlers.runtimeResolved, err = NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})
-	may.Invoke(err)
-	handlers.dependencies, err = NewDependenciesPhase()(NewDependenciesPhaseParams{})
-	may.Invoke(err)
-	handlers.recoverTerminalRuntime, err = NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})
-	may.Invoke(err)
-	handlers.claimWarmPod, err = NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})
-	may.Invoke(err)
-	handlers.storage, err = NewStoragePhase()(NewStoragePhaseParams{Archiver: r.storageArchiver, AdmissionRetries: r.admissionRetries})
-	may.Invoke(err)
-	handlers.suspended, err = NewSuspendedPhase()(NewSuspendedPhaseParams{Archiver: r.storageArchiver, HotMounter: r.hotMounter})
-	may.Invoke(err)
-	handlers.runtime, err = NewRuntimePhase()(NewRuntimePhaseParams{
-		Archiver:         r.storageArchiver,
-		HotMounter:       r.hotMounter,
-		AdmissionRetries: r.admissionRetries,
-	})
-	may.Invoke(err)
-	handlers.mounts, err = NewMountsPhase()(NewMountsPhaseParams{HotMounter: r.hotMounter})
-	may.Invoke(err)
-	handlers.resourcesResizing, err = NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})
-	may.Invoke(err)
-	handlers.storageResizing, err = NewStorageResizingPhase()(NewStorageResizingPhaseParams{})
-	may.Invoke(err)
-	handlers.outdated, err = NewOutdatedPhase()(NewOutdatedPhaseParams{})
-	may.Invoke(err)
-	handlers.retention, err = NewRetentionPhase()(NewRetentionPhaseParams{Activity: r.Activity})
-	may.Invoke(err)
-	handlers.historyPruning, err = NewHistoryPruningPhase()(NewHistoryPruningPhaseParams{
-		History: workspaceobj.NewHistoryRetention(kube.Client(), r.History, r.clock),
-	})
-	may.Invoke(err)
-
-	err = may.CollectAsError()
+	err := may.CollectAsError()
 	if err != nil {
 		return nil, fmt.Errorf("build Workspace phase handlers: %w", err)
 	}
 
-	return &handlers, nil
+	return handlers, nil
 }
 
 // build makes the reconcilex Reconciler once, from the clients r holds at

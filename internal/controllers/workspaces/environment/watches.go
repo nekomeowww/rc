@@ -94,16 +94,10 @@ func ExtractWorkspaceReferences(ws *workspacesv1alpha1.Workspace) []string {
 		return nil
 	}
 
-	names := make([]string, 0, len(ws.Spec.Environments)+len(ws.Status.Environments))
-	for _, entry := range ws.Spec.Environments {
-		names = append(names, entry.Name)
-	}
+	listed := lo.Map(ws.Spec.Environments, func(entry workspacesv1alpha1.WorkspaceEnvironmentReference, _ int) string { return entry.Name })
+	pinned := lo.Map(ws.Status.Environments, func(pin workspacesv1alpha1.PinnedEnvironment, _ int) string { return pin.Name })
 
-	for _, pin := range ws.Status.Environments {
-		names = append(names, pin.Name)
-	}
-
-	return lo.Uniq(names)
+	return lo.Uniq(append(listed, pinned...))
 }
 
 func extractEnvSpecSources(env *workspacesv1alpha1.WorkspaceEnvironment) []string {

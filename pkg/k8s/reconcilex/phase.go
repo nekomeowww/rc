@@ -77,14 +77,6 @@ type Phase[S any] struct {
 	// only long-lived dependencies, such as clients and clocks. Data of one
 	// pass belongs in S.
 	Handler any
-
-	// TODO: Observe, Act, and Blocked are the function steps of the table
-	// shape before Handler. They stay only while the controllers move to
-	// Handler, one per commit, and are removed with the last of them. A
-	// phase sets either Handler or these.
-	Observe func(S) (Observation, error)
-	Act     func(S) (Observation, error)
-	Blocked func(s S, need metav1.Condition) Observation
 }
 
 // PhaseHandler is the Observe step of a phase that owns a condition. Observe
@@ -135,10 +127,6 @@ func (p *Phase[S]) name() string {
 
 // observer returns the Observe step of the phase, or nil.
 func (p *Phase[S]) observer() PhaseHandler[S] {
-	if p.Observe != nil {
-		return ObserveFunc[S](p.Observe)
-	}
-
 	h, _ := p.Handler.(PhaseHandler[S])
 
 	return h
@@ -146,10 +134,6 @@ func (p *Phase[S]) observer() PhaseHandler[S] {
 
 // actor returns the Act step of the phase, or nil.
 func (p *Phase[S]) actor() Actor[S] {
-	if p.Act != nil {
-		return ActFunc[S](p.Act)
-	}
-
 	h, _ := p.Handler.(Actor[S])
 
 	return h
@@ -157,23 +141,9 @@ func (p *Phase[S]) actor() Actor[S] {
 
 // blocker returns the Blocked step of the phase, or nil.
 func (p *Phase[S]) blocker() Blocker[S] {
-	if p.Blocked != nil {
-		return blockedFunc[S](p.Blocked)
-	}
-
 	h, _ := p.Handler.(Blocker[S])
 
 	return h
-}
-
-type blockedFunc[S any] func(s S, need metav1.Condition) Observation
-
-func (f blockedFunc[S]) Blocked(s S, need metav1.Condition) Observation {
-	return f(s, need)
-}
-
-func (p *Phase[S]) hasStepFuncs() bool {
-	return p.Observe != nil || p.Act != nil || p.Blocked != nil
 }
 
 // Controller describes how to reconcile one object kind: its conditions, its
@@ -367,9 +337,7 @@ func (c *Controller[T, S]) validatePhase(name string, phase *Phase[S], owners ma
 	observer, actor, blocker := phase.observer(), phase.actor(), phase.blocker()
 
 	switch {
-	case phase.Handler != nil && phase.hasStepFuncs():
-		errs = append(errs, errors.New(prefix+"sets both Handler and step functions"))
-	case phase.Handler == nil && !phase.hasStepFuncs():
+	case phase.Handler == nil:
 		errs = append(errs, errors.New(prefix+"has no Handler"))
 	case phase.Owns != "":
 		if observer == nil {

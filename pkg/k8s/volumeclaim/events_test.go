@@ -226,3 +226,23 @@ func TestEnqueueEventClaimController(t *testing.T) {
 		assert.Empty(t, requests)
 	})
 }
+
+// ROOT CAUSE:
+//
+// WarningEventCacheSelector built its selector with fields.SelectorFromSet,
+// which ranges over a map, so String() returned the two terms in either
+// order. The Event cache integration test compares the fieldSelector query
+// parameter with String() and failed on some runs.
+//
+// The selector now joins its terms with fields.AndSelectors in a fixed order.
+func TestWarningEventCacheSelectorString(t *testing.T) {
+	t.Parallel()
+
+	t.Run("renders the same terms in the same order every time", func(t *testing.T) {
+		t.Parallel()
+
+		for range 50 {
+			assert.Equal(t, "involvedObject.kind=PersistentVolumeClaim,type=Warning", volumeclaim.WarningEventCacheSelector().String())
+		}
+	})
+}

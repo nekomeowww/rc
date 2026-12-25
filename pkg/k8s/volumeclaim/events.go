@@ -38,10 +38,12 @@ import (
 // NOTICE: the API server accepts involvedObject.kind and type as Event field
 // selectors (ToSelectableFields in the source above).
 func WarningEventCacheSelector() fields.Selector {
-	return fields.SelectorFromSet(fields.Set{
-		"involvedObject.kind": persistentVolumeClaimKind,
-		"type":                corev1.EventTypeWarning,
-	})
+	// NOTICE: fields.SelectorFromSet ranges over a map, so its String() order
+	// changes between calls. AndSelectors keeps the terms in this order.
+	return fields.AndSelectors(
+		fields.OneTermEqualSelector("involvedObject.kind", persistentVolumeClaimKind),
+		fields.OneTermEqualSelector("type", corev1.EventTypeWarning),
+	)
 }
 
 // WarningEvents passes the Warning Events about a PersistentVolumeClaim, the

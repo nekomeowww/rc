@@ -45,9 +45,23 @@ const (
 	reasonBuildPodConflict = "BuildPodConflict"
 )
 
-// observeBuilt reports the latest build as status records it. The build Pod
-// is observed by actBuilt, which runs in every pass that is not blocked.
-func observeBuilt(pass *environmentPass) (reconcilex.Observation, error) {
+// BuiltPhase owns Built: it replays spec.envSpec in the build Pod and promotes
+// the result into a revision.
+type BuiltPhase struct{}
+
+// NewBuiltPhaseParams are the dependencies of BuiltPhase: it has none.
+type NewBuiltPhaseParams struct{}
+
+// NewBuiltPhase returns the constructor of BuiltPhase.
+func NewBuiltPhase() func(params NewBuiltPhaseParams) (*BuiltPhase, error) {
+	return func(params NewBuiltPhaseParams) (*BuiltPhase, error) {
+		return &BuiltPhase{}, nil
+	}
+}
+
+// Observe reports the latest build as status records it. The build Pod
+// is observed by Act, which runs in every pass that is not blocked.
+func (p *BuiltPhase) Observe(pass *environmentPass) (reconcilex.Observation, error) {
 	if pass.Object().Spec.EnvSpec == nil {
 		return pass.keep(condBuilt, noEnvSpec()), nil
 	}
@@ -59,11 +73,11 @@ func noEnvSpec() reconcilex.Observation {
 	return reconcilex.Healthy(reasonNoEnvSpec, "spec.envSpec is not set, so nothing is built")
 }
 
-// actBuilt builds spec.envSpec into a revision when the current revision
+// Act builds spec.envSpec into a revision when the current revision
 // does not hold it: it starts the build Pod, follows it, retries a transient
 // failure after a backoff, and promotes a finished build. The finished Pod
 // stays, so its logs can be read, until the next build replaces it.
-func actBuilt(pass *environmentPass) (reconcilex.Observation, error) {
+func (p *BuiltPhase) Act(pass *environmentPass) (reconcilex.Observation, error) {
 	env := pass.Object()
 	if pass.commitPending() {
 		// The commit uses the build Pod to capture its system part, and the
@@ -259,7 +273,7 @@ func promoteBuild(pass *environmentPass, pod *corev1.Pod, prepared environmentbu
 	}
 
 	if result.ActivationInLog {
-		activation, err := pass.r.readApplyActivation(pass, pod)
+		activation, err := readApplyActivation(pass, pod)
 		if err != nil {
 			build.Phase = workspacesv1alpha1.EnvironmentBuildPhaseFailed
 			env.Status.Build = build
@@ -376,12 +390,12 @@ func deleteBuild(pass *environmentPass, pod *corev1.Pod) error {
 
 // readApplyActivation reads the activation that the apply container of pod
 // printed at the end of its log, being too large for its termination log.
-func (r *WorkspaceEnvironmentReconciler) readApplyActivation(pass *environmentPass, pod *corev1.Pod) (builder.Activation, error) {
-	if r.PodLogs == nil {
+func readApplyActivation(pass *environmentPass, pod *corev1.Pod) (builder.Activation, error) {
+	if pass.podLogs == nil {
 		return builder.Activation{}, errors.New("the controller reads no Pod logs")
 	}
 
-	logStream, err := r.PodLogs.OpenContainerLog(pass, pod.Namespace, pod.Name, podspec.BuildApplyContainerName)
+	logStream, err := pass.podLogs.OpenContainerLog(pass, pod.Namespace, pod.Name, podspec.BuildApplyContainerName)
 	if err != nil {
 		return builder.Activation{}, err
 	}

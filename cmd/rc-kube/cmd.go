@@ -84,7 +84,6 @@ func NewCommand() *cobra.Command {
 		newInstallCommand(),
 		newEnvCommand(),
 		NewEnvaCommand(),
-		newDockerLazyCommand(),
 		newRunCommand(),
 		newFormatBlockCommand(),
 		newMountBlockCommand(),

@@ -25,7 +25,9 @@ internal/common/*              Wire contract shared by rc-manager, rc-kube, and 
   process                      Process, activation, environment, and service wire types (alias processwire)
 internal/rckube/*              Everything rc-kube runs in the Pod
   supervisor                   Process Supervisor, control socket, history, services (alias rcsupervisor)
-  actions, blockmount, dockerlazy, editsession, install, osprocess, shell   Leaf helpers of rc-kube subcommands
+  module                       Module host (Runner), Registration, Probes, and Claims for rc-kube Modules
+  dockerd, gpucdi              The docker Module (dockerd supervision, lazy socket) and the gpu-cdi Module
+  actions, blockmount, editsession, install, osprocess, shell   Leaf helpers of rc-kube subcommands
 internal/datad/*               Data plane
   gateway                      Manager-side Data Plane Gateway
   sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane   Pod-side servers in rc-kube and their wiring

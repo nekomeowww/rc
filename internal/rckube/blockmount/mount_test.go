@@ -22,15 +22,18 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nekomeowww/rc/internal/rckube/dockerlazy"
 	"github.com/nekomeowww/rc/pkg/blockdev"
 )
 
 const testMountBlockDevice = "/dev/rc-block-home"
+
+// testPollInterval is how often the tests check for the ready file.
+const testPollInterval = 100 * time.Millisecond
 
 func TestMountRunnerLifecycle(t *testing.T) {
 	t.Parallel()
@@ -73,7 +76,7 @@ func TestMountRunnerLifecycle(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(readyFile)
 		return err == nil
-	}, blockdev.DefaultUnmountTimeout, dockerlazy.DefaultPollInterval, "ready file should be written after mount")
+	}, blockdev.DefaultUnmountTimeout, testPollInterval, "ready file should be written after mount")
 
 	cancel()
 	require.NoError(t, <-done)
@@ -167,7 +170,7 @@ func TestMountRunnerInstallDir(t *testing.T) {
 		require.Eventually(t, func() bool {
 			_, err := os.Stat(readyFile)
 			return err == nil
-		}, blockdev.DefaultUnmountTimeout, dockerlazy.DefaultPollInterval)
+		}, blockdev.DefaultUnmountTimeout, testPollInterval)
 
 		cancel()
 		require.NoError(t, <-done)

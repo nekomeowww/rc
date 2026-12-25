@@ -58,7 +58,7 @@ func (o *DockerOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.RegistryMirror, "docker-registry-mirror", "",
 		"Optional registry mirror URL passed to dockerd as --registry-mirror.")
 	fs.BoolVar(&o.Lazy, "docker-lazy", false,
-		"Socket-activate dockerd on first client connection using rc-kube docker-lazy.")
+		"Socket-activate dockerd on the first client connection (the docker Module of rc-kube run).")
 }
 
 // Build validates the Docker flags and returns a DockerConfig.

@@ -514,6 +514,112 @@ func TestRunner(t *testing.T) {
 		require.NoError(t, <-done)
 	})
 
+	t.Run("moves a Module between Failed and Running on health reports", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		reports := make(chan func(error), 1)
+		feature := Registration{
+			Name:         "daemon",
+			Container:    testContainer,
+			Enabled:      func(*podmanifest.Manifest) bool { return true },
+			AfterRunning: FailureReported,
+			New: func(env Env) (Module, error) {
+				reports <- env.ReportHealth
+
+				return &fakeModule{name: "daemon", log: log}, nil
+			},
+		}
+
+		runner := newTestRunner(t, []Registration{feature})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(ctx) }()
+
+		report := <-reports
+
+		require.Eventually(t, runner.Ready, time.Second, time.Millisecond)
+
+		report(errors.New("dockerd exited: exit status 1"))
+		assert.Equal(t, podmanifest.ModuleFailed, status(runner, "daemon").State)
+		assert.Equal(t, podmanifest.ReasonExited, status(runner, "daemon").Reason)
+		assert.Equal(t, "dockerd exited: exit status 1", status(runner, "daemon").Message)
+		assert.False(t, runner.Ready())
+
+		report(nil)
+		assert.Equal(t, podmanifest.ModuleRunning, status(runner, "daemon").State)
+		assert.Empty(t, status(runner, "daemon").Message)
+		assert.True(t, runner.Ready())
+
+		select {
+		case err := <-done:
+			t.Fatalf("a health report ended the run: %v", err)
+		default:
+		}
+
+		cancel()
+		require.NoError(t, <-done)
+
+		// A report after the Runner stopped the Module changes nothing.
+		report(errors.New("late"))
+		assert.Equal(t, podmanifest.ModuleRunning, status(runner, "daemon").State)
+	})
+
+	t.Run("ends the run on a down report of a Module that does not restart itself", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		reports := make(chan func(error), 1)
+		core := reg(log, "core", nil)
+		build := core.New
+		core.New = func(env Env) (Module, error) {
+			reports <- env.ReportHealth
+
+			return build(env)
+		}
+
+		runner := newTestRunner(t, []Registration{core})
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(t.Context()) }()
+
+		report := <-reports
+
+		require.Eventually(t, runner.Ready, time.Second, time.Millisecond)
+		report(errors.New("broke"))
+
+		var required *RequiredModuleError
+		require.ErrorAs(t, <-done, &required)
+		assert.Equal(t, Name("core"), required.Name)
+	})
+
+	t.Run("applies a down report sent while the Module starts", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		feature := Registration{
+			Name:         "daemon",
+			Container:    testContainer,
+			Enabled:      func(*podmanifest.Manifest) bool { return true },
+			AfterRunning: FailureReported,
+			New: func(env Env) (Module, error) {
+				return &fakeModule{name: "daemon", log: log, start: func(context.Context) error {
+					env.ReportHealth(errors.New("down during start"))
+
+					return nil
+				}}, nil
+			},
+		}
+
+		runner := newTestRunner(t, []Registration{feature})
+
+		require.NoError(t, runUntilSettled(t, runner))
+		assert.Equal(t, podmanifest.ModuleFailed, status(runner, "daemon").State)
+		assert.Equal(t, "down during start", status(runner, "daemon").Message)
+	})
+
 	t.Run("fails a required Module whose Serve returns before Ready", func(t *testing.T) {
 		t.Parallel()
 

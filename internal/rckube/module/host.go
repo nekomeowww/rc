@@ -105,6 +105,7 @@ type hostOptions struct {
 	root    string
 	environ []string
 	kernel  Kernel
+	goos    string
 }
 
 // WithRoot sets the filesystem root the Probes read. The default is "/".
@@ -123,9 +124,16 @@ func WithKernel(kernel Kernel) HostOption {
 	return func(o *hostOptions) { o.kernel = kernel }
 }
 
+// WithOS sets the operating system the Probes assume. The default is
+// runtime.GOOS. Tests that answer every check from a fake root and Kernel
+// use "linux" to run the Linux Probes on any build machine.
+func WithOS(goos string) HostOption {
+	return func(o *hostOptions) { o.goos = goos }
+}
+
 // NewHost returns a Host for the running process, changed by opts.
 func NewHost(opts ...HostOption) *Host {
-	options := hostOptions{root: "/"}
+	options := hostOptions{root: "/", goos: runtime.GOOS}
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -142,7 +150,7 @@ func NewHost(opts ...HostOption) *Host {
 		root:    options.root,
 		environ: options.environ,
 		kernel:  options.kernel,
-		goos:    runtime.GOOS,
+		goos:    options.goos,
 	}
 }
 

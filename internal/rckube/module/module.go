@@ -77,7 +77,9 @@ const (
 	FailureEndsRun FailurePolicy = ""
 	// FailureReported marks the Module Failed and keeps the run going. The
 	// Module restarts its own daemon (design decision R7), so a Feature such
-	// as Docker breaking does not end the user's shell.
+	// as Docker breaking does not end the user's shell. It reports the daemon
+	// down and up again through Env.ReportHealth, which moves it between
+	// Failed and Running.
 	FailureReported FailurePolicy = "Reported"
 )
 
@@ -116,7 +118,21 @@ type Registration struct {
 type Env struct {
 	Manifest *podmanifest.Manifest
 
-	built map[Name]Module
+	built  map[Name]Module
+	health func(err error)
+}
+
+// ReportHealth tells the Runner that the daemon of a Running Module went down
+// (err is not nil) or serves again (err is nil). Down moves the Module to
+// Failed with reason Exited and err as the message; up moves it back to
+// Running. A report while the Module starts is kept and applied when it
+// would become Running, and a report after the Runner stopped the Module is
+// ignored. A required Module whose AfterRunning is FailureEndsRun ends the
+// run on a down report, like a Serve that returned.
+func (env Env) ReportHealth(err error) {
+	if env.health != nil {
+		env.health(err)
+	}
 }
 
 // Dependency returns the built Module name as T. It reports false when the

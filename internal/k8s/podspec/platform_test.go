@@ -1,9 +1,8 @@
 package podspec
 
 import (
+	"slices"
 	"testing"
-
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/stretchr/testify/assert"
@@ -12,7 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -71,9 +72,9 @@ func TestWindowsWorkspacePodIsRenderedOnce(t *testing.T) {
 	container := pod.Spec.Containers[0]
 	assert.Empty(t, pod.Spec.InitContainers)
 	assert.Empty(t, container.Command)
-	require.GreaterOrEqual(t, len(container.Args), 8)
-	assert.Equal(t, []string{windowsExecutable, serveCommand, socketArgument, `\\.\pipe\rc-kube`, stateDirectoryArgument, `C:\home\agent\.rc\processes`, "--initialize-actions"}, container.Args[:7])
-	encoded := container.Args[7]
+	require.GreaterOrEqual(t, len(container.Args), 10)
+	assert.Equal(t, slices.Concat([]string{windowsExecutable, podmanifest.RunSubcommand}, runtimeManifestArgs(t), []string{socketArgument, `\\.\pipe\rc-kube`, stateDirectoryArgument, `C:\home\agent\.rc\processes`, "--initialize-actions"}), container.Args[:9])
+	encoded := container.Args[9]
 	actions, err := lifecycle.Decode(encoded)
 	require.NoError(t, err)
 	assert.Equal(t, []lifecycle.Action{action}, actions)
@@ -112,7 +113,7 @@ func TestDarwinWorkspacePodUsesVMProviderContract(t *testing.T) {
 	startup := container.Lifecycle.PostStart.Exec.Command
 	require.Len(t, startup, 3)
 	assert.Equal(t, []string{unixShellExecutable, "-c"}, startup[:2])
-	assert.Contains(t, startup[2], "nohup "+shellescape.Quote(darwinExecutable)+" serve")
+	assert.Contains(t, startup[2], "nohup "+shellescape.Quote(darwinExecutable)+" run --container=rc-kube --manifest=")
 	assert.Contains(t, startup[2], darwinHome+"/.rc/run/rc-kube.sock")
 
 	target := runtime.ProcessTarget("development", "xcode", runtimeContainerName)
@@ -292,7 +293,7 @@ func TestWorkspacePodPassesServicesToSupervisor(t *testing.T) {
 				}
 			}
 
-			require.NotEqual(t, -1, index, "rc-kube serve receives the services argument")
+			require.NotEqual(t, -1, index, "the runtime container receives the services argument")
 			require.Less(t, index+1, len(container.Args))
 			decoded, err := processwire.DecodeServices(container.Args[index+1])
 			require.NoError(t, err)
@@ -510,8 +511,8 @@ func TestPrepareHomeMounts(t *testing.T) {
 					ReadOnly:  true,
 				},
 			},
+			Features: dockerFeatures(runtimedef.DockerModePrivileged),
 			Docker: &WorkspaceDockerPodConfig{
-				Mode:  runtimedef.DockerModePrivileged,
 				Image: "example.com/docker:dind",
 			},
 			Initializers: []Initializer{
@@ -643,7 +644,7 @@ func TestFromPodFindsTheRCKubeOfThePod(t *testing.T) {
 	// A Pod that an older controller created runs rc-kube from the image PATH.
 	legacy := injected.DeepCopy()
 	legacy.Spec.InitContainers = legacy.Spec.InitContainers[1:]
-	legacy.Spec.Containers[0].Command = []string{"rc-kube", serveCommand}
+	legacy.Spec.Containers[0].Command = []string{"rc-kube", "serve"}
 	restored, err = FromPod(legacy)
 	require.NoError(t, err)
 	assert.Equal(t, "rc-kube", restored.ProcessTarget("development", legacy.Name, runtimeContainerName).Executable, "keep using the rc-kube of a running older Pod")

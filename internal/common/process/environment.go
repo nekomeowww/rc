@@ -49,7 +49,7 @@ func IsKubernetesEnvironment(name string) bool {
 // activating a Prefix environment in a shell exports it.
 const PrefixVariable = "RC_ENV_PREFIX"
 
-// EditSessionFlag is the rc-kube serve flag of the editor Pod of a
+// EditSessionFlag is the rc-kube runtime container flag of the editor Pod of a
 // WorkspaceEnvironment: rc-kube snapshots the files of the edit session
 // when it starts, which `rc-kube env propose` compares with its end.
 const EditSessionFlag = "edit-session"

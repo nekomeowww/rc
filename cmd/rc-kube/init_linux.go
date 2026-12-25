@@ -12,9 +12,10 @@ import (
 	"github.com/nekomeowww/rc/internal/rckube/install"
 )
 
-// ensureContainerInit gives adopted descendants to Tini when serve is PID 1.
+// ensureContainerInit gives adopted descendants to Tini when the runtime
+// container is PID 1.
 // Re-exec preserves the container PID and signals; the child is no longer PID 1
-// and therefore enters serve normally. Existing init systems need no wrapper.
+// and therefore runs the Modules normally. Existing init systems need no wrapper.
 func ensureContainerInit() error {
 	if os.Getpid() != 1 {
 		return nil
@@ -25,7 +26,8 @@ func ensureContainerInit() error {
 		return fmt.Errorf("resolve rc-kube executable for container init: %w", err)
 	}
 	// An image with its own init system names it in RC_KUBE_INIT. The init
-	// system receives the path of this rc-kube and starts serve with it.
+	// system receives the path of this rc-kube and starts rc-kube run with
+	// it.
 	if hook := os.Getenv(install.InitVariable); hook != "" {
 		hookPath, err := exec.LookPath(hook)
 		if err != nil {
@@ -41,14 +43,14 @@ func ensureContainerInit() error {
 
 		return nil
 	}
-	// An image built before rc-kube was injected can start serve through an
+	// An image built before rc-kube was injected can start rc-kube run through an
 	// rc-kube script on PATH. Keep its start sequence.
-	if wrapper := install.ImageServeWrapper(os.Getenv("PATH"), executable); wrapper != "" {
+	if wrapper := install.ImageRuntimeWrapper(os.Getenv("PATH"), executable); wrapper != "" {
 		args := append([]string{wrapper}, os.Args[1:]...)
 
 		err = syscall.Exec(wrapper, args, os.Environ())
 		if err != nil {
-			return fmt.Errorf("exec image serve wrapper %s: %w", wrapper, err)
+			return fmt.Errorf("exec image runtime wrapper %s: %w", wrapper, err)
 		}
 
 		return nil

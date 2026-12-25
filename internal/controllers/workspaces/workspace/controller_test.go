@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -467,7 +468,7 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.NotNil(pod.Spec.Containers[0].SecurityContext, "runtime container has a SecurityContext")
 		requirements.NotNil(pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation, "runtime container declares privilege escalation policy")
 		assertions.Equal(environment.Status.CurrentImage, pod.Spec.Containers[0].Image, "use captured Environment image")
-		assertions.Equal([]string{podspec.RCKubeExecutable, "serve"}, pod.Spec.Containers[0].Command, "run the injected supervisor")
+		assertions.Equal([]string{podspec.RCKubeExecutable, podmanifest.RunSubcommand}, pod.Spec.Containers[0].Command, "run the injected supervisor")
 		assertions.Equal("rc-workspace", pod.Spec.ServiceAccountName, "inject default namespaced ServiceAccount")
 		assertions.NotEmpty(pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], "record the plan fingerprint")
 		assertions.False(*pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation, "prevent processes from gaining root")
@@ -2575,7 +2576,11 @@ rollouts:
 		})
 	})
 
-	t.Run("keeps the plan fingerprint when Docker lazy toggles", func(t *testing.T) {
+	// Decision R1 of the Pod Modules design: lazy is a setting of the Docker
+	// entry of the Pod Manifest, so it joins the plan fingerprint and a
+	// toggle follows the update policy instead of never reaching a running
+	// Pod.
+	t.Run("changes the plan fingerprint when Docker lazy toggles", func(t *testing.T) {
 		t.Parallel()
 
 		wsObj := &workspacesv1alpha1.Workspace{
@@ -2587,7 +2592,6 @@ rollouts:
 			Runtime: testRCPlatform(t),
 			Image:   testRunnerImage,
 			Docker: &podspec.WorkspaceDockerPodConfig{
-				Mode:  runtimedef.DockerModePrivileged,
 				Image: "docker:28-dind",
 				Lazy:  false,
 			},
@@ -2597,7 +2601,6 @@ rollouts:
 			Runtime: testRCPlatform(t),
 			Image:   testRunnerImage,
 			Docker: &podspec.WorkspaceDockerPodConfig{
-				Mode:  runtimedef.DockerModePrivileged,
 				Image: "docker:28-dind",
 				Lazy:  true,
 			},
@@ -2609,7 +2612,7 @@ rollouts:
 		hashOn, err := workspaceobj.ComputePlanFingerprint(wsObj, resolvedLazyOn)
 		require.NoError(t, err)
 
-		assert.Equal(t, hashOff, hashOn, "toggling docker.lazy must not change workspaceTopologyHash or replace running Pods")
+		assert.NotEqual(t, hashOff, hashOn, "toggling docker.lazy must change the plan fingerprint")
 	})
 }
 
@@ -2775,6 +2778,12 @@ func TestDockerDefaults(t *testing.T) {
 					corev1.ResourceMemory: resource.MustParse("1Gi"),
 				},
 			}
+			ws := &workspacesv1alpha1.Workspace{}
+			r := &WorkspaceReconciler{Config: store}
+			cfg := resolveTestWorkspaceConfig(t, r, t.Context(), ws)
+			resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
+
+			manifestArgs := warmManifestArgs(t, resolved.RuntimeDef.RuntimeFingerprint(), runtimedef.DockerModePrivileged)
 			runtimeRes, dockerRes := podspec.SplitDockerResources(res)
 			candidate := &corev1.Pod{
 				Spec: corev1.PodSpec{
@@ -2786,7 +2795,7 @@ func TestDockerDefaults(t *testing.T) {
 								Privileged: new(true),
 							},
 							Resources: dockerRes,
-							Args:      dockerManifestArgs(t, runtimedef.DockerModePrivileged),
+							Args:      append(slices.Clone(manifestArgs), "--", "dockerd"),
 						},
 					},
 					Containers: []corev1.Container{
@@ -2794,14 +2803,11 @@ func TestDockerDefaults(t *testing.T) {
 							Name:      "rc-kube",
 							Image:     testDefaultsRunnerImage,
 							Resources: runtimeRes,
+							Args:      manifestArgs,
 						},
 					},
 				},
 			}
-			ws := &workspacesv1alpha1.Workspace{}
-			r := &WorkspaceReconciler{Config: store}
-			cfg := resolveTestWorkspaceConfig(t, r, t.Context(), ws)
-			resolved := plannedWarmWorkspace(t, ws, testRCPlatform(t), testDefaultsRunnerImage, cfg)
 
 			assert.True(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, res))
 
@@ -2829,16 +2835,17 @@ func TestDockerDefaults(t *testing.T) {
 	})
 }
 
-// dockerManifestArgs returns the Pod Manifest argument a Docker sidecar of
-// mode is rendered with.
-func dockerManifestArgs(t *testing.T, mode runtimedef.DockerMode) []string {
+// warmManifestArgs returns the Pod Manifest argument of a warm Pod
+// container whose plan has fingerprint and enables Docker in mode.
+func warmManifestArgs(t *testing.T, fingerprint string, mode runtimedef.DockerMode) []string {
 	t.Helper()
 
 	encoded, err := podmanifest.Encode(&podmanifest.Manifest{
-		APIVersion: podmanifest.APIVersion,
-		Docker:     &podmanifest.Docker{Mode: mode, Socket: podspec.DockerSocketPath},
+		APIVersion:  podmanifest.APIVersion,
+		Fingerprint: fingerprint,
+		Docker:      &podmanifest.Docker{Mode: mode, Socket: podspec.DockerSocketPath},
 	})
 	require.NoError(t, err)
 
-	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded, "--", "dockerd"}
+	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded}
 }

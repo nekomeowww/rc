@@ -27,7 +27,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
@@ -214,6 +216,7 @@ runtime:
 		assert.Equal(t, "runsc", lo.FromPtr(pod.Spec.RuntimeClassName))
 		assert.Equal(t, int64(1), limitOf(pod.Spec.Containers[0].Resources.Limits, "nvidia.com/gpu"))
 		assert.Empty(t, pod.Spec.ResourceClaims, "the device-plugin path renders no DRA claim")
+		assert.Equal(t, &podmanifest.GPU{Mode: runtimedef.GPUModeNVProxy}, runtimeManifest(t, pod).GPU)
 	})
 
 	t.Run("gVisor nvproxy with DRA gets the host-device DRA claim", func(t *testing.T) {
@@ -234,6 +237,7 @@ gpu:
 		require.NotNil(t, resolved.GPUPlan.DesiredTemplate)
 		assert.Equal(t, "gpu.example.com", resolved.GPUPlan.DesiredTemplate.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName)
 		assert.NotContains(t, pod.Spec.Containers[0].Resources.Limits, corev1.ResourceName("nvidia.com/gpu"))
+		assert.Equal(t, &podmanifest.GPU{Mode: runtimedef.GPUModeNVProxy}, runtimeManifest(t, pod).GPU, "without Docker no sidecar writes a CDI spec")
 	})
 
 	t.Run("HAMi vGPU on runc requests the HAMi count, memory, and cores", func(t *testing.T) {
@@ -254,6 +258,7 @@ gpu:
 		assert.Equal(t, int64(3000), limitOf(limits, "nvidia.com/gpumem"), "HAMi counts device memory in MiB")
 		assert.Equal(t, int64(30), limitOf(limits, "nvidia.com/gpucores"))
 		assert.Empty(t, pod.Spec.ResourceClaims)
+		assert.Equal(t, &podmanifest.GPU{Mode: runtimedef.GPUModeHostDevice}, runtimeManifest(t, pod).GPU)
 	})
 
 	t.Run("resolves no GPU mode that the configured DRA driver cannot serve", func(t *testing.T) {
@@ -283,4 +288,78 @@ gpu:
 		require.True(t, ok, "expected a blocking condition, got %v", err)
 		assert.Equal(t, ReasonIncompatibleRuntimeCapabilities, rej.Reason)
 	})
+}
+
+// runtimeManifest returns the Pod Manifest of the runtime container of pod.
+func runtimeManifest(t *testing.T, pod *corev1.Pod) *podmanifest.Manifest {
+	t.Helper()
+
+	manifest, err := podspec.DecodeManifest(pod, podmanifest.RuntimeContainerName)
+	require.NoError(t, err)
+
+	return manifest
+}
+
+// TestComputePlanFingerprint checks decision R1 of the Pod Modules design:
+// every setting the Pod Manifest takes from manager config, and not from a
+// Feature mode, is a plan fingerprint input, so a change follows the update
+// policy.
+func TestComputePlanFingerprint(t *testing.T) {
+	t.Parallel()
+
+	linux, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "ws-fingerprint",
+		Namespace: testPlannerNamespace,
+	}
+
+	base := func() *ResolvedWorkspace {
+		return &ResolvedWorkspace{
+			Runtime: linux,
+			Image:   "registry.example.com/rc/runner:test",
+			DataPlane: &dataplane.Intent{
+				SPIFFESocketDir:      "/spiffe-workload-api",
+				SPIFFESocketFile:     "spire-agent.sock",
+				GatewaySPIFFEID:      "spiffe://example.com/ns/rc-system/sa/rc-gateway",
+				PodCertificateSigner: "example.com/signer",
+			},
+			Docker: &podspec.WorkspaceDockerPodConfig{Image: "docker:28-dind"},
+		}
+	}
+
+	want, err := ComputePlanFingerprint(workspace, base())
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(resolved *ResolvedWorkspace)
+	}{
+		{name: "docker lazy", mutate: func(r *ResolvedWorkspace) { r.Docker.Lazy = true }},
+		{name: "docker Block volume", mutate: func(r *ResolvedWorkspace) { r.Docker.BlockVolume = true }},
+		{name: "docker registry mirror", mutate: func(r *ResolvedWorkspace) { r.Docker.RegistryMirror = "https://mirror.example.com" }},
+		{
+			name:   "Data Plane gateway SPIFFE ID",
+			mutate: func(r *ResolvedWorkspace) { r.DataPlane.GatewaySPIFFEID = "spiffe://example.com/ns/rc-system/sa/other" },
+		},
+		{name: "Data Plane SPIFFE socket directory", mutate: func(r *ResolvedWorkspace) { r.DataPlane.SPIFFESocketDir = "/run/spiffe" }},
+		{name: "Data Plane SPIFFE socket file", mutate: func(r *ResolvedWorkspace) { r.DataPlane.SPIFFESocketFile = "agent.sock" }},
+		{name: "Data Plane PodCertificate signer", mutate: func(r *ResolvedWorkspace) { r.DataPlane.PodCertificateSigner = "example.com/other" }},
+		{name: "Data Plane SSH listener", mutate: func(r *ResolvedWorkspace) { r.DataPlane.EnableSSH = true }},
+		{name: "Data Plane execd port", mutate: func(r *ResolvedWorkspace) { r.DataPlane.ExecdPort = 44773 }},
+		{name: "Data Plane envd listener", mutate: func(r *ResolvedWorkspace) { r.DataPlane.DisableEnvd = true }},
+		{name: "insecure Data Plane", mutate: func(r *ResolvedWorkspace) { r.DataPlane.Insecure = true }},
+	} {
+		t.Run("changes with the "+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			resolved := base()
+			tc.mutate(resolved)
+
+			got, err := ComputePlanFingerprint(workspace, resolved)
+			require.NoError(t, err)
+			assert.NotEqual(t, want, got)
+		})
+	}
 }

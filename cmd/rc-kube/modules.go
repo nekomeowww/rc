@@ -62,7 +62,7 @@ func newModulesCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "modules [--probe]",
 		Short: "List the Modules of this container, or report what this Pod provides",
-		Long: `Without --probe, print the Module table of the rc-kube serve that owns
+		Long: `Without --probe, print the Module table of the rc-kube run that owns
 --socket: every Module with its container, whether it is required, its state,
 the reason, and since when.
 
@@ -83,7 +83,7 @@ the Probes find. Only invalid flags or an unreadable FILE make it fail.`,
 	}
 
 	cmd.Flags().BoolVar(&opts.probe, "probe", false, "Run the Probes without starting anything")
-	cmd.Flags().StringVar(&opts.socketPath, "socket", podlayout.Current().Endpoint, "Local Unix socket or Windows named pipe of rc-kube serve")
+	cmd.Flags().StringVar(&opts.socketPath, "socket", podlayout.Current().Endpoint, "Local Unix socket or Windows named pipe of rc-kube run")
 	cmd.Flags().StringVar(&opts.runtimeDefinition, "runtime-definition", "", "Compare the claims of a Runtime Definition or Resolved Runtime file with the Probe results")
 	cmd.Flags().StringArrayVar(&opts.blockDevices, "block-device", nil, "Block device path the block Probe checks (repeatable; default: every block device under /dev)")
 	cmd.Flags().StringVar(&opts.spiffeDir, "spiffe-dir", "", "Directory of the SPIFFE Workload API socket or PodCertificate credentials (default "+strconv.Quote(providerspiffe.DefaultSocketDir)+")")

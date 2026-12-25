@@ -32,7 +32,7 @@ import (
 // that activating an environment replaced.
 const ActivationStatePrefix = "RC_ENV_"
 
-// ActivationFileFlag is the rc-kube serve flag naming the file that holds
+// ActivationFileFlag is the rc-kube runtime container flag naming the file that holds
 // the JSON RuntimeActivation of the runtime Pod.
 const ActivationFileFlag = "activation-file"
 

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/docker"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -118,8 +119,8 @@ func TestWorkspacePodDocker(t *testing.T) {
 					corev1.ResourceMemory: resource.MustParse("4Gi"),
 				},
 			},
+			Features: dockerFeatures(runtimedef.DockerModePrivileged),
 			Docker: &WorkspaceDockerPodConfig{
-				Mode:           runtimedef.DockerModePrivileged,
 				Image:          "docker:27-dind",
 				RegistryMirror: "https://mirror.example.com",
 				DataClaimName:  "ws-docker-docker",
@@ -194,8 +195,8 @@ func TestWorkspacePodDocker(t *testing.T) {
 			Image:       "ghcr.io/nekomeowww/rc/runner:latest",
 			HomeClaim:   "ws-eph-home",
 			RCKubeImage: "ghcr.io/nekomeowww/rc/rc-kube:latest",
+			Features:    dockerFeatures(runtimedef.DockerModePrivileged),
 			Docker: &WorkspaceDockerPodConfig{
-				Mode:             runtimedef.DockerModePrivileged,
 				Image:            "docker:27-dind",
 				StorageClassName: "gp3",
 				EphemeralStorage: &size,
@@ -229,8 +230,8 @@ func TestWorkspacePodDocker(t *testing.T) {
 			Image:       testDataPlaneRunnerImage,
 			HomeClaim:   "ws-lazy-home",
 			RCKubeImage: testDataPlaneRCKubeImage,
+			Features:    dockerFeatures(runtimedef.DockerModePrivileged),
 			Docker: &WorkspaceDockerPodConfig{
-				Mode:             runtimedef.DockerModePrivileged,
 				Image:            "example.com/dind:27",
 				StorageClassName: "topolvm-thin",
 				EphemeralStorage: &size,
@@ -269,7 +270,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 		}
 
 		require.NotNil(t, sidecar)
-		assert.Equal(t, []string{RCKubeExecutable, "run"}, sidecar.Command)
+		assert.Equal(t, []string{RCKubeExecutable, podmanifest.RunSubcommand}, sidecar.Command)
 		assert.NotContains(t, sidecar.Args, "--block-device=/dev/rc-block-docker-data")
 		assert.NotContains(t, sidecar.Args, "--mount-path="+dockerDataMountPath)
 		assert.Contains(t, sidecar.Args, "--data-root="+dockerBlockDataRoot)
@@ -303,7 +304,6 @@ func TestWorkspacePodDocker(t *testing.T) {
 			{
 				name: "lazy ephemeral block volume",
 				cfg: &WorkspaceDockerPodConfig{
-					Mode:             runtimedef.DockerModePrivileged,
 					Image:            testDinD28Image,
 					StorageClassName: testBlockStorageClass,
 					EphemeralStorage: &size,
@@ -314,7 +314,6 @@ func TestWorkspacePodDocker(t *testing.T) {
 			{
 				name: "eager persistent block volume",
 				cfg: &WorkspaceDockerPodConfig{
-					Mode:          runtimedef.DockerModePrivileged,
 					Image:         testDinD28Image,
 					DataClaimName: "ws-docker-block",
 					BlockVolume:   true,
@@ -335,6 +334,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 					Image:       testDataPlaneRunnerImage,
 					HomeClaim:   "ws-block-docker-home",
 					RCKubeImage: testDataPlaneRCKubeImage,
+					Features:    dockerFeatures(runtimedef.DockerModePrivileged),
 					Docker:      tc.cfg,
 				})
 				require.NoError(t, err)
@@ -388,7 +388,7 @@ func TestWorkspacePodDocker(t *testing.T) {
 				assert.Empty(t, dockerSidecar.VolumeDevices, "docker sidecar must not attach raw block device directly")
 				assert.Contains(t, dockerSidecar.Args, "--data-root="+dockerBlockDataRoot)
 
-				assert.Equal(t, []string{RCKubeExecutable, "run"}, dockerSidecar.Command, "both modes run dockerd through rc-kube run")
+				assert.Equal(t, []string{RCKubeExecutable, podmanifest.RunSubcommand}, dockerSidecar.Command, "both modes run dockerd through rc-kube run")
 
 				entry, _ := decodeDockerSidecar(t, dockerSidecar)
 				assert.True(t, entry.BlockVolume)
@@ -427,9 +427,9 @@ func TestWorkspacePodDocker(t *testing.T) {
 			Image:       testDataPlaneRunnerImage,
 			HomeClaim:   "ws-unpriv-home",
 			RCKubeImage: testDataPlaneRCKubeImage,
+			Features:    dockerFeatures(runtimedef.DockerModeUnprivileged),
 			Docker: &WorkspaceDockerPodConfig{
 				Image: testDinD28Image,
-				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)
@@ -480,7 +480,6 @@ func decodeDockerSidecar(t *testing.T, sidecar corev1.Container) (*podmanifest.D
 	manifest, err := podmanifest.Decode(encoded)
 	require.NoError(t, err)
 	require.NotNil(t, manifest.Docker)
-	assert.Nil(t, manifest.DataPlane, "the Docker sidecar manifest holds only the Docker entry")
 
 	return manifest.Docker, sidecar.Args[separator+1:]
 }
@@ -515,7 +514,6 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 					t.Parallel()
 
 					cfg := &WorkspaceDockerPodConfig{
-						Mode:             mode,
 						Image:            testDinD28Image,
 						RegistryMirror:   "https://mirror.example.com",
 						StorageClassName: testBlockStorageClass,
@@ -528,6 +526,7 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 						Image:       testDataPlaneRunnerImage,
 						HomeClaim:   "ws-docker-home",
 						RCKubeImage: testDataPlaneRCKubeImage,
+						Features:    dockerFeatures(mode),
 						Docker:      cfg,
 					}
 
@@ -551,9 +550,9 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 					wantDaemon := []string{"dockerd-entrypoint.sh", "--host=" + DockerHostEnvValue, "--group=1000"}
 
 					if lazy {
-						want.DaemonSocket = DockerUpstreamSocketPath
+						want.DaemonSocket = docker.DaemonSocketPath
 						want.Group = AgentUserID
-						wantDaemon = []string{"docker-init", "--", "dockerd", "--host=unix://" + DockerUpstreamSocketPath, "--group=1000"}
+						wantDaemon = []string{"docker-init", "--", "dockerd", "--host=unix://" + docker.DaemonSocketPath, "--group=1000"}
 					}
 
 					if block {
@@ -580,27 +579,40 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 		}
 	}
 
-	t.Run("names the GPU mode of the sidecar devices", func(t *testing.T) {
+	t.Run("asks the sidecar for a GPU CDI spec only for a GPU DRA claim", func(t *testing.T) {
 		t.Parallel()
 
-		pod, err := runtime.WorkspacePod(WorkspacePodIntent{
-			Metadata:    metav1.ObjectMeta{Name: "ws-gpu", Namespace: testDockerNamespace},
-			Image:       testDataPlaneRunnerImage,
-			HomeClaim:   "ws-gpu-home",
-			RCKubeImage: testDataPlaneRCKubeImage,
-			Docker: &WorkspaceDockerPodConfig{
-				Mode:  runtimedef.DockerModePrivileged,
-				Image: testDinD28Image,
-				GPU:   runtimedef.GPUModeHostDevice,
-			},
-		})
-		require.NoError(t, err)
+		for _, tc := range []struct {
+			name     string
+			gpuClaim bool
+		}{
+			{name: "DRA claim", gpuClaim: true},
+			{name: "extended resources"},
+		} {
+			pod, err := runtime.WorkspacePod(WorkspacePodIntent{
+				Metadata:    metav1.ObjectMeta{Name: "ws-gpu", Namespace: testDockerNamespace},
+				Image:       testDataPlaneRunnerImage,
+				HomeClaim:   "ws-gpu-home",
+				RCKubeImage: testDataPlaneRCKubeImage,
+				Features: []runtimedef.EnabledFeature{
+					{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
+					{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeHostDevice)},
+				},
+				Docker:   &WorkspaceDockerPodConfig{Image: testDinD28Image},
+				GPUClaim: tc.gpuClaim,
+			})
+			require.NoError(t, err, tc.name)
 
-		entry, _ := decodeDockerSidecar(t, dockerSidecarOf(t, pod))
-		assert.Equal(t, runtimedef.GPUModeHostDevice, entry.GPU)
+			manifest, err := DecodeManifest(pod, DockerContainerName)
+			require.NoError(t, err, tc.name)
+			assert.Equal(t, &podmanifest.GPU{
+				Mode:      runtimedef.GPUModeHostDevice,
+				DockerCDI: tc.gpuClaim,
+			}, manifest.GPU, tc.name)
+		}
 	})
 
-	t.Run("rejects a Docker sidecar without a decided mode", func(t *testing.T) {
+	t.Run("rejects a Docker sidecar without a docker Feature", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := runtime.WorkspacePod(WorkspacePodIntent{
@@ -610,6 +622,17 @@ func TestWorkspacePodDockerManifest(t *testing.T) {
 			RCKubeImage: testDataPlaneRCKubeImage,
 			Docker:      &WorkspaceDockerPodConfig{Image: testDinD28Image},
 		})
-		require.ErrorContains(t, err, "needs a decided Docker mode")
+		require.ErrorContains(t, err, "the docker Feature and the Docker sidecar config must come together")
 	})
+}
+
+// dockerFeatures returns the enabled Features of a Pod whose plan enables
+// Docker in mode.
+func dockerFeatures(mode runtimedef.DockerMode) []runtimedef.EnabledFeature {
+	return []runtimedef.EnabledFeature{
+		{
+			Name: runtimedef.FeatureDocker,
+			Mode: string(mode),
+		},
+	}
 }

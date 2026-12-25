@@ -22,7 +22,7 @@ limitations under the License.
 package podmanifest
 
 // RuntimeContainerName is the name of the Workspace runtime container, the
-// container that runs rc-kube serve and its Module host.
+// container that runs rc-kube run --container=rc-kube and its Module host.
 const RuntimeContainerName = "rc-kube"
 
 // DockerContainerName is the name of the Docker sidecar, the Native Sidecar

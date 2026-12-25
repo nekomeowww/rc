@@ -39,6 +39,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
@@ -149,7 +150,7 @@ type ResolvedWorkspace struct {
 	// NeedyImage is set when the runtime runs a needy executor.
 	NeedyImage string
 	// DataPlane configures the E2B envd Data Plane on the runtime Pod.
-	DataPlane       *podspec.WorkspaceDataPlanePodConfig
+	DataPlane       *dataplane.Intent
 	DataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
 	// Docker configures the DinD Native Sidecar when spec.docker.enabled is true.
 	Docker          *podspec.WorkspaceDockerPodConfig
@@ -362,11 +363,14 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		Initializers:  initializers, BeforeStop: resolved.BeforeStop,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.Services, ServiceEnvironment: resolved.ServiceEnvironment,
-		LXCFSDir:    resolved.LXCFSDir,
-		RCKubeImage: resolved.RCKubeImage,
-		NeedyImage:  resolved.NeedyImage,
-		DataPlane:   resolved.DataPlane,
-		Docker:      resolved.Docker,
+		LXCFSDir:           resolved.LXCFSDir,
+		RCKubeImage:        resolved.RCKubeImage,
+		NeedyImage:         resolved.NeedyImage,
+		Features:           resolved.RuntimeDef.EnabledFeatures(),
+		RuntimeFingerprint: resolved.RuntimeDef.RuntimeFingerprint(),
+		DataPlane:          resolved.DataPlane,
+		Docker:             resolved.Docker,
+		GPUClaim:           resolved.GPUPlan.DesiredTemplate != nil,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
 		SeedHome:              resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
@@ -431,16 +435,6 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		resources = ResolveResources(workspace.Spec, resolved.GPUResources)
 	}
 
-	// Lazy is excluded: toggling docker.lazy (including through progressive
-	// rollouts) applies at the next start without replacing running Pods.
-	var dockerTopology *podspec.WorkspaceDockerPodConfig
-
-	if resolved.Docker != nil {
-		cp := *resolved.Docker
-		cp.Lazy = false
-		dockerTopology = &cp
-	}
-
 	// DevicesSecretName is intentionally omitted because it is derived
 	// immutably from workspace.Name; omitting it avoids replacing existing
 	// running Pods on upgrade. WorkspaceReconciler replaces an older or
@@ -490,8 +484,11 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		HostUsers     *bool  `json:",omitempty"`
 		PodClaimsHash string `json:",omitempty"`
 		// DataPlane is omitted when disabled, keeping existing Pod fingerprints unchanged.
-		DataPlane *podspec.WorkspaceDataPlanePodConfig `json:",omitempty"`
-		// Docker is omitted when disabled, keeping existing Pod fingerprints unchanged.
+		DataPlane *dataplane.Intent `json:",omitempty"`
+		// Docker is omitted when disabled, keeping existing Pod fingerprints
+		// unchanged. It includes Lazy: the Pod Manifest carries it, so a
+		// docker.lazy change (including through a progressive rollout)
+		// follows the update policy (decision R1 of the Pod Modules design).
 		Docker *podspec.WorkspaceDockerPodConfig `json:",omitempty"`
 		// Environments and PrefixEnvironments are omitted when empty, so
 		// Workspaces without environments keep their fingerprint.
@@ -519,7 +516,7 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		HostUsers:         lo.FromPtr(resolved.RuntimeDef).HostUsers,
 		PodClaimsHash:     resolved.GPUPlan.ClaimsHash,
 		DataPlane:         resolved.DataPlane,
-		Docker:            dockerTopology,
+		Docker:            resolved.Docker,
 		Environments:      activeEnvironments,
 		PrefixEnvironments: lo.Map(resolved.Prefixes, func(prefix PrefixEnvironment, _ int) workspacesv1alpha1.PinnedEnvironment {
 			return prefix.Pinned

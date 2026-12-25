@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -85,6 +86,15 @@ func TestEncode(t *testing.T) {
 			"lazy Docker with a Block volume and a GPU": {
 				APIVersion: APIVersion,
 				Docker:     lazyDocker(),
+				GPU: &GPU{
+					Mode:      runtimedef.GPUModeHostDevice,
+					DockerCDI: true,
+				},
+			},
+			"extended resource GPU": {
+				APIVersion:  APIVersion,
+				Fingerprint: testFingerprint,
+				GPU:         &GPU{Mode: runtimedef.GPUModeVFIO},
 			},
 			"Device with a hardware listener": {
 				APIVersion:  APIVersion,
@@ -108,6 +118,15 @@ func TestEncode(t *testing.T) {
 		}
 	})
 
+	// docker/images/runner-windows/Dockerfile pins this string in its CMD.
+	t.Run("encodes the empty manifest of the Windows runner image", func(t *testing.T) {
+		t.Parallel()
+
+		encoded, err := Encode(&Manifest{APIVersion: APIVersion})
+		require.NoError(t, err)
+		assert.Equal(t, "eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEifQ", encoded)
+	})
+
 	t.Run("rejects an invalid manifest", func(t *testing.T) {
 		t.Parallel()
 
@@ -124,6 +143,23 @@ func TestEncode(t *testing.T) {
 		_, err := Encode(&Manifest{APIVersion: "podmanifest.rc/v2"})
 		require.ErrorContains(t, err, "apiVersion")
 	})
+}
+
+func TestManifestEnabledFeatures(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, (&Manifest{Device: hardwareDevice()}).EnabledFeatures(), "a Device entry belongs to no Feature")
+
+	manifest := &Manifest{
+		DataPlane: csiManifest().DataPlane,
+		Docker:    lazyDocker(),
+		GPU:       &GPU{Mode: runtimedef.GPUModeNVProxy},
+	}
+	assert.Equal(t, []runtimedef.EnabledFeature{
+		{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)},
+		{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
+		{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeNVProxy)},
+	}, manifest.EnabledFeatures())
 }
 
 func TestDecode(t *testing.T) {
@@ -238,7 +274,6 @@ func lazyDocker() *Docker {
 		Group:        1000,
 		DataRoot:     "/run/rc/docker-storage/data",
 		BlockVolume:  true,
-		GPU:          runtimedef.GPUModeHostDevice,
 	}
 }
 
@@ -261,7 +296,7 @@ func TestDockerValidate(t *testing.T) {
 			},
 		},
 		{
-			name:   "needs a mode",
+			name:   "needs a Docker mode",
 			mutate: func(d *Docker) { d.Mode = "" },
 			want:   []string{"m.docker.mode"},
 		},
@@ -310,11 +345,6 @@ func TestDockerValidate(t *testing.T) {
 			mutate: func(d *Docker) { d.Mode = runtimedef.DockerModeUnprivileged },
 			want:   []string{"m.docker.blockVolume"},
 		},
-		{
-			name:   "rejects a GPU mode without NVIDIA device nodes",
-			mutate: func(d *Docker) { d.GPU = runtimedef.GPUModeVFIO },
-			want:   []string{"m.docker.gpu"},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -333,6 +363,65 @@ func TestDockerValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestGPUValidate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		gpu    GPU
+		docker bool
+		want   []string
+	}{
+		{
+			name:   "accepts a GPU that reaches the Docker sidecar",
+			gpu:    GPU{Mode: runtimedef.GPUModeNVProxy, DockerCDI: true},
+			docker: true,
+		},
+		{
+			name: "accepts a VFIO GPU without Docker",
+			gpu:  GPU{Mode: runtimedef.GPUModeVFIO},
+		},
+		{
+			name: "needs a GPU mode",
+			gpu:  GPU{},
+			want: []string{"m.gpu.mode"},
+		},
+		{
+			name: "rejects Disabled as a mode",
+			gpu:  GPU{Mode: runtimedef.GPUModeDisabled},
+			want: []string{"m.gpu.mode"},
+		},
+		{
+			name: "rejects a Docker CDI spec without Docker",
+			gpu:  GPU{Mode: runtimedef.GPUModeHostDevice, DockerCDI: true},
+			want: []string{gpuDockerCDIField},
+		},
+		{
+			name:   "rejects a Docker CDI spec for a mode without NVIDIA device nodes",
+			gpu:    GPU{Mode: runtimedef.GPUModeVFIO, DockerCDI: true},
+			docker: true,
+			want:   []string{gpuDockerCDIField},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			manifest := &Manifest{APIVersion: APIVersion, GPU: &tc.gpu}
+			if tc.docker {
+				manifest.Docker = lazyDocker()
+			}
+
+			fields := lo.Map(manifest.Validate(field.NewPath("m")), func(err *field.Error, _ int) string { return err.Field })
+
+			assert.Equal(t, tc.want, nilIfEmpty(fields))
+		})
+	}
+}
+
+// gpuDockerCDIField is the field path GPU validation reports for the Docker
+// CDI switch.
+const gpuDockerCDIField = "m.gpu.dockerCdi"
 
 func hardwareDevice() *Device {
 	return &Device{

@@ -33,7 +33,6 @@ definition:
 docker:
   EphemeralStorage: 20Gi
   Image: docker:28-dind
-  Mode: Unprivileged
 dockerMode: Unprivileged
 homeVolume:
   effective: Filesystem
@@ -57,7 +56,7 @@ resolution:
     features:
     - mode: Unprivileged
       name: docker
-    fingerprint: c946138332d0fe06afe66f1906e626525a00bfc291fdeac1a5cf5a9675c25ac9
+    fingerprint: 1df8b4a2fc92fd573626e1bc061bdc2945f35e7941cd1eb2af1e1f7c8865c9b8
 resourcePlan:
   resources: {}
 runtimeClassName: sysbox-runc

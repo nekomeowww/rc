@@ -38,7 +38,7 @@ const ModuleName module.Name = "gpu-cdi"
 // NewModuleParams configures the GPU CDI Module.
 type NewModuleParams struct {
 	// Mode is the decided GPU mode of the devices the container receives,
-	// podmanifest.Docker.GPU.
+	// podmanifest.GPU.Mode with DockerCDI set.
 	Mode runtimedef.GPUMode
 	// OutputPath is where the spec is written. Empty means
 	// nvidia.DefaultOutputPath, where dockerd looks for CDI specs.

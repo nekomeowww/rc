@@ -43,7 +43,6 @@ const (
 	darwinHome             = "/Volumes/My Shared Files/home"
 	socketArgument         = "--socket"
 	stateDirectoryArgument = "--state-dir"
-	serveCommand           = "serve"
 )
 
 // Darwin is the node OS label used by macOS virtual-kubelet providers. The

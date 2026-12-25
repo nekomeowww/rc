@@ -31,6 +31,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/internal/models/dockerclaims"
 	"github.com/nekomeowww/rc/internal/models/gpuclaimtemplates"
@@ -114,12 +115,11 @@ func (ws *Workspace) SyncDataPlane(ctx context.Context, kube client.Client, live
 		socketDir = providerspiffe.DefaultSocketDir
 	}
 
-	resolved.DataPlane = &podspec.WorkspaceDataPlanePodConfig{
+	resolved.DataPlane = &dataplane.Intent{
 		SPIFFESocketDir:      socketDir,
 		SPIFFESocketFile:     providerspiffe.DefaultSocketFile,
 		GatewaySPIFFEID:      gatewayID,
 		PodCertificateSigner: strings.TrimSpace(dpCfg.PodCertificateSigner),
-		SPIFFEMode:           resolved.RuntimeDef.DecidedSPIFFEMode(),
 		EnableSSH:            raw.Spec.DataPlane.SSH != nil && raw.Spec.DataPlane.SSH.Enabled,
 	}
 	resolved.DataPlaneStatus = &workspacesv1alpha1.WorkspaceDataPlaneStatus{
@@ -154,7 +154,7 @@ func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 		return conditions.Block(workspaceobj.ReasonDockerUnavailable, "Docker is supported only on Linux Workspaces")
 	}
 
-	podCfg := workspaceobj.NewDockerPodConfig(dockerCfg, rtPlan, resolved.GPUPlan)
+	podCfg := workspaceobj.NewDockerPodConfig(dockerCfg)
 
 	switch {
 	case raw.Spec.Docker != nil && raw.Spec.Docker.Volume != nil:

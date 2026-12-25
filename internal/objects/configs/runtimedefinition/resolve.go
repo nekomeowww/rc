@@ -50,7 +50,12 @@ import (
 // Version 3: Device Pods run rc-kube run with the device Module instead of
 // serve-device (Pod Modules slice M4), so running Device Pods follow the
 // update policy and warm Device Pods of version 2 are recycled.
-const RendererVersion = 3
+//
+// Version 4: Feature renderers write the Pod Manifest and the Workspace
+// runtime container runs rc-kube run --container=rc-kube instead of serve
+// (Pod Modules slice M5), so running Workspace Pods follow the update policy
+// and warm Pods of version 3, which carry no runtime manifest, are recycled.
+const RendererVersion = 4
 
 // Rejection reasons.
 const (

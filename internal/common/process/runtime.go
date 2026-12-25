@@ -148,7 +148,7 @@ type HistoryPolicy struct {
 // removes them from its own environment before it starts any process.
 const ServiceEnvironmentPrefix = "RC_SERVICE_ENV_"
 
-// Service is the wire form of one resident process that rc-kube serve keeps
+// Service is the wire form of one resident process that the rc-kube runtime container keeps
 // running. It never contains a value read from a Secret.
 type Service struct {
 	Name             string   `json:"name"`
@@ -161,7 +161,8 @@ type Service struct {
 	EnvironmentFrom map[string]string `json:"environmentFrom,omitempty"`
 }
 
-// EncodeServices serializes services for one rc-kube serve argument.
+// EncodeServices serializes services for one argument of the rc-kube runtime
+// container.
 func EncodeServices(services []Service) (string, error) {
 	data, err := json.Marshal(services)
 	if err != nil {

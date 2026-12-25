@@ -21,7 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -38,70 +38,67 @@ import (
 	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
 
-// Supported `rc-kube serve` feature flag groups:
-//   - Supervisor (serve_supervisor.go): --socket, --health-listen, --state-dir, --transcript-scope, --stop-grace, --max-transcript-bytes
-//   - Runtime    (serve_runtime.go):    --initialize-actions, --services, --activation-file, --edit-session
-//   - DataPlane  (internal/datad/dataplane): --execd-listen, --data-plane-listen, --ssh-listen, --spiffe-socket, --spiffe-credential-dir, --gateway-spiffe-id, --data-plane-insecure
-//   - Modules:  --manifest (owns the DataPlane flags), --termination-message-path
-type serveOptions struct {
-	supervisor supervisorOptions
-	runtime    runtimeOptions
-	dataPlane  dataplane.Options
+// runtimeOptions are the flags of the core Modules of the runtime container
+// (rc-kube run --container=rc-kube). They are not Pod Manifest settings:
+// the manifest holds Feature entries, and these configure the Supervisor,
+// the health listener, and the per-Workspace steps that run before it.
+type runtimeOptions struct {
+	healthListen       string
+	stateDirectory     string
+	transcriptScope    string
+	stopGrace          time.Duration
+	maxTranscriptBytes int64
 
-	manifest               string
-	terminationMessagePath string
+	initializeActions string
+	encodedServices   string
+	activationFile    string
+	editSession       bool
 }
 
-func newServeCommand() *cobra.Command {
-	var opts serveOptions
+// runtimeFlagNames lists the flags of runtimeOptions, so rc-kube run can
+// reject them for the other containers.
+var runtimeFlagNames = []string{
+	"health-listen",
+	"state-dir",
+	"transcript-scope",
+	"stop-grace",
+	"max-transcript-bytes",
+	"initialize-actions",
+	"services",
+	processwire.ActivationFileFlag,
+	processwire.EditSessionFlag,
+}
 
-	command := &cobra.Command{
-		Use:   "serve",
-		Short: "Run the Workspace process supervisor",
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			return runServe(command, opts)
-		},
+func (o *runtimeOptions) addFlags(fs *pflag.FlagSet) {
+	fs.StringVar(&o.healthListen, "health-listen", "",
+		"Optional TCP address for the HTTP /healthz probe listener (for example :18080)")
+	fs.StringVar(&o.transcriptScope, "transcript-scope", "",
+		"Persistent target identity used to discard inherited transcript copies")
+	fs.StringVar(&o.stateDirectory, "state-dir", podlayout.Current().StateDirectory(),
+		"Persistent process state directory")
+	fs.DurationVar(&o.stopGrace, "stop-grace", 10*time.Second,
+		"Process stop grace period before forced tree termination")
+	fs.Int64Var(&o.maxTranscriptBytes, "max-transcript-bytes", 64<<20,
+		"Maximum durable bytes retained per process; zero disables")
+	fs.StringVar(&o.initializeActions, "initialize-actions", "",
+		"Lifecycle actions run in the runtime container before readiness")
+	fs.StringVar(&o.encodedServices, "services", "",
+		"Base64url-encoded resident services to keep running")
+	fs.StringVar(&o.activationFile, processwire.ActivationFileFlag, "",
+		"JSON runtime activation file whose scripts enva and new shells use")
+	fs.BoolVar(&o.editSession, processwire.EditSessionFlag, false,
+		"Snapshot the files of an environment edit session when it starts, for env propose")
+}
+
+// runRuntimeContainer runs the Modules of the runtime container: the
+// Supervisor and its core Modules, and the Data Plane Modules of the
+// manifest. The Supervisor serves the Module table on its own socket.
+func runRuntimeContainer(cmd *cobra.Command, opts runOptions, manifest *podmanifest.Manifest, args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("rc-kube run --%s=%s takes no arguments after --", podmanifest.ContainerFlag, podmanifest.RuntimeContainerName)
 	}
-	opts.addFlags(command.Flags())
 
-	return command
-}
-
-func (o *serveOptions) addFlags(flags *pflag.FlagSet) {
-	o.supervisor.addFlags(flags)
-	o.runtime.addFlags(flags)
-	o.dataPlane.AddFlags(flags)
-	flags.StringVar(&o.manifest, podmanifest.ManifestFlag, "",
-		"Base64url-encoded Pod Manifest; it is the only source of the Data Plane settings and cannot be combined with the Data Plane flags")
-	flags.StringVar(&o.terminationMessagePath, "termination-message-path", podmanifest.TerminationMessagePath,
-		"File the Module table is written to on every Module state change; nothing is written when the file does not exist")
-}
-
-// resolveManifest returns the Pod Manifest of --manifest, or the one the
-// legacy flags describe. The two never mix: there is no silent precedence.
-func (o *serveOptions) resolveManifest(flags *pflag.FlagSet) (*podmanifest.Manifest, error) {
-	if o.manifest == "" {
-		manifest := &podmanifest.Manifest{APIVersion: podmanifest.APIVersion}
-		o.dataPlane.AddToManifest(manifest)
-
-		return manifest, nil
-	}
-
-	if owned := dataplane.ChangedFlags(flags); len(owned) > 0 {
-		return nil, fmt.Errorf("--%s owns the Data Plane settings; remove %s", podmanifest.ManifestFlag, strings.Join(owned, ", "))
-	}
-
-	return podmanifest.Decode(o.manifest)
-}
-
-func runServe(command *cobra.Command, opts serveOptions) error {
 	err := ensureContainerInit()
-	if err != nil {
-		return err
-	}
-
-	manifest, err := opts.resolveManifest(command.Flags())
 	if err != nil {
 		return err
 	}
@@ -119,41 +116,43 @@ func runServe(command *cobra.Command, opts serveOptions) error {
 		return fmt.Errorf("mkdir all: %w", err)
 	}
 
-	runner, err := newServeRunner(opts, manifest, serveDependencies{
+	runner, err := newRuntimeRunner(opts, manifest, runtimeDependencies{
 		services: services,
-		stdout:   command.OutOrStdout(),
-		stderr:   command.ErrOrStderr(),
+		stdout:   cmd.OutOrStdout(),
+		stderr:   cmd.ErrOrStderr(),
 	})
 	if err != nil {
 		return err
 	}
 
-	return runner.Run(command.Context())
+	return runner.Run(cmd.Context())
 }
 
-// serveDependencies are the process-level inputs of the serve Modules.
-type serveDependencies struct {
+// runtimeDependencies are the process-level inputs of the runtime container
+// Modules.
+type runtimeDependencies struct {
 	services []processwire.Service
 	stdout   io.Writer
 	stderr   io.Writer
 }
 
-// newServeRunner builds the Module table of the runtime container and its
+// newRuntimeRunner builds the Module table of the runtime container and its
 // Runner. It starts nothing.
-func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serveDependencies) (*module.Runner, error) {
+func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runtimeDependencies) (*module.Runner, error) {
 	native := podlayout.Current()
 	activationDirectory := filepath.Join(native.Run, rcshell.ActivationDirectoryName)
+	runtime := opts.runtime
 
 	supervisorOptions := []rcsupervisor.Option{
 		rcsupervisor.WithRoots(native.Home, native.Workspace, native.Run),
-		rcsupervisor.WithMaxTranscriptBytes(opts.supervisor.maxTranscriptBytes),
+		rcsupervisor.WithMaxTranscriptBytes(runtime.maxTranscriptBytes),
 		rcsupervisor.WithServices(deps.services, deps.stderr),
 	}
-	if opts.runtime.activationFile != "" {
+	if runtime.activationFile != "" {
 		supervisorOptions = append(supervisorOptions, rcsupervisor.WithShellActivation(activationDirectory))
 	}
 
-	supervisor := rcsupervisor.New(opts.supervisor.stateDirectory, opts.supervisor.stopGrace, supervisorOptions...)
+	supervisor := rcsupervisor.New(runtime.stateDirectory, runtime.stopGrace, supervisorOptions...)
 
 	// runner is set before Run, which is the first caller of these closures.
 	var runner *module.Runner
@@ -181,14 +180,14 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 	}
 
 	// NOTICE: every Module here keeps the zero AfterRunning policy,
-	// FailureEndsRun: a failure after Running ends serve and the kubelet
-	// restarts the container, as rc-kube serve did before Modules. The Data
-	// Plane listeners are Feature Modules but keep it too, because they have
-	// no restart of their own; FailureReported is for Feature Modules that
-	// restart their daemon, such as Docker (slice M3).
+	// FailureEndsRun: a failure after Running ends the run and the kubelet
+	// restarts the container, as rc-kube did before Modules. The Data Plane
+	// listeners are Feature Modules but keep it too, because they have no
+	// restart of their own; FailureReported is for Feature Modules that
+	// restart their daemon, such as Docker.
 	//
 	// The table order is the start order wherever Requires leaves a choice.
-	// It keeps the order rc-kube serve had before Modules: activation, edit
+	// It keeps the order rc-kube had before Modules: activation, edit
 	// session baseline, initialize actions, the Data Plane identity, the
 	// Supervisor, the Data Plane listeners, and the health listener.
 	table := []module.Registration{
@@ -197,7 +196,7 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 			Container: podmanifest.RuntimeContainerName,
 			Core:      true,
 			Required:  true,
-			Enabled:   func(*podmanifest.Manifest) bool { return opts.runtime.activationFile != "" },
+			Enabled:   func(*podmanifest.Manifest) bool { return runtime.activationFile != "" },
 			New: func(module.Env) (module.Module, error) {
 				executableDir, err := resolveExecutableDir()
 				if err != nil {
@@ -205,7 +204,7 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 				}
 
 				return rcshell.NewModule()(rcshell.NewModuleParams{
-					ActivationFile: opts.runtime.activationFile,
+					ActivationFile: runtime.activationFile,
 					Directory:      activationDirectory,
 					RCPath:         executableDir,
 				})
@@ -216,7 +215,7 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 			Container: podmanifest.RuntimeContainerName,
 			Core:      true,
 			Required:  true,
-			Enabled:   func(*podmanifest.Manifest) bool { return opts.runtime.editSession },
+			Enabled:   func(*podmanifest.Manifest) bool { return runtime.editSession },
 			New: func(module.Env) (module.Module, error) {
 				return editsession.NewModule()(editsession.NewModuleParams{
 					Home:          native.Home,
@@ -231,11 +230,11 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 			Core:      true,
 			Required:  true,
 			// NOTICE: no start timeout. Initialize actions run user work of
-			// unknown length, and rc-kube serve never bounded them.
-			Enabled: func(*podmanifest.Manifest) bool { return opts.runtime.initializeActions != "" },
+			// unknown length, and rc-kube never bounded them.
+			Enabled: func(*podmanifest.Manifest) bool { return runtime.initializeActions != "" },
 			New: func(module.Env) (module.Module, error) {
 				return lifecycleactions.NewModule()(lifecycleactions.NewModuleParams{
-					EncodedActions: opts.runtime.initializeActions,
+					EncodedActions: runtime.initializeActions,
 					Stdout:         deps.stdout,
 					Stderr:         deps.stderr,
 				})
@@ -260,9 +259,9 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 			New: func(module.Env) (module.Module, error) {
 				return rcsupervisor.NewModule()(rcsupervisor.NewModuleParams{
 					Supervisor:      supervisor,
-					SocketPath:      opts.supervisor.socketPath,
-					StateDirectory:  opts.supervisor.stateDirectory,
-					TranscriptScope: opts.supervisor.transcriptScope,
+					SocketPath:      opts.socketPath,
+					StateDirectory:  runtime.stateDirectory,
+					TranscriptScope: runtime.transcriptScope,
 					Modules:         func() podmanifest.ModuleReport { return runner.Report() },
 				})
 			},
@@ -275,10 +274,10 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 			Container: podmanifest.RuntimeContainerName,
 			Core:      true,
 			Required:  true,
-			Enabled:   func(*podmanifest.Manifest) bool { return opts.supervisor.healthListen != "" },
+			Enabled:   func(*podmanifest.Manifest) bool { return runtime.healthListen != "" },
 			New: func(module.Env) (module.Module, error) {
 				return opsserver.NewModule()(opsserver.NewModuleParams{
-					Address: opts.supervisor.healthListen,
+					Address: runtime.healthListen,
 					Ready:   func() bool { return runner.Ready() },
 				})
 			},
@@ -290,7 +289,7 @@ func newServeRunner(opts serveOptions, manifest *podmanifest.Manifest, deps serv
 	runner, err = module.NewRunner(podmanifest.RuntimeContainerName, manifest, table,
 		module.WithTerminationMessagePath(opts.terminationMessagePath))
 	if err != nil {
-		return nil, fmt.Errorf("build the rc-kube serve Module table: %w", err)
+		return nil, fmt.Errorf("build the runtime container Module table: %w", err)
 	}
 
 	return runner, nil

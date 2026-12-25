@@ -38,9 +38,9 @@ const (
 	// users and agents can run "enva shell", "enva run", "enva list", and
 	// "enva status" directly from PATH.
 	EnvaName = "enva"
-	// InitVariable names an image program that starts rc-kube serve when the
-	// container starts it as PID 1. rc-kube runs it as
-	// "$RC_KUBE_INIT RC-KUBE serve ARGUMENTS...", where RC-KUBE is the path of
+	// InitVariable names an image program that starts the rc-kube runtime container when
+	// the container starts it as PID 1. rc-kube runs it as
+	// "$RC_KUBE_INIT RC-KUBE run ARGUMENTS...", where RC-KUBE is the path of
 	// the rc-kube to run. Without it, rc-kube starts itself under tini.
 	InitVariable = "RC_KUBE_INIT"
 	// installedMode lets every user run the copies but not change them.
@@ -148,7 +148,7 @@ func FindTini(executable string) (string, error) {
 
 	found, err := exec.LookPath(TiniName)
 	if err != nil {
-		return "", fmt.Errorf("rc-kube serve as PID 1 requires tini next to rc-kube or on PATH: %w", err)
+		return "", fmt.Errorf("rc-kube as PID 1 requires tini next to rc-kube or on PATH: %w", err)
 	}
 
 	return found, nil
@@ -170,12 +170,12 @@ func WithDirectoryInPath(pathList, directory string) string {
 	return directory + string(os.PathListSeparator) + pathList
 }
 
-// ImageServeWrapper returns the rc-kube script that an image puts on PATH to
-// start rc-kube serve under its own init system. Images built before rc-kube
+// ImageRuntimeWrapper returns the rc-kube script that an image puts on PATH to
+// start the rc-kube runtime container under its own init system. Images built before rc-kube
 // was injected did this through a script with the rc-kube name; such an image
 // keeps its own start sequence. It returns an empty string when the first
 // other rc-kube on PATH is not a script, or when there is none.
-func ImageServeWrapper(pathList, executable string) string {
+func ImageRuntimeWrapper(pathList, executable string) string {
 	self, selfErr := os.Stat(executable)
 
 	for _, directory := range filepath.SplitList(pathList) {

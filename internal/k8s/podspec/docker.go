@@ -2,9 +2,7 @@ package podspec
 
 import (
 	"errors"
-	"fmt"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -12,9 +10,9 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/docker"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
-	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
 const (
@@ -27,14 +25,11 @@ const (
 	DockerMountContainerName = "mount-docker-data"
 	// DockerSocketDir is the guest tmpfs directory shared between dockerd and
 	// the Workspace runtime container.
-	DockerSocketDir = "/run/rc/docker"
-	// DockerSocketPath is the Unix domain socket dockerd listens on.
-	DockerSocketPath = DockerSocketDir + "/docker.sock"
-	// DockerUpstreamSocketPath is the internal Unix domain socket dockerd
-	// listens on when lazy socket activation is enabled.
-	DockerUpstreamSocketPath = DockerSocketDir + "/dockerd.sock"
+	DockerSocketDir = docker.SocketDir
+	// DockerSocketPath is the Docker socket the Workspace dials.
+	DockerSocketPath = docker.SocketPath
 	// DockerHostEnvValue is exported as DOCKER_HOST inside the Workspace.
-	DockerHostEnvValue = "unix://" + DockerSocketPath
+	DockerHostEnvValue = docker.HostEnvValue
 
 	// DockerDataVolumeName is the Pod volume name for /var/lib/docker storage.
 	DockerDataVolumeName = "rc-docker-data"
@@ -55,7 +50,9 @@ var (
 	dockerMaxMemory = resource.MustParse("4Gi")
 )
 
-// WorkspaceDockerPodConfig configures the per-Workspace DinD Native Sidecar.
+// WorkspaceDockerPodConfig configures the per-Workspace DinD Native Sidecar
+// of an enabled docker Feature. It holds no mode: the docker Feature of
+// WorkspacePodIntent.Features is the mode.
 //
 //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
 type WorkspaceDockerPodConfig struct {
@@ -66,12 +63,23 @@ type WorkspaceDockerPodConfig struct {
 	EphemeralStorage *resource.Quantity `json:",omitempty"`
 	BlockVolume      bool               `json:",omitempty"`
 	Lazy             bool               `json:",omitempty"`
-	// Mode is the decided Docker Feature mode. Unprivileged leaves the
-	// sidecar unprivileged; the other modes run it privileged.
-	Mode runtimedef.DockerMode `json:",omitempty"`
-	// GPU is the decided GPU mode of the devices the sidecar receives, or
-	// GPUModeUnset when it receives none. It turns the gpu-cdi Module on.
-	GPU runtimedef.GPUMode `json:",omitempty"`
+}
+
+// usesBlockVolume reports whether the data volume is a Block-mode PVC that
+// the mount-docker-data sidecar formats and mounts: a named claim with
+// BlockVolume set, or a generic ephemeral volume of a StorageClass.
+func (cfg *WorkspaceDockerPodConfig) usesBlockVolume() bool {
+	if !cfg.BlockVolume {
+		return false
+	}
+
+	return cfg.DataClaimName != "" || cfg.usesEphemeralClaim()
+}
+
+// usesEphemeralClaim reports whether the data volume is a generic ephemeral
+// volume of StorageClassName.
+func (cfg *WorkspaceDockerPodConfig) usesEphemeralClaim() bool {
+	return cfg.DataClaimName == "" && cfg.StorageClassName != "" && cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero()
 }
 
 // SplitDockerResources partitions a Workspace's total CPU and memory budget
@@ -153,20 +161,6 @@ func cloneResourceList(in corev1.ResourceList) corev1.ResourceList {
 
 func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent) error {
 	if osName == corev1.Linux {
-		if intent.Docker == nil {
-			return nil
-		}
-
-		switch intent.Docker.Mode {
-		case runtimedef.DockerModeUnprivileged, runtimedef.DockerModePrivileged, runtimedef.DockerModeUnsafePrivileged:
-		default:
-			return fmt.Errorf("docker sidecar needs a decided Docker mode, got %q", intent.Docker.Mode)
-		}
-
-		if intent.Docker.Mode == runtimedef.DockerModeUnprivileged && intent.Docker.BlockVolume {
-			return errors.New("unprivileged docker sidecar cannot use block-mode storage volumes")
-		}
-
 		return nil
 	}
 
@@ -216,21 +210,22 @@ type dockerSidecarAttachment struct {
 func buildDockerSidecarAttachment(
 	osName corev1.OSName,
 	intent WorkspacePodIntent,
+	rendered renderedFeatures,
 	homeDir string,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
-) (dockerSidecarAttachment, error) {
+) dockerSidecarAttachment {
 	usePodLevel := intent.PodLevelResources && osName == corev1.Linux
 	if intent.Docker == nil {
 		if usePodLevel {
 			return dockerSidecarAttachment{
 				runtimeResources: podresize.NonResizableResources(intent.Resources),
-			}, nil
+			}
 		}
 
 		return dockerSidecarAttachment{
 			runtimeResources: *intent.Resources.DeepCopy(),
-		}, nil
+		}
 	}
 
 	var runtimeResources, dockerResources corev1.ResourceRequirements
@@ -243,31 +238,29 @@ func buildDockerSidecarAttachment(
 		runtimeResources, dockerResources = SplitDockerResources(intent.Resources)
 	}
 
-	attachment, err := dockerSidecarWiring(
+	attachment := dockerSidecarWiring(
 		intent,
+		rendered,
 		homeDir,
 		dockerResources,
 		usePodLevel,
 		sharedMounts,
 		rcKubeMounts,
 	)
-	if err != nil {
-		return dockerSidecarAttachment{}, err
-	}
-
 	attachment.runtimeResources = runtimeResources
 
-	return attachment, nil
+	return attachment
 }
 
 func dockerSidecarWiring(
 	intent WorkspacePodIntent,
+	rendered renderedFeatures,
 	homeDir string,
 	dockerResources corev1.ResourceRequirements,
 	usePodLevel bool,
 	sharedMounts []corev1.VolumeMount,
 	rcKubeMounts []corev1.VolumeMount,
-) (dockerSidecarAttachment, error) {
+) dockerSidecarAttachment {
 	cfg := intent.Docker
 	socketSize := resource.NewQuantity(dockerSocketSizeBytes, resource.BinarySI)
 	// NOTICE: Kata microVMs back standard emptyDir with virtiofs, which does
@@ -281,10 +274,9 @@ func dockerSidecarWiring(
 		},
 	}
 
-	var (
-		dataVolume   corev1.Volume
-		useBlockMode bool
-	)
+	var dataVolume corev1.Volume
+
+	useBlockMode := cfg.usesBlockVolume()
 
 	switch {
 	case cfg.DataClaimName != "":
@@ -294,8 +286,7 @@ func dockerSidecarWiring(
 				ClaimName: cfg.DataClaimName,
 			},
 		}
-		useBlockMode = cfg.BlockVolume
-	case cfg.StorageClassName != "" && cfg.EphemeralStorage != nil && !cfg.EphemeralStorage.IsZero():
+	case cfg.usesEphemeralClaim():
 		sc := cfg.StorageClassName
 		pvcSpec := corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -312,7 +303,6 @@ func dockerSidecarWiring(
 			// falls back to vfs. Block mode attaches the volume via virtio-blk
 			// so the guest formats and mounts native ext4 for overlay2.
 			pvcSpec.VolumeMode = ptr.To(corev1.PersistentVolumeBlock)
-			useBlockMode = true
 		}
 
 		dataVolume = corev1.Volume{
@@ -382,120 +372,8 @@ func dockerSidecarWiring(
 	// through rc-kube run, so every mode has a Module host and a report).
 	sidecarMounts = append(sidecarMounts, slices.Clone(rcKubeMounts)...)
 
-	entry := &podmanifest.Docker{
-		Mode:   cfg.Mode,
-		Lazy:   cfg.Lazy,
-		Socket: DockerSocketPath,
-		GPU:    cfg.GPU,
-	}
-
-	var (
-		daemon       []string
-		startupProbe *corev1.Probe
-	)
-
-	if cfg.Lazy {
-		entry.DaemonSocket = DockerUpstreamSocketPath
-		entry.Group = AgentUserID
-
-		// WORKAROUND: Invoke `docker-init -- dockerd` directly instead of
-		// `dockerd-entrypoint.sh`. Inside a Kata microVM, dockerd-entrypoint.sh
-		// spends ~16s in shell dind/modprobe/iptables probes and also binds an
-		// unauthenticated tcp://0.0.0.0:2375 listener when DOCKER_TLS_CERTDIR is
-		// empty. Starting dockerd under docker-init (tini) preserves zombie
-		// reaping while cutting first-activation boot from ~18.5s to ~2.1s.
-		// Skipping the script also skips the cgroup v2 nesting step of its
-		// dind script, so the docker Module of rc-kube runs that step itself
-		// before it starts dockerd (see nestCgroup in
-		// internal/rckube/dockerd/cgroup.go).
-		// Remove when: dockerd-entrypoint.sh no longer adds seconds to the
-		// first activation in a Kata guest.
-		daemon = []string{
-			"docker-init",
-			"--",
-			"dockerd",
-			"--host=unix://" + DockerUpstreamSocketPath,
-			fmt.Sprintf("--group=%d", AgentUserID),
-		}
-
-		// NOTICE: Intentionally omit StartupProbe in lazy mode. Per Kubernetes
-		// KEP-753 (Native Sidecars), Kubelet blocks starting the main rc-kube
-		// container until every native sidecar's StartupProbe succeeds. Because
-		// the docker Module binds /run/rc/docker/docker.sock in milliseconds and
-		// only starts dockerd on the first client connection (and rc-kube never
-		// dials DOCKER_HOST at startup), omitting StartupProbe lets Kubelet
-		// start rc-kube immediately in parallel without waiting for a 1s
-		// Exec probe tick over CRI -> kata-agent.
-		// Reference: https://github.com/kubernetes/enhancements/tree/release-1.33/keps/sig-node/753-sidecar-containers#startup
-	} else {
-		// NOTICE: dockerd-entrypoint.sh is the ENTRYPOINT of the docker:dind
-		// images, which the sidecar ran before rc-kube run. Running it keeps
-		// the cgroup v2 nesting setup of its dind script in eager mode; the
-		// docker Module nests the cgroup before it, so the script then finds
-		// nothing left to move or enable.
-		// Reference: `docker image inspect docker:28-dind --format
-		// '{{json .Config.Entrypoint}}'` prints ["dockerd-entrypoint.sh"]
-		// (checked 2026-12-25).
-		daemon = []string{
-			"dockerd-entrypoint.sh",
-			"--host=" + DockerHostEnvValue,
-			fmt.Sprintf("--group=%d", AgentUserID),
-		}
-
-		startupProbe = &corev1.Probe{
-			Exec: &corev1.ExecAction{
-				Command: []string{
-					"docker",
-					"-H",
-					DockerHostEnvValue,
-					"info",
-				},
-			},
-			PeriodSeconds:    2,
-			TimeoutSeconds:   5,
-			FailureThreshold: 60,
-		}
-	}
-
-	if useBlockMode {
-		entry.DataRoot = dockerBlockDataRoot
-		entry.BlockVolume = true
-
-		daemon = append(daemon, "--data-root="+dockerBlockDataRoot)
-	}
-
-	if cfg.RegistryMirror != "" {
-		daemon = append(daemon, "--registry-mirror="+cfg.RegistryMirror)
-	}
-
-	encoded, err := podmanifest.Encode(&podmanifest.Manifest{
-		APIVersion: podmanifest.APIVersion,
-		Docker:     entry,
-	})
-	if err != nil {
-		return dockerSidecarAttachment{}, fmt.Errorf("render the Docker sidecar Pod Manifest: %w", err)
-	}
-
-	// TODO: the manifest holds only the Docker entry and no fingerprint
-	// until slice M5 renders one manifest for every container of the Pod.
 	command := []string{RCKubeExecutable, podmanifest.RunSubcommand}
-	args := slices.Concat([]string{
-		"--" + podmanifest.ContainerFlag + "=" + DockerContainerName,
-		"--" + podmanifest.ManifestFlag + "=" + encoded,
-		"--",
-	}, daemon)
-
-	sidecarSecurityContext := &corev1.SecurityContext{
-		RunAsNonRoot: ptr.To(false),
-		RunAsUser:    ptr.To[int64](0),
-		RunAsGroup:   ptr.To[int64](0),
-	}
-	if cfg.Mode != runtimedef.DockerModeUnprivileged {
-		// NOTICE: VM-isolated runtimes (such as Kata) run dockerd privileged
-		// inside the guest kernel; user-namespace runtimes (such as Sysbox)
-		// set Unprivileged=true and omit privileged: true.
-		sidecarSecurityContext.Privileged = ptr.To(true)
-	}
+	args := slices.Concat(rendered.manifestArgs(DockerContainerName), []string{"--"}, rendered.docker.Daemon)
 
 	restartAlways := corev1.ContainerRestartPolicyAlways
 	sidecar := corev1.Container{
@@ -513,8 +391,8 @@ func dockerSidecarWiring(
 		Resources:       dockerResources,
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
 		VolumeMounts:    sidecarMounts,
-		StartupProbe:    startupProbe,
-		SecurityContext: sidecarSecurityContext,
+		StartupProbe:    rendered.docker.StartupProbe,
+		SecurityContext: rendered.docker.SecurityContext,
 	}
 	// NOTICE: Attach ContainerResourceClaims to the DinD sidecar as well as the
 	// main runtime container so dockerd receives the same DRA-allocated GPU/CDI
@@ -541,36 +419,5 @@ func dockerSidecarWiring(
 			socketMount,
 		},
 		env: dockerEnv,
-	}, nil
-}
-
-// DecodeDockerManifest returns the Docker entry of the Pod Manifest a
-// rendered Docker sidecar runs with. It fails for a sidecar rendered without
-// rc-kube run.
-func DecodeDockerManifest(sidecar corev1.Container) (*podmanifest.Docker, error) {
-	prefix := "--" + podmanifest.ManifestFlag + "="
-
-	for _, arg := range sidecar.Args {
-		if arg == "--" {
-			break
-		}
-
-		encoded, ok := strings.CutPrefix(arg, prefix)
-		if !ok {
-			continue
-		}
-
-		manifest, err := podmanifest.Decode(encoded)
-		if err != nil {
-			return nil, err
-		}
-
-		if manifest.Docker == nil {
-			return nil, errors.New("the Docker sidecar Pod Manifest has no docker entry")
-		}
-
-		return manifest.Docker, nil
 	}
-
-	return nil, fmt.Errorf("container %s has no %s argument", sidecar.Name, prefix)
 }

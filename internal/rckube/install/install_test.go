@@ -116,11 +116,11 @@ func TestWithDirectoryInPath(t *testing.T) {
 	assert.Equal(t, "/opt/rc/bin", WithDirectoryInPath("", "/opt/rc/bin"))
 }
 
-func TestImageServeWrapper(t *testing.T) {
+func TestImageRuntimeWrapper(t *testing.T) {
 	t.Parallel()
 
 	if goruntime.GOOS == runtimeOSWindows {
-		t.Skip("only Linux images wrap rc-kube serve")
+		t.Skip("only Linux images wrap the rc-kube runtime container")
 	}
 
 	injected := t.TempDir()
@@ -132,7 +132,7 @@ func TestImageServeWrapper(t *testing.T) {
 	empty := t.TempDir()
 	separator := string(os.PathListSeparator)
 
-	assert.Equal(t, filepath.Join(script, "rc-kube"), ImageServeWrapper(strings.Join([]string{injected, empty, script, binary}, separator), executable), "keep the start sequence of an older image")
-	assert.Empty(t, ImageServeWrapper(strings.Join([]string{injected, binary, script}, separator), executable), "an rc-kube binary in the image is not a start sequence")
-	assert.Empty(t, ImageServeWrapper(strings.Join([]string{injected, empty}, separator), executable), "an image without rc-kube has no start sequence")
+	assert.Equal(t, filepath.Join(script, "rc-kube"), ImageRuntimeWrapper(strings.Join([]string{injected, empty, script, binary}, separator), executable), "keep the start sequence of an older image")
+	assert.Empty(t, ImageRuntimeWrapper(strings.Join([]string{injected, binary, script}, separator), executable), "an rc-kube binary in the image is not a start sequence")
+	assert.Empty(t, ImageRuntimeWrapper(strings.Join([]string{injected, empty}, separator), executable), "an image without rc-kube has no start sequence")
 }

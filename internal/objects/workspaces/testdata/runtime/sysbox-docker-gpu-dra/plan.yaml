@@ -26,9 +26,7 @@ definition:
     hostUsers: false
 docker:
   EphemeralStorage: 20Gi
-  GPU: HostDevice
   Image: docker:28-dind
-  Mode: Unprivileged
 dockerMode: Unprivileged
 homeVolume:
   effective: Filesystem
@@ -45,7 +43,7 @@ resolution:
       name: docker
     - mode: HostDevice
       name: gpu
-    fingerprint: 96e731936a639e77e0a72c92a40fe23186e906f5b9c90139d48a857adef9c07f
+    fingerprint: fb03dd32f8d87cc4bc88fea1f819cb0c3de1f6fa8f866222497d321f53661bc1
 resourcePlan:
   claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
   containerClaims:

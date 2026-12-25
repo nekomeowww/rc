@@ -20,11 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/nekomeowww/rc/internal/common/podmanifest"
-
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -45,6 +45,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	runtimedefinitionctrl "github.com/nekomeowww/rc/internal/controllers/configs/runtimedefinition"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
@@ -1728,7 +1729,18 @@ rollouts:
 			return res
 		}
 
-		newWarmPod := func(rcName string, hostUsers *bool, withDocker bool, dockerPrivileged bool, res corev1.ResourceRequirements) *corev1.Pod {
+		// newWarmPod returns a warm Pod whose Pod Manifest records the plan of
+		// resolved, as the pool renders it for a Workspace that resolves the
+		// same plan.
+		newWarmPod := func(resolved *workspaceobj.ResolvedWorkspace, rcName string, hostUsers *bool, withDocker bool, dockerPrivileged bool, res corev1.ResourceRequirements) *corev1.Pod {
+			// The default runtime decides UnsafePrivileged and Sysbox
+			// decides Unprivileged.
+			mode := runtimedef.DockerModeUnset
+			if withDocker {
+				mode = lo.Ternary(dockerPrivileged, runtimedef.DockerModeUnsafePrivileged, runtimedef.DockerModeUnprivileged)
+			}
+
+			args := warmManifestArgs(t, resolved.RuntimeDef.RuntimeFingerprint(), mode)
 			pod := &corev1.Pod{
 				Spec: corev1.PodSpec{
 					HostUsers: hostUsers,
@@ -1737,6 +1749,7 @@ rollouts:
 							Name:      workspaceobj.RuntimeContainerName,
 							Image:     testRunnerImage,
 							Resources: res,
+							Args:      args,
 						},
 					},
 				},
@@ -1753,13 +1766,6 @@ rollouts:
 					sc.Privileged = ptr.To(true)
 				}
 
-				// The default runtime decides UnsafePrivileged and Sysbox
-				// decides Unprivileged.
-				mode := runtimedef.DockerModeUnprivileged
-				if dockerPrivileged {
-					mode = runtimedef.DockerModeUnsafePrivileged
-				}
-
 				runtimeRes, dockerRes := podspec.SplitDockerResources(res)
 				pod.Spec.Containers[0].Resources = runtimeRes
 				pod.Spec.InitContainers = []corev1.Container{
@@ -1767,7 +1773,7 @@ rollouts:
 						Name:            podspec.DockerContainerName,
 						SecurityContext: sc,
 						Resources:       dockerRes,
-						Args:            dockerManifestArgs(t, mode),
+						Args:            append(slices.Clone(args), "--", "dockerd"),
 					},
 				}
 			}
@@ -1800,7 +1806,7 @@ rollouts:
 				},
 			}
 			resolved := newResolved(t, ws, cfg)
-			candidate := newWarmPod("", nil, true, true, baseResources)
+			candidate := newWarmPod(resolved, "", nil, true, true, baseResources)
 
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, baseResources))
 		})
@@ -1815,7 +1821,7 @@ rollouts:
 				},
 			}
 			resolved := newResolved(t, ws, cfg)
-			candidate := newWarmPod("", ptr.To(true), false, false, baseResources)
+			candidate := newWarmPod(resolved, "", ptr.To(true), false, false, baseResources)
 
 			assert.True(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, baseResources))
 		})
@@ -1831,10 +1837,10 @@ rollouts:
 			}
 			resolved := newResolved(t, ws, cfg)
 
-			kataCandidate := newWarmPod(testKataRuntimeClass, nil, false, false, baseResources)
+			kataCandidate := newWarmPod(resolved, testKataRuntimeClass, nil, false, false, baseResources)
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(kataCandidate, resolved, baseResources))
 
-			sysboxCandidate := newWarmPod(testSysboxRuntimeClass, ptr.To(false), false, false, baseResources)
+			sysboxCandidate := newWarmPod(resolved, testSysboxRuntimeClass, ptr.To(false), false, false, baseResources)
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(sysboxCandidate, resolved, baseResources))
 		})
 
@@ -1851,7 +1857,7 @@ rollouts:
 			resolved := newResolved(t, ws, cfg)
 
 			// Sysbox expects hostUsers=false; a Pod with hostUsers=nil must not match.
-			candidate := newWarmPod(testSysboxRuntimeClass, nil, false, false, baseResources)
+			candidate := newWarmPod(resolved, testSysboxRuntimeClass, nil, false, false, baseResources)
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, baseResources))
 		})
 
@@ -1869,7 +1875,7 @@ rollouts:
 			resolved := newResolved(t, ws, cfg)
 
 			// Sysbox requires unprivileged DinD; a privileged docker sidecar must not match.
-			privilegedCandidate := newWarmPod(testSysboxRuntimeClass, ptr.To(false), true, true, baseResources)
+			privilegedCandidate := newWarmPod(resolved, testSysboxRuntimeClass, ptr.To(false), true, true, baseResources)
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(privilegedCandidate, resolved, baseResources))
 		})
 
@@ -1886,7 +1892,7 @@ rollouts:
 			}
 			resolved := newResolved(t, ws, cfg)
 
-			candidate := newWarmPod(testSysboxRuntimeClass, ptr.To(false), true, false, baseResources)
+			candidate := newWarmPod(resolved, testSysboxRuntimeClass, ptr.To(false), true, false, baseResources)
 			assert.True(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, baseResources))
 			assert.False(t, workspaceobj.WarmPodMatchesWorkspace(candidate, resolved, biggerResources))
 		})
@@ -2178,14 +2184,22 @@ rollouts:
 
 // dockerManifestArgs returns the Pod Manifest argument a Docker sidecar of
 // mode is rendered with.
-func dockerManifestArgs(t *testing.T, mode runtimedef.DockerMode) []string {
+// warmManifestArgs returns the leading rc-kube run arguments of a warm Pod
+// container: a Pod Manifest with fingerprint and, unless mode is unset, a
+// Docker entry in mode.
+func warmManifestArgs(t *testing.T, fingerprint string, mode runtimedef.DockerMode) []string {
 	t.Helper()
 
-	encoded, err := podmanifest.Encode(&podmanifest.Manifest{
-		APIVersion: podmanifest.APIVersion,
-		Docker:     &podmanifest.Docker{Mode: mode, Socket: podspec.DockerSocketPath},
-	})
+	manifest := &podmanifest.Manifest{
+		APIVersion:  podmanifest.APIVersion,
+		Fingerprint: fingerprint,
+	}
+	if mode != runtimedef.DockerModeUnset {
+		manifest.Docker = &podmanifest.Docker{Mode: mode, Socket: podspec.DockerSocketPath}
+	}
+
+	encoded, err := podmanifest.Encode(manifest)
 	require.NoError(t, err)
 
-	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded, "--", "dockerd"}
+	return []string{"--" + podmanifest.ManifestFlag + "=" + encoded}
 }

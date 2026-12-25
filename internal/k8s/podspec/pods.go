@@ -10,7 +10,6 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/samber/lo"
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,12 +20,12 @@ import (
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/pkg/k8s/k8sutils"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/resourceclaim"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/needy"
-	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
 const (
@@ -60,7 +59,7 @@ const (
 	// envCommand runs the rc-kube env subcommands.
 	envCommand        = "env"
 	transcriptCommand = "transcript"
-	// HealthPort is the TCP port where Linux rc-kube serve exposes /healthz
+	// HealthPort is the TCP port where the Linux runtime container exposes /healthz
 	// for Kubelet HTTPGet StartupProbe and ReadinessProbe checks.
 	HealthPort = int32(18080)
 	// HealthPath is the HTTP path served by rc-kube's health listener.
@@ -281,7 +280,7 @@ type WorkspacePodIntent struct {
 	BeforeStop              []lifecycle.Action
 	// PriorityClassName is set only on the long-lived Workspace runtime Pod.
 	PriorityClassName string
-	// Services reach rc-kube serve as one argument. ServiceEnvironment holds
+	// Services reach rc-kube run as one argument. ServiceEnvironment holds
 	// the runtime container variables their Secret and ConfigMap values come
 	// from; both are part of the Pod, so a change takes a new runtime.
 	Services           []processwire.Service
@@ -296,13 +295,27 @@ type WorkspacePodIntent struct {
 	// NeedyImage, when set, installs needy into the runtime for a needy
 	// executor service.
 	NeedyImage string
-	// DataPlane, when non-nil, enables the E2B envd-compatible Data Plane
-	// listener on the runtime container.
-	DataPlane *WorkspaceDataPlanePodConfig
-	// Docker, when non-nil, adds a Docker-in-Docker Native Sidecar and exports
-	// DOCKER_HOST to the runtime container and lifecycle initializers.
+	// Features are the Features the resolver enabled
+	// (status.runtime.features). The renderer of each one under features/
+	// writes its Pod changes and its Pod Manifest entry in the Feature's
+	// mode. An enabled Feature needs its config below, and a config needs
+	// its enabled Feature.
+	Features []runtimedef.EnabledFeature
+	// RuntimeFingerprint is the Resolved Runtime fingerprint
+	// (status.runtime.fingerprint) the Pod Manifest records. It is empty
+	// without a Resolved Runtime.
+	RuntimeFingerprint string
+	// DataPlane configures the in-Pod Data Plane listeners of the dataPlane
+	// Feature on the runtime container.
+	DataPlane *dataplane.Intent
+	// Docker configures the Docker-in-Docker Native Sidecar of the docker
+	// Feature, which exports DOCKER_HOST to the runtime container and
+	// lifecycle initializers.
 	Docker *WorkspaceDockerPodConfig
-	// ActivationFile is the runtime activation file that rc-kube serve
+	// GPUClaim says the GPU of the gpu Feature reaches the Pod as a DRA
+	// claim in ContainerResourceClaims, not as extended resources.
+	GPUClaim bool
+	// ActivationFile is the runtime activation file that rc-kube run
 	// reads, mounted through AdditionalVolumes. Empty activates nothing.
 	ActivationFile string
 	// SeedHome copies the home of Image into the home volume before the
@@ -325,47 +338,11 @@ type WorkspacePodIntent struct {
 	DevicesSecretName string
 }
 
-// WorkspaceDataPlanePodConfig configures the in-Pod mTLS Data Plane listeners
-// (OpenSandbox execd on 44772, E2B envd on 49983, and optional SSH on 2222).
-type WorkspaceDataPlanePodConfig struct {
-	ExecdPort            int32
-	Port                 int32
-	SSHPort              int32
-	DisableExecd         bool
-	DisableEnvd          bool
-	EnableSSH            bool
-	SPIFFESocketDir      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
-	SPIFFESocketFile     string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
-	GatewaySPIFFEID      string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
-	PodCertificateSigner string `json:",omitempty"` //nolint:tagliatelle // marshaled in Pod plan fingerprints using Go field names
-	// SPIFFEMode is the Data Plane Feature mode the resolver decided
-	// (status.runtime.features). It selects the SPIFFE CSI volume or the
-	// PodCertificate projection on Linux.
-	//
-	// NOTICE: it is left out of the Workspace Plan fingerprint because the
-	// Resolved Runtime fingerprint already covers the decided Features, and
-	// adding it would replace every running Data Plane Pod.
-	SPIFFEMode runtimedef.SPIFFEMode `json:"-"`
-	Insecure   bool
-}
-
 // DevicesVolumeName is the Pod volume name for hot-synced attached Device
 // manifests and scoped bearer tokens.
 const DevicesVolumeName = "rc-devices"
 
-const (
-	spiffeVolumeName                   = "spiffe-workload-api"
-	podCertificateKeyType              = "ECDSAP256"
-	podCertificateMaxExpirationSeconds = int32(86400)
-	spiffeTrustDomainLabelKey          = "spiffe.io/trust-domain"
-	execdPortName                      = "execd"
-	execdPort                          = int32(44772)
-	dataPlanePortName                  = "envd"
-	dataPlanePort                      = int32(49983)
-	sshPortName                        = "ssh"
-	sshPort                            = int32(2222)
-	devicesSecretMode                  = int32(0o440)
-)
+const devicesSecretMode = int32(0o440)
 
 // LXCFSVolumePrefix starts the name of every LXCFS volume in a Workspace Pod.
 const LXCFSVolumePrefix = "lxcfs-"
@@ -458,8 +435,13 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		return nil, err
 	}
 
+	rendered, err := runtime.renderFeatures(intent)
+	if err != nil {
+		return nil, err
+	}
+
 	if runtime.os == Darwin {
-		return runtime.darwinWorkspacePod(intent)
+		return runtime.darwinWorkspacePod(intent, rendered)
 	}
 
 	volumes, lxcfsMounts, usesHomeVolume, err := runtime.workspaceBaseVolumes(intent)
@@ -529,16 +511,14 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 
 	mounts = append(mounts, rcKubeMounts...)
 
-	dockerAttachment, err := buildDockerSidecarAttachment(
+	dockerAttachment := buildDockerSidecarAttachment(
 		runtime.os,
 		intent,
+		rendered,
 		runtime.MountPath(runtime.layout.home),
 		dockerSharedMounts,
 		rcKubeMounts,
 	)
-	if err != nil {
-		return nil, err
-	}
 
 	runtimeResources := dockerAttachment.runtimeResources
 	dockerEnv := dockerAttachment.env
@@ -592,18 +572,21 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		}}}
 	}
 
-	serveArgs := []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")}
+	runArgs := slices.Concat(
+		rendered.manifestArgs(runtimeContainerName),
+		[]string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
+	)
 	if runtime.os == corev1.Linux {
-		serveArgs = append(serveArgs, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
+		runArgs = append(runArgs, healthListenArgument, fmt.Sprintf(":%d", HealthPort))
 	}
 
-	serveArgs = append(serveArgs, runtimeFlags...)
+	runArgs = append(runArgs, runtimeFlags...)
 	if intent.TranscriptScope != "" {
-		serveArgs = append(serveArgs, "--transcript-scope", intent.TranscriptScope)
+		runArgs = append(runArgs, "--transcript-scope", intent.TranscriptScope)
 	}
 
 	if intent.ActivationFile != "" {
-		serveArgs = append(serveArgs, "--"+processwire.ActivationFileFlag, intent.ActivationFile)
+		runArgs = append(runArgs, "--"+processwire.ActivationFileFlag, intent.ActivationFile)
 	}
 
 	if len(intent.Services) > 0 {
@@ -612,17 +595,11 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			return nil, fmt.Errorf("encode Workspace services: %w", err)
 		}
 
-		serveArgs = append(serveArgs, servicesArgument, encoded)
+		runArgs = append(runArgs, servicesArgument, encoded)
 	}
 
-	dpPorts, dpArgs, dpVolumes, dpMounts, err := runtime.dataPlanePodWiring(intent.DataPlane)
-	if err != nil {
-		return nil, err
-	}
-
-	serveArgs = append(serveArgs, dpArgs...)
-	volumes = append(volumes, dpVolumes...)
-	mounts = append(mounts, dpMounts...)
+	volumes = append(volumes, rendered.dataPlane.Volumes...)
+	mounts = append(mounts, rendered.dataPlane.Mounts...)
 
 	devVolumes, devMounts := runtime.devicesPodWiring(intent.DevicesSecretName)
 	volumes = append(volumes, devVolumes...)
@@ -635,9 +612,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		Name:            runtimeContainerName,
 		Image:           intent.Image,
 		ImagePullPolicy: intent.ImagePullPolicy,
-		Command:         []string{runtime.layout.executable, serveCommand},
-		Args:            serveArgs,
-		Ports:           dpPorts,
+		Command:         []string{runtime.layout.executable, podmanifest.RunSubcommand},
+		Args:            runArgs,
+		Ports:           rendered.dataPlane.Ports,
 		Env:             runtimeEnv,
 		Resources:       runtimeResources,
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
@@ -773,177 +750,6 @@ func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {
 	}
 }
 
-func (runtime Runtime) dataPlanePodWiring(cfg *WorkspaceDataPlanePodConfig) (
-	[]corev1.ContainerPort, []string, []corev1.Volume, []corev1.VolumeMount, error,
-) {
-	if cfg == nil {
-		return nil, nil, nil, nil, nil
-	}
-
-	var (
-		ports   []corev1.ContainerPort
-		args    []string
-		volumes []corev1.Volume
-		mounts  []corev1.VolumeMount
-	)
-
-	if !cfg.DisableExecd {
-		ep := cfg.ExecdPort
-		if ep == 0 {
-			ep = execdPort
-		}
-
-		ports = append(ports, corev1.ContainerPort{
-			Name:          execdPortName,
-			ContainerPort: ep,
-			Protocol:      corev1.ProtocolTCP,
-		})
-		args = append(args, "--execd-listen", fmt.Sprintf(":%d", ep))
-	}
-
-	if !cfg.DisableEnvd {
-		port := cfg.Port
-		if port == 0 {
-			port = dataPlanePort
-		}
-
-		ports = append(ports, corev1.ContainerPort{
-			Name:          dataPlanePortName,
-			ContainerPort: port,
-			Protocol:      corev1.ProtocolTCP,
-		})
-		args = append(args, "--data-plane-listen", fmt.Sprintf(":%d", port))
-	}
-
-	if cfg.EnableSSH {
-		sp := cfg.SSHPort
-		if sp == 0 {
-			sp = sshPort
-		}
-
-		ports = append(ports, corev1.ContainerPort{
-			Name:          sshPortName,
-			ContainerPort: sp,
-			Protocol:      corev1.ProtocolTCP,
-		})
-		args = append(args, "--ssh-listen", fmt.Sprintf(":%d", sp))
-	}
-
-	if cfg.Insecure {
-		args = append(args, "--data-plane-insecure")
-	} else if cfg.GatewaySPIFFEID != "" && runtime.os == corev1.Linux {
-		vol, mount, spiffeArgs, err := dataPlaneSPIFFEWiring(cfg)
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-
-		volumes = append(volumes, vol)
-		mounts = append(mounts, mount)
-		args = append(args, spiffeArgs...)
-	}
-
-	return ports, args, volumes, mounts, nil
-}
-
-// dataPlaneSPIFFEWiring renders the Data Plane identity in the mode the
-// resolver decided: the SPIFFE CSI Workload API socket, or a PodCertificate
-// projection with its trust bundle. Manager configuration supplies only the
-// settings of that mode (socket directory, signer name), never the mode.
-func dataPlaneSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig) (
-	corev1.Volume, corev1.VolumeMount, []string, error,
-) {
-	socketDir := cfg.SPIFFESocketDir
-	if socketDir == "" {
-		socketDir = providerspiffe.DefaultSocketDir
-	}
-
-	mount := corev1.VolumeMount{
-		Name:      spiffeVolumeName,
-		MountPath: socketDir,
-		ReadOnly:  true,
-	}
-
-	switch cfg.SPIFFEMode {
-	case runtimedef.SPIFFEModePodCertificate:
-		vol, args, err := podCertificateSPIFFEWiring(cfg, socketDir)
-
-		return vol, mount, args, err
-	case runtimedef.SPIFFEModeCSI:
-		vol, args := csiSPIFFEWiring(cfg, socketDir)
-
-		return vol, mount, args, nil
-	default:
-		return corev1.Volume{}, corev1.VolumeMount{}, nil, fmt.Errorf("render data plane identity: unsupported SPIFFE mode %q", cfg.SPIFFEMode)
-	}
-}
-
-func podCertificateSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig, socketDir string) (corev1.Volume, []string, error) {
-	signer := strings.TrimSpace(cfg.PodCertificateSigner)
-	if signer == "" {
-		return corev1.Volume{}, nil, errors.New("render data plane identity: SPIFFE mode PodCertificate needs a PodCertificate signer (set --data-plane-pod-certificate-signer)")
-	}
-
-	gwID, err := spiffeid.FromString(strings.TrimSpace(cfg.GatewaySPIFFEID))
-	if err != nil {
-		return corev1.Volume{}, nil, fmt.Errorf("parse data plane gateway SPIFFE ID: %w", err)
-	}
-
-	trustDomain := gwID.TrustDomain().Name()
-	vol := corev1.Volume{
-		Name: spiffeVolumeName,
-		Projected: &corev1.ProjectedVolumeSource{
-			Sources: []corev1.VolumeProjection{
-				{
-					PodCertificate: &corev1.PodCertificateProjection{
-						SignerName:           signer,
-						KeyType:              podCertificateKeyType,
-						CredentialBundlePath: providerspiffe.CredentialBundleFile,
-						MaxExpirationSeconds: ptr.To(podCertificateMaxExpirationSeconds),
-					},
-				},
-				{
-					ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{
-						SignerName: ptr.To(signer),
-						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								spiffeTrustDomainLabelKey: trustDomain,
-							},
-						},
-						Path: trustDomain + providerspiffe.TrustBundleFileSuffix,
-					},
-				},
-			},
-		},
-	}
-	args := []string{
-		"--spiffe-credential-dir", socketDir,
-		"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
-	}
-
-	return vol, args, nil
-}
-
-func csiSPIFFEWiring(cfg *WorkspaceDataPlanePodConfig, socketDir string) (corev1.Volume, []string) {
-	socketFile := cfg.SPIFFESocketFile
-	if socketFile == "" {
-		socketFile = providerspiffe.DefaultSocketFile
-	}
-
-	vol := corev1.Volume{
-		Name: spiffeVolumeName,
-		CSI: &corev1.CSIVolumeSource{
-			Driver:   providerspiffe.CSIDriverName,
-			ReadOnly: ptr.To(true),
-		},
-	}
-	args := []string{
-		"--spiffe-socket", providerspiffe.SocketAddr(socketDir, socketFile),
-		"--gateway-spiffe-id", cfg.GatewaySPIFFEID,
-	}
-
-	return vol, args
-}
-
 func (runtime Runtime) devicesPodWiring(secretName string) ([]corev1.Volume, []corev1.VolumeMount) {
 	if secretName == "" {
 		return nil, nil
@@ -972,7 +778,7 @@ func (runtime Runtime) devicesPodWiring(secretName string) ([]corev1.Volume, []c
 	return []corev1.Volume{volume}, []corev1.VolumeMount{mount}
 }
 
-func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
+func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent, rendered renderedFeatures) (*corev1.Pod, error) {
 	if len(intent.Services) > 0 {
 		return nil, errors.New("darwin Workspace runtimes do not support services")
 	}
@@ -1009,6 +815,9 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 	quotedExec := shellescape.Quote(runtime.layout.executable)
 	quotedEndpoint := shellescape.Quote(runtime.layout.endpoint)
 	quotedStateDir := shellescape.Quote(stateDirectory)
+	runCommand := strings.Join(lo.Map(slices.Concat([]string{podmanifest.RunSubcommand}, rendered.manifestArgs(runtimeContainerName)), func(arg string, _ int) string {
+		return shellescape.Quote(arg)
+	}), " ")
 
 	startup := "set -eu\nmkdir -p " + shellescape.Quote(runtime.layout.run) + " " + quotedStateDir + "\n"
 	if len(actions) > 0 {
@@ -1020,7 +829,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent) (*corev1.Po
 		quotedExec,
 		socketArgument,
 		quotedEndpoint,
-		serveCommand,
+		runCommand,
 		stateDirectoryArgument,
 		quotedStateDir,
 		shellescape.Quote(logPath),
@@ -1089,6 +898,11 @@ type EditorPodIntent struct {
 
 // EnvironmentEditorPod compiles a final editor Pod for the target OS.
 func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod, error) {
+	manifestArgs, err := emptyManifestArgs()
+	if err != nil {
+		return nil, err
+	}
+
 	automount := false
 	volumes := []corev1.Volume{
 		{Name: homeVolumeName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: intent.HomeClaim}},
@@ -1118,8 +932,8 @@ func (runtime Runtime) EnvironmentEditorPod(intent EditorPodIntent) (*corev1.Pod
 		Env:             env,
 		Resources:       intent.Resources,
 		ResizePolicy:    DefaultResizePolicy(intent.ResizePolicy),
-		Command:         []string{runtime.layout.executable, serveCommand},
-		Args:            []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")},
+		Command:         []string{runtime.layout.executable, podmanifest.RunSubcommand},
+		Args:            slices.Concat(manifestArgs, []string{socketArgument, runtime.layout.endpoint, stateDirectoryArgument, runtime.join(runtime.layout.home, ".rc", "processes")}),
 		StartupProbe:    runtime.startupProbe(),
 		ReadinessProbe:  runtime.readinessProbe(),
 		VolumeMounts:    mounts,

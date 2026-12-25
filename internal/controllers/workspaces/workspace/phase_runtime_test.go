@@ -32,6 +32,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	execctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/exec"
@@ -228,8 +229,10 @@ func TestWindowsRuntime(t *testing.T) {
 		requirements.Len(pod.Spec.Containers, 1)
 		container := pod.Spec.Containers[0]
 		assertions.Empty(container.Command, "retain image entrypoint session initialization")
-		assertions.Equal([]string{testWindowsExecutable, "serve", "--socket", testWindowsEndpoint, "--state-dir", `C:\home\agent\.rc\processes`, "--transcript-scope", "workspace/workspace-uid", "--initialize-actions"}, container.Args[:9])
-		actions, err := lifecycle.Decode(container.Args[9])
+		assertions.Equal([]string{testWindowsExecutable, podmanifest.RunSubcommand, "--container=rc-kube"}, container.Args[:3])
+		assertions.True(strings.HasPrefix(container.Args[3], "--manifest="), "the runtime container receives the Pod Manifest")
+		assertions.Equal([]string{"--socket", testWindowsEndpoint, "--state-dir", `C:\home\agent\.rc\processes`, "--transcript-scope", "workspace/workspace-uid", "--initialize-actions"}, container.Args[4:11])
+		actions, err := lifecycle.Decode(container.Args[11])
 		requirements.NoError(err)
 		assertions.Equal([]lifecycle.Action{action}, actions)
 		assertions.Nil(container.SecurityContext)
@@ -483,12 +486,12 @@ func TestRCKubeInjection(t *testing.T) {
 			{
 				name: "Windows",
 				os:   corev1.Windows,
-				hash: "0170ce83a42634698c1e51d0143357acb1ce4db1522025ab9ce874281195f70e",
+				hash: "50700320d8cde7845a4ca1ad421f28624138259a3e242b3b0965921d4539a064",
 			},
 			{
 				name: "Darwin",
 				os:   podspec.Darwin,
-				hash: "1195a1ecd79b903ec994ff89e0fbd38ed7a0adb4fe9af79a36db41f9195029fb",
+				hash: "9873170de3df816aeea011d050bfdbc46a083e4dcd0521cb4e9a71fc1f7e969a",
 			},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -3273,9 +3276,9 @@ func TestReconcileWorkspaceDRA(t *testing.T) {
 			HostUsers:               ptr.To(false),
 			PodResourceClaims:       gpuPlan.PodClaims,
 			ContainerResourceClaims: gpuPlan.ContainerClaims,
+			Features:                []runtimedef.EnabledFeature{{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModeUnprivileged)}},
 			Docker: &podspec.WorkspaceDockerPodConfig{
 				Image: "docker:29-dind",
-				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)

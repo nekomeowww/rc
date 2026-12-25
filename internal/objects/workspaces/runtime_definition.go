@@ -86,6 +86,26 @@ type PlannedRuntimeDefinition struct {
 	DockerMode runtimedef.DockerMode
 }
 
+// EnabledFeatures returns the Features the resolver enabled, sorted by name,
+// or nil when the plan is nil or did not resolve.
+func (plan *PlannedRuntimeDefinition) EnabledFeatures() []runtimedef.EnabledFeature {
+	if plan == nil || plan.Resolution.Plan == nil {
+		return nil
+	}
+
+	return slices.Clone(plan.Resolution.Plan.Features)
+}
+
+// RuntimeFingerprint returns the Resolved Runtime fingerprint of the plan, or
+// "" when the plan is nil or did not resolve.
+func (plan *PlannedRuntimeDefinition) RuntimeFingerprint() string {
+	if plan == nil || plan.Resolution.Plan == nil {
+		return ""
+	}
+
+	return plan.Resolution.Plan.Fingerprint
+}
+
 // DecidedGPUMode returns the GPU Feature mode the resolver decided, or
 // GPUModeUnset when the plan enables no GPU Feature: the workload asks for no
 // GPU, runs outside Linux, or failed to resolve. A nil plan decides nothing.
@@ -97,19 +117,6 @@ func (plan *PlannedRuntimeDefinition) DecidedGPUMode() runtimedef.GPUMode {
 	mode, _ := plan.Resolution.Plan.FeatureMode(runtimedef.FeatureGPU)
 
 	return runtimedef.GPUMode(mode)
-}
-
-// DecidedSPIFFEMode returns the Data Plane Feature mode the resolver decided,
-// or "" when the plan enables no Data Plane Feature. A nil plan decides
-// nothing.
-func (plan *PlannedRuntimeDefinition) DecidedSPIFFEMode() runtimedef.SPIFFEMode {
-	if plan == nil {
-		return ""
-	}
-
-	mode, _ := plan.Resolution.Plan.FeatureMode(runtimedef.FeatureDataPlane)
-
-	return runtimedef.SPIFFEMode(mode)
 }
 
 func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDefinition) error {

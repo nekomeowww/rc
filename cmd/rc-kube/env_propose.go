@@ -64,7 +64,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "propose",
 		Short: "Propose an EnvSpec from the files this edit session changed",
-		Long: "Compare the files of this edit session with the baseline that rc-kube serve --edit-session took when " +
+		Long: "Compare the files of this edit session with the baseline that rc-kube run --container=rc-kube --edit-session took when " +
 			"it started, and propose how the current EnvSpec changes to stand for them: manifests that the toolchain " +
 			"detection of repositories recognizes become declarations, such as a pixi overlay from pixi.toml or the " +
 			"tools of a mise.toml, other changed text files become inline files, and the rest is listed as not " +
@@ -93,7 +93,7 @@ func newEnvProposeCommand(root string) *cobra.Command {
 
 			baseline, err := editsession.ReadRootSnapshot(baselineFile)
 			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube serve --%s",
+				return fmt.Errorf("the edit session has no baseline at %s: its editor Pod did not run rc-kube run --container=rc-kube --%s",
 					baselineFile, processwire.EditSessionFlag)
 			}
 

@@ -40,14 +40,13 @@ type runOptions struct {
 	manifest               string
 	socketPath             string
 	terminationMessagePath string
+	// runtime holds the core flags of the runtime container.
+	runtime runtimeOptions
 }
 
-// newRunCommand returns the rc-kube run subcommand: the entrypoint that runs
-// the Modules of one container from the Pod Manifest (design section 6).
-//
-// TODO: run serves the Docker sidecar and the Device container. The runtime
-// container keeps rc-kube serve until slice M5 switches its entrypoint to run
-// and deletes serve.
+// newRunCommand returns the rc-kube run subcommand: the entrypoint of every
+// container that runs rc-kube, which runs the Modules of one container from
+// the Pod Manifest (design section 6).
 func newRunCommand() *cobra.Command {
 	var opts runOptions
 
@@ -56,6 +55,12 @@ func newRunCommand() *cobra.Command {
 		Short: "Run the Modules of one container from the Pod Manifest",
 		Long: `Run the Modules that the Pod Manifest turns on for --container, and serve
 their table to rc-kube modules on the local endpoint.
+
+For --container=rc-kube, the Workspace runtime container, rc-kube runs the
+process Supervisor on --socket with its core Modules (shell activation, the
+edit session baseline, initialize actions, and the health listener), and the
+Data Plane listeners of the manifest. Only this container takes the
+Supervisor and runtime flags.
 
 For --container=docker, the arguments after "--" are the dockerd command
 line. The docker Module checks the decided Docker mode, runs dockerd (at once,
@@ -74,9 +79,12 @@ The command exits non-zero when a Module cannot start.`,
 
 	cmd.Flags().StringVar(&opts.container, podmanifest.ContainerFlag, "", "Pod container whose Modules run")
 	cmd.Flags().StringVar(&opts.manifest, podmanifest.ManifestFlag, "", "Base64url-encoded Pod Manifest")
-	cmd.Flags().StringVar(&opts.socketPath, "socket", podlayout.Current().Endpoint, "Local Unix socket that serves the Module table")
+	cmd.Flags().StringVar(&opts.socketPath, "socket", podlayout.Current().Endpoint,
+		"Local Unix socket or Windows named pipe that serves the Module table, and the Supervisor of --container=rc-kube")
 	cmd.Flags().StringVar(&opts.terminationMessagePath, "termination-message-path", podmanifest.TerminationMessagePath,
 		"File the Module table is written to on every Module state change; nothing is written when the file does not exist")
+
+	opts.runtime.addFlags(cmd.Flags())
 
 	_ = cmd.MarkFlagRequired(podmanifest.ContainerFlag)
 	_ = cmd.MarkFlagRequired(podmanifest.ManifestFlag)
@@ -88,6 +96,16 @@ func runModulesOf(cmd *cobra.Command, opts runOptions, args []string) error {
 	manifest, err := podmanifest.Decode(opts.manifest)
 	if err != nil {
 		return err
+	}
+
+	if opts.container == podmanifest.RuntimeContainerName {
+		return runRuntimeContainer(cmd, opts, manifest, args)
+	}
+
+	for _, name := range runtimeFlagNames {
+		if cmd.Flags().Changed(name) {
+			return fmt.Errorf("--%s configures the runtime container; only --%s=%s takes it", name, podmanifest.ContainerFlag, podmanifest.RuntimeContainerName)
+		}
 	}
 
 	var (
@@ -114,9 +132,9 @@ func runModulesOf(cmd *cobra.Command, opts runOptions, args []string) error {
 		// image hooks of ensureContainerInit.
 		initContainer = ensureContainerInit
 	default:
-		return fmt.Errorf("rc-kube run serves only --%s=%s or --%s=%s; rc-kube serve runs the runtime container",
-			podmanifest.ContainerFlag, podmanifest.DockerContainerName,
-			podmanifest.ContainerFlag, podmanifest.DeviceContainerName)
+		return fmt.Errorf("rc-kube run serves only --%[1]s=%[2]s, --%[1]s=%[3]s, or --%[1]s=%[4]s",
+			podmanifest.ContainerFlag, podmanifest.RuntimeContainerName,
+			podmanifest.DockerContainerName, podmanifest.DeviceContainerName)
 	}
 
 	if err != nil {
@@ -173,11 +191,11 @@ func newDockerRunner(manifest *podmanifest.Manifest, daemon []string, deps docke
 			Name:      gpucdi.ModuleName,
 			Container: podmanifest.DockerContainerName,
 			Enabled: func(m *podmanifest.Manifest) bool {
-				return m.Docker != nil && m.Docker.GPU != ""
+				return m.Docker != nil && m.GPU != nil && m.GPU.DockerCDI
 			},
 			New: func(env module.Env) (module.Module, error) {
 				return gpucdi.NewModule()(gpucdi.NewModuleParams{
-					Mode:       env.Manifest.Docker.GPU,
+					Mode:       env.Manifest.GPU.Mode,
 					OutputPath: deps.cdiOutputPath,
 				})
 			},

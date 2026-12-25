@@ -127,7 +127,12 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 		HostUsers:         plan.HostUsers,
 		LXCFSDir:          lo.Ternary(plan.UseLXCFS, cfg.Effective.Runtime.LXCFSDir, ""),
 		RCKubeImage:       cfg.RCKubeImage().ToValue(),
-		Docker:            dockerPodCfg,
+		// The pool's plan decides the Features and the fingerprint, so the
+		// warm Pod's Pod Manifest equals the one of a Workspace that claims
+		// it (both keys match in WarmRuntimeHash).
+		Features:           plan.EnabledFeatures(),
+		RuntimeFingerprint: plan.RuntimeFingerprint(),
+		Docker:             dockerPodCfg,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build warm pool Pod: %w", err)

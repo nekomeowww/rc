@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: fb2a798cf8fb8cdea20cada3d6a095297f4b4679f21ff9df1b2dc7153b1966ce
+    workspaces.rc.ayaka.io/plan-fingerprint: 3e71954450573ad8e7ccd85689188bd2088c1b1ef2d4a2a84d8d32d22692f8cd
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -10,6 +10,8 @@ spec:
   automountServiceAccountToken: true
   containers:
   - args:
+    - --container=rc-kube
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjkwODBlY2M2MGNkNzYyZDA5MWQwOWZmMThlODk0NjdiYWRiOWMzNTM5ZWZlYWZjZTVhMWYyNjE2YTM1MzZhYzAifQ
     - --socket
     - /run/rc/rc-kube.sock
     - --state-dir
@@ -20,7 +22,7 @@ spec:
     - workspace/00000000-0000-0000-0000-000000000001
     command:
     - /opt/rc/bin/rc-kube
-    - serve
+    - run
     image: registry.example.com/rc/runner:golden
     name: rc-kube
     readinessProbe:

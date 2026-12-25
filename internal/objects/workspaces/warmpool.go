@@ -26,6 +26,7 @@ import (
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/podresize"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
@@ -77,7 +78,7 @@ func BuildWarmPoolDockerResources(
 		return nil, nil
 	}
 
-	dockerPodCfg := NewDockerPodConfig(dockerCfg, rtPlan, PlannedWorkspaceGPU{})
+	dockerPodCfg := NewDockerPodConfig(dockerCfg)
 
 	var dockerPVC *corev1.PersistentVolumeClaim
 
@@ -302,13 +303,22 @@ func WarmPodMatchesWorkspace(
 		return false
 	}
 
+	// The Pod Manifest of a warm Pod records the plan it was rendered from:
+	// its fingerprint covers the decided Features, so an equal fingerprint
+	// means the warm Pod's Modules run in the Workspace's modes. A warm Pod
+	// rendered before the manager rendered a manifest is not claimed.
+	manifest, err := podspec.DecodeManifest(candidate, podmanifest.RuntimeContainerName)
+	if err != nil || manifest.Fingerprint != resolved.RuntimeDef.RuntimeFingerprint() {
+		return false
+	}
+
 	wantDocker := resolved.ManagerConfig.DockerEnabled().ToValue()
 	dockerIdx := slices.IndexFunc(candidate.Spec.InitContainers, func(c corev1.Container) bool {
 		return c.Name == podspec.DockerContainerName
 	})
 	hasDocker := dockerIdx >= 0
 
-	if wantDocker != hasDocker {
+	if wantDocker != hasDocker || wantDocker != (manifest.Docker != nil) {
 		return false
 	}
 
@@ -317,16 +327,7 @@ func WarmPodMatchesWorkspace(
 		gotPrivileged := sidecar.SecurityContext != nil && ptr.Deref(sidecar.SecurityContext.Privileged, false)
 		wantPrivileged := resolved.RuntimeDef.DockerMode != runtimedef.DockerModeUnprivileged
 
-		if wantPrivileged != gotPrivileged {
-			return false
-		}
-
-		// Privileged and UnsafePrivileged render the same security context,
-		// so the Docker mode the warm Pod's docker Module probes decides. A
-		// warm Pod rendered before the Docker Module has no manifest and is
-		// not claimed.
-		entry, err := podspec.DecodeDockerManifest(sidecar)
-		if err != nil || entry.Mode != resolved.RuntimeDef.DockerMode {
+		if wantPrivileged != gotPrivileged || manifest.Docker.Mode != resolved.RuntimeDef.DockerMode {
 			return false
 		}
 	}

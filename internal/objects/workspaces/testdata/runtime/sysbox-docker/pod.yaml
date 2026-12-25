@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: 17c109dc8c5fdef85a495067d96c96d1d92adac51e09c374c476a46b7dd82494
+    workspaces.rc.ayaka.io/plan-fingerprint: 42d553fe402108ac4fcdb1b3396ce98f4b7bda121e44d736dd003f492c6790a1
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -10,6 +10,8 @@ spec:
   automountServiceAccountToken: true
   containers:
   - args:
+    - --container=rc-kube
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImEzN2QxZjQ3N2Q4NWI4NjdlOTk1YTk0NzkyZjllN2M2MGEyYTQxNTU3NjE1MDY3MzExOGFkZDRhNjg4MjczODEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
     - --socket
     - /run/rc/rc-kube.sock
     - --state-dir
@@ -20,7 +22,7 @@ spec:
     - workspace/00000000-0000-0000-0000-000000000001
     command:
     - /opt/rc/bin/rc-kube
-    - serve
+    - run
     env:
     - name: DOCKER_HOST
       value: unix:///run/rc/docker/docker.sock
@@ -80,7 +82,7 @@ spec:
   initContainers:
   - args:
     - --container=docker
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImEzN2QxZjQ3N2Q4NWI4NjdlOTk1YTk0NzkyZjllN2M2MGEyYTQxNTU3NjE1MDY3MzExOGFkZDRhNjg4MjczODEiLCJkb2NrZXIiOnsibW9kZSI6IlVucHJpdmlsZWdlZCIsInNvY2tldCI6Ii9ydW4vcmMvZG9ja2VyL2RvY2tlci5zb2NrIn19
     - --
     - dockerd-entrypoint.sh
     - --host=unix:///run/rc/docker/docker.sock

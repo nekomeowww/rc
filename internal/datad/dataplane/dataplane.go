@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package dataplane builds the Pod-side Data Plane Modules of rc-kube serve:
-// the SPIFFE identity (dataplane-identity) and the OpenSandbox execd, E2B
-// envd, and SSH listeners that serve the rc-kube Supervisor over mTLS. It
-// also owns the legacy serve flags that configure them.
+// Package dataplane builds the Pod-side Data Plane Modules of the runtime
+// container: the SPIFFE identity (dataplane-identity) and the OpenSandbox
+// execd, E2B envd, and SSH listeners that serve the rc-kube Supervisor over
+// mTLS. The Data Plane entry of the Pod Manifest configures them.
 package dataplane
 
 import (
@@ -28,7 +28,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/nekomeowww/rc/internal/common/podlayout"
@@ -54,98 +53,6 @@ const (
 // Workload API socket.
 const workloadAPITimeout = 30 * time.Second
 
-// flagNames lists the legacy serve flags the Pod Manifest's Data Plane entry
-// owns.
-var flagNames = []string{
-	"execd-listen",
-	"data-plane-listen",
-	"ssh-listen",
-	"spiffe-socket",
-	"spiffe-credential-dir",
-	"gateway-spiffe-id",
-	"data-plane-insecure",
-}
-
-// Options holds the legacy rc-kube serve flags of the in-Pod mTLS Data Plane
-// listeners (OpenSandbox execd, E2B envd, and SSH) and of their SPIFFE
-// Workload API or SPIFFE Filesystem Delivery identity.
-type Options struct {
-	execdListen         string
-	dataPlaneListen     string
-	sshListen           string
-	spiffeSocket        string
-	spiffeCredentialDir string
-	gatewayID           string
-	insecure            bool
-}
-
-// AddFlags binds the Data Plane flags of rc-kube serve to o.
-func (o *Options) AddFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&o.execdListen, "execd-listen", "",
-		"Optional TCP address for the OpenSandbox execd Data Plane (for example :44772)")
-	fs.StringVar(&o.dataPlaneListen, "data-plane-listen", "",
-		"Optional TCP address for the E2B envd-compatible Data Plane (for example :49983)")
-	fs.StringVar(&o.sshListen, "ssh-listen", "",
-		"Optional TCP address for the mTLS SSH Data Plane (for example :2222)")
-	fs.StringVar(&o.spiffeSocket, "spiffe-socket", providerspiffe.DefaultSocketAddr,
-		"SPIFFE Workload API socket URI for Data Plane mTLS")
-	fs.StringVar(&o.spiffeCredentialDir, "spiffe-credential-dir", "",
-		"Directory containing SPIFFE Filesystem Delivery credentials (credential-bundle.private-key.x509.pem and *.spiffe-trust-bundle.x509.pem); overrides --spiffe-socket when set")
-	fs.StringVar(&o.gatewayID, "gateway-spiffe-id", "",
-		"Expected SPIFFE ID of the Data Plane Gateway allowed to connect over mTLS")
-	fs.BoolVar(&o.insecure, "data-plane-insecure", false,
-		"Serve the Workspace Data Plane without mTLS (for local testing or exec bridges only)")
-}
-
-// ChangedFlags returns the Data Plane flags set on fs, in flag order. The
-// Pod Manifest owns them, so rc-kube serve rejects them next to --manifest.
-func ChangedFlags(fs *pflag.FlagSet) []string {
-	var changed []string
-
-	for _, name := range flagNames {
-		if fs.Changed(name) {
-			changed = append(changed, "--"+name)
-		}
-	}
-
-	return changed
-}
-
-// AddToManifest writes the Data Plane the flags describe into m, the way
-// rc-kube serve ran it before the Pod Manifest: no listener means no Data
-// Plane, --data-plane-insecure drops the identity, and a credential
-// directory selects mode PodCertificate over the Workload API socket.
-func (o *Options) AddToManifest(m *podmanifest.Manifest) {
-	if o.execdListen == "" && o.dataPlaneListen == "" && o.sshListen == "" {
-		return
-	}
-
-	dataPlane := &podmanifest.DataPlane{
-		ExecdListen: o.execdListen,
-		EnvdListen:  o.dataPlaneListen,
-		SSHListen:   o.sshListen,
-	}
-	m.DataPlane = dataPlane
-
-	if o.insecure {
-		m.Development = &podmanifest.Development{InsecureDataPlane: true}
-
-		return
-	}
-
-	dataPlane.GatewayID = o.gatewayID
-
-	if credentialDir := strings.TrimSpace(o.spiffeCredentialDir); credentialDir != "" {
-		dataPlane.Mode = runtimedef.SPIFFEModePodCertificate
-		dataPlane.CredentialDir = credentialDir
-
-		return
-	}
-
-	dataPlane.Mode = runtimedef.SPIFFEModeCSI
-	dataPlane.SPIFFESocket = o.spiffeSocket
-}
-
 // NewIdentityModuleParams configures the Data Plane identity Module.
 type NewIdentityModuleParams struct {
 	Config *podmanifest.DataPlane
@@ -156,9 +63,9 @@ type NewIdentityModuleParams struct {
 //
 // TODO: probe the Workload API socket or the credential files (design
 // section 4, ProbeSPIFFESocket and ProbeSPIFFEPodCertificate) before Start.
-// Today Start waits up to 30 seconds for the socket instead, as rc-kube serve
-// did; adding the Probe makes a missing socket fail at once, which needs the
-// manager to render the manifest first (slice M5).
+// Today Start waits up to 30 seconds for the socket instead, as rc-kube did
+// before Modules. The manager renders the manifest since slice M5, so the
+// Probe can make a missing socket fail at once; it is a separate slice.
 type IdentityModule struct {
 	config *podmanifest.DataPlane
 
@@ -186,7 +93,7 @@ func (m *IdentityModule) Name() module.Name { return IdentityModuleName }
 func (m *IdentityModule) Start(ctx context.Context) error {
 	parsedID, err := spiffeid.FromString(strings.TrimSpace(m.config.GatewayID))
 	if err != nil {
-		return fmt.Errorf("parse --gateway-spiffe-id: %w", err)
+		return fmt.Errorf("parse the Data Plane gateway SPIFFE ID: %w", err)
 	}
 
 	var source providerspiffe.X509Source

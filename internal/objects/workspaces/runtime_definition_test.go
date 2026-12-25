@@ -37,6 +37,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
@@ -492,46 +493,50 @@ func TestRuntimeResolutionGolden(t *testing.T) {
 			require.NoError(t, err)
 			assertRuntimeGolden(t, podPath, podYAML)
 
-			assertDockerManifestMatchesFeatures(t, plan.Resolution.Runtime, pod)
+			assertManifestMatchesFeatures(t, plan.Resolution.Runtime, pod)
 		})
 	}
 
 	assert.NotZero(t, cases, "testdata/runtime must contain golden cases")
 }
 
-// assertDockerManifestMatchesFeatures checks that the Docker entry of the Pod
-// Manifest says what status.runtime.features says: a docker Feature renders a
-// Docker sidecar whose entry runs in the Feature's mode, and the entry asks
-// for GPU CDI in the gpu Feature's mode only when the GPU reaches the sidecar
-// through a DRA claim.
-func assertDockerManifestMatchesFeatures(t *testing.T, runtime *runtimedef.ResolvedRuntime, pod *corev1.Pod) {
+// assertManifestMatchesFeatures checks section 7 of the Pod Modules design on
+// a rendered Pod: the Pod Manifest of the runtime container has exactly one
+// entry per Feature of status.runtime.features, in the Feature's mode, and
+// records the Resolved Runtime fingerprint; a docker Feature renders a Docker
+// sidecar with the same manifest; and the GPU entry asks for a CDI spec only
+// when the GPU reaches the sidecar through a DRA claim.
+func assertManifestMatchesFeatures(t *testing.T, runtime *runtimedef.ResolvedRuntime, pod *corev1.Pod) {
 	t.Helper()
 
-	var features []runtimedef.EnabledFeature
+	var (
+		features    []runtimedef.EnabledFeature
+		fingerprint string
+	)
+
 	if runtime != nil {
-		features = runtime.Features
+		features, fingerprint = runtime.Features, runtime.Fingerprint
 	}
 
-	docker, hasDocker := lo.Find(features, func(f runtimedef.EnabledFeature) bool { return f.Name == runtimedef.FeatureDocker })
-	gpu, hasGPU := lo.Find(features, func(f runtimedef.EnabledFeature) bool { return f.Name == runtimedef.FeatureGPU })
+	manifest, err := podspec.DecodeManifest(pod, podmanifest.RuntimeContainerName)
+	require.NoError(t, err)
+	assert.Equal(t, features, manifest.EnabledFeatures(), "manifest entries and status.runtime.features must match one to one")
+	assert.Equal(t, fingerprint, manifest.Fingerprint)
 
 	sidecar, hasSidecar := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == podspec.DockerContainerName })
-	require.Equal(t, hasDocker, hasSidecar, "a docker Feature and a Docker sidecar must come together")
+	require.Equal(t, manifest.Docker != nil, hasSidecar, "a docker Feature and a Docker sidecar must come together")
 
-	if !hasDocker {
+	if !hasSidecar {
 		return
 	}
 
-	entry, err := podspec.DecodeDockerManifest(sidecar)
+	sidecarManifest, err := podspec.DecodeManifest(pod, podspec.DockerContainerName)
 	require.NoError(t, err)
-	require.NotNil(t, entry, "the Docker sidecar must carry a Pod Manifest Docker entry")
-	assert.Equal(t, docker.Mode, string(entry.Mode))
+	assert.Equal(t, manifest, sidecarManifest, "every rc-kube container gets the same Pod Manifest")
 
-	sidecarClaims := len(sidecar.Resources.Claims) > 0
-	if hasGPU && sidecarClaims {
-		assert.Equal(t, gpu.Mode, string(entry.GPU))
-	} else {
-		assert.Empty(t, entry.GPU, "the Docker entry must not ask for GPU CDI without a GPU claim on the sidecar")
+	if manifest.GPU != nil {
+		assert.Equal(t, len(sidecar.Resources.Claims) > 0, manifest.GPU.DockerCDI,
+			"the GPU entry asks for a CDI spec exactly when a claim reaches the sidecar")
 	}
 }
 
@@ -585,7 +590,7 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 
 	if cfg.DockerEnabled().ToValue() {
 		defaultSize := cfg.Docker.DefaultStorage.DeepCopy()
-		resolved.Docker = NewDockerPodConfig(cfg.Docker, rtPlan, resolved.GPUPlan)
+		resolved.Docker = NewDockerPodConfig(cfg.Docker)
 		resolved.Docker.EphemeralStorage = &defaultSize
 	}
 

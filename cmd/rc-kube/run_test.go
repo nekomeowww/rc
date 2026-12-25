@@ -48,16 +48,23 @@ func lazyDockerManifest(t *testing.T, gpu runtimedef.GPUMode) *podmanifest.Manif
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
-	return &podmanifest.Manifest{
+	manifest := &podmanifest.Manifest{
 		APIVersion: podmanifest.APIVersion,
 		Docker: &podmanifest.Docker{
 			Mode:         runtimedef.DockerModePrivileged,
 			Lazy:         true,
 			Socket:       filepath.Join(dir, "docker.sock"),
 			DaemonSocket: filepath.Join(dir, "dockerd.sock"),
-			GPU:          gpu,
 		},
 	}
+	if gpu != runtimedef.GPUModeUnset {
+		manifest.GPU = &podmanifest.GPU{
+			Mode:      gpu,
+			DockerCDI: true,
+		}
+	}
+
+	return manifest
 }
 
 // testDaemon is the daemon command the docker runner tests pass.
@@ -112,6 +119,21 @@ func TestDockerRunner(t *testing.T) {
 
 		return moduletest.NewPod(t).CgroupV2().Capabilities(moduletest.PrivilegedCapabilities)
 	}
+
+	t.Run("writes no GPU CDI spec for a GPU the sidecar does not receive", func(t *testing.T) {
+		t.Parallel()
+
+		manifest := lazyDockerManifest(t, "")
+		manifest.GPU = &podmanifest.GPU{Mode: runtimedef.GPUModeHostDevice}
+
+		cdiPath := filepath.Join(t.TempDir(), "nvidia.yaml")
+		states, err := dockerTableStates(t, privilegedPod(t).NVIDIA(), manifest, cdiPath)
+		require.NoError(t, err)
+
+		assert.Equal(t, podmanifest.ModuleDisabled, states[string(gpucdi.ModuleName)].State)
+		assert.Equal(t, podmanifest.ModuleRunning, states[string(dockerd.ModuleName)].State)
+		assert.NoFileExists(t, cdiPath)
+	})
 
 	t.Run("writes no GPU CDI spec when the manifest has no GPU", func(t *testing.T) {
 		t.Parallel()
@@ -270,10 +292,10 @@ func TestRunCommand(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "serves only the Docker sidecar and the Device container", args: []string{"--container=rc-kube", "--manifest=" + encoded}, want: "serves only --container=docker or --container=device"},
+		{name: "serves only the rc-kube containers of a Pod", args: []string{"--container=sidecar", "--manifest=" + encoded}, want: "serves only --container=rc-kube, --container=docker, or --container=device"},
 		{name: "needs a device entry for the Device container", args: []string{"--container=device", "--manifest=" + encoded}, want: "no device entry"},
-		{name: "rejects an invalid manifest", args: []string{"--container=docker", "--manifest=e30", "--", testDaemon}, want: "Pod Manifest"},
-		{name: "needs a manifest", args: []string{"--container=docker"}, want: `"manifest" not set`},
+		{name: "rejects an invalid manifest", args: []string{"--container=" + podmanifest.DockerContainerName, "--manifest=e30", "--", testDaemon}, want: "Pod Manifest"},
+		{name: "needs a manifest", args: []string{"--container=" + podmanifest.DockerContainerName}, want: `"manifest" not set`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

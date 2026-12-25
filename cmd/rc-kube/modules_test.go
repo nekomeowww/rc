@@ -55,7 +55,7 @@ func writeClaimsFile(t *testing.T, name, content string) string {
 func TestModulesCommand(t *testing.T) {
 	t.Parallel()
 
-	t.Run("fails to list Modules without a running rc-kube serve", func(t *testing.T) {
+	t.Run("fails to list Modules without a running rc-kube run", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := runModulesCommand(t, "--socket", filepath.Join(t.TempDir(), "missing.sock"))

@@ -15,10 +15,16 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
+	"github.com/nekomeowww/rc/internal/k8s/podspec/features/dataplane"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
+
+// testSPIFFEVolumeName is the volume the dataPlane Feature renderer mounts the
+// SPIFFE socket or PodCertificate credentials from.
+const testSPIFFEVolumeName = "spiffe-workload-api"
 
 const (
 	testGPUClaimName      = "gpu"
@@ -27,32 +33,6 @@ const (
 
 func TestValidateWorkspacePodIntent(t *testing.T) {
 	t.Parallel()
-
-	t.Run("rejects unprivileged docker sidecar with block-mode volume on Linux", func(t *testing.T) {
-		t.Parallel()
-
-		err := validateWorkspacePodIntent(corev1.Linux, WorkspacePodIntent{
-			Docker: &WorkspaceDockerPodConfig{
-				Image:       testDinD28Image,
-				Mode:        runtimedef.DockerModeUnprivileged,
-				BlockVolume: true,
-			},
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "unprivileged docker sidecar")
-	})
-
-	t.Run("accepts unprivileged docker sidecar without block-mode volume on Linux", func(t *testing.T) {
-		t.Parallel()
-
-		err := validateWorkspacePodIntent(corev1.Linux, WorkspacePodIntent{
-			Docker: &WorkspaceDockerPodConfig{
-				Image: testDinD28Image,
-				Mode:  runtimedef.DockerModeUnprivileged,
-			},
-		})
-		require.NoError(t, err)
-	})
 
 	nonLinuxOSes := []corev1.OSName{
 		corev1.Windows,
@@ -202,9 +182,9 @@ func TestWorkspacePodHostUsersAndResourceClaims(t *testing.T) {
 			Image:       testDataPlaneRunnerImage,
 			HomeClaim:   "ws-dind-dra-home",
 			RCKubeImage: testDataPlaneRCKubeImage,
+			Features:    dockerFeatures(runtimedef.DockerModeUnprivileged),
 			Docker: &WorkspaceDockerPodConfig{
 				Image: testDinD28Image,
-				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 			PodResourceClaims: []corev1.PodResourceClaim{
 				{
@@ -275,9 +255,9 @@ func TestWorkspacePodDevicesMount(t *testing.T) {
 			HomeClaim:         "ws-dev-home",
 			RCKubeImage:       testDataPlaneRCKubeImage,
 			DevicesSecretName: devicesSecret,
+			Features:          dockerFeatures(runtimedef.DockerModeUnprivileged),
 			Docker: &WorkspaceDockerPodConfig{
 				Image: testDinD28Image,
-				Mode:  runtimedef.DockerModeUnprivileged,
 			},
 		})
 		require.NoError(t, err)
@@ -422,11 +402,13 @@ const (
 	testDataPlaneRCKubeImage = "example.com/rc-kube:latest"
 )
 
-func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
+func TestWorkspacePodDataPlane(t *testing.T) {
 	t.Parallel()
 
 	rt, err := Resolve(Target{OS: corev1.Linux})
 	require.NoError(t, err)
+
+	const gwID = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
 
 	baseIntent := WorkspacePodIntent{
 		Metadata:    metav1.ObjectMeta{Name: "demo", Namespace: "team-a"},
@@ -435,237 +417,89 @@ func TestWorkspacePodDataPlaneOptIn(t *testing.T) {
 		RCKubeImage: testDataPlaneRCKubeImage,
 	}
 
-	withoutDP, err := rt.WorkspacePod(baseIntent)
-	require.NoError(t, err)
-	assert.Empty(t, withoutDP.Spec.Containers[0].Ports)
-	assert.NotContains(t, withoutDP.Spec.Containers[0].Args, "--data-plane-listen")
+	t.Run("renders no Data Plane without the Feature", func(t *testing.T) {
+		t.Parallel()
 
-	const gwID = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
+		pod, err := rt.WorkspacePod(baseIntent)
+		require.NoError(t, err)
+		assert.Empty(t, pod.Spec.Containers[0].Ports)
 
-	withDPIntent := baseIntent
-	withDPIntent.DataPlane = &WorkspaceDataPlanePodConfig{
-		GatewaySPIFFEID: gwID,
-		SPIFFEMode:      runtimedef.SPIFFEModeCSI,
-	}
-	withDP, err := rt.WorkspacePod(withDPIntent)
-	require.NoError(t, err)
+		manifest, err := DecodeManifest(pod, runtimeContainerName)
+		require.NoError(t, err)
+		assert.Nil(t, manifest.DataPlane)
+	})
 
-	require.Len(t, withDP.Spec.Containers[0].Ports, 2)
-	assert.Equal(t, int32(44772), withDP.Spec.Containers[0].Ports[0].ContainerPort)
-	assert.Equal(t, int32(49983), withDP.Spec.Containers[0].Ports[1].ContainerPort)
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--execd-listen")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, ":44772")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--data-plane-listen")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, ":49983")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--spiffe-socket")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "unix:///spiffe-workload-api/spire-agent.sock")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, "--gateway-spiffe-id")
-	assert.Contains(t, withDP.Spec.Containers[0].Args, gwID)
+	t.Run("renders the listeners and the identity of the decided mode", func(t *testing.T) {
+		t.Parallel()
 
-	foundCSI := false
-
-	for _, vol := range withDP.Spec.Volumes {
-		if vol.Name == spiffeVolumeName && vol.CSI != nil && vol.CSI.Driver == "csi.spiffe.io" && vol.CSI.ReadOnly != nil && *vol.CSI.ReadOnly {
-			foundCSI = true
+		intent := baseIntent
+		intent.Features = []runtimedef.EnabledFeature{{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)}}
+		intent.DataPlane = &dataplane.Intent{
+			GatewaySPIFFEID: gwID,
+			EnableSSH:       true,
 		}
-	}
 
-	assert.True(t, foundCSI, "expected read-only csi.spiffe.io volume")
+		pod, err := rt.WorkspacePod(intent)
+		require.NoError(t, err)
 
-	foundMount := false
-
-	for _, m := range withDP.Spec.Containers[0].VolumeMounts {
-		if m.Name == spiffeVolumeName && m.MountPath == "/spiffe-workload-api" && m.ReadOnly {
-			foundMount = true
-		}
-	}
-
-	assert.True(t, foundMount, "expected read-only mount at /spiffe-workload-api")
-
-	withSSHIntent := withDPIntent
-	withSSHIntent.DataPlane = &WorkspaceDataPlanePodConfig{
-		GatewaySPIFFEID: gwID,
-		SPIFFEMode:      runtimedef.SPIFFEModeCSI,
-		EnableSSH:       true,
-	}
-	withSSH, err := rt.WorkspacePod(withSSHIntent)
-	require.NoError(t, err)
-	require.Len(t, withSSH.Spec.Containers[0].Ports, 3)
-	assert.Equal(t, int32(2222), withSSH.Spec.Containers[0].Ports[2].ContainerPort)
-	assert.Contains(t, withSSH.Spec.Containers[0].Args, "--ssh-listen")
-	assert.Contains(t, withSSH.Spec.Containers[0].Args, ":2222")
-}
-
-func TestWorkspacePodDataPlanePodCertificateProjection(t *testing.T) {
-	t.Parallel()
-
-	rt, err := Resolve(Target{OS: corev1.Linux})
-	require.NoError(t, err)
-
-	const (
-		gwID   = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
-		signer = "spiffe.io/spire"
-	)
-
-	intent := WorkspacePodIntent{
-		Metadata:    metav1.ObjectMeta{Name: "demo", Namespace: "team-a"},
-		Image:       testDataPlaneRunnerImage,
-		HomeClaim:   "demo-home",
-		RCKubeImage: testDataPlaneRCKubeImage,
-		DataPlane: &WorkspaceDataPlanePodConfig{
-			GatewaySPIFFEID:      gwID,
-			PodCertificateSigner: signer,
-			SPIFFEMode:           runtimedef.SPIFFEModePodCertificate,
-		},
-	}
-
-	pod, err := rt.WorkspacePod(intent)
-	require.NoError(t, err)
-
-	args := pod.Spec.Containers[0].Args
-	assert.Contains(t, args, "--spiffe-credential-dir")
-	assert.Contains(t, args, "/spiffe-workload-api")
-	assert.Contains(t, args, "--gateway-spiffe-id")
-	assert.Contains(t, args, gwID)
-	assert.NotContains(t, args, "--spiffe-socket")
-
-	var spiffeVol *corev1.Volume
-
-	for i := range pod.Spec.Volumes {
-		if pod.Spec.Volumes[i].Name == spiffeVolumeName {
-			spiffeVol = &pod.Spec.Volumes[i]
-			break
-		}
-	}
-
-	require.NotNil(t, spiffeVol, "expected spiffe-workload-api volume")
-	assert.Nil(t, spiffeVol.CSI, "projected volume must not use csi.spiffe.io")
-	require.NotNil(t, spiffeVol.Projected)
-	require.Len(t, spiffeVol.Projected.Sources, 2)
-
-	podCert := spiffeVol.Projected.Sources[0].PodCertificate
-	require.NotNil(t, podCert)
-	assert.Equal(t, signer, podCert.SignerName)
-	assert.Equal(t, "ECDSAP256", podCert.KeyType)
-	assert.Equal(t, "credential-bundle.private-key.x509.pem", podCert.CredentialBundlePath)
-	require.NotNil(t, podCert.MaxExpirationSeconds)
-	assert.Equal(t, int32(86400), *podCert.MaxExpirationSeconds)
-
-	trustBundle := spiffeVol.Projected.Sources[1].ClusterTrustBundle
-	require.NotNil(t, trustBundle)
-	require.NotNil(t, trustBundle.SignerName)
-	assert.Equal(t, signer, *trustBundle.SignerName)
-	require.NotNil(t, trustBundle.LabelSelector)
-	assert.Equal(t, map[string]string{"spiffe.io/trust-domain": "cluster.example.com"}, trustBundle.LabelSelector.MatchLabels)
-	assert.Equal(t, "cluster.example.com.spiffe-trust-bundle.x509.pem", trustBundle.Path)
-
-	foundMount := false
-
-	for _, m := range pod.Spec.Containers[0].VolumeMounts {
-		if m.Name == spiffeVolumeName && m.MountPath == "/spiffe-workload-api" && m.ReadOnly {
-			foundMount = true
-		}
-	}
-
-	assert.True(t, foundMount, "expected read-only mount at /spiffe-workload-api")
-
-	invalidIntent := intent
-	invalidIntent.DataPlane = &WorkspaceDataPlanePodConfig{
-		GatewaySPIFFEID:      "not-a-spiffe-id",
-		PodCertificateSigner: signer,
-		SPIFFEMode:           runtimedef.SPIFFEModePodCertificate,
-	}
-	_, err = rt.WorkspacePod(invalidIntent)
-	require.Error(t, err)
-}
-
-// ROOT CAUSE:
-//
-// dataPlaneSPIFFEWiring chose the PodCertificate projection or the SPIFFE CSI
-// volume from PodCertificateSigner, a manager configuration value, and never
-// read the Data Plane mode the resolver decided (status.runtime.features).
-// The Workspace requested one mode built from the same value, so the two
-// agreed only by accident: a plan that decided CSI while a signer was
-// configured rendered a PodCertificate projection, and a PodCertificate plan
-// without a signer rendered the CSI volume.
-//
-// The renderer now switches on SPIFFEMode, the decided mode. The signer only
-// names the signer of the projection, and a mode it cannot render is an
-// error instead of the other mode.
-// Reference: docs/ai/references/workspaces/2026-12-25-pod-modules-design.md
-// (section 1 and slice M1).
-func TestWorkspacePodDataPlaneSPIFFEMode(t *testing.T) {
-	t.Parallel()
-
-	const (
-		gwID   = "spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway"
-		signer = "spiffe.io/spire"
-	)
-
-	rt, err := Resolve(Target{OS: corev1.Linux})
-	require.NoError(t, err)
-
-	render := func(mode runtimedef.SPIFFEMode, podCertificateSigner string) (*corev1.Pod, error) {
-		return rt.WorkspacePod(WorkspacePodIntent{
-			Metadata:    metav1.ObjectMeta{Name: "spiffe-mode", Namespace: "spiffe-tenant"},
-			Image:       testDataPlaneRunnerImage,
-			HomeClaim:   "spiffe-mode-home",
-			RCKubeImage: testDataPlaneRCKubeImage,
-			DataPlane: &WorkspaceDataPlanePodConfig{
-				GatewaySPIFFEID:      gwID,
-				PodCertificateSigner: podCertificateSigner,
-				SPIFFEMode:           mode,
-			},
+		container := pod.Spec.Containers[0]
+		assert.Equal(t, []int32{44772, 49983, 2222}, lo.Map(container.Ports, func(port corev1.ContainerPort, _ int) int32 { return port.ContainerPort }))
+		assert.True(t, lo.ContainsBy(pod.Spec.Volumes, func(vol corev1.Volume) bool { return vol.Name == testSPIFFEVolumeName && vol.CSI != nil }))
+		assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+			Name:      testSPIFFEVolumeName,
+			MountPath: "/spiffe-workload-api",
+			ReadOnly:  true,
 		})
-	}
 
-	spiffeVolume := func(t *testing.T, pod *corev1.Pod) corev1.Volume {
-		t.Helper()
-
-		vol, ok := lo.Find(pod.Spec.Volumes, func(vol corev1.Volume) bool { return vol.Name == spiffeVolumeName })
-		require.True(t, ok, "expected the %s volume", spiffeVolumeName)
-
-		return vol
-	}
-
-	t.Run("renders the SPIFFE CSI volume for a CSI plan while a signer is configured", func(t *testing.T) {
-		t.Parallel()
-
-		pod, err := render(runtimedef.SPIFFEModeCSI, signer)
+		manifest, err := DecodeManifest(pod, runtimeContainerName)
 		require.NoError(t, err)
-
-		vol := spiffeVolume(t, pod)
-		assert.NotNil(t, vol.CSI, "a CSI plan mounts the SPIFFE CSI driver")
-		assert.Nil(t, vol.Projected, "a CSI plan has no PodCertificate projection")
-		assert.Contains(t, pod.Spec.Containers[0].Args, "--spiffe-socket")
-		assert.NotContains(t, pod.Spec.Containers[0].Args, "--spiffe-credential-dir")
+		assert.Equal(t, &podmanifest.DataPlane{
+			Mode:         runtimedef.SPIFFEModeCSI,
+			ExecdListen:  ":44772",
+			EnvdListen:   ":49983",
+			SSHListen:    ":2222",
+			SPIFFESocket: "unix:///spiffe-workload-api/spire-agent.sock",
+			GatewayID:    gwID,
+		}, manifest.DataPlane)
 	})
 
-	t.Run("renders the PodCertificate projection for a PodCertificate plan", func(t *testing.T) {
+	t.Run("rejects a Data Plane without its Feature", func(t *testing.T) {
 		t.Parallel()
 
-		pod, err := render(runtimedef.SPIFFEModePodCertificate, signer)
+		intent := baseIntent
+		intent.DataPlane = &dataplane.Intent{GatewaySPIFFEID: gwID}
+
+		_, err := rt.WorkspacePod(intent)
+		require.ErrorContains(t, err, "the Data Plane needs an enabled dataPlane Feature")
+	})
+
+	t.Run("rejects a dataPlane Feature without its config", func(t *testing.T) {
+		t.Parallel()
+
+		intent := baseIntent
+		intent.Features = []runtimedef.EnabledFeature{{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)}}
+
+		_, err := rt.WorkspacePod(intent)
+		require.ErrorContains(t, err, "has no Data Plane config")
+	})
+
+	t.Run("serves an insecure Data Plane without a Feature", func(t *testing.T) {
+		t.Parallel()
+
+		intent := baseIntent
+		intent.DataPlane = &dataplane.Intent{
+			DisableEnvd: true,
+			Insecure:    true,
+		}
+
+		pod, err := rt.WorkspacePod(intent)
 		require.NoError(t, err)
+		assert.False(t, lo.ContainsBy(pod.Spec.Volumes, func(vol corev1.Volume) bool { return vol.Name == testSPIFFEVolumeName }))
 
-		vol := spiffeVolume(t, pod)
-		assert.Nil(t, vol.CSI)
-		require.NotNil(t, vol.Projected)
-		assert.Equal(t, signer, vol.Projected.Sources[0].PodCertificate.SignerName)
-		assert.Contains(t, pod.Spec.Containers[0].Args, "--spiffe-credential-dir")
-	})
-
-	t.Run("rejects a PodCertificate plan without a signer", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := render(runtimedef.SPIFFEModePodCertificate, "")
-		require.ErrorContains(t, err, "PodCertificate")
-	})
-
-	t.Run("rejects a Data Plane without a decided mode", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := render("", signer)
-		require.Error(t, err)
+		manifest, err := DecodeManifest(pod, runtimeContainerName)
+		require.NoError(t, err)
+		assert.Equal(t, &podmanifest.DataPlane{ExecdListen: ":44772"}, manifest.DataPlane)
+		assert.True(t, manifest.InsecureDataPlane())
 	})
 }
 
@@ -1075,8 +909,8 @@ func TestWorkspacePodBlockMountPodLevelResources(t *testing.T) {
 					corev1.ResourceMemory: resource.MustParse("4Gi"),
 				},
 			},
+			Features: dockerFeatures(runtimedef.DockerModePrivileged),
 			Docker: &WorkspaceDockerPodConfig{
-				Mode:             runtimedef.DockerModePrivileged,
 				Image:            testDinD28Image,
 				StorageClassName: testBlockStorageClass,
 				EphemeralStorage: &size,
@@ -1163,8 +997,8 @@ func TestWorkspacePodAdditionalBlockMounts(t *testing.T) {
 				},
 			},
 		},
+		Features: dockerFeatures(runtimedef.DockerModePrivileged),
 		Docker: &WorkspaceDockerPodConfig{
-			Mode:  runtimedef.DockerModePrivileged,
 			Image: testDinD28Image,
 			Lazy:  true,
 		},
@@ -1309,7 +1143,7 @@ func testKubernetesEnvironmentIntent(automountToken bool) WorkspacePodIntent {
 }
 
 // rcKubeCommandLines returns every rc-kube command line in a Workspace Pod:
-// initializers, serve, and the beforeStop hook.
+// initializers, the runtime container, and the beforeStop hook.
 func rcKubeCommandLines(t *testing.T, pod *corev1.Pod) map[string][]string {
 	t.Helper()
 
@@ -1320,9 +1154,9 @@ func rcKubeCommandLines(t *testing.T, pod *corev1.Pod) map[string][]string {
 	require.NotNil(t, container.Lifecycle.PreStop)
 
 	return map[string][]string{
-		"initializer": pod.Spec.InitContainers[0].Command,
-		"serve":       append(slices.Clone(container.Command), container.Args...),
-		"beforeStop":  container.Lifecycle.PreStop.Exec.Command,
+		"initializer":             pod.Spec.InitContainers[0].Command,
+		podmanifest.RunSubcommand: append(slices.Clone(container.Command), container.Args...),
+		"beforeStop":              container.Lifecycle.PreStop.Exec.Command,
 	}
 }
 
@@ -1629,7 +1463,7 @@ func TestLinuxWorkspacePodRunsInjectedRCKube(t *testing.T) {
 	requirements.Len(pod.Spec.Containers, 1)
 	container := pod.Spec.Containers[0]
 	assertions.Equal(testWindowsImage, container.Image, "the runtime keeps the Workspace image")
-	assertions.Equal([]string{"/opt/rc/bin/rc-kube", serveCommand}, container.Command)
+	assertions.Equal([]string{"/opt/rc/bin/rc-kube", podmanifest.RunSubcommand}, container.Command)
 	assertions.Contains(container.Args, healthListenArgument, "Linux rc-kube enables the HTTP /healthz listener")
 	assertions.Contains(container.Args, ":18080")
 	requirements.NotNil(container.StartupProbe)

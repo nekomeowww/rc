@@ -55,7 +55,7 @@ func NewCommand() *cobra.Command {
 		Version:       version.Version,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		// Before any subcommand runs, so every process that serve or lifecycle
+		// Before any subcommand runs, so every process that run or lifecycle
 		// starts inherits this PATH and none inherits the removed variables.
 		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
 			err := addExecutableDirectoryToPath()
@@ -72,7 +72,6 @@ func NewCommand() *cobra.Command {
 	}
 	root.PersistentFlags().BoolVar(&hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag, false, "Remove the KUBERNETES_* variables from the environment of started processes")
 	root.AddCommand(
-		newServeCommand(),
 		newProcessCommand(),
 		newLifecycleCommand(),
 		newHealthCommand(),

@@ -50,17 +50,22 @@ const ManifestFlag = "manifest"
 // section 2.
 type Manifest struct {
 	APIVersion string `json:"apiVersion"`
-	// Fingerprint is the Workspace Plan fingerprint the manifest was
-	// rendered from. It is empty when rc-kube built the manifest from the
-	// legacy serve flags, and in the Docker sidecar manifest.
-	//
-	// TODO: required once the manager renders the manifest for every
-	// container (slice M5). Device Pods already carry it.
+	// Fingerprint is the Resolved Runtime fingerprint of the plan the
+	// manifest was rendered from (status.runtime.fingerprint). The WarmPool
+	// claim match covers it, so a warm Pod and the Workspace that claims it
+	// record the same value. It is empty for a Pod without a Resolved
+	// Runtime, such as a Windows or Darwin Workspace or an environment
+	// editor.
 	Fingerprint string `json:"fingerprint,omitempty"`
 
+	// DataPlane, Docker, and GPU are the entries of the Features the plan
+	// enables (status.runtime.features): each enabled Feature has exactly
+	// one entry, in the Feature's mode, and no entry exists without one.
 	DataPlane *DataPlane `json:"dataPlane,omitempty"`
 	Docker    *Docker    `json:"docker,omitempty"`
-	Device    *Device    `json:"device,omitempty"`
+	GPU       *GPU       `json:"gpu,omitempty"`
+	// Device is the core of a Device Pod. It belongs to no Feature.
+	Device *Device `json:"device,omitempty"`
 	// Development holds settings outside Features that only development and
 	// test setups use.
 	Development *Development `json:"development,omitempty"`
@@ -118,11 +123,22 @@ type Docker struct {
 	// BlockVolume says DataRoot is the filesystem the mount-docker-data
 	// sidecar mounted from a Block-mode volume.
 	BlockVolume bool `json:"blockVolume,omitempty"`
-	// GPU is the decided GPU mode of the devices this sidecar receives. When
-	// set, the gpu-cdi Module writes a CDI spec for them before dockerd
-	// starts. Empty means the sidecar receives no GPU and no spec is
-	// written.
-	GPU runtimedef.GPUMode `json:"gpu,omitempty"`
+}
+
+// GPU is the entry of the GPU Feature: the decided GPU mode, and whether the
+// Docker sidecar receives the GPU.
+type GPU struct {
+	// Mode is the decided GPU Feature mode.
+	Mode runtimedef.GPUMode `json:"mode"`
+	// DockerCDI says the Docker sidecar receives the GPU, so the gpu-cdi
+	// Module writes a CDI spec for it before dockerd starts. The manager sets
+	// it only when the GPU reaches the Pod as a DRA claim, which it attaches
+	// to the sidecar too.
+	//
+	// NOTICE: extended resource GPUs (HAMi, device plugins) reach only the
+	// runtime container that requests them, so the sidecar has no device
+	// nodes and a CDI spec would name a GPU it does not have.
+	DockerCDI bool `json:"dockerCdi,omitempty"`
 }
 
 // Device configures the device Module of a Device Pod: the controller-only
@@ -189,9 +205,30 @@ type Development struct {
 	//
 	// NOTICE: this is a security boundary. With it set, anything that reaches
 	// the Pod IP can run processes in the Workspace. It exists only for local
-	// testing and exec bridges, matching the legacy --data-plane-insecure
-	// flag.
+	// testing and exec bridges, and only the Data Plane renderer's
+	// development path sets it.
 	InsecureDataPlane bool `json:"insecureDataPlane,omitempty"`
+}
+
+// EnabledFeatures returns the Feature and mode of each Feature entry of the
+// manifest, sorted by name like status.runtime.features. It lists the entries
+// only; Device and Development belong to no Feature.
+func (m *Manifest) EnabledFeatures() []runtimedef.EnabledFeature {
+	var features []runtimedef.EnabledFeature
+
+	if m.DataPlane != nil {
+		features = append(features, runtimedef.EnabledFeature{Name: runtimedef.FeatureDataPlane, Mode: string(m.DataPlane.Mode)})
+	}
+
+	if m.Docker != nil {
+		features = append(features, runtimedef.EnabledFeature{Name: runtimedef.FeatureDocker, Mode: string(m.Docker.Mode)})
+	}
+
+	if m.GPU != nil {
+		features = append(features, runtimedef.EnabledFeature{Name: runtimedef.FeatureGPU, Mode: string(m.GPU.Mode)})
+	}
+
+	return features
 }
 
 // InsecureDataPlane reports whether the manifest turns mTLS off for the Data
@@ -211,6 +248,10 @@ func (m *Manifest) Validate(fldPath *field.Path) field.ErrorList {
 
 	if m.Docker != nil {
 		errs = append(errs, m.Docker.validate(fldPath.Child("docker"))...)
+	}
+
+	if m.GPU != nil {
+		errs = append(errs, m.GPU.validate(fldPath.Child("gpu"), m.Docker != nil)...)
 	}
 
 	if m.Device != nil {
@@ -319,15 +360,36 @@ func (d *Docker) validate(fldPath *field.Path) field.ErrorList {
 		errs = append(errs, field.Forbidden(fldPath.Child("blockVolume"), "unprivileged Docker cannot use a Block-mode volume"))
 	}
 
-	switch d.GPU {
-	case runtimedef.GPUModeUnset, runtimedef.GPUModeHostDevice, runtimedef.GPUModeNVProxy:
+	return errs
+}
+
+func (g *GPU) validate(fldPath *field.Path, docker bool) field.ErrorList {
+	var errs field.ErrorList
+
+	switch g.Mode {
+	case runtimedef.GPUModeHostDevice, runtimedef.GPUModeNVProxy, runtimedef.GPUModeVFIO:
+	case runtimedef.GPUModeUnset:
+		errs = append(errs, field.Required(fldPath.Child("mode"), "the decided GPU mode"))
 	default:
-		// VFIO hands the GPU to a VM, so there are no NVIDIA device nodes
-		// for a CDI spec to name.
-		errs = append(errs, field.NotSupported(fldPath.Child("gpu"), d.GPU, []runtimedef.GPUMode{
+		errs = append(errs, field.NotSupported(fldPath.Child("mode"), g.Mode, []runtimedef.GPUMode{
 			runtimedef.GPUModeHostDevice,
 			runtimedef.GPUModeNVProxy,
+			runtimedef.GPUModeVFIO,
 		}))
+	}
+
+	if !g.DockerCDI {
+		return errs
+	}
+
+	if !docker {
+		errs = append(errs, field.Forbidden(fldPath.Child("dockerCdi"), "needs docker"))
+	}
+
+	if g.Mode == runtimedef.GPUModeVFIO {
+		// VFIO hands the GPU to a VM, so there are no NVIDIA device nodes
+		// for a CDI spec to name.
+		errs = append(errs, field.Forbidden(fldPath.Child("dockerCdi"), "mode VFIO has no NVIDIA device nodes for a CDI spec"))
 	}
 
 	return errs

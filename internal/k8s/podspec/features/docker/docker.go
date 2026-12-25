@@ -105,8 +105,8 @@ func Render(feature runtimedef.EnabledFeature, intent Intent) (Patch, *podmanife
 	//     Module of rc-kube runs that step itself before it starts dockerd,
 	//     with bounded retries (see nestCgroup in
 	//     internal/rckube/dockerd/cgroup.go).
-	//   - Inside a Kata microVM it spends about 16s in dind, modprobe, and
-	//     iptables probes before dockerd starts.
+	//   - Inside a Kata microVM it spends several seconds in dind, modprobe,
+	//     and iptables probes before dockerd starts.
 	//   - With DOCKER_TLS_CERTDIR empty, as the sidecar sets it, the script
 	//     adds an unauthenticated tcp://0.0.0.0:2375 listener and a second
 	//     unix:///var/run/docker.sock listener.

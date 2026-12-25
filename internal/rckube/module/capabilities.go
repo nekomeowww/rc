@@ -18,6 +18,7 @@ package module
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -78,7 +79,7 @@ func checkCapabilities(_ context.Context, host *Host) (Facts, error) {
 
 	effective, ok := sets["CapEff"]
 	if !ok {
-		return facts, fmt.Errorf("%s has no CapEff line", procSelfStatus)
+		return facts, errors.New(procSelfStatus + " has no CapEff line")
 	}
 
 	for _, capability := range capabilityBits {
@@ -88,7 +89,7 @@ func checkCapabilities(_ context.Context, host *Host) (Facts, error) {
 	}
 
 	if effective&(1<<capSysAdminBit) == 0 {
-		return facts, missing(fmt.Sprintf("CapEff %s lacks CAP_SYS_ADMIN", facts.Attributes["CapEff"]))
+		return facts, missing("CapEff " + facts.Attributes["CapEff"] + " lacks CAP_SYS_ADMIN")
 	}
 
 	return facts, nil

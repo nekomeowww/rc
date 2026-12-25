@@ -157,7 +157,7 @@ func readClaims(path string) ([]module.Claim, error) {
 	}
 
 	if doc.Capabilities == nil && len(doc.Features) == 0 {
-		return nil, fmt.Errorf("%s holds neither capabilities nor features", path)
+		return nil, errors.New(path + " holds neither capabilities nor features")
 	}
 
 	claims := slices.Concat(module.ListDefinitionClaims(&doc.Definition), module.ListFeatureClaims(doc.Features))

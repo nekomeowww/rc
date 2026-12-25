@@ -310,6 +310,10 @@ func worktreeCheckoutArgs(worktree *repositoriesv1alpha1.Worktree) []string {
 // ("reset: moving to"), so the requested ref and the no-checkout clean still
 // run, and `checkout -b` on that existing branch fails.
 //
+// Source: https://github.com/git/git/blob/v2.47.0/branch.c#L628 ("branch: Created from %s")
+// Source: https://github.com/git/git/blob/v2.47.0/builtin/commit.c#L1770 ("commit (initial)")
+// Source: https://github.com/git/git/blob/v2.47.0/sequencer.c#L1287-L1288 (the ": " before the commit subject)
+//
 // NOTICE: the adoption reads the branch reflog. A volume whose reflog entry
 // expired (gc.reflogExpire, 90 days by default) is not adopted and its
 // checkout fails on the existing branch, as it did before the adoption.

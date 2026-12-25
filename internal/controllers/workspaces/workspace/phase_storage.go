@@ -282,6 +282,8 @@ func (p *StoragePhase) createHome(state *workspaceState) (reconcilex.Observation
 
 	retryKey := reconcilex.FormatAdmissionRetryKey(raw.UID, raw.Generation, admissionSubjectHomeClaim)
 	if retryAfter, pending := p.admissionRetries.Pending(retryKey); pending {
+		// NOTICE: an admission rejection leaves no object to watch, so the
+		// backoff deadline is the only signal to try the claim create again.
 		state.RequeueAt(state.Now().Add(retryAfter))
 
 		return reconcilex.Observation{}, nil
@@ -332,6 +334,8 @@ func (p *StoragePhase) createHome(state *workspaceState) (reconcilex.Observation
 
 		ws.Plan.HomeClaimName = ""
 
+		// NOTICE: the rejected create produced no object to watch, so retry at
+		// the admission backoff deadline.
 		state.RequeueAt(state.Now().Add(p.admissionRetries.Record(retryKey)))
 
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "%s", message), nil

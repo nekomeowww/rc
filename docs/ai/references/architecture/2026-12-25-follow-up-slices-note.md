@@ -18,9 +18,7 @@ design note or ADR.
 
 ## In progress
 
-| Item | What it is | Evidence |
-| --- | --- | --- |
-| Phase handlers | Each reconcile phase becomes a handler struct built by `NewXxxPhase() func(NewXxxPhaseParams) (*XxxPhase, error)`. A phase implements `PhaseHandler[S]` (`Observe`) and, optionally, `Actor[S]` (`Act`) and `Blocker[S]` (`Blocked`), found by type assertion. A table row keeps `Owns` and `Needs` and names its handler. `ObserveFunc` and `ActFunc` adapt tiny phases. `reconcilextest.NewPass` lets a test call one handler directly. Handler fields hold only long-lived dependencies; per-pass data stays in the pass state. The Workspace controller moves first, then the other controllers one at a time. | Today `Phase[S]` in `pkg/k8s/reconcilex/phase.go` is a struct of function fields. Done when no controller builds a `Phase` from function fields and the golden tests and API call counts are unchanged. |
+None.
 
 ## Proposed slices
 
@@ -108,6 +106,24 @@ Evidence: the WORKAROUND comment in
 `internal/rckube/dockerd/`. Port each step into the docker Module when a user
 needs it.
 
+### Phase handler follow-ups
+
+Every controller now builds its phases from handler structs (see
+`pkg/k8s/reconcilex/README.md`). Left open:
+
+- **Context metadata:** the Device controller (`lifecycleConnKey`) and the
+  needy Actor controller (`daemonConnsFrom`) still pass data between phases
+  through the context. The design keeps per-pass data in the pass state.
+- **Exported handler types:** each controller package exports its
+  `XxxPhase` and `NewXxxPhaseParams` types, so the packages' public API grew.
+  Decide whether they stay exported.
+- **Dependencies read once:** handlers read their dependencies when the table
+  is built. A reconciler field changed after the first Reconcile is not seen,
+  except `PodLogs` in the WorkspaceEnvironment controller, which is read per
+  pass because a test replaces it.
+- **Old names in comments:** some `ROOT CAUSE:` comments still name the phase
+  functions that the handlers replaced.
+
 ## Bugs
 
 | Bug | Evidence | Fix direction |
@@ -127,3 +143,4 @@ needs it.
 | The strconv alint rule is a model-based check and is noisy. A deterministic analyzer would be exact. | `.alint/design/go-strconv-over-fmt`. |
 | Six test functions use underscore names. `AGENTS.md` asks for the case in `t.Run`. | `grep -rn 'func Test[A-Za-z0-9]*_' --include='*_test.go'` (metrics tests). |
 | The golden runtime tests have no NVProxy or HAMi vGPU case. | `internal/objects/workspaces/testdata/runtime/`. |
+| The alint phase-contract rule was rewritten for handler phases but not run against its fixtures, because the model provider refused the run. | `.alint/_ephemeral/k8s-phase-contract/` (`bad-phase-steps.go`, `good-phase-steps.go`). |

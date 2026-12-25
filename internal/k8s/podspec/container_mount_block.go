@@ -18,8 +18,8 @@ package podspec
 
 // One-shot and mount-holding containers that run an rc-kube subcommand
 // outside rc-kube run (decision R5 of the Pod Modules design): each is built
-// here, so a reader finds every such container and its arguments in one
-// place.
+// in a container_*.go file, so a reader finds every such container and its
+// arguments in one place.
 //
 // NOTICE: there is no NewFormatBlockContainer. Nothing renders the
 // rc-kube format-block subcommand any more: mount-block formats a blank
@@ -126,24 +126,4 @@ func NewMountBlockContainer(mount blockmount.BlockMount) (corev1.Container, core
 	}
 
 	return sidecar, bridgeVolume
-}
-
-// NewMountDockerDataContainer returns the mount-docker-data Native Sidecar
-// that formats (if blank), resizes, mounts, and holds a Block-mode Docker data
-// volume at /run/rc/docker-storage/data, its bridge volume, and the mount the
-// Docker sidecar reads that directory through.
-func NewMountDockerDataContainer(rcKubeImage string, resources corev1.ResourceRequirements) (corev1.Container, corev1.Volume, corev1.VolumeMount) {
-	bm := blockmount.BlockMount{
-		Name:           dockerBlockMountName,
-		PVCVolumeName:  dockerDataVolumeName,
-		MountPath:      dockerBlockDataRoot,
-		MountParentDir: dockerBlockParentDir,
-		RCKubeImage:    rcKubeImage,
-		UID:            -1,
-		GID:            -1,
-		Resources:      ptr.To(resources),
-	}
-	sidecar, bridge := NewMountBlockContainer(bm)
-
-	return sidecar, bridge, bm.ConsumerMount(false)
 }

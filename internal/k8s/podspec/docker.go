@@ -1,7 +1,6 @@
 package podspec
 
 import (
-	"errors"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -157,46 +156,6 @@ func cloneResourceList(in corev1.ResourceList) corev1.ResourceList {
 	}
 
 	return out
-}
-
-func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent) error {
-	if osName == corev1.Linux {
-		return nil
-	}
-
-	if intent.LXCFSDir != "" {
-		return errors.New("LXCFS mounts require a Linux runtime")
-	}
-
-	if intent.SeedHome {
-		return errors.New("seeding a home from the runtime image requires a Linux runtime")
-	}
-
-	if intent.Docker != nil {
-		return errors.New("docker sidecar requires a Linux runtime")
-	}
-
-	if intent.HomeBlockVolume {
-		return errors.New("block-mode home volumes require a Linux runtime")
-	}
-
-	if len(intent.AdditionalBlockMounts) > 0 {
-		return errors.New("additional block mounts require a Linux runtime")
-	}
-
-	if intent.HostUsers != nil {
-		return errors.New("hostUsers requires a Linux runtime")
-	}
-
-	if len(intent.PodResourceClaims) > 0 {
-		return errors.New("pod resource claims require a Linux runtime")
-	}
-
-	if len(intent.ContainerResourceClaims) > 0 {
-		return errors.New("container resource claims require a Linux runtime")
-	}
-
-	return nil
 }
 
 type dockerSidecarAttachment struct {

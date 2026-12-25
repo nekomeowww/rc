@@ -23,11 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
@@ -43,13 +40,10 @@ const (
 )
 
 const (
-	volumeName                         = "spiffe-workload-api"
-	podCertificateKeyType              = "ECDSAP256"
-	podCertificateMaxExpirationSeconds = int32(86400)
-	spiffeTrustDomainLabelKey          = "spiffe.io/trust-domain"
-	execdPortName                      = "execd"
-	envdPortName                       = "envd"
-	sshPortName                        = "ssh"
+	volumeName    = "spiffe-workload-api"
+	execdPortName = "execd"
+	envdPortName  = "envd"
+	sshPortName   = "ssh"
 )
 
 // Intent configures the in-Pod mTLS Data Plane listeners (OpenSandbox execd,
@@ -195,47 +189,4 @@ func renderListeners(intent Intent) (Patch, *podmanifest.DataPlane) {
 	}
 
 	return patch, entry
-}
-
-// podCertificateVolume returns the projected volume of mode PodCertificate:
-// the Pod certificate and the trust bundle of the gateway's trust domain.
-func podCertificateVolume(intent Intent) (corev1.Volume, error) {
-	signer := strings.TrimSpace(intent.PodCertificateSigner)
-	if signer == "" {
-		return corev1.Volume{}, errors.New("render the Data Plane identity: SPIFFE mode PodCertificate needs a PodCertificate signer (set --data-plane-pod-certificate-signer)")
-	}
-
-	gatewayID, err := spiffeid.FromString(strings.TrimSpace(intent.GatewaySPIFFEID))
-	if err != nil {
-		return corev1.Volume{}, fmt.Errorf("parse data plane gateway SPIFFE ID: %w", err)
-	}
-
-	trustDomain := gatewayID.TrustDomain().Name()
-
-	return corev1.Volume{
-		Name: volumeName,
-		Projected: &corev1.ProjectedVolumeSource{
-			Sources: []corev1.VolumeProjection{
-				{
-					PodCertificate: &corev1.PodCertificateProjection{
-						SignerName:           signer,
-						KeyType:              podCertificateKeyType,
-						CredentialBundlePath: providerspiffe.CredentialBundleFile,
-						MaxExpirationSeconds: ptr.To(podCertificateMaxExpirationSeconds),
-					},
-				},
-				{
-					ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{
-						SignerName: ptr.To(signer),
-						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								spiffeTrustDomainLabelKey: trustDomain,
-							},
-						},
-						Path: trustDomain + providerspiffe.TrustBundleFileSuffix,
-					},
-				},
-			},
-		},
-	}, nil
 }

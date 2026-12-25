@@ -563,7 +563,6 @@ func TestResolveFingerprint(t *testing.T) {
 
 		assert.NotEqual(t, first.Plan.Fingerprint, changed.Plan.Fingerprint)
 	})
-
 }
 
 func TestResolveChangeSafety(t *testing.T) {

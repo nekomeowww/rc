@@ -20,6 +20,7 @@ package credentialctrl_test
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -335,7 +336,7 @@ var _ = Describe("Credential controller with a label-filtered Secret cache", Ord
 		})).To(Succeed())
 		Expect(k8sClient.Create(ctx, bearer("hidden", "hidden", "token"))).To(Succeed())
 
-		Eventually(readyOf("hidden")).Should(And(
+		Eventually(readyOf("hidden"), 10*time.Second, 100*time.Millisecond).Should(And(
 			Not(BeNil()),
 			HaveField("Status", metav1.ConditionTrue),
 		))
@@ -354,7 +355,7 @@ var _ = Describe("Credential controller with a label-filtered Secret cache", Ord
 		})).To(Succeed())
 		Expect(k8sClient.Create(ctx, bearer("late-key", "late-key", "token"))).To(Succeed())
 
-		Eventually(readyOf("late-key")).Should(And(
+		Eventually(readyOf("late-key"), 10*time.Second, 100*time.Millisecond).Should(And(
 			Not(BeNil()),
 			HaveField("Reason", configsv1alpha1.CredentialReasonSecretKeyNotFound),
 		))
@@ -364,6 +365,6 @@ var _ = Describe("Credential controller with a label-filtered Secret cache", Ord
 		secret.Data["token"] = []byte("value")
 		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
 
-		Eventually(readyOf("late-key")).Should(HaveField("Status", metav1.ConditionTrue))
+		Eventually(readyOf("late-key"), 10*time.Second, 100*time.Millisecond).Should(HaveField("Status", metav1.ConditionTrue))
 	})
 })

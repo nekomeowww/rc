@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -137,11 +138,10 @@ func TestArchiveArtifacts(t *testing.T) {
 		assert.True(t, removed)
 	})
 
-	t.Run("deletes creds secret and finds terminated Job Pod status", func(t *testing.T) {
+	t.Run("finds terminated Job Pod status", func(t *testing.T) {
 		t.Parallel()
 
 		scheme := newTestScheme(t)
-		secret := &corev1.Secret{Name: "ws-arch-creds", Namespace: testNamespace}
 		job := &batchv1.Job{Name: testPushJobName, Namespace: testNamespace}
 		pod := &corev1.Pod{
 			Name:      "ws-arch-push-pod",
@@ -160,15 +160,78 @@ func TestArchiveArtifacts(t *testing.T) {
 				},
 			},
 		}
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, job, pod).Build()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job, pod).Build()
 
 		term := archiveartifacts.FindJobTerminatedStatusLive(context.Background(), cl, job, func(s *corev1.ContainerStateTerminated) bool {
 			return s.ExitCode == 0
 		})
 		require.NotNil(t, term)
 		assert.Equal(t, "snap-abc", term.Message)
+	})
 
-		require.NoError(t, archiveartifacts.DeleteSecret(context.Background(), cl, testNamespace, secret.Name))
-		require.NoError(t, archiveartifacts.DeleteSecret(context.Background(), cl, testNamespace, secret.Name))
+	// ROOT CAUSE:
+	//
+	// DeleteSecret deleted the archive credentials Secret by its deterministic
+	// name, with no owner check and no UID precondition, so a Secret of that
+	// name that another controller made was deleted too.
+	//
+	// The delete now reads the Secret live, leaves a foreign one alone, and
+	// deletes an owned one with its UID as a precondition.
+	t.Run("leaves a foreign same-name creds Secret alone", func(t *testing.T) {
+		t.Parallel()
+
+		ws := baseWS.DeepCopy()
+		foreign := &corev1.Secret{Name: "ws-arch-creds", Namespace: testNamespace, UID: "foreign-secret-uid"}
+		cl := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(ws, foreign).Build()
+		key := client.ObjectKeyFromObject(foreign)
+
+		require.NoError(t, archiveartifacts.DeleteOwnedSecretLive(context.Background(), cl, cl, ws, key.Name))
+
+		require.NoError(t, cl.Get(context.Background(), key, new(corev1.Secret)), "the foreign Secret survives")
+	})
+
+	t.Run("deletes the owned creds Secret by its UID", func(t *testing.T) {
+		t.Parallel()
+
+		ws := baseWS.DeepCopy()
+		owned := &corev1.Secret{
+			Name:      "ws-arch-creds",
+			Namespace: testNamespace,
+			UID:       "owned-secret-uid",
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: workspacesv1alpha1.GroupVersion.String(),
+					Kind:       "Workspace",
+					Name:       ws.Name,
+					UID:        ws.UID,
+					Controller: new(true),
+				},
+			},
+		}
+
+		var gotUID types.UID
+
+		cl := fake.NewClientBuilder().
+			WithScheme(newTestScheme(t)).
+			WithObjects(ws, owned).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					deleteOptions := new(client.DeleteOptions).ApplyOptions(opts)
+					if deleteOptions.Preconditions != nil && deleteOptions.Preconditions.UID != nil {
+						gotUID = *deleteOptions.Preconditions.UID
+					}
+
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).
+			Build()
+		key := client.ObjectKeyFromObject(owned)
+
+		require.NoError(t, archiveartifacts.DeleteOwnedSecretLive(context.Background(), cl, cl, ws, key.Name))
+		require.NoError(t, archiveartifacts.DeleteOwnedSecretLive(context.Background(), cl, cl, ws, key.Name), "a missing Secret is not an error")
+
+		err := cl.Get(context.Background(), key, new(corev1.Secret))
+		assert.True(t, apierrors.IsNotFound(err), "the owned Secret is deleted")
+		assert.Equal(t, owned.UID, gotUID)
 	})
 }

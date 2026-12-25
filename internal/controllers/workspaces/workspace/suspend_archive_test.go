@@ -2238,6 +2238,7 @@ func TestStorageArchive(t *testing.T) {
 				Name:      archiveobj.CredsSecretName(wsObj),
 				Namespace: testNamespace,
 			}
+			require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -2343,6 +2344,7 @@ func TestStorageArchive(t *testing.T) {
 				Name:      archiveobj.CredsSecretName(wsObj),
 				Namespace: testNamespace,
 			}
+			require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 			kubeClient := fake.NewClientBuilder().
 				WithScheme(scheme).

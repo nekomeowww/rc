@@ -692,7 +692,7 @@ func (a *Archiver) EnsureRestoreCredsFresh(ctx context.Context, kube client.Clie
 }
 
 // MarkActive cleans up leftover archive creds Secret on Ready and marks Active.
-func (a *Archiver) MarkActive(ctx context.Context, kube client.Client, ws *Workspace) error {
+func (a *Archiver) MarkActive(ctx context.Context, kube client.Client, live client.Reader, ws *Workspace) error {
 	raw := ws.Raw
 	a.clearAllState(raw.UID)
 
@@ -700,9 +700,7 @@ func (a *Archiver) MarkActive(ctx context.Context, kube client.Client, ws *Works
 		return nil
 	}
 	if archiveobj.IsRestoring(raw) || archiveobj.IsArchiving(raw) {
-		// REVIEW: raw delete by name, with no UID precondition and no owner check;
-		// see archiveartifacts.DeleteSecret.
-		err := archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
+		err := archiveartifacts.DeleteOwnedSecretLive(ctx, kube, live, raw, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			return err
 		}
@@ -1275,9 +1273,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 			return err
 		}
 
-		// REVIEW: raw delete by name, with no UID precondition and no owner check;
-		// see archiveartifacts.DeleteSecret.
-		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
+		err = archiveartifacts.DeleteOwnedSecretLive(ctx, kube, live, raw, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "Failed to clean up archive creds Secret after failed archive Job")
 		}
@@ -1326,9 +1322,7 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 			return err
 		}
 
-		// REVIEW: raw delete by name, with no UID precondition and no owner check;
-		// see archiveartifacts.DeleteSecret.
-		err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
+		err = archiveartifacts.DeleteOwnedSecretLive(ctx, kube, live, raw, archiveobj.CredsSecretName(raw))
 		if err != nil {
 			return err
 		}
@@ -1578,9 +1572,7 @@ func cancelJobBeforeWake(ctx context.Context, kube client.Client, live client.Re
 		return err
 	}
 
-	// REVIEW: raw delete by name, with no UID precondition and no owner check;
-	// see archiveartifacts.DeleteSecret.
-	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
+	err = archiveartifacts.DeleteOwnedSecretLive(ctx, kube, live, raw, archiveobj.CredsSecretName(raw))
 	if err != nil {
 		return err
 	}
@@ -1680,9 +1672,7 @@ func deleteArchiveArtifacts(ctx context.Context, kube client.Client, live client
 		allRemoved = allRemoved && removed
 	}
 
-	// REVIEW: raw delete by name, with no UID precondition and no owner check;
-	// see archiveartifacts.DeleteSecret.
-	err = archiveartifacts.DeleteSecret(ctx, kube, ws.Namespace, archiveobj.CredsSecretName(ws))
+	err = archiveartifacts.DeleteOwnedSecretLive(ctx, kube, live, ws, archiveobj.CredsSecretName(ws))
 
 	return allRemoved, err
 }
@@ -1743,9 +1733,7 @@ func (a *Archiver) completePushJob(
 
 	a.clearFailureBackoff(raw.UID, archiveRetryPhasePush)
 
-	// REVIEW: raw delete by name, with no UID precondition and no owner check;
-	// see archiveartifacts.DeleteSecret.
-	err = archiveartifacts.DeleteSecret(ctx, kube, raw.Namespace, archiveobj.CredsSecretName(raw))
+	err = archiveartifacts.DeleteOwnedSecretLive(ctx, kube, live, raw, archiveobj.CredsSecretName(raw))
 	if err != nil {
 		return err
 	}

@@ -140,25 +140,30 @@ func DeleteOwnedLive[T any, P interface {
 	return DeleteObservedOwned(ctx, kube, owner, obj, description)
 }
 
-// DeleteSecret deletes the named archive credential Secret in namespace,
-// ignoring NotFound errors.
-//
-// REVIEW: the delete has no UID precondition and no owner check. The name is
-// deterministic, so a Secret of that name that another controller made is
-// deleted too; ensureCredsSecret refuses to write such a Secret, but this
-// delete does not. Read it and check the owner, or take the observed UID.
-func DeleteSecret(ctx context.Context, kube client.Client, namespace, name string) error {
-	secret := &corev1.Secret{
-		Namespace: namespace,
-		Name:      name,
+// DeleteOwnedSecretLive reads the archive credentials Secret name in the
+// namespace of ws from the live APIReader and deletes it with its UID as a precondition when ws
+// controls it. A missing Secret and a Secret that ws does not control are left
+// alone: the name is deterministic, so a Secret of that name may belong to
+// another controller.
+func DeleteOwnedSecretLive(
+	ctx context.Context, kube client.Client, live client.Reader,
+	ws *workspacesv1alpha1.Workspace,
+	name string,
+) error {
+	secret := new(corev1.Secret)
+
+	found, err := FindOneLive(ctx, live, client.ObjectKey{Namespace: ws.Namespace, Name: name}, secret)
+	if err != nil || !found {
+		return err
 	}
 
-	err := kube.Delete(ctx, secret)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete archive creds Secret: %w", err)
+	if !metav1.IsControlledBy(secret, ws) {
+		return nil
 	}
 
-	return nil
+	_, err = DeleteObservedOwned(ctx, kube, ws, secret, "archive creds Secret")
+
+	return err
 }
 
 // FindJobTerminatedStatusLive lists Pods belonging to job via the live

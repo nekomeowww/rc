@@ -869,6 +869,7 @@ func TestStorageArchiveWake(t *testing.T) {
 			Name:      archiveobj.CredsSecretName(wsObj),
 			Namespace: testNamespace,
 		}
+		require.NoError(t, controllerutil.SetControllerReference(wsObj, credsSecret, scheme))
 
 		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
@@ -2258,12 +2259,18 @@ rollouts:
 				}
 				require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
+				credsSecret := &corev1.Secret{
+					Name:      archiveobj.CredsSecretName(ws),
+					Namespace: testNamespace,
+				}
+				require.NoError(t, controllerutil.SetControllerReference(ws, credsSecret, scheme))
+
 				secretDeletes := 0
 				baseClient := fake.NewClientBuilder().
 					WithScheme(scheme).
 					WithStatusSubresource(ws, homePVC).
 					WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
-					WithObjects(ws, homePVC).
+					WithObjects(ws, homePVC, credsSecret).
 					WithInterceptorFuncs(interceptor.Funcs{
 						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 							if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == archiveobj.CredsSecretName(ws) {

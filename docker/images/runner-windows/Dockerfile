@@ -52,7 +52,11 @@ WORKDIR C:\workspace
 
 ENTRYPOINT ["powershell.exe", "-NoLogo", "-NoProfile", `
     "-ExecutionPolicy", "Bypass", "-File", "C:\\rc\\entrypoint.ps1"]
-CMD ["rc-kube.exe", "serve"]
+# The manager always sets the command and the rendered Pod Manifest. This
+# default runs the runtime container with an empty manifest: the base64url
+# encoding of {"apiVersion":"podmanifest.rc/v1alpha1"}, no Feature enabled.
+CMD ["rc-kube.exe", "run", "--container=rc-kube", `
+    "--manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEifQ"]
 
 FROM runner-base AS runner
 

@@ -2,7 +2,7 @@
 
 # Minimal Workspace runtime image for the Kind e2e suite. It holds only a POSIX
 # shell and the agent user. It has no rc-kube and no tini: the controller
-# injects both from the rc-kube image, and rc-kube serve re-executes itself
+# injects both from the rc-kube image, and rc-kube run re-executes itself
 # under the injected tini when it runs as PID 1. The controller runs the
 # runtime as UID/GID 1000, mounts the home volume at /home/agent and an
 # emptyDir at /run/rc, and execs "/opt/rc/bin/rc-kube process ..." for

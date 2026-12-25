@@ -23,9 +23,6 @@ import (
 
 	"github.com/nekomeowww/rc/internal/objects/workspaces/workspace"
 
-	corev1 "k8s.io/api/core/v1"
-
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -113,72 +110,4 @@ func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Obs
 	}
 
 	return reconcilex.Observation{}, nil
-}
-
-// ClaimWarmPodPhase is the ClaimWarmPod housekeeping phase: it adopts a
-// warm pool Pod and its Home PVC.
-type ClaimWarmPodPhase struct{}
-
-// NewClaimWarmPodPhaseParams are the dependencies of ClaimWarmPodPhase: it has none.
-type NewClaimWarmPodPhaseParams struct{}
-
-// NewClaimWarmPodPhase returns the constructor of ClaimWarmPodPhase.
-func NewClaimWarmPodPhase() func(NewClaimWarmPodPhaseParams) (*ClaimWarmPodPhase, error) {
-	return func(NewClaimWarmPodPhaseParams) (*ClaimWarmPodPhase, error) {
-		return &ClaimWarmPodPhase{}, nil
-	}
-}
-
-// Act adopts a warm pool Pod and its Home PVC for a Workspace that
-// has neither a runtime Pod nor a Home PVC.
-func (p *ClaimWarmPodPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
-	raw := state.raw()
-	if !state.planned || state.ws.DesiredSuspended() || state.ws.Pod != nil || state.ws.Home != nil || raw.Status.PodName != "" {
-		return reconcilex.Observation{}, nil
-	}
-
-	claim, err := state.ws.TryClaimWarmPoolPod(state, warmPoolAccess{state.workspacePass})
-	if err != nil || claim == nil {
-		return reconcilex.Observation{}, err
-	}
-
-	state.warmClaim = claim
-	raw.Status.PodName = claim.PodName
-	raw.Status.HomeVolumeClaimName = claim.HomeClaimName
-	if raw.Status.RuntimeImage == "" {
-		raw.Status.RuntimeImage = state.ws.Plan.Image
-	}
-
-	if decision := state.decision(); decision != nil {
-		state.recordRuntime(decision.Runtime())
-	}
-
-	return reconcilex.Observation{}, nil
-}
-
-// warmPoolAccess backs a warm pool claim with the pass, so Pods and PVCs the
-// claim adopted are listed and read before the cache shows them.
-type warmPoolAccess struct {
-	pass *workspacePass
-}
-
-func (a warmPoolAccess) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) {
-	list, err := a.pass.List[corev1.PodList](opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	return list.Items, nil
-}
-
-func (a warmPoolAccess) GetClaimLive(key client.ObjectKey) (*corev1.PersistentVolumeClaim, error) {
-	return a.pass.GetLive[corev1.PersistentVolumeClaim](key)
-}
-
-func (a warmPoolAccess) AdoptPod(pod *corev1.Pod, mutate func(*corev1.Pod)) error {
-	return a.pass.Adopt(pod, mutate)
-}
-
-func (a warmPoolAccess) AdoptClaim(claim *corev1.PersistentVolumeClaim, mutate func(*corev1.PersistentVolumeClaim)) error {
-	return a.pass.Adopt(claim, mutate)
 }

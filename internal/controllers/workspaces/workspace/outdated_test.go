@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -194,42 +193,5 @@ func TestOutdatedPhase(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, observed.IsHealthy(), "Outdated=True is unhealthy")
 		assert.Equal(t, reasonEnvironmentAdvanced, observed.Reason())
-	})
-}
-
-func TestResourcesResizingPhase(t *testing.T) {
-	t.Parallel()
-
-	t.Run("clears the allocated resources without a runtime Pod", func(t *testing.T) {
-		t.Parallel()
-
-		phase, err := NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})
-		require.NoError(t, err)
-
-		ws := newPhaseTestWorkspace()
-		ws.Status.AllocatedResources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
-		state := newPhaseTestState(t, ws)
-
-		observed, err := phase.Observe(state)
-		require.NoError(t, err)
-		assert.True(t, observed.IsHealthy())
-		assert.Equal(t, reasonNotResizing, observed.Reason())
-		assert.Nil(t, state.raw().Status.AllocatedResources)
-	})
-}
-
-func TestStorageResizingPhase(t *testing.T) {
-	t.Parallel()
-
-	t.Run("reports a matching Home volume before any resize is evaluated", func(t *testing.T) {
-		t.Parallel()
-
-		phase, err := NewStorageResizingPhase()(NewStorageResizingPhaseParams{})
-		require.NoError(t, err)
-
-		observed, err := phase.Observe(newPhaseTestState(t, newPhaseTestWorkspace()))
-		require.NoError(t, err)
-		assert.True(t, observed.IsHealthy())
-		assert.Equal(t, reasonNotResizing, observed.Reason())
 	})
 }

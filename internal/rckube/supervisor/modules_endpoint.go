@@ -31,7 +31,9 @@ import (
 // protocol on listener until ctx ends. A container without a Supervisor,
 // such as the Docker sidecar, serves its Module table with it, so
 // `rc-kube modules` works there as in the runtime container. Every other
-// action answers "unknown action", like an rc-kube without it.
+// action answers "unknown action", like an rc-kube without it. When ctx
+// ends it closes the listener and every open connection, and returns once
+// their handlers return.
 func ServeModules(ctx context.Context, listener net.Listener, report func() podmanifest.ModuleReport) error {
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
@@ -49,7 +51,14 @@ func ServeModules(ctx context.Context, listener net.Listener, report func() podm
 			return fmt.Errorf("accept rc-kube connection: %w", err)
 		}
 
-		handlers.Go(func() { answerModules(connection, report) })
+		handlers.Go(func() {
+			// A client that never sends a full request line must not keep
+			// ServeModules, and with it the container, from stopping.
+			stopConnection := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			defer stopConnection()
+
+			answerModules(connection, report)
+		})
 	}
 }
 

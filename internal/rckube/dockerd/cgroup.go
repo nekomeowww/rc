@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -49,6 +50,7 @@ const (
 	cgroupInit        = cgroupRoot + "/init"
 	cgroupInitProcs   = cgroupInit + "/cgroup.procs"
 	procSelfCgroup    = "/proc/self/cgroup"
+	procSelfMountInfo = "/proc/self/mountinfo"
 
 	// maxNestAttempts bounds the rounds of moving processes and enabling
 	// controllers. A process that joins the root cgroup between the two,
@@ -73,10 +75,11 @@ type cgroupNesting struct {
 // The kernel refuses to enable a domain controller in a cgroup that still
 // has processes ("no internal process" rule).
 //
-// It does nothing without cgroup v2, when every controller is enabled, or
-// when this process is not in the root of its cgroup namespace: there
-// /sys/fs/cgroup can show the cgroups of the whole node, which are not this
-// container's to change. Running it again, or running the dind script after
+// It does nothing without cgroup v2, when every controller is enabled, when
+// this process is not in the root of its cgroup namespace, or when
+// /sys/fs/cgroup is not a cgroup2 mount rooted at that namespace root: in
+// the last two cases /sys/fs/cgroup can show the cgroups of the whole node,
+// which are not this container's to change. Running it again, or running the dind script after
 // it, changes nothing. A process that exits before it is moved is skipped;
 // the error lists the controllers that could not be enabled.
 //
@@ -106,6 +109,17 @@ func nestCgroup(fs cgroupFS) (cgroupNesting, error) {
 	// NOTICE: on cgroup v2, /proc/self/cgroup is the one line "0::PATH",
 	// with PATH relative to the root of the cgroup namespace.
 	if strings.TrimSpace(string(own)) != "0::/" {
+		return nesting, nil
+	}
+
+	// A private cgroup namespace does not make /sys/fs/cgroup private: a
+	// bind mount of the node's hierarchy there passes the check above.
+	mount, found, err := findCgroupMount(fs)
+	if err != nil {
+		return nesting, err
+	}
+
+	if !found || mount.root != "/" || mount.fsType != "cgroup2" {
 		return nesting, nil
 	}
 
@@ -149,6 +163,57 @@ func nestCgroup(fs cgroupFS) (cgroupNesting, error) {
 	}
 
 	return nesting, errors.Join(failures...)
+}
+
+// cgroupMount is the top mount at /sys/fs/cgroup.
+type cgroupMount struct {
+	// root is the mount's root relative to the cgroup namespace root of
+	// this process: "/" for the namespace root, "/.." and up for an
+	// ancestor, such as the node's root cgroup.
+	root   string
+	fsType string
+}
+
+// findCgroupMount returns the top mount at /sys/fs/cgroup from
+// /proc/self/mountinfo, and whether there is one.
+//
+// Source: https://github.com/torvalds/linux/blob/v6.12/kernel/cgroup/cgroup.c
+// (cgroup_show_path prints the mount root with kernfs_path_from_node,
+// relative to the cgroup namespace root of the reader).
+// Reference: proc_pid_mountinfo(5)
+// (https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html) and
+// cgroup_namespaces(7)
+// (https://man7.org/linux/man-pages/man7/cgroup_namespaces.7.html).
+// NOTICE: parsed here instead of with github.com/moby/sys/mountinfo, whose
+// GetMountsFromReader builds only on Linux, while the tests of this package
+// run the nesting step on every build machine with a fake cgroupFS. Root and
+// mount point are octal-escaped in mountinfo, which changes neither "/" nor
+// "/sys/fs/cgroup".
+func findCgroupMount(fs cgroupFS) (cgroupMount, bool, error) {
+	data, err := fs.ReadFile(procSelfMountInfo)
+	if err != nil {
+		return cgroupMount{}, false, fmt.Errorf("read %s: %w", procSelfMountInfo, err)
+	}
+
+	var (
+		mount cgroupMount
+		found bool
+	)
+
+	// "ID PARENT MAJOR:MINOR ROOT MOUNTPOINT OPTIONS [OPTIONAL...] - FSTYPE
+	// SOURCE SUPEROPTIONS"; the last entry for a mount point is on top.
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+
+		separator := slices.Index(fields, "-")
+		if separator < 6 || separator+1 >= len(fields) || fields[4] != cgroupRoot {
+			continue
+		}
+
+		mount, found = cgroupMount{root: fields[3], fsType: fields[separator+1]}, true
+	}
+
+	return mount, found, nil
 }
 
 // missingControllers returns the controllers that cgroup.subtree_control

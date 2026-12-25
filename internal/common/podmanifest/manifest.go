@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strconv"
 	"strings"
@@ -212,11 +213,12 @@ type Development struct {
 
 // EnabledFeatures returns the Feature and mode of each Feature entry of the
 // manifest, sorted by name like status.runtime.features. It lists the entries
-// only; Device and Development belong to no Feature.
+// only; Device and Development belong to no Feature, and neither does the Data
+// Plane of an insecure development manifest.
 func (m *Manifest) EnabledFeatures() []runtimedef.EnabledFeature {
 	var features []runtimedef.EnabledFeature
 
-	if m.DataPlane != nil {
+	if m.DataPlane != nil && !m.InsecureDataPlane() {
 		features = append(features, runtimedef.EnabledFeature{Name: runtimedef.FeatureDataPlane, Mode: string(m.DataPlane.Mode)})
 	}
 
@@ -522,25 +524,28 @@ func Decode(arg string) (*Manifest, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 
-	m := new(Manifest)
+	manifest := new(Manifest)
 
-	err = decoder.Decode(m)
+	err = decoder.Decode(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal Pod Manifest: %w", err)
 	}
 
-	if decoder.More() {
+	// NOTICE: not decoder.More, which reports false before a stray "]" or
+	// "}" as well as at the end of the input.
+	_, err = decoder.Token()
+	if !errors.Is(err, io.EOF) {
 		return nil, errors.New("unmarshal Pod Manifest: trailing data")
 	}
 
-	if m.APIVersion != APIVersion {
-		return nil, fmt.Errorf("decode Pod Manifest: apiVersion %q is not %q", m.APIVersion, APIVersion)
+	if manifest.APIVersion != APIVersion {
+		return nil, fmt.Errorf("decode Pod Manifest: apiVersion %q is not %q", manifest.APIVersion, APIVersion)
 	}
 
-	invalid := m.Validate(field.NewPath("manifest")).ToAggregate()
+	invalid := manifest.Validate(field.NewPath("manifest")).ToAggregate()
 	if invalid != nil {
 		return nil, fmt.Errorf("decode Pod Manifest: %w", invalid)
 	}
 
-	return m, nil
+	return manifest, nil
 }

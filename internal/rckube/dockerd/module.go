@@ -359,6 +359,7 @@ func (m *Module) runDaemon(ctx context.Context) (time.Time, error) {
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), m.daemon[0], m.daemon[1:]...)
 	cmd.Stdout = m.stdout
 	cmd.Stderr = m.stderr
+	cmd.SysProcAttr = daemonProcAttr()
 
 	err := cmd.Start()
 	if err != nil {
@@ -426,16 +427,21 @@ func (m *Module) waitSocket(ctx context.Context, exited <-chan error) (bool, err
 	}
 }
 
-// stopDaemon sends dockerd SIGTERM and kills it after the stop timeout. It
-// signals only dockerd, not its process group, so dockerd stops its
-// containers and containerd itself.
+// stopDaemon sends dockerd SIGTERM and kills it after the stop timeout.
+// SIGTERM goes only to the command line process, which docker-init passes on
+// to dockerd, so dockerd stops its containers and containerd itself. The
+// kill goes to the whole process group, since docker-init cannot pass
+// SIGKILL on.
 func (m *Module) stopDaemon(cmd *exec.Cmd, exited <-chan error) {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 
 	select {
 	case <-exited: //nolint:errcheck // stopping: the exit status changes nothing.
 	case <-time.After(m.stop):
-		_ = cmd.Process.Kill()
+		err := killDaemon(cmd.Process)
+		if err != nil {
+			m.logger.Error("Could not kill dockerd", "error", err)
+		}
 
 		<-exited //nolint:errcheck // stopping: the exit status changes nothing.
 	}

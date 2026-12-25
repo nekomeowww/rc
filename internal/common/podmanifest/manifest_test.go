@@ -36,6 +36,11 @@ const (
 
 const testFingerprint = "3f2a9c"
 
+const testExecdListen = ":44772"
+
+// trailingDataError is what Decode reports for input after the manifest.
+const trailingDataError = "trailing data"
+
 const testGatewayID = "spiffe://example.com/ns/rc-system/sa/rc-gateway"
 
 // daemonSocketField is the field path Docker validation reports for the
@@ -52,7 +57,7 @@ func csiManifest() *Manifest {
 		Fingerprint: testFingerprint,
 		DataPlane: &DataPlane{
 			Mode:         runtimedef.SPIFFEModeCSI,
-			ExecdListen:  ":44772",
+			ExecdListen:  testExecdListen,
 			EnvdListen:   ":49983",
 			SPIFFESocket: "unix:///spiffe-workload-api/spire-agent.sock",
 			GatewayID:    testGatewayID,
@@ -80,7 +85,7 @@ func TestEncode(t *testing.T) {
 			},
 			"insecure": {
 				APIVersion:  APIVersion,
-				DataPlane:   &DataPlane{ExecdListen: ":44772"},
+				DataPlane:   &DataPlane{ExecdListen: testExecdListen},
 				Development: &Development{InsecureDataPlane: true},
 			},
 			"lazy Docker with a Block volume and a GPU": {
@@ -148,18 +153,43 @@ func TestEncode(t *testing.T) {
 func TestManifestEnabledFeatures(t *testing.T) {
 	t.Parallel()
 
-	assert.Empty(t, (&Manifest{Device: hardwareDevice()}).EnabledFeatures(), "a Device entry belongs to no Feature")
+	t.Run("lists every Feature entry", func(t *testing.T) {
+		t.Parallel()
 
-	manifest := &Manifest{
-		DataPlane: csiManifest().DataPlane,
-		Docker:    lazyDocker(),
-		GPU:       &GPU{Mode: runtimedef.GPUModeNVProxy},
-	}
-	assert.Equal(t, []runtimedef.EnabledFeature{
-		{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)},
-		{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
-		{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeNVProxy)},
-	}, manifest.EnabledFeatures())
+		assert.Empty(t, (&Manifest{Device: hardwareDevice()}).EnabledFeatures(), "a Device entry belongs to no Feature")
+
+		manifest := &Manifest{
+			DataPlane: csiManifest().DataPlane,
+			Docker:    lazyDocker(),
+			GPU:       &GPU{Mode: runtimedef.GPUModeNVProxy},
+		}
+		assert.Equal(t, []runtimedef.EnabledFeature{
+			{Name: runtimedef.FeatureDataPlane, Mode: string(runtimedef.SPIFFEModeCSI)},
+			{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
+			{Name: runtimedef.FeatureGPU, Mode: string(runtimedef.GPUModeNVProxy)},
+		}, manifest.EnabledFeatures())
+	})
+
+	// ROOT CAUSE:
+	//
+	// RenderInsecure writes a Data Plane entry without a mode and resolves
+	// no dataPlane Feature, but EnabledFeatures listed every Data Plane
+	// entry, so it returned a dataPlane Feature with an empty mode that
+	// status.runtime.features does not have.
+	//
+	// EnabledFeatures now leaves out the Data Plane of an insecure manifest.
+	t.Run("leaves out an insecure Data Plane", func(t *testing.T) {
+		t.Parallel()
+
+		manifest := &Manifest{
+			DataPlane:   &DataPlane{ExecdListen: testExecdListen},
+			Docker:      lazyDocker(),
+			Development: &Development{InsecureDataPlane: true},
+		}
+		assert.Equal(t, []runtimedef.EnabledFeature{
+			{Name: runtimedef.FeatureDocker, Mode: string(runtimedef.DockerModePrivileged)},
+		}, manifest.EnabledFeatures(), "an insecure Data Plane belongs to no Feature")
+	})
 }
 
 func TestDecode(t *testing.T) {
@@ -177,7 +207,16 @@ func TestDecode(t *testing.T) {
 		{name: "rejects a Module this rc-kube does not know", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","android":{}}`), want: `unknown field "android"`},
 		{name: "validates the Docker entry", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","docker":{"mode":"Unprivileged"}}`), want: "manifest.docker.socket: Required value"},
 		{name: "validates the Device entry", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","device":{"internalListen":":44774","internalTokenFile":"/run/rc-internal/token"}}`), want: "manifest.device.x86Sim: Required value"},
-		{name: "rejects trailing data", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1"} {}`), want: "trailing data"},
+		{name: "rejects trailing data", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1"} {}`), want: trailingDataError},
+		// ROOT CAUSE:
+		//
+		// Decode checked for trailing data with decoder.More, which reports
+		// false when the next token is "]" or "}", so a valid manifest
+		// followed by a stray closing bracket decoded without an error.
+		//
+		// Decode now requires io.EOF after the manifest.
+		{name: "rejects a trailing closing brace", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1"}}`), want: trailingDataError},
+		{name: "rejects a trailing closing bracket", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1"}]`), want: trailingDataError},
 		{name: "validates after decoding", arg: encode(`{"apiVersion":"podmanifest.rc/v1alpha1","dataPlane":{"mode":"CSI"}}`), want: "manifest.dataPlane: Required value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

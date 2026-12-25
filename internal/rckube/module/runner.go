@@ -120,6 +120,13 @@ type Runner struct {
 	// fatal is the error that ended the run; ended is closed when it is set.
 	fatal error
 	ended chan struct{}
+
+	// testHookBeforeRunning, when set, runs after a Module's Ready returned
+	// and before the Runner publishes the Module Running or Failed.
+	//
+	// NOTICE: test-only seam, like the testHook variables of net/http, so a
+	// test can send a health report at exactly that point.
+	testHookBeforeRunning func()
 }
 
 type entry struct {
@@ -137,8 +144,9 @@ type entry struct {
 	serveDone chan struct{}
 	serveErr  error
 	started   bool
-	// pending holds the start result of a Module whose start timed out, so
-	// stopAll waits for it before reading the fields start sets.
+	// pending holds the start result of a Module whose start timed out or
+	// was cut short by shutdown, so stopAll waits for it before reading the
+	// fields start sets.
 	pending <-chan error
 	// healthErr is the last ReportHealth error, nil while the daemon serves.
 	// downByHealth says the Module is Failed because of it, so an up report
@@ -534,29 +542,40 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 			fmt.Sprintf("start did not finish in %s", current.reg.StartTimeout))
 	case <-ctx.Done():
 		// Shutdown during start: end the Module's context and let stopAll
-		// wait for it.
+		// wait for the start result within the stop timeout, since a Start
+		// may ignore its context. The start result changes no state.
 		current.cancel()
-
-		<-result //nolint:errcheck // shutting down: the start result changes no state.
+		current.pending = result
 	}
 }
 
 // becomeRunning moves a Module whose Ready returned to Running, or to Failed
-// when it reported its daemon down while it started.
-func (r *Runner) becomeRunning(e *entry) {
-	r.mu.Lock()
-	down := e.healthErr
-	e.downByHealth = down != nil
-	r.mu.Unlock()
-
-	if down != nil {
-		r.set(e, podmanifest.ModuleFailed, podmanifest.ReasonExited, down.Error())
-		r.endOnDown(e)
-
-		return
+// when it reported its daemon down while it started. It reads the report and
+// sets the state in one critical section, so a report that arrives later sees
+// the new state instead of Starting.
+func (r *Runner) becomeRunning(current *entry) {
+	if r.testHookBeforeRunning != nil {
+		r.testHookBeforeRunning()
 	}
 
-	r.set(e, podmanifest.ModuleRunning, "", "")
+	r.mu.Lock()
+
+	down := current.healthErr
+	current.downByHealth = down != nil
+
+	state, reason, message := podmanifest.ModuleRunning, podmanifest.ModuleReason(""), ""
+	if down != nil {
+		state, reason, message = podmanifest.ModuleFailed, podmanifest.ReasonExited, down.Error()
+	}
+
+	r.setLocked(current, state, reason, message)
+	r.mu.Unlock()
+
+	r.announce(current, state, reason, message)
+
+	if down != nil {
+		r.endOnDown(current)
+	}
 }
 
 // reportHealth applies one Env.ReportHealth call; see its contract.
@@ -735,7 +754,7 @@ func (r *Runner) stopAll() {
 
 		if current.pending != nil {
 			select {
-			case <-current.pending: //nolint:errcheck // the start result is already recorded as StartTimeout.
+			case <-current.pending: //nolint:errcheck // the start result is recorded as StartTimeout or changes no state at shutdown.
 			case <-stopCtx.Done():
 				r.logger.Error("Module did not stop in time", "module", current.reg.Name)
 
@@ -777,12 +796,23 @@ func (r *Runner) entry(name Name) *entry {
 // set moves e to state and rewrites the termination message.
 func (r *Runner) set(e *entry, state podmanifest.ModuleState, reason podmanifest.ModuleReason, message string) {
 	r.mu.Lock()
+	r.setLocked(e, state, reason, message)
+	r.mu.Unlock()
+
+	r.announce(e, state, reason, message)
+}
+
+// setLocked moves e to state; r.mu must be held.
+func (r *Runner) setLocked(e *entry, state podmanifest.ModuleState, reason podmanifest.ModuleReason, message string) {
 	e.status.State = state
 	e.status.Reason = reason
 	e.status.Message = message
 	e.status.Since = r.now()
-	r.mu.Unlock()
+}
 
+// announce logs a state that is not running and rewrites the termination
+// message after a state change; r.mu must not be held.
+func (r *Runner) announce(e *entry, state podmanifest.ModuleState, reason podmanifest.ModuleReason, message string) {
 	if state == podmanifest.ModuleFailed || state == podmanifest.ModuleUnavailable {
 		r.logger.Error("Module is not running", "module", e.reg.Name, "state", state, "reason", reason, "message", message)
 	}

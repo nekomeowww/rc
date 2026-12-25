@@ -39,6 +39,14 @@ const (
 	controllerMemory = "memory"
 )
 
+// Lines in the proc_pid_mountinfo(5) format, with placeholder IDs.
+const (
+	mountInfoRoot = "22 1 0:21 / / rw,relatime - overlay rootfs rw\n"
+	// mountInfoCgroup is the cgroup2 mount of a private cgroup namespace,
+	// rooted at the root of that namespace.
+	mountInfoCgroup = "30 22 0:26 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw\n"
+)
+
 // enables returns the cgroup.subtree_control writes that enable controllers.
 func enables(controllers ...string) []string {
 	return lo.Map(controllers, func(controller string, _ int) string { return "+" + controller })
@@ -64,6 +72,7 @@ func newFakeCgroupFS(controllers, subtreeControl string, procs ...string) *fakeC
 	return &fakeCgroupFS{
 		files: map[string]string{
 			"/proc/self/cgroup":                 "0::/\n",
+			"/proc/self/mountinfo":              mountInfoRoot + mountInfoCgroup,
 			"/sys/fs/cgroup/cgroup.controllers": controllers + "\n",
 			subtree:                             subtreeControl + "\n",
 			rootProcs:                           strings.Join(procs, "\n") + "\n",
@@ -208,6 +217,53 @@ func TestNestCgroup(t *testing.T) {
 		assert.Zero(t, nesting)
 		assert.Empty(t, cgroup.writes)
 	})
+
+	// ROOT CAUSE:
+	//
+	// nestCgroup checked only that this process is in the root of its
+	// cgroup namespace. A container with a private cgroup namespace and a
+	// bind mount of the node's cgroup hierarchy at /sys/fs/cgroup passed
+	// that check, so the step created init and enabled controllers in the
+	// node's cgroups instead of the container's.
+	//
+	// nestCgroup now also requires /sys/fs/cgroup to be a cgroup2 mount
+	// rooted at the root of the cgroup namespace, which mountinfo shows as
+	// "/"; an ancestor of the namespace root shows as "/..".
+	for _, tc := range []struct {
+		name      string
+		mountInfo string
+	}{
+		{
+			name:      "does nothing on a bind mount of the node's cgroup hierarchy",
+			mountInfo: mountInfoRoot + "31 22 0:26 /../../.. /sys/fs/cgroup rw,relatime - cgroup2 cgroup rw\n",
+		},
+		{
+			name:      "does nothing on a cgroup mount below the namespace root",
+			mountInfo: mountInfoRoot + "31 22 0:26 /init /sys/fs/cgroup rw,relatime - cgroup2 cgroup rw\n",
+		},
+		{
+			name:      "does nothing when the top mount at /sys/fs/cgroup is not cgroup2",
+			mountInfo: mountInfoRoot + mountInfoCgroup + "32 30 0:27 / /sys/fs/cgroup rw,relatime - tmpfs none rw\n",
+		},
+		{
+			name:      "does nothing without a mount at /sys/fs/cgroup",
+			mountInfo: mountInfoRoot,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cgroup := newFakeCgroupFS("cpuset cpu io memory pids", "cpuset cpu", "1")
+			cgroup.files["/proc/self/mountinfo"] = tc.mountInfo
+
+			nesting, err := nestCgroup(cgroup)
+			require.NoError(t, err)
+
+			assert.Zero(t, nesting)
+			assert.Empty(t, cgroup.writes)
+			assert.NotContains(t, cgroup.dirs, "/sys/fs/cgroup/init")
+		})
+	}
 
 	t.Run("skips a process that exited", func(t *testing.T) {
 		t.Parallel()

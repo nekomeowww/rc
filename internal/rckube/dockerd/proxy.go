@@ -18,12 +18,14 @@ package dockerd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // listenSocket binds the public Docker socket of lazy mode, owned by group
@@ -62,24 +64,55 @@ func listenSocket(ctx context.Context, path string, group int64) (net.Listener, 
 	return listener, nil
 }
 
-// accept serves client connections of lazy mode until the listener closes.
+// Bounds of the wait before accept calls Accept again after an error.
+//
+// Source: https://github.com/golang/go/blob/go1.27.5/src/net/http/server.go#L3574-L3594
+// NOTICE: the same backoff as net/http.Server.Serve, which retries
+// temporary Accept errors such as EMFILE from 5ms, doubling up to 1s.
+const (
+	minAcceptRetry = 5 * time.Millisecond
+	maxAcceptRetry = time.Second
+)
+
+// accept serves client connections of lazy mode until ctx ends or the
+// listener closes. Any other Accept error, such as EMFILE when the sidecar
+// runs out of file descriptors, is logged and retried with a bounded
+// backoff, so the public socket keeps serving once it clears.
 func (m *Module) accept(ctx context.Context) {
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
 
+	var retry time.Duration
+
 	for {
 		conn, err := m.listener.Accept()
 		if err != nil {
-			return
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+
+			retry = min(max(2*retry, minAcceptRetry), maxAcceptRetry)
+			m.logger.Error("Could not accept a Docker client connection", "error", err, "retryIn", retry)
+
+			select {
+			case <-time.After(retry):
+			case <-ctx.Done():
+				return
+			}
+
+			continue
 		}
+
+		retry = 0
 
 		handlers.Go(func() { m.forward(ctx, conn) })
 	}
 }
 
 // forward starts dockerd on the first connection, waits until it serves,
-// and copies bytes between the client and dockerd. A client that arrives
-// while dockerd is down waits up to the ready timeout.
+// and copies bytes between the client and dockerd until both directions end
+// or ctx ends. A client that arrives while dockerd is down waits up to the
+// ready timeout.
 func (m *Module) forward(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
 
@@ -106,6 +139,14 @@ func (m *Module) forward(ctx context.Context, client net.Conn) {
 	}
 
 	defer func() { _ = upstream.Close() }()
+
+	// Neither copy observes ctx, and a client may keep its write half open
+	// after dockerd exits, so shutdown closes both ends.
+	stop := context.AfterFunc(ctx, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer stop()
 
 	proxyUnixPair(client, upstream)
 }

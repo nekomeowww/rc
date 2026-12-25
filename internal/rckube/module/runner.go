@@ -137,8 +137,9 @@ type entry struct {
 	serveDone chan struct{}
 	serveErr  error
 	started   bool
-	// pending holds the start result of a Module whose start timed out, so
-	// stopAll waits for it before reading the fields start sets.
+	// pending holds the start result of a Module whose start timed out or
+	// was cut short by shutdown, so stopAll waits for it before reading the
+	// fields start sets.
 	pending <-chan error
 	// healthErr is the last ReportHealth error, nil while the daemon serves.
 	// downByHealth says the Module is Failed because of it, so an up report
@@ -534,10 +535,10 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 			fmt.Sprintf("start did not finish in %s", current.reg.StartTimeout))
 	case <-ctx.Done():
 		// Shutdown during start: end the Module's context and let stopAll
-		// wait for it.
+		// wait for the start result within the stop timeout, since a Start
+		// may ignore its context. The start result changes no state.
 		current.cancel()
-
-		<-result //nolint:errcheck // shutting down: the start result changes no state.
+		current.pending = result
 	}
 }
 
@@ -735,7 +736,7 @@ func (r *Runner) stopAll() {
 
 		if current.pending != nil {
 			select {
-			case <-current.pending: //nolint:errcheck // the start result is already recorded as StartTimeout.
+			case <-current.pending: //nolint:errcheck // the start result is recorded as StartTimeout or changes no state at shutdown.
 			case <-stopCtx.Done():
 				r.logger.Error("Module did not stop in time", "module", current.reg.Name)
 

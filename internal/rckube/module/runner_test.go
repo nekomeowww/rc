@@ -444,6 +444,53 @@ func TestRunner(t *testing.T) {
 		require.ErrorContains(t, err, "required Module slow is Failed (StartTimeout)")
 	})
 
+	// ROOT CAUSE:
+	//
+	// When ctx ended while a Module started, start ended the Module's
+	// context and then waited for the start result without a bound. A
+	// Start that ignored its context, such as a baseline snapshot stuck on
+	// storage, kept Run from reaching stopAll, so the stop timeout did not
+	// bound the shutdown.
+	//
+	// start now leaves the pending result to stopAll, which waits for it
+	// only within the stop timeout.
+	t.Run("bounds a shutdown during a start that ignores its context", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+
+		t.Cleanup(func() { close(release) })
+
+		stuck := reg(log, "stuck", nil, func(m *fakeModule) {
+			m.start = func(context.Context) error {
+				close(entered)
+				<-release
+
+				return nil
+			}
+		})
+
+		runner := newTestRunner(t, []Registration{stuck}, WithStopTimeout(10*time.Millisecond))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(ctx) }()
+
+		<-entered
+		cancel()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run waited for a Start that ignores its context past the stop timeout")
+		}
+
+		assert.Equal(t, []string{"start stuck"}, log.list(), "Stop ran on a Module whose Start never returned")
+	})
+
 	t.Run("ends the run when a required Module fails after Running", func(t *testing.T) {
 		t.Parallel()
 

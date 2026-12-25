@@ -9,7 +9,7 @@ A controller waits for objects through watches, reads from the informer cache, a
 
 Report a finding when the reviewed file:
 - Requeues on a timer to check again for something a watch can report (a child's status, another object's readiness, a Pod phase), or has a timed requeue with no `NOTICE:` that names its deadline or unwatchable system.
-- Makes a direct uncached read call with no irreversible act following it on that path, or with no comment that names the act it protects. A direct uncached read is a call named `...Live` or `...LiveOf`, or `Get` or `List` on a value of type `client.Reader`, made in the reviewed file. Passing such a reader on to another helper is not a read. A `...Live` call whose name starts with an irreversible action (`Delete`, `Release`, `Remove`, `Expire`) is the act itself, not a read before one: do not report it.
+- Makes a direct uncached read call with no irreversible act following it on that path, or with no comment that names the act it protects. A direct uncached read is a call whose name ends in `Live` or `LiveOf` or contains `GetLive` or `ListLive` (such as `GetLiveSecret`), or `Get` or `List` on a value of type `client.Reader`, made in the reviewed file. Passing such a reader on to another helper is not a read. A `...Live` call whose name starts with an irreversible action (`Delete`, `Release`, `Remove`, `Expire`) is the act itself, not a read before one: do not report it.
 - Writes status in the middle of a pass with no `NOTICE:` that names the crash. Report this only when the reviewed file shows that the call writes status (a write-ahead call, or an update or patch of the status subresource).
 
 Report only a concrete call that breaks one of these; never advice about code that might be added later. Anchor the finding on the call. Say which exception it is and what is missing: the reason in a `NOTICE:`, or a watch that replaces the timer (name it).
@@ -23,7 +23,7 @@ Do not report:
 - Patches of the reconciled object's metadata or spec (annotations, finalizers, holder sets), and calls to helpers defined in another file whose kind of write you cannot see.
 - Returning an error so that the framework retries with backoff.
 - The reconcile framework's own implementation of these primitives, generated code, and tests.
-- Any code inside the definition of a function that takes a `client.Reader` parameter or whose name ends in `Live` or `LiveOf`: such helpers state the uncached read in their signature, and their callers carry the reason.
+- The uncached reads inside the definition of a function that takes a `client.Reader` parameter or whose name ends in `Live` or `LiveOf`: such helpers state the uncached read in their signature, and their callers carry the reason. Timed requeues and status writes inside those functions are still judged.
 - A cached read through the manager client, `Pass.Get`, or `Pass.List`.
 Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

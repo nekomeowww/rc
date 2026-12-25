@@ -35,13 +35,16 @@ import (
 	"github.com/nekomeowww/rc/pkg/filecopy"
 )
 
-const testActionsFlag = "--actions"
+const (
+	testActionsFlag = "--actions"
+	goosWindows     = "windows"
+)
 
 func TestLifecycleCommandRunsEncodedActions(t *testing.T) {
 	t.Parallel()
 
 	argv := []string{"printf", "initialized"}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == goosWindows {
 		argv = []string{"powershell.exe", "-NoProfile", "-Command", "[Console]::Write('initialized')"}
 	}
 
@@ -61,7 +64,7 @@ func TestLifecycleCommandRunsEncodedActions(t *testing.T) {
 }
 
 func TestLifecycleCommandHidesKubernetesEnvironment(t *testing.T) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == goosWindows {
 		t.Skip("the flag is set only on Linux runtime Pods")
 	}
 

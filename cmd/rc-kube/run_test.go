@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -283,6 +284,12 @@ func TestDeviceRunner(t *testing.T) {
 
 func TestRunCommand(t *testing.T) {
 	t.Parallel()
+
+	// NOTICE: the Pod Manifest carries in-Pod Linux paths, so it rejects the
+	// Windows temporary directory the fixture uses for its sockets.
+	if runtime.GOOS == goosWindows {
+		t.Skip("the Pod Manifest only accepts Linux socket paths")
+	}
 
 	encoded, err := podmanifest.Encode(lazyDockerManifest(t, ""))
 	require.NoError(t, err)

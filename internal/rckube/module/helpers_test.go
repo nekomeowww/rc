@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -139,6 +140,15 @@ func (h *testHost) blockDevice(abs string, major, minor uint32) *testHost {
 	return h.node(abs, Node{Type: NodeTypeBlockDevice, Major: major, Minor: minor})
 }
 
+// skipOnWindows skips a test whose fake Linux host cannot be built on Windows.
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		t.Skip(reason)
+	}
+}
+
 // unreadable makes the in-Pod path abs unreadable for a non-root user.
 func (h *testHost) unreadable(abs string) *testHost {
 	return h.chmod(abs, 0)
@@ -152,6 +162,8 @@ func (h *testHost) chmod(abs string, mode os.FileMode) *testHost {
 	if os.Geteuid() == 0 {
 		h.t.Skip("root ignores file modes")
 	}
+
+	skipOnWindows(h.t, "Windows has no Unix file modes")
 
 	full := filepath.Join(h.root, filepath.FromSlash(strings.TrimPrefix(abs, "/")))
 	require.NoError(h.t, os.Chmod(full, mode))

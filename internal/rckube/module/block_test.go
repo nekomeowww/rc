@@ -29,6 +29,10 @@ func TestCheckBlockDevices(t *testing.T) {
 	t.Run("confirms the Block volume claim for a named device", func(t *testing.T) {
 		t.Parallel()
 
+		// NOTICE: sysfs names a device directory major:minor, and Windows
+		// does not allow a colon in a file name.
+		skipOnWindows(t, "Windows file names cannot hold a sysfs major:minor directory")
+
 		result := newTestHost(t).
 			blockDevice("/dev/rc-docker-data", 253, 4).
 			file("/sys/dev/block/253:4/size", "20971520\n").

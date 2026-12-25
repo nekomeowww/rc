@@ -29,6 +29,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -64,9 +66,15 @@ func TestMain(m *testing.M) {
 //   - serve: listen on SOCKET and echo every connection;
 //   - fail: exit 3 at once;
 //   - fail-first: fail when it is the first start, serve otherwise;
-//   - hang: never listen.
+//   - hang: never listen;
+//   - wrap: act as docker-init, which ignores SIGTERM here, and run
+//     "fake-dockerd SOCKET STARTS serve" as its child.
 func runFakeDockerd(args []string) int {
 	socket, starts, behavior := args[0], args[1], args[2]
+
+	if behavior == "wrap" {
+		return runFakeDockerInit(socket, starts)
+	}
 
 	previous, _ := os.ReadFile(starts)
 
@@ -102,6 +110,24 @@ func runFakeDockerd(args []string) int {
 			_, _ = io.Copy(conn, conn)
 		}()
 	}
+}
+
+// runFakeDockerInit stands in for docker-init whose child dockerd does not
+// stop on SIGTERM: it never exits on SIGTERM itself, and its child serves on
+// socket with the same stdout and stderr.
+func runFakeDockerInit(socket, starts string) int {
+	signal.Ignore(syscall.SIGTERM)
+
+	//nolint:gosec // the test binary runs itself.
+	child := exec.Command(os.Args[0], fakeDockerdCommand, socket, starts, "serve")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+
+	err := child.Run()
+	if err != nil {
+		return 2
+	}
+
+	return 0
 }
 
 // dockerPod is a fake Docker sidecar: its sockets, the file the fake dockerd
@@ -455,6 +481,77 @@ func TestModule(t *testing.T) {
 
 		require.Error(t, syscall.Kill(p.pids()[0], 0), "dockerd still runs")
 		assert.NoFileExists(t, p.config.Socket)
+	})
+}
+
+func TestModuleRunDaemon(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// The manager renders `docker-init -- dockerd`, so the Module's child is
+	// docker-init. stopDaemon sent SIGKILL after the stop timeout to
+	// docker-init only, which cannot pass SIGKILL on, so a dockerd that
+	// did not stop on SIGTERM kept running while the Module started another
+	// dockerd on the same data root and socket.
+	//
+	// The Module now runs the command line in its own process group and
+	// kills the whole group.
+	t.Run("kills the children of the command line after the stop timeout", func(t *testing.T) {
+		t.Parallel()
+
+		p := newDockerPod(t, runtimedef.DockerModePrivileged, false)
+
+		// Every process of the command line inherits the write end, so the
+		// read end reports EOF only once all of them exited.
+		output, outputWriter, err := os.Pipe()
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = output.Close() })
+
+		m, err := NewModule()(NewModuleParams{
+			Config:       &p.config,
+			Daemon:       []string{os.Args[0], fakeDockerdCommand, p.config.Socket, p.starts, "wrap"},
+			Stdout:       outputWriter,
+			Stderr:       outputWriter,
+			ReadyTimeout: guard,
+			StopTimeout:  10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		t.Cleanup(func() {
+			for _, pid := range p.pids() {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+
+		go func() {
+			defer close(returned)
+
+			_, _ = m.runDaemon(ctx)
+		}()
+
+		<-m.upChannel()
+		cancel()
+		<-returned
+		require.NoError(t, outputWriter.Close())
+
+		read := make(chan error, 1)
+
+		go func() {
+			_, err := io.Copy(io.Discard, output)
+			read <- err
+		}()
+
+		select {
+		case err := <-read:
+			require.NoError(t, err)
+		case <-time.After(guard):
+			t.Fatalf("dockerd %v still runs after its docker-init was killed", p.pids())
+		}
 	})
 }
 

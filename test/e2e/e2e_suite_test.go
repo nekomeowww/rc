@@ -152,6 +152,17 @@ func deployManager() {
 	err = utils.DeployManager(managerImage, runnerImage, rcKubeImage)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
 
+	// NOTICE: Kind has no Docker-capable RuntimeClass, so the Docker spec runs
+	// on the default runtime in UnsafePrivileged mode, which this gate admits.
+	By("allowing Docker Workspaces on the default runtime")
+	cmd = exec.Command("kubectl", "patch", "deployment/rc-controller-manager",
+		"-n", namespace,
+		"--type=json",
+		`-p=[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--docker-allow-unsafe-default-runtime"}]`,
+	)
+	_, err = utils.Run(cmd)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to enable docker.allowUnsafeDefaultRuntime")
+
 	By("waiting for the controller-manager rollout")
 	cmd = exec.Command("kubectl", "rollout", "status", "deployment/rc-controller-manager",
 		"-n", namespace,

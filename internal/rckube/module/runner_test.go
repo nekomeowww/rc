@@ -670,6 +670,43 @@ func TestRunner(t *testing.T) {
 		assert.Equal(t, "down during start", status(runner, testDaemonModule).Message)
 	})
 
+	// ROOT CAUSE:
+	//
+	// becomeRunning read the last health report under the lock, released
+	// it, and then published Running. A down report that arrived in between
+	// still saw Starting, so reportHealth only stored it for becomeRunning,
+	// which had already read it. The Module was published Running while
+	// its daemon was down (decision R7).
+	//
+	// becomeRunning now reads the report and publishes the state in one
+	// critical section, so a later report sees Running and marks it Failed.
+	t.Run("applies a down report sent while the Module becomes Running", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+
+		var health func(error)
+
+		feature := Registration{
+			Name:         testDaemonModule,
+			Container:    testContainer,
+			Enabled:      func(*podmanifest.Manifest) bool { return true },
+			AfterRunning: FailureReported,
+			New: func(env Env) (Module, error) {
+				health = env.ReportHealth
+
+				return &fakeModule{name: testDaemonModule, log: log}, nil
+			},
+		}
+
+		runner := newTestRunner(t, []Registration{feature})
+		runner.testHookBeforeRunning = func() { health(errors.New("down after ready")) }
+
+		require.NoError(t, runUntilSettled(t, runner))
+		assert.Equal(t, podmanifest.ModuleFailed, status(runner, testDaemonModule).State)
+		assert.Equal(t, "down after ready", status(runner, testDaemonModule).Message)
+	})
+
 	t.Run("fails a required Module whose Serve returns before Ready", func(t *testing.T) {
 		t.Parallel()
 

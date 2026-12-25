@@ -24,6 +24,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 )
 
 func TestIdleDeadline(t *testing.T) {
@@ -76,4 +78,27 @@ func TestTrimGuestMessage(t *testing.T) {
 		assert.True(t, strings.HasPrefix(trimmed, "..."))
 		assert.True(t, strings.HasSuffix(trimmed, "guest process exited: exit status 1"))
 	})
+}
+
+func TestDesiredState(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		spec devicesv1alpha1.DeviceDesiredState
+		want devicesv1alpha1.DeviceDesiredState
+	}{
+		{name: "defaults an empty state to Running", spec: "", want: devicesv1alpha1.DeviceDesiredStateRunning},
+		{name: "keeps Paused", spec: devicesv1alpha1.DeviceDesiredStatePaused, want: devicesv1alpha1.DeviceDesiredStatePaused},
+		{name: "keeps Suspended", spec: devicesv1alpha1.DeviceDesiredStateSuspended, want: devicesv1alpha1.DeviceDesiredStateSuspended},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dev := &devicesv1alpha1.Device{Spec: devicesv1alpha1.DeviceSpec{DesiredState: tt.spec}}
+			assert.Equal(t, tt.want, DesiredState(dev))
+		})
+	}
 }

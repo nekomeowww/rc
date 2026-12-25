@@ -44,14 +44,6 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
-func desiredState(dev *devicesv1alpha1.Device) devicesv1alpha1.DeviceDesiredState {
-	if dev.Spec.DesiredState == "" {
-		return devicesv1alpha1.DeviceDesiredStateRunning
-	}
-
-	return dev.Spec.DesiredState
-}
-
 // RuntimePhase owns RuntimeReady: the Device Pod and its guest.
 type RuntimePhase struct {
 	newLifecycleClient func(podIP, token string) (LifecycleClient, error)
@@ -90,7 +82,7 @@ func (s *pass) runtimeObservation() reconcilex.Observation {
 	}
 
 	switch {
-	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
+	case deviceobj.DesiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
 		if pod != nil || s.oldPod != nil {
 			return reconcilex.Unhealthy(reasonSuspending, "Suspending Device")
 		}
@@ -112,7 +104,7 @@ func (s *pass) runtimeObservation() reconcilex.Observation {
 		}
 
 		return reconcilex.Unhealthy(reasonPodNotReady, "Waiting for Device Pod to become Ready")
-	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused && dev.Status.Phase == devicesv1alpha1.DevicePhasePaused:
+	case deviceobj.DesiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused && dev.Status.Phase == devicesv1alpha1.DevicePhasePaused:
 		return reconcilex.Healthy(reasonPaused, "Device is paused at ~0%% CPU")
 	case dev.Status.Phase == devicesv1alpha1.DevicePhaseRunning:
 		return reconcilex.Healthy(reasonRunning, "Device runtime is Ready")
@@ -135,7 +127,7 @@ func runtimeBlocked(s *pass, need metav1.Condition) reconcilex.Observation {
 
 	switch {
 	case s.pod != nil || s.oldPod != nil:
-	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
+	case deviceobj.DesiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
 		dev.Status.Phase = devicesv1alpha1.DevicePhaseSuspended
 
 		return reconcilex.Unhealthy(reasonSuspended, "Device is suspended")
@@ -157,7 +149,7 @@ func (p *RuntimePhase) Act(run *pass) (reconcilex.Observation, error) {
 	dev := run.Object()
 
 	switch {
-	case desiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
+	case deviceobj.DesiredState(dev) == devicesv1alpha1.DeviceDesiredStateSuspended:
 		// Suspension does not need healthy storage: a terminating state PVC
 		// waits for this Pod to go, so waiting for the PVC would deadlock.
 		return p.suspend(run)
@@ -184,7 +176,7 @@ func (p *RuntimePhase) Act(run *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	if desiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused {
+	if deviceobj.DesiredState(dev) == devicesv1alpha1.DeviceDesiredStatePaused {
 		return p.pause(run)
 	}
 

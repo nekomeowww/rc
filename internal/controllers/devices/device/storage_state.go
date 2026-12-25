@@ -114,7 +114,7 @@ func (p *StoragePhase) Act(run *pass) (reconcilex.Observation, error) {
 		// A suspended Device takes no storage: a warm replica it claimed
 		// would lose its Pod at once, and a PVC of its own would keep it
 		// from claiming a replica when it resumes.
-		if desiredState(run.Object()) == devicesv1alpha1.DeviceDesiredStateSuspended {
+		if deviceobj.DesiredState(run.Object()) == devicesv1alpha1.DeviceDesiredStateSuspended {
 			return reconcilex.Unhealthy(reasonSuspended, "State PVC is provisioned when the Device resumes"), nil
 		}
 
@@ -157,19 +157,6 @@ func (s *pass) createStatePVC() (reconcilex.Observation, error) {
 	return s.storageObservation(), nil
 }
 
-// warmEligible reports whether the Device may claim a warm replica.
-//
-// NOTICE: spec §4.4 invariant: a Device that resumes an existing PVC or sets
-// resourceClaims, sidecars, or pod bypasses DeviceWarmPool, because a warm
-// replica was built without them.
-func warmEligible(dev *devicesv1alpha1.Device) bool {
-	return dev.Spec.WarmPoolName != "" &&
-		dev.Status.StateVolumeClaimName == "" &&
-		len(dev.Spec.ResourceClaims) == 0 &&
-		len(dev.Spec.Sidecars) == 0 &&
-		dev.Spec.Pod == nil
-}
-
 // claimWarmPod claims the oldest Ready warm replica that runs the plan (pool
 // key and Pod Manifest), by moving the Pod to the Device with a
 // resourceVersion-guarded update (Pass.Adopt). A replica another Device
@@ -183,7 +170,7 @@ func warmEligible(dev *devicesv1alpha1.Device) bool {
 // second replica.
 func (s *pass) claimWarmPod() (bool, error) {
 	dev := s.Object()
-	if !warmEligible(dev) {
+	if !deviceobj.EligibleForWarmPool(dev) {
 		return false, nil
 	}
 

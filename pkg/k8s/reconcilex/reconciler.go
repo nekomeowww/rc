@@ -416,11 +416,12 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 	var observed Observation
 
 	hooked := pass.hooks != nil
+	observer, actor := phase.observer(), phase.actor()
 
-	if phase.Observe != nil {
+	if observer != nil {
 		var err error
 
-		observed, err = observeStep(pass, state, phase)
+		observed, err = observeStep(pass, state, phase.name(), observer, actor != nil)
 		if err != nil {
 			if !errors.Is(err, errZeroObservation) {
 				reportFailure(err)
@@ -431,7 +432,7 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 	}
 
 	if need, blocked := firstUnhealthyNeed(set, *conds, phase.Needs, pass.generation); blocked {
-		if hooked && phase.Act != nil {
+		if hooked && actor != nil {
 			pass.reportStep(phase.name(), StepAct, OutcomeBlocked)
 		}
 
@@ -444,7 +445,7 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 		return nil
 	}
 
-	if phase.Act != nil {
+	if actor != nil {
 		before := ownedCondition(*conds, phase.Owns)
 
 		// step is used only when the pass has hooks.
@@ -453,7 +454,7 @@ func runPhase[T client.Object, S any](pass *Pass[T], set *ConditionSet, conds *[
 			pass.beginStep(phase.name(), StepAct, &step)
 		}
 
-		o, err := phase.Act(state)
+		o, err := actor.Act(state)
 
 		outcome := observationOutcome(observed)
 
@@ -519,8 +520,8 @@ func ownedCondition(conds []metav1.Condition, owns string) *metav1.Condition {
 }
 
 func blockedObservation[S any](ph *Phase[S], state S, need metav1.Condition) Observation {
-	if ph.Blocked != nil {
-		if o := ph.Blocked(state, need); !o.IsZero() {
+	if blocker := ph.blocker(); blocker != nil {
+		if o := blocker.Blocked(state, need); !o.IsZero() {
 			return o
 		}
 	}

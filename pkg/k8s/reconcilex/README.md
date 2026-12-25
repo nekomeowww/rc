@@ -7,7 +7,7 @@ informer cache lags. The design and its reasons are in
 [ADR 0017](../../../docs/adr/0017-reconcile-with-watches-cache-and-one-status-write.md).
 
 A maintainer reads two things to know what a controller does: its condition
-set and its phase table. Then they read one function per phase to know how.
+set and its phase table. Then they read one handler per phase to know how.
 
 ```go
 import "github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -36,14 +36,16 @@ conditions := &reconcilex.ConditionSet{
     },
 }
 
+pods := &PodPhase{clock: clock.RealClock{}} // a handler type, shown below
+
 widgets := reconcilex.NewController(
     conditions,
     func(w *Widget) *[]metav1.Condition { return &w.Status.Conditions },
     newPass, // builds the state that the phases of one pass share
     []*reconcilex.Phase[*pass]{
-        {Owns: "ImageResolved", Observe: observeImage},
-        {Owns: "PodReady", Needs: []string{"ImageResolved"}, Observe: observePod, Act: startPod},
-        {Owns: "Outdated", Observe: observeOutdated},
+        {Owns: "ImageResolved", Handler: reconcilex.ObserveFunc[*pass](observeImage)},
+        {Owns: "PodReady", Needs: []string{"ImageResolved"}, Handler: pods},
+        {Owns: "Outdated", Handler: reconcilex.ObserveFunc[*pass](observeOutdated)},
     },
     reconcilex.WithObservedGeneration(func(w *Widget) *int64 { return &w.Status.ObservedGeneration }),
 )
@@ -75,6 +77,20 @@ func newPass(p *reconcilex.Pass[*Widget]) (*pass, error) {
 
     return &pass{Pass: p, pod: pod}, nil
 }
+```
+
+A phase with dependencies, or with more than one step, has a handler type. Its
+fields hold only long-lived dependencies, because every pass shares it, also
+concurrent passes; the data of one pass stays in the pass state:
+
+```go
+// PodPhase reports the Widget's Pod and creates it.
+type PodPhase struct {
+    clock clock.PassiveClock
+}
+
+func (p *PodPhase) Observe(s *pass) (reconcilex.Observation, error) { ... } // PhaseHandler
+func (p *PodPhase) Act(s *pass) (reconcilex.Observation, error)     { ... } // Actor, optional
 ```
 
 [`example_test.go`](example_test.go) has the whole controller as the package
@@ -128,7 +144,20 @@ A Ready object with nothing to do makes no writes and no requeue.
 
 ### A phase: Observe and Act
 
-A phase is one row of the table. It owns at most one condition.
+A phase is one row of the table: `{Owns, Needs, Handler}`. It owns at most one
+condition, and its `Handler` runs its steps. The runner finds the steps by
+type assertion:
+
+| Interface | Method | Required |
+| --- | --- | --- |
+| `PhaseHandler[S]` | `Observe(S) (Observation, error)` | when `Owns` is set |
+| `Actor[S]` | `Act(S) (Observation, error)` | for housekeeping; optional otherwise |
+| `Blocker[S]` | `Blocked(S, metav1.Condition) Observation` | no |
+
+`ObserveFunc[S]` and `ActFunc[S]` turn a function into a handler with one
+step, for a phase that needs no dependencies. `Validate` checks that each
+handler has the steps its row needs, so a handler written for another state
+type fails when the controller starts.
 
 - `Observe` always runs. It reads only, from the cache, and returns
   `reconcilex.Healthy`, `Unhealthy`, or `Unknown` with a reason and a message.
@@ -139,11 +168,12 @@ A phase is one row of the table. It owns at most one condition.
 - When a need is not healthy, `Act` does not run. A healthy observation stays
   healthy, so a running Pod is not reported as pending while another phase
   waits. An unhealthy observation becomes `ReasonBlocked` with the message
-  `Waiting for <Need>: <its message>`. Set `Blocked` to report something else.
+  `Waiting for <Need>: <its message>`. Give the handler a `Blocked` method to
+  report something else.
 - A need must be owned by an earlier phase, so the table reads top to bottom
   and cannot have cycles.
 - A phase with no `Owns` is housekeeping (for example history pruning). It sets
-  `Name` and `Act` only.
+  `Name`, and its handler is an `Actor` only.
 
 A Phase is a row of code in the controller table, not a `status.phase` value.
 reconcilex writes no phase field; it reports state with conditions, as the
@@ -157,9 +187,10 @@ not stop the later phases. On the first pass over a new object, the conditions
 of the phases after the error are therefore not written yet.
 
 **The pass state.** `newState` builds the state `S` once per pass, and every
-phase reads and writes it. A value that an `Act` writes into `S` and a later
-`Observe` reads must be declared through `Needs` on that later phase, so the
-table shows the dependency. Values that `newState` fills before any phase runs,
+phase reads and writes it. Handlers keep no data of a pass in their fields. A
+value that an `Act` writes into `S` and a later `Observe` reads must be
+declared through `Needs` on that later phase, so the table shows the
+dependency. Values that `newState` fills before any phase runs,
 such as the cached Pod above, need no declaration.
 
 ### Condition ownership and the derived Ready
@@ -363,6 +394,7 @@ s.Eventf(pod, corev1.EventTypeNormal, "Created", "Create", "Created Pod %s", pod
 | Fail without a reason | Return the error. The pass ends, status is still written, and `Ready` is never True after it. |
 | Keep a condition `Act` set itself | Return the zero `Observation`; it keeps the condition `Act` set, also when `Act` then fails. |
 | Change metadata or spec of the object | `pass.PatchObject`. Changing them in memory any other way is an error. |
+| Test one step of a handler | `reconcilextest.NewPass(t, obj, objs...)` (or `NewPassFromClient` for custom kinds) builds a pass over a fake client; call `Observe`, `Act`, or `Blocked` on it directly. |
 
 ## Hooks
 

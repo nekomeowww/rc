@@ -31,6 +31,8 @@ import (
 
 // TestControllerValidate builds each invalid Controller in the subtest that
 // rejects it, so the table under test is the one on the screen.
+const phasePrune = "Prune"
+
 func TestControllerValidate(t *testing.T) {
 	t.Parallel()
 
@@ -43,7 +45,7 @@ func TestControllerValidate(t *testing.T) {
 		}
 	}
 	resolveImage := func() *reconcilex.Phase[*widgetPass] {
-		return &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Observe: observeImage}
+		return &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)}
 	}
 	noop := func(*widgetPass) (reconcilex.Observation, error) { return reconcilex.Observation{}, nil }
 	validate := func(conditions *reconcilex.ConditionSet, phases ...*reconcilex.Phase[*widgetPass]) error {
@@ -133,7 +135,7 @@ func TestControllerValidate(t *testing.T) {
 		t.Run("rejects a condition with two owners", func(t *testing.T) {
 			t.Parallel()
 
-			again := &reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condImageResolved, Observe: observeImage}
+			again := &reconcilex.Phase[*widgetPass]{Name: "Again", Owns: condImageResolved, Handler: reconcilex.ObserveFunc[*widgetPass](observeImage)}
 
 			require.ErrorContains(t, validate(imageSet(), resolveImage(), again),
 				"phase Again: condition ImageResolved is already owned by phase ImageResolved")
@@ -142,9 +144,9 @@ func TestControllerValidate(t *testing.T) {
 		t.Run("rejects a phase name used twice", func(t *testing.T) {
 			t.Parallel()
 
-			prune := &reconcilex.Phase[*widgetPass]{Name: "Prune", Act: noop}
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, Handler: reconcilex.ActFunc[*widgetPass](noop)}
 
-			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune, prune), "phase Prune: name is used twice")
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune, prune), "phase "+phasePrune+": name is used twice")
 		})
 
 		t.Run("rejects a need on an unknown condition", func(t *testing.T) {
@@ -163,7 +165,7 @@ func TestControllerValidate(t *testing.T) {
 			set.Types = append(set.Types, &reconcilex.ConditionType{Name: condPodReady})
 			image := resolveImage()
 			image.Needs = []string{condPodReady}
-			pod := &reconcilex.Phase[*widgetPass]{Owns: condPodReady, Observe: observePod}
+			pod := &reconcilex.Phase[*widgetPass]{Owns: condPodReady, Handler: reconcilex.ObserveFunc[*widgetPass](observePod)}
 
 			require.ErrorContains(t, validate(set, image, pod), "phase ImageResolved: needs PodReady, which no earlier phase owns")
 		})
@@ -171,23 +173,66 @@ func TestControllerValidate(t *testing.T) {
 		t.Run("rejects a phase that owns an undeclared condition", func(t *testing.T) {
 			t.Parallel()
 
-			outdated := &reconcilex.Phase[*widgetPass]{Owns: condOutdated, Observe: observeOutdated}
+			outdated := &reconcilex.Phase[*widgetPass]{Owns: condOutdated, Handler: reconcilex.ObserveFunc[*widgetPass](observeOutdated)}
 
 			require.ErrorContains(t, validate(imageSet(), resolveImage(), outdated), "phase Outdated: owns undeclared condition Outdated")
 		})
 
-		t.Run("rejects an owning phase without an Observe step", func(t *testing.T) {
+		t.Run("rejects a phase without a Handler", func(t *testing.T) {
 			t.Parallel()
 
 			phase := &reconcilex.Phase[*widgetPass]{Owns: condImageResolved}
 
-			require.ErrorContains(t, validate(imageSet(), phase), "phase ImageResolved: owns ImageResolved but has no Observe step")
+			require.ErrorContains(t, validate(imageSet(), phase), "phase ImageResolved: has no Handler")
+		})
+
+		t.Run("rejects an owning phase whose Handler has no Observe step", func(t *testing.T) {
+			t.Parallel()
+
+			phase := &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Handler: reconcilex.ActFunc[*widgetPass](noop)}
+
+			err := validate(imageSet(), phase)
+			require.ErrorContains(t, err, "phase ImageResolved: owns ImageResolved but its Handler reconcilex.ActFunc")
+			require.ErrorContains(t, err, "has no Observe step")
+		})
+
+		t.Run("rejects a Handler of another pass state", func(t *testing.T) {
+			t.Parallel()
+
+			other := reconcilex.ObserveFunc[*reconcilex.Pass[*Widget]](func(*reconcilex.Pass[*Widget]) (reconcilex.Observation, error) {
+				return reconcilex.Healthy("Resolved", "Resolved"), nil
+			})
+			phase := &reconcilex.Phase[*widgetPass]{Owns: condImageResolved, Handler: other}
+
+			require.ErrorContains(t, validate(imageSet(), phase), "phase ImageResolved: owns ImageResolved but its Handler")
+		})
+
+		t.Run("rejects a housekeeping Handler with an Observe or Blocked step", func(t *testing.T) {
+			t.Parallel()
+
+			observes := &reconcilex.Phase[*widgetPass]{Name: phasePrune, Handler: steps(observeImage, noop, nil)}
+			blocks := &reconcilex.Phase[*widgetPass]{Name: "Wait", Handler: steps(nil, noop, func(*widgetPass, metav1.Condition) reconcilex.Observation {
+				return reconcilex.Observation{}
+			})}
+
+			err := validate(imageSet(), resolveImage(), observes, blocks)
+			require.ErrorContains(t, err, "phase "+phasePrune+": owns no condition, so its Handler")
+			require.ErrorContains(t, err, "phase Wait: owns no condition, so its Handler")
+			require.ErrorContains(t, err, "must not have an Observe or Blocked step")
+		})
+
+		t.Run("rejects a housekeeping Handler without an Act step", func(t *testing.T) {
+			t.Parallel()
+
+			prune := &reconcilex.Phase[*widgetPass]{Name: phasePrune, Handler: struct{}{}}
+
+			require.ErrorContains(t, validate(imageSet(), resolveImage(), prune), "phase "+phasePrune+": owns no condition and its Handler struct {} has no Act step")
 		})
 
 		t.Run("rejects a housekeeping phase without a name", func(t *testing.T) {
 			t.Parallel()
 
-			unnamed := &reconcilex.Phase[*widgetPass]{Act: noop}
+			unnamed := &reconcilex.Phase[*widgetPass]{Handler: reconcilex.ActFunc[*widgetPass](noop)}
 
 			require.ErrorContains(t, validate(imageSet(), resolveImage(), unnamed), "phase 1: set Owns or Name")
 		})
@@ -440,10 +485,10 @@ func reachablePhases(runs *int) []*reconcilex.Phase[widgetState] {
 	return []*reconcilex.Phase[widgetState]{
 		{
 			Owns: condReachable,
-			Observe: func(widgetState) (reconcilex.Observation, error) {
+			Handler: reconcilex.ObserveFunc[widgetState](func(widgetState) (reconcilex.Observation, error) {
 				*runs++
 				return reconcilex.Healthy("Answered", "Widget answered"), nil
-			},
+			}),
 		},
 	}
 }

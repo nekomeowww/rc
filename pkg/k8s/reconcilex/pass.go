@@ -100,6 +100,46 @@ type Pass[T client.Object] struct {
 	outcome       Outcome
 }
 
+// NewPass returns a Pass over obj that no Reconciler runs, so a test can call
+// the steps of a phase Handler directly. obj is the object as the pass read
+// it; the steps change it in memory. Reads and writes go through kube, and
+// the Pass reads its own writes as a Reconciler pass does, for as long as it
+// lives.
+//
+// Nothing ends the Pass: it writes no status, emits no Event, and runs no
+// hook. NewPass reads WithClock for Pass.Now and ignores the other options.
+// Use reconcilextest.NewPass in tests instead of calling NewPass directly.
+func NewPass[T client.Object](ctx context.Context, kube *Kube, obj T, opts ...Option) (*Pass[T], error) {
+	if kube == nil || kube.cached == nil {
+		return nil, errors.New("new pass: Kube has no client")
+	}
+
+	before, ok := obj.DeepCopyObject().(T)
+	if !ok {
+		return nil, fmt.Errorf("deep copy %T for pass", obj)
+	}
+
+	var cfg options
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return &Pass[T]{
+		Context:    ctx,
+		kube:       kube,
+		exp:        new(expectations),
+		obj:        obj,
+		read:       before,
+		before:     before,
+		generation: obj.GetGeneration(),
+		now:        ClockOrReal(cfg.clock).Now(),
+		serial:     1,
+		outcome:    OutcomeSkipped,
+	}, nil
+}
+
 // endOnConflict marks a pass that a conflict ended before it derived Ready.
 func (p *Pass[T]) endOnConflict() {
 	p.conflict = true

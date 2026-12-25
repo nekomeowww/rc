@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -155,7 +157,7 @@ func (c *staleCache) funcs() interceptor.Funcs {
 func replicaPhase(want int, created *int) *reconcilex.Phase[*widgetPass] {
 	return &reconcilex.Phase[*widgetPass]{
 		Name: "Replicas",
-		Act: func(s *widgetPass) (reconcilex.Observation, error) {
+		Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 			w := s.Object()
 
 			pods, err := s.List[corev1.PodList](
@@ -181,7 +183,7 @@ func replicaPhase(want int, created *int) *reconcilex.Phase[*widgetPass] {
 			}
 
 			return reconcilex.Observation{}, nil
-		},
+		}),
 	}
 }
 
@@ -359,7 +361,7 @@ func TestPassList(t *testing.T) {
 
 		scaleDown := &reconcilex.Phase[*widgetPass]{
 			Name: "ScaleDown",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				pods, err := s.List[corev1.PodList](client.MatchingLabels{labelReplicaOf: "w"})
 				if err != nil {
 					return reconcilex.Observation{}, err
@@ -376,7 +378,7 @@ func TestPassList(t *testing.T) {
 				}
 
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(scaleDown))
 		r := h.reconciler(ctl)
@@ -417,7 +419,7 @@ func TestPassAdopt(t *testing.T) {
 	claimPhase := func(claims *int) *reconcilex.Phase[*widgetPass] {
 		return &reconcilex.Phase[*widgetPass]{
 			Name: "Claim",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				w := s.Object()
 
 				mine, err := s.List[corev1.PodList](client.MatchingLabels{labelReplicaOf: w.Name, labelState: stateClaimed})
@@ -455,7 +457,7 @@ func TestPassAdopt(t *testing.T) {
 				}
 
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 	}
 
@@ -502,7 +504,7 @@ func TestPassAdopt(t *testing.T) {
 
 		claimByName := &reconcilex.Phase[*widgetPass]{
 			Name: "ClaimByName",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: spareName})
 				if err != nil || pod == nil {
 					return reconcilex.Observation{}, err
@@ -514,7 +516,7 @@ func TestPassAdopt(t *testing.T) {
 				}
 
 				return reconcilex.Observation{}, s.Adopt(pod, nil)
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(claimByName))
 		r := h.reconciler(ctl)
@@ -548,7 +550,7 @@ func TestPassAdopt(t *testing.T) {
 
 		// A claim from the copy read before the rival's write conflicts.
 		rejected := &adoptOnce{pod: stale.DeepCopy()}
-		staleClaimer := h.reconciler(newWidgetController(widgetPhases(&reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Act: rejected.act})))
+		staleClaimer := h.reconciler(newWidgetController(widgetPhases(&reconcilex.Phase[*widgetPass]{Name: "StaleClaim", Handler: reconcilex.ActFunc[*widgetPass](rejected.act)})))
 		_, err = staleClaimer.Reconcile(context.Background(), reconcileRequest("w"))
 		require.NoError(t, err)
 		assert.True(t, apierrors.IsConflict(rejected.err), "got %v", rejected.err)
@@ -563,7 +565,7 @@ func TestPassAdopt(t *testing.T) {
 
 		h := newHarness(t, newWidget("w", "busybox"))
 		attempt := &adoptOnce{pod: spare()}
-		ctl := newWidgetController(widgetPhases(&reconcilex.Phase[*widgetPass]{Name: "Claim", Act: attempt.act}))
+		ctl := newWidgetController(widgetPhases(&reconcilex.Phase[*widgetPass]{Name: "Claim", Handler: reconcilex.ActFunc[*widgetPass](attempt.act)}))
 
 		_, err := reconcileWidget(t, h.reconciler(ctl))
 		require.ErrorContains(t, err, "no resourceVersion")
@@ -608,7 +610,7 @@ func TestPassDeleteUnchanged(t *testing.T) {
 	deletePhase := func(results *[]bool) *reconcilex.Phase[*widgetPass] {
 		return &reconcilex.Phase[*widgetPass]{
 			Name: "Recycle",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				pod, err := s.Get[corev1.Pod](client.ObjectKey{Namespace: testNamespace, Name: replicaName})
 				if err != nil {
 					return reconcilex.Observation{}, err
@@ -622,7 +624,7 @@ func TestPassDeleteUnchanged(t *testing.T) {
 				*results = append(*results, gone)
 
 				return reconcilex.Observation{}, err
-			},
+			}),
 		}
 	}
 
@@ -729,7 +731,7 @@ func TestPassExpectationRaces(t *testing.T) {
 		created := false
 		childPhase := &reconcilex.Phase[*widgetPass]{
 			Name: "Child",
-			Act: func(s *widgetPass) (reconcilex.Observation, error) {
+			Handler: reconcilex.ActFunc[*widgetPass](func(s *widgetPass) (reconcilex.Observation, error) {
 				if s.Object().Name == "b" {
 					// b lists every Pod of the namespace, x included.
 					_, err := s.List[corev1.PodList](client.InNamespace(testNamespace))
@@ -758,7 +760,7 @@ func TestPassExpectationRaces(t *testing.T) {
 				}
 
 				return reconcilex.Observation{}, nil
-			},
+			}),
 		}
 		ctl := newWidgetController(widgetPhases(childPhase))
 
@@ -799,5 +801,45 @@ func TestPassExpectationRaces(t *testing.T) {
 		_, err = reconcileWidget(t, r)
 		require.NoError(t, err)
 		assert.Equal(t, 1, h.calls.get("delete"), "x is deleted once")
+	})
+}
+
+func TestNewPass(t *testing.T) {
+	t.Parallel()
+
+	t.Run("builds a pass that phase steps run on directly", func(t *testing.T) {
+		t.Parallel()
+
+		widget := newWidget("w", "busybox")
+		widget.Generation = 4
+		cluster := exampleCluster([]client.Object{newWidget("w", "busybox")})
+		start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+		pass, err := reconcilex.NewPass(t.Context(), reconcilex.NewKube(cluster, reconcilex.WithScheme(cluster.Scheme())), widget,
+			reconcilex.WithClock(clocktesting.NewFakePassiveClock(start)))
+		require.NoError(t, err)
+
+		assert.Same(t, widget, pass.Object())
+		assert.Equal(t, int64(4), pass.Generation())
+		assert.Equal(t, start, pass.Now())
+
+		state, err := newWidgetPass(pass)
+		require.NoError(t, err)
+
+		observed, err := podHandler{}.Act(state)
+		require.NoError(t, err)
+		assert.Equal(t, reasonPodPending, observed.Reason())
+		assert.Equal(t, "w", widget.Status.PodName, "Act changes status in memory")
+
+		pod, err := pass.Get[corev1.Pod](pass.Key())
+		require.NoError(t, err)
+		require.NotNil(t, pod, "the pass reads the Pod it created")
+	})
+
+	t.Run("rejects a Kube without a client", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := reconcilex.NewPass(t.Context(), nil, newWidget("w", "busybox"))
+		require.ErrorContains(t, err, "Kube has no client")
 	})
 }

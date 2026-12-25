@@ -21,11 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/datad/deviceserver"
 	"github.com/nekomeowww/rc/internal/rckube/dockerd"
 	"github.com/nekomeowww/rc/internal/rckube/gpucdi"
 	"github.com/nekomeowww/rc/internal/rckube/module"
@@ -42,9 +45,9 @@ type runOptions struct {
 // newRunCommand returns the rc-kube run subcommand: the entrypoint that runs
 // the Modules of one container from the Pod Manifest (design section 6).
 //
-// TODO: run serves only the Docker sidecar. The runtime container keeps
-// rc-kube serve and Device Pods keep serve-device until slice M5 switches
-// their entrypoints to run and deletes the old subcommands.
+// TODO: run serves the Docker sidecar and the Device container. The runtime
+// container keeps rc-kube serve until slice M5 switches its entrypoint to run
+// and deletes serve.
 func newRunCommand() *cobra.Command {
 	var opts runOptions
 
@@ -57,7 +60,13 @@ their table to rc-kube modules on the local endpoint.
 For --container=docker, the arguments after "--" are the dockerd command
 line. The docker Module checks the decided Docker mode, runs dockerd (at once,
 or on the first client connection in lazy mode), and restarts it when it
-exits. The command exits non-zero when a Module cannot start.`,
+exits.
+
+For --container=device, the device Module serves DeviceLifecycleService and
+DeviceHardwareService for the x86sim guest of a Device Pod and takes no
+arguments after "--".
+
+The command exits non-zero when a Module cannot start.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runModulesOf(cmd, opts, args)
 		},
@@ -76,25 +85,45 @@ exits. The command exits non-zero when a Module cannot start.`,
 }
 
 func runModulesOf(cmd *cobra.Command, opts runOptions, args []string) error {
-	if opts.container != podmanifest.DockerContainerName {
-		return fmt.Errorf("rc-kube run serves only --%s=%s; rc-kube serve runs the runtime container", podmanifest.ContainerFlag, podmanifest.DockerContainerName)
-	}
-
 	manifest, err := podmanifest.Decode(opts.manifest)
 	if err != nil {
 		return err
 	}
 
-	runner, err := newDockerRunner(manifest, args, dockerDependencies{
-		stdout:                 cmd.OutOrStdout(),
-		stderr:                 cmd.ErrOrStderr(),
-		terminationMessagePath: opts.terminationMessagePath,
-	})
+	var (
+		runner *module.Runner
+		// initContainer runs rc-kube under an init when it is PID 1.
+		initContainer func() error
+	)
+
+	switch opts.container {
+	case podmanifest.DockerContainerName:
+		runner, err = newDockerRunner(manifest, args, dockerDependencies{
+			stdout:                 cmd.OutOrStdout(),
+			stderr:                 cmd.ErrOrStderr(),
+			terminationMessagePath: opts.terminationMessagePath,
+		})
+		initContainer = ensureTiniInit
+	case podmanifest.DeviceContainerName:
+		runner, err = newDeviceRunner(manifest, args, deviceDependencies{
+			output:                 cmd.ErrOrStderr(),
+			terminationMessagePath: opts.terminationMessagePath,
+		})
+		// NOTICE: a Device image may name its own init in RC_KUBE_INIT,
+		// which serve-device honored, so the Device container keeps the
+		// image hooks of ensureContainerInit.
+		initContainer = ensureContainerInit
+	default:
+		return fmt.Errorf("rc-kube run serves only --%s=%s or --%s=%s; rc-kube serve runs the runtime container",
+			podmanifest.ContainerFlag, podmanifest.DockerContainerName,
+			podmanifest.ContainerFlag, podmanifest.DeviceContainerName)
+	}
+
 	if err != nil {
 		return err
 	}
 
-	err = ensureTiniInit()
+	err = initContainer()
 	if err != nil {
 		return err
 	}
@@ -184,6 +213,60 @@ func newDockerRunner(manifest *podmanifest.Manifest, daemon []string, deps docke
 	runner, err := module.NewRunner(podmanifest.DockerContainerName, manifest, table, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("build the Docker sidecar Module table: %w", err)
+	}
+
+	return runner, nil
+}
+
+// deviceStartTimeout bounds the device Module start: reading two token files
+// and binding two listeners.
+const deviceStartTimeout = time.Minute
+
+// deviceDependencies are the process-level inputs of the Device container
+// Modules. Tests replace the x86sim binary and the listen hook.
+type deviceDependencies struct {
+	x86simBinary           string
+	listen                 func(ctx context.Context, network, address string) (net.Listener, error)
+	output                 io.Writer
+	terminationMessagePath string
+}
+
+// newDeviceRunner builds the Module table of the Device container and its
+// Runner. It starts nothing.
+func newDeviceRunner(manifest *podmanifest.Manifest, args []string, deps deviceDependencies) (*module.Runner, error) {
+	if manifest.Device == nil {
+		return nil, errors.New("the Pod Manifest has no device entry for the Device container")
+	}
+
+	if len(args) > 0 {
+		return nil, errors.New("rc-kube run --container=device takes no arguments after --")
+	}
+
+	table := []module.Registration{
+		{
+			Name:      deviceserver.ModuleName,
+			Container: podmanifest.DeviceContainerName,
+			// The Device Pod exists to run this Module, so its failure
+			// after Running ends the run (FailureEndsRun) and the kubelet
+			// restarts the container.
+			Core:         true,
+			Required:     true,
+			StartTimeout: deviceStartTimeout,
+			New: func(env module.Env) (module.Module, error) {
+				return deviceserver.NewModule()(deviceserver.NewModuleParams{
+					Config:     env.Manifest.Device,
+					BinaryPath: deps.x86simBinary,
+					Output:     deps.output,
+					Listen:     deps.listen,
+				})
+			},
+		},
+	}
+
+	runner, err := module.NewRunner(podmanifest.DeviceContainerName, manifest, table,
+		module.WithTerminationMessagePath(deps.terminationMessagePath))
+	if err != nil {
+		return nil, fmt.Errorf("build the Device container Module table: %w", err)
 	}
 
 	return runner, nil

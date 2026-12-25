@@ -23,6 +23,8 @@ require (
 	github.com/dave/jennifer v1.7.1
 	github.com/failsafe-go/failsafe-go v0.9.8
 	github.com/fsnotify/fsnotify v1.10.1
+	github.com/go-logr/logr v1.4.4
+	github.com/go-openapi/testify/v2 v2.8.1
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/renameio/v2 v2.0.2
@@ -33,6 +35,7 @@ require (
 	github.com/maypok86/otter/v2 v2.4.0
 	github.com/moby/sys/mountinfo v0.8.0
 	github.com/nekomeowww/bo v1.1.1
+	github.com/nekomeowww/fo v1.7.0
 	github.com/nekomeowww/rc/enva v0.0.0
 	github.com/nekomeowww/xo v1.18.1
 	github.com/onsi/ginkgo/v2 v2.39.0
@@ -127,7 +130,6 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
-	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-logr/zapr v1.3.0 // indirect
 	github.com/go-openapi/jsonpointer v1.0.4 // indirect

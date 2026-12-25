@@ -21,10 +21,10 @@ package workspacectrl
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
+	"github.com/nekomeowww/fo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
@@ -255,56 +255,51 @@ type phaseHandlers struct {
 func (r *WorkspaceReconciler) newPhaseHandlers(kube *reconcilex.Kube) (*phaseHandlers, error) {
 	var (
 		handlers phaseHandlers
-		errs     = make([]error, 0)
+		err      error
 	)
 
-	collect := func(err error) {
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	var err error
+	may := fo.NewMay0()
 
 	handlers.executionClock, err = NewExecutionClockPhase()(NewExecutionClockPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.executorLeases, err = NewExecutorLeasesPhase()(NewExecutorLeasesPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.runtimeResolved, err = NewRuntimeResolvedPhase()(NewRuntimeResolvedPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.dependencies, err = NewDependenciesPhase()(NewDependenciesPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.recoverTerminalRuntime, err = NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})
-	collect(err)
+	may.Invoke(err)
 	handlers.claimWarmPod, err = NewClaimWarmPodPhase()(NewClaimWarmPodPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.storage, err = NewStoragePhase()(NewStoragePhaseParams{Archiver: r.storageArchiver, AdmissionRetries: r.admissionRetries})
-	collect(err)
+	may.Invoke(err)
 	handlers.suspended, err = NewSuspendedPhase()(NewSuspendedPhaseParams{Archiver: r.storageArchiver, HotMounter: r.hotMounter})
-	collect(err)
+	may.Invoke(err)
 	handlers.runtime, err = NewRuntimePhase()(NewRuntimePhaseParams{
 		Archiver:         r.storageArchiver,
 		HotMounter:       r.hotMounter,
 		AdmissionRetries: r.admissionRetries,
 	})
-	collect(err)
+	may.Invoke(err)
 	handlers.mounts, err = NewMountsPhase()(NewMountsPhaseParams{HotMounter: r.hotMounter})
-	collect(err)
+	may.Invoke(err)
 	handlers.resourcesResizing, err = NewResourcesResizingPhase()(NewResourcesResizingPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.storageResizing, err = NewStorageResizingPhase()(NewStorageResizingPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.outdated, err = NewOutdatedPhase()(NewOutdatedPhaseParams{})
-	collect(err)
+	may.Invoke(err)
 	handlers.retention, err = NewRetentionPhase()(NewRetentionPhaseParams{Activity: r.Activity})
-	collect(err)
+	may.Invoke(err)
 	handlers.historyPruning, err = NewHistoryPruningPhase()(NewHistoryPruningPhaseParams{
 		History: workspaceobj.NewHistoryRetention(kube.Client(), r.History, r.clock),
 	})
-	collect(err)
+	may.Invoke(err)
 
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+	err = may.CollectAsError()
+	if err != nil {
+		return nil, fmt.Errorf("build Workspace phase handlers: %w", err)
 	}
 
 	return &handlers, nil

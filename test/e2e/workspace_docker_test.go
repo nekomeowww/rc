@@ -29,6 +29,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/test/utils"
 )
 
@@ -65,6 +66,19 @@ var _ = Describe("Workspace Docker", func() {
 			waitWorkspaceReadyIn(workspaceNamespace, name, dockerReadyTimeout)
 			Expect(workspaceText(workspaceNamespace, name,
 				"{.status.runtime.features[?(@.name=='docker')].mode}")).To(Equal("UnsafePrivileged"))
+		})
+
+		It("renders one Pod Manifest for the runtime container and the docker sidecar", func() {
+			Eventually(func(g Gomega) {
+				pod := runtimePod(g, workspaceNamespace, name)
+				expectManifestMatchesStatus(g, pod, workspaceNamespace, name, podmanifest.RuntimeContainerName)
+				expectManifestMatchesStatus(g, pod, workspaceNamespace, name, podspec.DockerContainerName)
+
+				manifest, err := podspec.DecodeManifest(pod, podspec.DockerContainerName)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(manifest.Docker).NotTo(BeNil())
+				g.Expect(manifest.Docker.Mode).To(Equal(runtimedef.DockerModeUnsafePrivileged))
+			}, time.Minute, pollInterval).Should(Succeed())
 		})
 
 		It("lists the docker Module as Running in the docker sidecar", func() {

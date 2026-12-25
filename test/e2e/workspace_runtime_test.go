@@ -26,8 +26,11 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/test/utils"
 )
 
@@ -110,6 +113,18 @@ var _ = Describe("Workspace runtime", func() {
 				service := findService(g, runtimeProcesses(g, workspaceNamespace, quietName))
 				g.Expect(service.Phase).To(Equal("Running"))
 				g.Expect(service.Command).To(ContainElement(ContainSubstring("sleep 3600")))
+			}, time.Minute, pollInterval).Should(Succeed())
+
+			By("running the runtime container as rc-kube run with the rendered Pod Manifest")
+			Eventually(func(g Gomega) {
+				pod := runtimePod(g, workspaceNamespace, quietName)
+				runtime, ok := podContainer(pod, podmanifest.RuntimeContainerName)
+				g.Expect(ok).To(BeTrue())
+				g.Expect(runtime.Command).To(Equal([]string{"/opt/rc/bin/rc-kube", podmanifest.RunSubcommand}))
+				g.Expect(len(runtime.Args)).To(BeNumerically(">=", 2))
+				g.Expect(runtime.Args[0]).To(Equal("--container=" + podmanifest.RuntimeContainerName))
+				g.Expect(runtime.Args[1]).To(HavePrefix("--manifest="))
+				expectManifestMatchesStatus(g, pod, workspaceNamespace, quietName, podmanifest.RuntimeContainerName)
 			}, time.Minute, pollInterval).Should(Succeed())
 
 			By("listing every enabled Module of the runtime container as Running")
@@ -466,6 +481,41 @@ func runtimeModules(g Gomega, ns, name string) podmanifest.ModuleReport {
 	var report podmanifest.ModuleReport
 	g.Expect(json.Unmarshal([]byte(output), &report)).To(Succeed(), "unexpected Module table %q", output)
 	return report
+}
+
+// runtimePod reads the runtime Pod of the Workspace name.
+func runtimePod(g Gomega, ns, name string) *corev1.Pod {
+	podName := workspaceField(g, ns, name, "{.status.podName}")
+	output, err := utils.Kubectl("get", "pod", podName, "-n", ns, "-o", "json")
+	g.Expect(err).NotTo(HaveOccurred())
+	pod := new(corev1.Pod)
+	g.Expect(json.Unmarshal([]byte(output), pod)).To(Succeed())
+	return pod
+}
+
+func podContainer(pod *corev1.Pod, name string) (corev1.Container, bool) {
+	for _, container := range append(pod.Spec.InitContainers, pod.Spec.Containers...) {
+		if container.Name == name {
+			return container, true
+		}
+	}
+	return corev1.Container{}, false
+}
+
+// expectManifestMatchesStatus checks the Pod Manifest of container against
+// the Resolved Runtime of the Workspace: the same fingerprint, and exactly one
+// manifest entry, in the same mode, for every enabled Feature.
+func expectManifestMatchesStatus(g Gomega, pod *corev1.Pod, ns, name, container string) {
+	manifest, err := podspec.DecodeManifest(pod, container)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(manifest.Fingerprint).To(Equal(workspaceField(g, ns, name, "{.status.runtime.fingerprint}")))
+
+	output := workspaceField(g, ns, name, "{.status.runtime.features}")
+	var features []runtimedef.EnabledFeature
+	if output != "" {
+		g.Expect(json.Unmarshal([]byte(output), &features)).To(Succeed())
+	}
+	g.Expect(manifest.EnabledFeatures()).To(ConsistOf(features))
 }
 
 func findService(g Gomega, entries []processEntry) processEntry {

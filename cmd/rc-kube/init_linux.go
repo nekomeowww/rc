@@ -61,6 +61,28 @@ func ensureContainerInit() error {
 	// Tini: https://github.com/krallin/tini/blob/master/src/tini.c#L510
 	// Lifecycle: https://man7.org/linux/man-pages/man2/waitpid.2.html
 	// Replace this wrapper only when rc-kube coordinates waits for managed and adopted children.
+	return execTini(executable)
+}
+
+// ensureTiniInit runs this rc-kube under tini when it is PID 1, without the
+// image hooks of ensureContainerInit: a sidecar such as the Docker sidecar
+// runs an image that knows nothing of rc-kube.
+func ensureTiniInit() error {
+	if os.Getpid() != 1 {
+		return nil
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve rc-kube executable for container init: %w", err)
+	}
+
+	return execTini(executable)
+}
+
+// execTini replaces this process with tini running executable with the same
+// arguments, so tini reaps orphans that rc-kube does not wait for.
+func execTini(executable string) error {
 	initPath, err := install.FindTini(executable)
 	if err != nil {
 		return err

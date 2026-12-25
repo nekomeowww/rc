@@ -119,7 +119,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 	}
 
 	if ws.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		if ready != nil && (ready.Reason == workspaceobj.ReasonStopping || ready.Reason == workspaceobj.ReasonUnmounting || ready.Reason == "ActiveProcesses") {
+		if ready != nil && (ready.Reason == workspaceobj.ReasonStopping || ready.Reason == workspaceobj.ReasonUnmounting || ready.Reason == string(workspacesv1alpha1.WorkspaceReasonActiveProcesses)) {
 			return metrics.WorkspacePhaseSuspending
 		}
 

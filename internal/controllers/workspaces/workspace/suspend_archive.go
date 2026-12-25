@@ -33,8 +33,7 @@ import (
 )
 
 const (
-	reasonRunning         = "Running"
-	reasonActiveProcesses = "ActiveProcesses"
+	reasonRunning = "Running"
 
 	suspendedMessage = "Workspace runtime is suspended"
 )
@@ -47,9 +46,9 @@ var suspendTransitionReasons = []string{
 	workspaceobj.ReasonUnmounting,
 	workspaceobj.ReasonProvisioning,
 	workspaceobj.ReasonRuntimePodConflict,
-	reasonActiveProcesses,
-	"SnapshotUnavailable",
-	"RestoreConflict",
+	string(workspacesv1alpha1.WorkspaceReasonActiveProcesses),
+	string(workspacesv1alpha1.WorkspaceReasonSnapshotUnavailable),
+	string(workspacesv1alpha1.WorkspaceReasonRestoreConflict),
 }
 
 // SuspendedPhase owns Suspended: it stops the runtime and archives the
@@ -94,7 +93,7 @@ func (p *SuspendedPhase) Observe(state *workspaceState) (reconcilex.Observation,
 	}
 
 	if state.active() {
-		return reconcilex.Unknown(reasonActiveProcesses, "Workspace cannot suspend while processes are active"), nil
+		return reconcilex.Unknown(workspacesv1alpha1.WorkspaceReasonActiveProcesses, "Workspace cannot suspend while processes are active"), nil
 	}
 
 	return reconcilex.Unknown(workspaceobj.ReasonStopping, "Workspace runtime is stopping"), nil

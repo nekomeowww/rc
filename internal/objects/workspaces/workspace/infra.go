@@ -42,10 +42,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-const (
-	reasonDockerVolumeConflict     = "DockerVolumeConflict"
-	reasonDockerVolumeProvisioning = "DockerVolumeProvisioning"
-)
+const reasonDockerVolumeConflict = "DockerVolumeConflict"
 
 // SyncInfra performs same-pass idempotent infrastructure alignment (ServiceAccount
 // RBAC, DataPlane Secret/SPIFFE config, Docker PVC, and GPU ResourceClaimTemplates).
@@ -274,7 +271,7 @@ func syncPersistentDockerPVC(
 		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
 
 		// Owns(&corev1.PersistentVolumeClaim{}) wakes the Workspace when the PVC binds.
-		return "", conditions.Block(reasonDockerVolumeProvisioning, "Workspace Docker PVC "+claimName+" is provisioning")
+		return "", conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, "Workspace Docker PVC "+claimName+" is provisioning")
 	}
 
 	err = ensureDockerPVCReady(ctx, kube, ws, claim, false, "Workspace Docker PVC "+claimName+" is provisioning")
@@ -321,7 +318,7 @@ func syncEphemeralDockerPVC(
 			return err
 		}
 		if !waitForConsumer {
-			return conditions.Block(reasonDockerVolumeProvisioning, "Ephemeral Docker PVC "+claimName+" is provisioning")
+			return conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, "Ephemeral Docker PVC "+claimName+" is provisioning")
 		}
 	} else {
 		err = ensureDockerPVCReady(ctx, kube, ws, claim, true, "Ephemeral Docker PVC "+claimName+" is waiting to bind")
@@ -347,7 +344,7 @@ func ensureDockerPVCReady(
 		return conditions.Block(reasonDockerVolumeConflict, "PersistentVolumeClaim "+claim.Name+" exists but is not owned by this Workspace")
 	}
 	if rejectTerminating && dockerclaims.IsTerminating(claim) {
-		return conditions.Block(reasonDockerVolumeProvisioning, "Previous ephemeral Docker PVC "+claim.Name+" is terminating")
+		return conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, "Previous ephemeral Docker PVC "+claim.Name+" is terminating")
 	}
 	if dockerclaims.IsBound(claim) {
 		return nil
@@ -370,5 +367,5 @@ func ensureDockerPVCReady(
 		return nil
 	}
 
-	return conditions.Block(reasonDockerVolumeProvisioning, waitMsg)
+	return conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, waitMsg)
 }

@@ -35,10 +35,9 @@ import (
 )
 
 const (
-	reasonHomeArchived           = "Archived"
-	reasonNodeLocalHome          = "NodeLocal"
-	reasonWaitingForConsumer     = "WaitingForFirstConsumer"
-	reasonVolumeSnapshotFallback = "VolumeSnapshotFallback"
+	reasonHomeArchived       = "Archived"
+	reasonNodeLocalHome      = "NodeLocal"
+	reasonWaitingForConsumer = "WaitingForFirstConsumer"
 
 	homeProvisioningMessage = "Workspace home volume is provisioning"
 )
@@ -262,7 +261,7 @@ func (p *StoragePhase) homeConflict(state *workspaceState) reconcilex.Observatio
 	}
 
 	if volumeclaim.IsTerminating(state.homeErr) && !state.ws.DesiredSuspended() && p.archiver.HasActiveSnapshotFallback(state.raw().UID) {
-		return reconcilex.Unhealthy(reasonVolumeSnapshotFallback, "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry")
+		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback, "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry")
 	}
 
 	return reconcilex.Unhealthy(workspacesv1alpha1.ReasonVolumeClaimConflict, "%s", state.homeErr.Error())

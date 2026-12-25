@@ -56,9 +56,9 @@ var planWaitReasons = []string{
 // StorageReady, RuntimeReady, MountsReady, or a need they wait for.
 var transientReasons = []string{
 	workspaceobj.ReasonProvisioning,
-	"DockerVolumeProvisioning",
-	"Restoring",
-	"VolumeSnapshotFallback",
+	string(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning),
+	string(workspacesv1alpha1.WorkspaceReasonRestoring),
+	string(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback),
 	workspaceobj.ReasonStarting,
 	workspaceobj.ReasonReplacing,
 	workspaceobj.ReasonStopping,

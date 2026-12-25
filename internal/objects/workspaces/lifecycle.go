@@ -25,8 +25,17 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 )
 
+// IsSuspendedArchiveReason reports whether reason, a Ready reason, means the
+// Workspace is suspended and its home volume is archiving or waits to retry.
 func IsSuspendedArchiveReason(reason string) bool {
-	return reason == "Archiving" || reason == "ArchiveFailed" || reason == "ArchiveConfigInvalid"
+	switch workspacesv1alpha1.WorkspaceReason(reason) {
+	case workspacesv1alpha1.WorkspaceReasonArchiving,
+		workspacesv1alpha1.WorkspaceReasonArchiveFailed,
+		workspacesv1alpha1.WorkspaceReasonArchiveConfigInvalid:
+		return true
+	default:
+		return false
+	}
 }
 
 const (

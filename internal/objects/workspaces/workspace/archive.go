@@ -175,9 +175,9 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 	if err != nil {
 		if volumeclaim.IsTerminating(err) {
 			msg := "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry"
-			ws.Plan.SetStorage(metav1.ConditionFalse, "VolumeSnapshotFallback", msg)
+			ws.Plan.SetStorage(metav1.ConditionFalse, string(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback), msg)
 
-			return true, conditions.Block("VolumeSnapshotFallback", msg)
+			return true, conditions.Block(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback, msg)
 		}
 
 		return true, fmt.Errorf("re-fetch Workspace home PVC for VolumeSnapshot fallback: %w", err)
@@ -227,9 +227,9 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 		"fromStorageClass", currentSC,
 		"fallbackStorageClass", fallbackSC,
 	)
-	ws.Plan.SetStorage(metav1.ConditionFalse, "VolumeSnapshotFallback", msg)
+	ws.Plan.SetStorage(metav1.ConditionFalse, string(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback), msg)
 
-	return true, conditions.Block("VolumeSnapshotFallback", msg)
+	return true, conditions.Block(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback, msg)
 }
 
 // HasActiveSnapshotFallback reports whether uid is currently transitioning a
@@ -655,7 +655,7 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 
 		return launchArchiveJob(
 			ctx, kube, ws, restoreJob, "archive restore Job", "Created Workspace S3 archive restore Job",
-			workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, "Restoring", "Restoring Workspace home volume from S3",
+			workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, string(workspacesv1alpha1.WorkspaceReasonRestoring), "Restoring Workspace home volume from S3",
 		)
 	}
 
@@ -842,13 +842,13 @@ func (a *Archiver) cancelSnapshotRestore(ctx context.Context, kube client.Client
 		return fmt.Errorf("check restore snapshot %s: %w", name, err)
 	}
 	if !metav1.IsControlledBy(snap, ws.Raw) || snap.GetDeletionTimestamp() != nil || !volumesnapshots.IsReadyToUse(snap) {
-		return conditions.Block("SnapshotUnavailable", "Waiting for the Workspace restore snapshot")
+		return conditions.Block(workspacesv1alpha1.WorkspaceReasonSnapshotUnavailable, "Waiting for the Workspace restore snapshot")
 	}
 
 	if ws.Home != nil {
 		source, ok := homeclaims.SourceSnapshot(ws.Home)
 		if !ok || source != name || !metav1.IsControlledBy(ws.Home, ws.Raw) {
-			return conditions.Block("RestoreConflict", "Home PVC does not match the Workspace restore snapshot")
+			return conditions.Block(workspacesv1alpha1.WorkspaceReasonRestoreConflict, "Home PVC does not match the Workspace restore snapshot")
 		}
 		if ws.Home.Spec.VolumeName != "" || ws.Home.Status.Phase == corev1.ClaimLost {
 			// The PVC event of the bind wakes the pass that suspends normally.
@@ -994,7 +994,7 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 	policy := plan.ManagerConfig.StorageArchive.ResolveVolumeSnapshot(raw)
 
 	if remaining, pending := a.pendingFailureBackoff(raw.UID, archiveRetryPhasePush); pending {
-		return conditions.BlockFor("ArchiveFailed", "Waiting to retry the archive", remaining)
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonArchiveFailed, "Waiting to retry the archive", remaining)
 	}
 
 	snaps, err := volumesnapshots.ListOwnedLive(ctx, live, raw)
@@ -1025,7 +1025,7 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
 		// The owned VolumeSnapshot watch starts the pass that reads its status.
-		return conditions.Block("Archiving", "Creating VolumeSnapshot for Workspace home volume")
+		return conditions.Block(workspacesv1alpha1.WorkspaceReasonArchiving, "Creating VolumeSnapshot for Workspace home volume")
 	}
 
 	if volumesnapshots.IsReadyToUse(current) {
@@ -1041,7 +1041,7 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 		detail := "VolumeSnapshot " + current.GetName() + " failed: " + errMsg + "; keeping Home PVC intact"
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, detail)
 
-		err = ws.requireRecorded("ArchiveFailed", detail)
+		err = ws.requireRecorded(string(workspacesv1alpha1.WorkspaceReasonArchiveFailed), detail)
 		if err != nil {
 			return err
 		}
@@ -1053,14 +1053,14 @@ func (a *Archiver) syncVolumeSnapshotArchive(
 			return err
 		}
 
-		return conditions.BlockFor("ArchiveFailed", detail, a.recordFailureBackoff(raw.UID, archiveRetryPhasePush))
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonArchiveFailed, detail, a.recordFailureBackoff(raw.UID, archiveRetryPhasePush))
 	}
 
 	plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
 
 	// The owned VolumeSnapshot watch starts the pass once readyToUse or an
 	// error is set.
-	return conditions.Block("Archiving", "Waiting for VolumeSnapshot to become ready")
+	return conditions.Block(workspacesv1alpha1.WorkspaceReasonArchiving, "Waiting for VolumeSnapshot to become ready")
 }
 
 func (a *Archiver) completeVolumeSnapshotArchive(
@@ -1180,13 +1180,13 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 	archiveCfg := plan.ManagerConfig.StorageArchive
 
 	if remaining, pending := a.pendingFailureBackoff(raw.UID, archiveRetryPhasePush); pending {
-		return conditions.BlockFor("ArchiveFailed", "Waiting to retry the archive", remaining)
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonArchiveFailed, "Waiting to retry the archive", remaining)
 	}
 
 	target, repoPass, err := resolveArchiveTargetAndPass(raw, archiveCfg, archiveCfg.UseExt4BlockPush(plan.HomeBlockVolume))
 	if err != nil {
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, err.Error())
-		return conditions.Block("ArchiveConfigInvalid", err.Error())
+		return conditions.Block(workspacesv1alpha1.WorkspaceReasonArchiveConfigInvalid, err.Error())
 	}
 
 	removedHold, err := reconcileHoldBeforeTransition(ctx, kube, live, ws, true)
@@ -1195,7 +1195,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 	}
 	if !removedHold {
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
-		return conditions.Block("Archiving", "Stopping warm-suspend hold Pod before S3 archive")
+		return conditions.Block(workspacesv1alpha1.WorkspaceReasonArchiving, "Stopping warm-suspend hold Pod before S3 archive")
 	}
 
 	job := new(batchv1.Job)
@@ -1218,7 +1218,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 
 		return launchArchiveJob(
 			ctx, kube, ws, pushJob, "archive Job", "Created Workspace S3 archive Job",
-			workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "Archiving", "Archiving Workspace home volume to S3",
+			workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, string(workspacesv1alpha1.WorkspaceReasonArchiving), "Archiving Workspace home volume to S3",
 		)
 	}
 
@@ -1237,7 +1237,7 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 		return conditions.Block(workspaceobj.ReasonSuspended, archivedHomeMessage)
 
 	case archiveobj.JobFailed(job):
-		err = recordArchiveJobFailure(ctx, live, ws, job, "archive Job", "keeping local PVC intact for retry", workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, "ArchiveFailed")
+		err = recordArchiveJobFailure(ctx, live, ws, job, "archive Job", "keeping local PVC intact for retry", workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended, string(workspacesv1alpha1.WorkspaceReasonArchiveFailed))
 		if err != nil {
 			return err
 		}
@@ -1257,11 +1257,11 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 			return fmt.Errorf("restore archive hold Pod after failed archive Job: %w", err)
 		}
 
-		return conditions.BlockFor("ArchiveFailed", ws.Plan.StorageArchiveStatus.LastError, a.recordFailureBackoff(raw.UID, archiveRetryPhasePush))
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonArchiveFailed, ws.Plan.StorageArchiveStatus.LastError, a.recordFailureBackoff(raw.UID, archiveRetryPhasePush))
 
 	default:
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving, "")
-		return conditions.Block("Archiving", "Archiving Workspace home volume to S3")
+		return conditions.Block(workspacesv1alpha1.WorkspaceReasonArchiving, "Archiving Workspace home volume to S3")
 	}
 }
 
@@ -1325,7 +1325,7 @@ func (a *Archiver) syncObservedRestoreJob(ctx context.Context, kube client.Clien
 
 		plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, "")
 
-		return conditions.BlockFor("Restoring", "Restoring Workspace home volume from S3", requeue)
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonRestoring, "Restoring Workspace home volume from S3", requeue)
 	}
 }
 

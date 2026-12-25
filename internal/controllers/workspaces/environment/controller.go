@@ -38,6 +38,7 @@ import (
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/internal/objects/workspaces/environmentrevision"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
@@ -252,7 +253,12 @@ func (r *WorkspaceEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(envSpecMapper)).
 		// A provisioner that fails reports it in a Warning Event and leaves
 		// the PVC unchanged; StorageReady and DraftReady read the Event.
-		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.environmentForClaimEvent), builder.WithPredicates(claimWarningEvents())).
+		// The manager caches only these Events
+		// (volumeclaim.WarningEventCacheSelector).
+		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(volumeclaim.EnqueueEventClaimController(
+			r.Client,
+			workspacesv1alpha1.GroupVersion.WithKind(environmentKind).GroupKind(),
+		)), builder.WithPredicates(volumeclaim.WarningEvents())).
 		// Deleting a foreign Pod or PVC that takes a child's name ends a
 		// BuildPodConflict, EditorPodConflict, or VolumeClaimConflict. Owns
 		// maps only children the Environment controls.

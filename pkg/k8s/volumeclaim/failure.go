@@ -90,6 +90,11 @@ func HasLatestWarningReason(ctx context.Context, reader client.Reader, claim *co
 	return latest.Reason == reason, nil
 }
 
+// latestWarningEvent returns the newest Warning Event about claim.
+//
+// NOTICE: a manager cache that keeps only the Events WarningEventCacheSelector
+// selects is enough for reader; the filters below repeat the selector so a
+// live reader returns the same Event.
 func latestWarningEvent(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) (*corev1.Event, error) {
 	events := new(corev1.EventList)
 

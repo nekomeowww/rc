@@ -45,6 +45,7 @@ import (
 	credentialctrl "github.com/nekomeowww/rc/internal/controllers/configs/credential"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
@@ -308,6 +309,9 @@ var _ = Describe("Credential controller with a label-filtered Secret cache", Ord
 				ByObject: map[client.Object]cache.ByObject{
 					&corev1.Secret{}: {
 						Label: labels.NewSelector().Add(*consumer),
+					},
+					&corev1.Event{}: {
+						Field: volumeclaim.WarningEventCacheSelector(),
 					},
 				},
 			},

@@ -52,6 +52,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // Field indexes the Workspace controller registers and its watch mappers
@@ -202,8 +203,13 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&configsv1alpha1.Credential{}, byIndex(workspaceObjectRefIndex, objectRefKey("Credential"))).
 		Watches(&configsv1alpha1.AgentCredential{}, byIndex(workspaceObjectRefIndex, objectRefKey("AgentCredential"))).
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForStorageClass)).
-		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForClaimEvent),
-			builder.WithPredicates(claimWarningEvents())).
+		// NOTICE: the manager caches only Warning Events about PVCs
+		// (volumeclaim.WarningEventCacheSelector); a failed provisioning,
+		// such as a VolumeSnapshot restore, is reported only there.
+		Watches(&corev1.Event{}, handler.EnqueueRequestsFromMapFunc(volumeclaim.EnqueueEventClaimController(
+			r.Client,
+			workspacesv1alpha1.GroupVersion.WithKind("Workspace").GroupKind(),
+		)), builder.WithPredicates(volumeclaim.WarningEvents())).
 		Watches(&configsv1alpha1.RuntimeDefinition{}, reconcilex.NewWatchHandler[*configsv1alpha1.RuntimeDefinition](r.workspacesForRuntimeDefinition),
 			builder.WithPredicates(runtimedefinitionctrl.ResolverInputChanged()))
 
@@ -467,39 +473,6 @@ func (r *WorkspaceReconciler) workspacesForSecret(ctx context.Context, obj clien
 	}
 
 	return lo.Uniq(requests)
-}
-
-// claimWarningEvents passes Warning Events about PersistentVolumeClaims, which
-// report a failed provisioning such as a VolumeSnapshot restore.
-func claimWarningEvents() predicate.Predicate {
-	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		ev, ok := obj.(*corev1.Event)
-
-		return ok && ev.Type == corev1.EventTypeWarning && ev.InvolvedObject.Kind == "PersistentVolumeClaim"
-	})
-}
-
-// workspaceForClaimEvent wakes the Workspace that controls the claim an Event
-// is about.
-func (r *WorkspaceReconciler) workspaceForClaimEvent(ctx context.Context, obj client.Object) []reconcile.Request {
-	ev, ok := obj.(*corev1.Event)
-	if !ok {
-		return nil
-	}
-
-	claim := new(corev1.PersistentVolumeClaim)
-
-	err := r.Get(ctx, client.ObjectKey{Namespace: ev.InvolvedObject.Namespace, Name: ev.InvolvedObject.Name}, claim)
-	if err != nil {
-		return nil
-	}
-
-	owner := metav1.GetControllerOf(claim)
-	if owner == nil || owner.Kind != "Workspace" {
-		return nil
-	}
-
-	return []reconcile.Request{{Namespace: claim.Namespace, Name: owner.Name}}
 }
 
 // workspacesForRuntimeDefinition wakes the Workspaces that recorded the

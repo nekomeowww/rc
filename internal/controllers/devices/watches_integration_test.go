@@ -53,6 +53,7 @@ import (
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/devicedef"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const (
@@ -112,6 +113,7 @@ func startEnv(t *testing.T) client.Client {
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
 				&corev1.Secret{}: {Label: configobj.SecretCacheSelector()},
+				&corev1.Event{}:  {Field: volumeclaim.WarningEventCacheSelector()},
 			},
 		},
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},

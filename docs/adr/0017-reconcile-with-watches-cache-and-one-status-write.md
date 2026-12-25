@@ -129,7 +129,8 @@ Workspaces with Worktree mounts.
 - Watch mappers must use field indexes instead of listing all objects of a
   namespace. Watches that the planner does not read must be removed.
 - A cache of a whole kind, such as Secrets in the cluster, must be filtered by
-  label.
+  label. A kind that rc does not write and cannot label, such as Events, is
+  filtered by a field selector instead.
 - Before a controller uses or deletes a child object found by name, it checks
   the owner reference, so a PVC or Pod that rc did not create is never mounted
   or deleted.

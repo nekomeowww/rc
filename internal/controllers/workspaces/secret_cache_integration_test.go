@@ -22,7 +22,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -50,39 +49,10 @@ import (
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 const unrelatedSecret = "unrelated"
-
-// secretRequestRecorder records the Secret requests a manager sends to the
-// API server, through every transport the manager builds.
-type secretRequestRecorder struct {
-	mu       sync.Mutex
-	requests []*http.Request
-}
-
-func (r *secretRequestRecorder) wrap(base http.RoundTripper) http.RoundTripper {
-	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		if strings.Contains(req.URL.Path, "/secrets") {
-			r.mu.Lock()
-			r.requests = append(r.requests, req.Clone(req.Context()))
-			r.mu.Unlock()
-		}
-
-		return base.RoundTrip(req)
-	})
-}
-
-func (r *secretRequestRecorder) recorded() []*http.Request {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return append([]*http.Request(nil), r.requests...)
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // The manager in this suite filters its Secret cache as cmd/rc-manager does,
 // so these scenarios prove that the Workspace controller never caches or
@@ -92,7 +62,7 @@ var _ = Describe("Workspace controller with a label-filtered Secret cache", Orde
 	var (
 		namespace string
 		mgr       ctrl.Manager
-		recorder  *secretRequestRecorder
+		recorder  *requestRecorder
 	)
 
 	dependenciesReady := func(name string) func(g Gomega) *metav1.Condition {
@@ -134,7 +104,7 @@ var _ = Describe("Workspace controller with a label-filtered Secret cache", Orde
 		namespace = ns.Name
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, ns)).To(Succeed()) })
 
-		recorder = new(secretRequestRecorder)
+		recorder = newRequestRecorder("secrets")
 		mgrCfg := rest.CopyConfig(cfg)
 		mgrCfg.WrapTransport = recorder.wrap
 
@@ -147,6 +117,7 @@ var _ = Describe("Workspace controller with a label-filtered Secret cache", Orde
 				DefaultNamespaces: map[string]cache.Config{namespace: {}},
 				ByObject: map[client.Object]cache.ByObject{
 					&corev1.Secret{}: {Label: configobj.SecretCacheSelector()},
+					&corev1.Event{}:  {Field: volumeclaim.WarningEventCacheSelector()},
 				},
 			},
 			Controller: config.Controller{SkipNameValidation: new(true)},

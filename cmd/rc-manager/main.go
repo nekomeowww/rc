@@ -82,6 +82,7 @@ import (
 	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	"github.com/nekomeowww/rc/pkg/telemetry"
 	// +kubebuilder:scaffold:imports
 )
@@ -237,10 +238,17 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		// adds it. Other Secrets are read live, right before use. Likewise,
 		// only Repository access Leases are cached; the Gate labels every
 		// Lease it creates.
+		//
+		// rc does not write Events and cannot label them, so the Event cache
+		// is filtered by field instead: it holds only Warning Events about
+		// PVCs, the one signal of a failed provisioning. A future cached read
+		// of Normal Events, or of Events about any other kind, silently sees
+		// nothing; widen volumeclaim.WarningEventCacheSelector or read live.
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
 				&corev1.Secret{}:        {Label: configobj.SecretCacheSelector()},
 				&coordinationv1.Lease{}: {Label: volumeaccess.LeaseCacheSelector()},
+				&corev1.Event{}:         {Field: volumeclaim.WarningEventCacheSelector()},
 			},
 		},
 	})

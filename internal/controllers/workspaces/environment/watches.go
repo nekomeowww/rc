@@ -20,8 +20,6 @@ import (
 	"context"
 
 	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -87,38 +85,6 @@ func childNameDeletes() predicate.Predicate {
 		GenericFunc: func(event.GenericEvent) bool { return false },
 		DeleteFunc:  func(event.DeleteEvent) bool { return true },
 	}
-}
-
-// claimWarningEvents passes the Warning Events about a PVC.
-func claimWarningEvents() predicate.Predicate {
-	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		ev, ok := obj.(*corev1.Event)
-
-		return ok && ev.Type == corev1.EventTypeWarning && ev.InvolvedObject.Kind == "PersistentVolumeClaim"
-	})
-}
-
-// environmentForClaimEvent wakes the WorkspaceEnvironment that controls the
-// PVC an Event is about.
-func (r *WorkspaceEnvironmentReconciler) environmentForClaimEvent(ctx context.Context, obj client.Object) []reconcile.Request {
-	ev, ok := obj.(*corev1.Event)
-	if !ok {
-		return nil
-	}
-
-	claim := new(corev1.PersistentVolumeClaim)
-
-	err := r.Get(ctx, client.ObjectKey{Namespace: ev.InvolvedObject.Namespace, Name: ev.InvolvedObject.Name}, claim)
-	if err != nil {
-		return nil
-	}
-
-	owner := metav1.GetControllerOf(claim)
-	if owner == nil || owner.Kind != environmentKind || owner.APIVersion != workspacesv1alpha1.GroupVersion.String() {
-		return nil
-	}
-
-	return []reconcile.Request{{Namespace: claim.Namespace, Name: owner.Name}}
 }
 
 // ExtractWorkspaceReferences extracts the unique WorkspaceEnvironment names

@@ -25,6 +25,17 @@ package podmanifest
 // container that runs rc-kube serve and its Module host.
 const RuntimeContainerName = "rc-kube"
 
+// DockerContainerName is the name of the Docker sidecar, the Native Sidecar
+// that runs rc-kube run with the Docker Modules and dockerd.
+const DockerContainerName = "docker"
+
+// RunSubcommand is the rc-kube subcommand that runs the Modules of one
+// container from the Pod Manifest. ContainerFlag names the container.
+const (
+	RunSubcommand = "run"
+	ContainerFlag = "container"
+)
+
 // DefaultInternalLifecyclePort is the dedicated controller-only internal
 // gRPC port served by rc-kube inside Device Pods. It is never advertised in
 // Device.status.endpoints or exposed via the Workspace-facing Service.

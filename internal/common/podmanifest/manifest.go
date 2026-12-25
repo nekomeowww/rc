@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -46,9 +47,9 @@ const ManifestFlag = "manifest"
 // See docs/ai/references/workspaces/2026-12-25-pod-modules-design.md,
 // section 2.
 //
-// TODO: Docker and GPU (slice M3) and Device (slice M4) join here with their
-// Modules. Until then a manifest that names them fails decoding, because an
-// entry no Module reads would run with less than it asked for.
+// TODO: Device (slice M4) joins here with its Module. Until then a manifest
+// that names it fails decoding, because an entry no Module reads would run
+// with less than it asked for.
 type Manifest struct {
 	APIVersion string `json:"apiVersion"`
 	// Fingerprint is the Workspace Plan fingerprint the manifest was
@@ -59,6 +60,7 @@ type Manifest struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 
 	DataPlane *DataPlane `json:"dataPlane,omitempty"`
+	Docker    *Docker    `json:"docker,omitempty"`
 	// Development holds settings outside Features that only development and
 	// test setups use.
 	Development *Development `json:"development,omitempty"`
@@ -83,6 +85,44 @@ type DataPlane struct {
 	// GatewayID is the SPIFFE ID of the Data Plane Gateway allowed to
 	// connect.
 	GatewayID string `json:"gatewayID,omitempty"`
+}
+
+// Docker configures the Docker Module of the Docker sidecar: the decided
+// Docker Feature mode, when dockerd starts, and what the Probes check before
+// it starts. The dockerd command line is not here: the manager renders it
+// after "--" of the sidecar arguments, because it depends on the DinD image.
+//
+// NOTICE: there is no raw block device here. A Block-mode Docker volume is
+// attached only to the mount-docker-data sidecar, which formats and mounts it
+// at DataRoot (see internal/k8s/podspec/docker.go); the Docker sidecar sees
+// only the mounted filesystem, so BlockVolume makes the Probe check that
+// mount.
+type Docker struct {
+	// Mode is the decided Docker Feature mode. It selects the Probes.
+	Mode runtimedef.DockerMode `json:"mode"`
+	// Lazy starts dockerd on the first client connection to Socket instead
+	// of when the container starts.
+	Lazy bool `json:"lazy,omitempty"`
+	// Socket is the Docker socket the Workspace dials (DOCKER_HOST). Without
+	// Lazy, dockerd listens on it itself.
+	Socket string `json:"socket"`
+	// DaemonSocket is the socket dockerd listens on with Lazy set. The
+	// Module listens on Socket and forwards every connection to it.
+	DaemonSocket string `json:"daemonSocket,omitempty"`
+	// Group owns Socket with Lazy set, so the agent user can reach it.
+	// Without Lazy, dockerd sets the group itself (dockerd --group).
+	Group int64 `json:"group,omitempty"`
+	// DataRoot is the dockerd data root (dockerd --data-root). Empty means
+	// the dockerd default.
+	DataRoot string `json:"dataRoot,omitempty"`
+	// BlockVolume says DataRoot is the filesystem the mount-docker-data
+	// sidecar mounted from a Block-mode volume.
+	BlockVolume bool `json:"blockVolume,omitempty"`
+	// GPU is the decided GPU mode of the devices this sidecar receives. When
+	// set, the gpu-cdi Module writes a CDI spec for them before dockerd
+	// starts. Empty means the sidecar receives no GPU and no spec is
+	// written.
+	GPU runtimedef.GPUMode `json:"gpu,omitempty"`
 }
 
 // Development holds development-only settings. They are not Features, so the
@@ -110,6 +150,10 @@ func (m *Manifest) Validate(fldPath *field.Path) field.ErrorList {
 
 	if m.DataPlane != nil {
 		errs = append(errs, m.DataPlane.validate(fldPath.Child("dataPlane"), m.InsecureDataPlane())...)
+	}
+
+	if m.Docker != nil {
+		errs = append(errs, m.Docker.validate(fldPath.Child("docker"))...)
 	}
 
 	if m.InsecureDataPlane() && m.DataPlane == nil {
@@ -176,6 +220,71 @@ func (d *DataPlane) validate(fldPath *field.Path, insecure bool) field.ErrorList
 	}
 
 	return errs
+}
+
+func (d *Docker) validate(fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+
+	switch d.Mode {
+	case runtimedef.DockerModeUnprivileged, runtimedef.DockerModePrivileged, runtimedef.DockerModeUnsafePrivileged:
+	case "":
+		errs = append(errs, field.Required(fldPath.Child("mode"), "the decided Docker mode"))
+	default:
+		errs = append(errs, field.NotSupported(fldPath.Child("mode"), d.Mode, []runtimedef.DockerMode{
+			runtimedef.DockerModeUnprivileged,
+			runtimedef.DockerModePrivileged,
+			runtimedef.DockerModeUnsafePrivileged,
+		}))
+	}
+
+	errs = append(errs, requireAbsolute(fldPath.Child("socket"), d.Socket, true)...)
+
+	if d.Lazy {
+		errs = append(errs, requireAbsolute(fldPath.Child("daemonSocket"), d.DaemonSocket, true)...)
+		if d.DaemonSocket != "" && path.Clean(d.DaemonSocket) == path.Clean(d.Socket) {
+			errs = append(errs, field.Invalid(fldPath.Child("daemonSocket"), d.DaemonSocket, "must differ from socket"))
+		}
+	} else if d.DaemonSocket != "" {
+		errs = append(errs, field.Forbidden(fldPath.Child("daemonSocket"), "only lazy Docker has a separate daemon socket"))
+	}
+
+	if d.Group < 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("group"), d.Group, "must not be negative"))
+	}
+
+	errs = append(errs, requireAbsolute(fldPath.Child("dataRoot"), d.DataRoot, d.BlockVolume)...)
+
+	if d.BlockVolume && d.Mode == runtimedef.DockerModeUnprivileged {
+		errs = append(errs, field.Forbidden(fldPath.Child("blockVolume"), "unprivileged Docker cannot use a Block-mode volume"))
+	}
+
+	switch d.GPU {
+	case runtimedef.GPUModeUnset, runtimedef.GPUModeHostDevice, runtimedef.GPUModeNVProxy:
+	default:
+		// VFIO hands the GPU to a VM, so there are no NVIDIA device nodes
+		// for a CDI spec to name.
+		errs = append(errs, field.NotSupported(fldPath.Child("gpu"), d.GPU, []runtimedef.GPUMode{
+			runtimedef.GPUModeHostDevice,
+			runtimedef.GPUModeNVProxy,
+		}))
+	}
+
+	return errs
+}
+
+// requireAbsolute checks that value is a clean absolute path; an empty value
+// is an error only when required.
+func requireAbsolute(fldPath *field.Path, value string, required bool) field.ErrorList {
+	switch {
+	case value == "" && required:
+		return field.ErrorList{field.Required(fldPath, "an absolute path")}
+	case value == "":
+		return nil
+	case !path.IsAbs(value) || path.Clean(value) != value:
+		return field.ErrorList{field.Invalid(fldPath, value, "must be a clean absolute path")}
+	default:
+		return nil
+	}
 }
 
 // Encode validates m and returns the base64url JSON form of the --manifest

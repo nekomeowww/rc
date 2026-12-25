@@ -29,7 +29,7 @@ dependencies:
     repository: oci://ghcr.io/kata-containers/kata-deploy-charts
     condition: kata-deploy.enabled
   - name: spire
-    version: 0.31.1
+    version: 0.31.2
     repository: https://spiffe.github.io/helm-charts-hardened/
     condition: spire.enabled
   - name: topolvm

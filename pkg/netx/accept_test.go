@@ -18,69 +18,105 @@ package netx_test
 
 import (
 	"context"
+	"errors"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/pkg/netx"
 )
 
-func TestAcceptBackoff(t *testing.T) {
+// flakyListener fails the first failures calls to Accept, then returns
+// conn, and returns net.ErrClosed once closed.
+type flakyListener struct {
+	mu       sync.Mutex
+	failures int
+	conn     net.Conn
+	closed   bool
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	switch {
+	case l.closed:
+		return nil, net.ErrClosed
+	case l.failures > 0:
+		l.failures--
+		return nil, errors.New("accept tcp: too many open files")
+	default:
+		return l.conn, nil
+	}
+}
+
+func (l *flakyListener) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.closed = true
+
+	return nil
+}
+
+func (l *flakyListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+}
+
+func TestAccept(t *testing.T) {
 	t.Parallel()
 
-	t.Run("doubles from 5ms and caps at 1s", func(t *testing.T) {
+	t.Run("retries with doubling delays until a connection arrives", func(t *testing.T) {
 		t.Parallel()
 
-		var b netx.AcceptBackoff
+		server, client := net.Pipe()
+		defer func() { _ = server.Close() }()
+		defer func() { _ = client.Close() }()
 
-		got := make([]time.Duration, 0, 10)
-		for range 10 {
-			got = append(got, b.Next())
-		}
+		ln := &flakyListener{failures: 3, conn: server}
 
+		var (
+			errs   []error
+			delays []time.Duration
+		)
+
+		conn, err := netx.Accept(t.Context(), ln, func(err error, retryIn time.Duration) {
+			errs = append(errs, err)
+			delays = append(delays, retryIn)
+		})
+		require.NoError(t, err)
+		require.Len(t, errs, 3)
+		require.EqualError(t, errs[0], "accept tcp: too many open files")
+		assert.Same(t, server, conn)
 		assert.Equal(t, []time.Duration{
 			5 * time.Millisecond,
 			10 * time.Millisecond,
 			20 * time.Millisecond,
-			40 * time.Millisecond,
-			80 * time.Millisecond,
-			160 * time.Millisecond,
-			320 * time.Millisecond,
-			640 * time.Millisecond,
-			time.Second,
-			time.Second,
-		}, got)
+		}, delays)
 	})
 
-	t.Run("starts again at 5ms after Reset", func(t *testing.T) {
+	t.Run("returns net.ErrClosed for a closed listener", func(t *testing.T) {
 		t.Parallel()
 
-		var b netx.AcceptBackoff
+		ln := &flakyListener{closed: true}
 
-		b.Next()
-		b.Next()
-		b.Reset()
-
-		assert.Equal(t, 5*time.Millisecond, b.Next())
-	})
-}
-
-func TestSleep(t *testing.T) {
-	t.Parallel()
-
-	t.Run("reports true after the delay", func(t *testing.T) {
-		t.Parallel()
-
-		assert.True(t, netx.Sleep(t.Context(), time.Millisecond))
+		_, err := netx.Accept(t.Context(), ln, nil)
+		require.ErrorIs(t, err, net.ErrClosed)
 	})
 
-	t.Run("reports false when the context ends first", func(t *testing.T) {
+	t.Run("returns the context error during a delay", func(t *testing.T) {
 		t.Parallel()
 
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
+		ln := &flakyListener{failures: 1 << 30}
 
-		assert.False(t, netx.Sleep(ctx, time.Hour))
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+
+		_, err := netx.Accept(ctx, ln, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }

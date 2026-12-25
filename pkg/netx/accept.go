@@ -14,54 +14,51 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package netx holds small listener helpers shared by rc's network servers.
+// Package netx holds listener helpers shared by rc's network servers.
 package netx
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"time"
+
+	"github.com/failsafe-go/failsafe-go"
+	"github.com/failsafe-go/failsafe-go/retrypolicy"
 )
 
-// Source: https://github.com/golang/go/blob/go1.27.5/src/net/http/server.go#L3574-L3605
-// Reference: net/http.Server.Serve retries a failed Accept after 5ms, doubles
-// the delay on each further failure, and caps it at 1s.
-// NOTICE: net/http retries only a Temporary net.Error and returns any other
-// Accept error. rc servers retry every error but a closed listener, because a
-// gateway or sidecar that returns stops serving for good.
+// Reference: https://github.com/golang/go/blob/go1.27.5/src/net/http/server.go#L3574-L3605
+// NOTICE: the same delays as net/http.Server.Serve, which retries a failed
+// Accept after 5ms, doubling up to 1s. net/http retries only a Temporary
+// net.Error and returns any other; rc servers retry every error but a
+// closed listener, because a gateway or sidecar that returns stops serving
+// for good.
 const (
 	minAcceptRetry = 5 * time.Millisecond
 	maxAcceptRetry = time.Second
 )
 
-// AcceptBackoff is the delay before the next Accept after a failed one. The
-// zero value is ready to use. It is not safe for concurrent use; each accept
-// loop holds its own.
-type AcceptBackoff struct {
-	delay time.Duration
-}
+// Accept returns the next connection of ln. It retries a failed Accept with
+// a delay that starts at 5ms and doubles up to 1s, and calls onRetry, when
+// it is not nil, with each error and the delay before the next try. It
+// returns net.ErrClosed once ln is closed, and the context error once ctx
+// ends, including during a delay.
+func Accept(ctx context.Context, ln net.Listener, onRetry func(err error, retryIn time.Duration)) (net.Conn, error) {
+	policy := retrypolicy.NewBuilder[net.Conn]().
+		WithMaxRetries(-1).
+		WithBackoff(minAcceptRetry, maxAcceptRetry).
+		AbortOnErrors(net.ErrClosed).
+		OnRetryScheduled(func(event failsafe.ExecutionScheduledEvent[net.Conn]) {
+			if onRetry != nil {
+				onRetry(event.LastError(), event.Delay)
+			}
+		}).
+		Build()
 
-// Next returns the delay to wait after one more failed Accept: 5ms first,
-// then twice the previous delay, at most 1s.
-func (b *AcceptBackoff) Next() time.Duration {
-	b.delay = min(max(2*b.delay, minAcceptRetry), maxAcceptRetry)
-
-	return b.delay
-}
-
-// Reset starts the delay again at 5ms after a successful Accept.
-func (b *AcceptBackoff) Reset() {
-	b.delay = 0
-}
-
-// Sleep waits for d and reports true, or reports false when ctx ends first.
-func Sleep(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
-		return false
+	conn, err := failsafe.With[net.Conn](policy).WithContext(ctx).Get(ln.Accept)
+	if err != nil {
+		return nil, fmt.Errorf("accept connection: %w", err)
 	}
+
+	return conn, nil
 }

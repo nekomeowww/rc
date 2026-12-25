@@ -401,31 +401,15 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 		_ = ln.Close()
 	}()
 
-	var (
-		wg      sync.WaitGroup
-		backoff netx.AcceptBackoff
-	)
+	var wg sync.WaitGroup
 
 	for {
-		rawConn, err := ln.Accept()
+		// Accept retries a failed Accept itself; an error means the serve
+		// context ended or ln closed.
+		rawConn, err := netx.Accept(serveCtx, ln, m.acceptErrorHandler)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				break
-			}
-
-			retry := backoff.Next()
-			if m.acceptErrorHandler != nil {
-				m.acceptErrorHandler(err, retry)
-			}
-
-			if !netx.Sleep(serveCtx, retry) {
-				break
-			}
-
-			continue
+			break
 		}
-
-		backoff.Reset()
 
 		wg.Go(func() {
 			m.dispatch(serveCtx, rawConn)

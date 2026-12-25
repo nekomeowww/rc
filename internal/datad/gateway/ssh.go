@@ -213,26 +213,17 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	var backoff netx.AcceptBackoff
+	logAcceptError := func(err error, retryIn time.Duration) {
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Could not accept an SSH connection", "retryIn", retryIn)
+	}
 
 	for {
-		rawConn, err := ln.Accept()
+		// Accept retries a failed Accept itself; an error means ctx ended
+		// or ln closed.
+		rawConn, err := netx.Accept(ctx, ln, logAcceptError)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-
-			retry := backoff.Next()
-			ctrl.Log.WithName("data-plane-gateway").Error(err, "Could not accept an SSH connection", "retryIn", retry)
-
-			if !netx.Sleep(ctx, retry) {
-				return nil
-			}
-
-			continue
+			return nil
 		}
-
-		backoff.Reset()
 
 		if !sem.TryAcquire() {
 			s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeCapacityExceeded, metrics.AuthMethodNone)

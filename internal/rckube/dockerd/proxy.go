@@ -18,13 +18,13 @@ package dockerd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/nekomeowww/rc/pkg/netx"
 )
@@ -73,26 +73,17 @@ func (m *Module) accept(ctx context.Context) {
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
 
-	var backoff netx.AcceptBackoff
+	logAcceptError := func(err error, retryIn time.Duration) {
+		m.logger.Error("Could not accept a Docker client connection", "error", err, "retryIn", retryIn)
+	}
 
 	for {
-		conn, err := m.listener.Accept()
+		// Accept retries a failed Accept itself; an error means ctx ended
+		// or the listener closed.
+		conn, err := netx.Accept(ctx, m.listener, logAcceptError)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return
-			}
-
-			retry := backoff.Next()
-			m.logger.Error("Could not accept a Docker client connection", "error", err, "retryIn", retry)
-
-			if !netx.Sleep(ctx, retry) {
-				return
-			}
-
-			continue
+			return
 		}
-
-		backoff.Reset()
 
 		handlers.Go(func() { m.forward(ctx, conn) })
 	}

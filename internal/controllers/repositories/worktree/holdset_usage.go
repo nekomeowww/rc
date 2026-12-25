@@ -39,9 +39,9 @@ func NewUsagePhase() func(NewUsagePhaseParams) (*UsagePhase, error) {
 	}
 }
 
-// Observe reports the recorded InUse.
+// Observe reports the recorded InUse, which is healthy when False.
 func (p *UsagePhase) Observe(req *pass) (reconcilex.Observation, error) {
-	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionInUse, reconcilex.TrueIsHealthy), nil
+	return recorded(req.Object(), repositoriesv1alpha1.WorktreeConditionInUse, reconcilex.FalseIsHealthy), nil
 }
 
 // Act mirrors the hold set in status.usedBy and InUse. Without

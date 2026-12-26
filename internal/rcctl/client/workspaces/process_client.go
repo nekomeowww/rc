@@ -324,7 +324,12 @@ func (processes *ProcessClient) Logs(ctx context.Context, process *workspacesv1a
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		return current.Status.Phase == corev1.PodRunning || current.Status.Phase == corev1.PodSucceeded || current.Status.Phase == corev1.PodFailed, nil
+		if current.Status.Phase == corev1.PodFailed {
+			return false, fmt.Errorf("reader Pod %s failed", current.Name)
+		}
+
+		// GetLogs takes a snapshot, so the reader must finish writing first.
+		return current.Status.Phase == corev1.PodSucceeded, nil
 	})
 	if err != nil {
 		return fmt.Errorf("wait for WorkspaceExec log helper Pod: %w", err)

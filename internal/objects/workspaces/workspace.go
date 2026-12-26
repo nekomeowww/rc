@@ -67,6 +67,7 @@ const (
 	PersistentVolumeClaimKind         = "PersistentVolumeClaim"
 	ReasonStarting                    = "Starting"
 	ReasonInitializationFailed        = "InitializationFailed"
+	ReasonSidecarFailed               = "SidecarFailed"
 	ReasonSuspended                   = "Suspended"
 )
 
@@ -228,15 +229,101 @@ func (resolved *ResolvedWorkspace) RestoreImageFromHome(
 	resolved.Outdated = resolved.Revision != current.Revision || resolved.Image != homeImage(&environment, current, resolved.Runtime.OS())
 }
 
-func WorkspaceInitializationFailure(pod *corev1.Pod) (string, string) {
-	for _, status := range pod.Status.InitContainerStatuses {
-		terminated := status.State.Terminated
-		if terminated == nil && status.State.Waiting != nil {
-			terminated = status.LastTerminationState.Terminated
+// isNativeSidecarContainer reports whether container is a Kubernetes Native
+// Sidecar (KEP-753): an initContainer with RestartPolicy=Always.
+func isNativeSidecarContainer(container corev1.Container) bool {
+	return container.RestartPolicy != nil && *container.RestartPolicy == corev1.ContainerRestartPolicyAlways
+}
+
+// nativeSidecarInitNames returns the set of pod.Spec.InitContainers names
+// declared as Kubernetes Native Sidecars (RestartPolicy=Always).
+func nativeSidecarInitNames(pod *corev1.Pod) map[string]struct{} {
+	var names map[string]struct{}
+
+	for i := range pod.Spec.InitContainers {
+		if !isNativeSidecarContainer(pod.Spec.InitContainers[i]) {
+			continue
 		}
 
-		if terminated != nil && terminated.ExitCode != 0 {
+		if names == nil {
+			names = make(map[string]struct{}, len(pod.Spec.InitContainers))
+		}
+
+		names[pod.Spec.InitContainers[i].Name] = struct{}{}
+	}
+
+	return names
+}
+
+// failingContainerTermination returns the non-zero termination state of an
+// initContainer that is not currently running or ready, or nil when the
+// container is healthy, still starting normally, or exited cleanly.
+func failingContainerTermination(status corev1.ContainerStatus) *corev1.ContainerStateTerminated {
+	if status.Ready || status.State.Running != nil {
+		return nil
+	}
+
+	terminated := status.State.Terminated
+	if terminated == nil && status.State.Waiting != nil {
+		terminated = status.LastTerminationState.Terminated
+	}
+
+	if terminated == nil || terminated.ExitCode == 0 {
+		return nil
+	}
+
+	return terminated
+}
+
+// WorkspaceInitializationFailure reports when a one-shot initContainer of pod
+// exited non-zero. Kubernetes Native Sidecars (initContainers with
+// RestartPolicy=Always, such as docker or mount-*) are skipped; see
+// WorkspaceSidecarFailure.
+func WorkspaceInitializationFailure(pod *corev1.Pod) (string, string) {
+	if pod == nil {
+		return "", ""
+	}
+
+	sidecars := nativeSidecarInitNames(pod)
+
+	for _, status := range pod.Status.InitContainerStatuses {
+		if _, isSidecar := sidecars[status.Name]; isSidecar {
+			continue
+		}
+
+		if terminated := failingContainerTermination(status); terminated != nil {
 			return ReasonInitializationFailed, fmt.Sprintf("Workspace initializer %s exited with code %d", status.Name, terminated.ExitCode)
+		}
+	}
+
+	return "", ""
+}
+
+// WorkspaceSidecarFailure reports when a Kubernetes Native Sidecar
+// (initContainer with RestartPolicy=Always) of pod is not running or ready and
+// has exited non-zero.
+func WorkspaceSidecarFailure(pod *corev1.Pod) (string, string) {
+	if pod == nil {
+		return "", ""
+	}
+
+	sidecars := nativeSidecarInitNames(pod)
+	if len(sidecars) == 0 {
+		return "", ""
+	}
+
+	for _, status := range pod.Status.InitContainerStatuses {
+		if _, isSidecar := sidecars[status.Name]; !isSidecar {
+			continue
+		}
+
+		if terminated := failingContainerTermination(status); terminated != nil {
+			message := fmt.Sprintf("Workspace sidecar %s exited with code %d", status.Name, terminated.ExitCode)
+			if detail, ok := podmanifest.DescribeTermination(terminated.ExitCode, terminated.Message); ok && detail != "" {
+				message += ": " + detail
+			}
+
+			return ReasonSidecarFailed, message
 		}
 	}
 

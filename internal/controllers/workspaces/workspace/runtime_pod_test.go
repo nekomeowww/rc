@@ -5435,6 +5435,192 @@ func TestRuntimePhase(t *testing.T) {
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, observed.Reason())
 		assert.Equal(t, "Workspace runtime Pod failed", observed.Message())
 	})
+
+	t.Run("distinguishes one-shot initializer failures from native sidecars", func(t *testing.T) {
+		t.Parallel()
+
+		newOwnedPod := func(ws *workspacesv1alpha1.Workspace, initSpecs []corev1.Container, initStatuses []corev1.ContainerStatus, ready bool) *corev1.Pod {
+			podConditions := []corev1.PodCondition{}
+			if ready {
+				podConditions = append(podConditions, corev1.PodCondition{
+					Type:   corev1.PodReady,
+					Status: corev1.ConditionTrue,
+				})
+			}
+
+			return &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{ //nolint:modernize // standard Kubernetes API struct literal style
+					Name:      ws.Name,
+					Namespace: ws.Namespace,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							UID:        ws.UID,
+							Controller: new(true),
+						},
+					},
+				},
+				Spec: corev1.PodSpec{
+					InitContainers: initSpecs,
+				},
+				Status: corev1.PodStatus{
+					Phase:                 corev1.PodRunning,
+					Conditions:            podConditions,
+					InitContainerStatuses: initStatuses,
+				},
+			}
+		}
+
+		for _, tc := range []struct {
+			name         string
+			initSpecs    []corev1.Container
+			initStatuses []corev1.ContainerStatus
+			podReady     bool
+			wantHealthy  bool
+			wantReason   string
+			wantMessage  string
+		}{
+			{
+				name: "one-shot initializer non-zero exit reports InitializationFailed",
+				initSpecs: []corev1.Container{
+					{
+						Name: "rc-initialize-0",
+					},
+				},
+				initStatuses: []corev1.ContainerStatus{
+					{
+						Name: "rc-initialize-0",
+						State: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{
+								ExitCode: 42,
+							},
+						},
+					},
+				},
+				wantHealthy: false,
+				wantReason:  workspaceobj.ReasonInitializationFailed,
+				wantMessage: "Workspace initializer rc-initialize-0 exited with code 42",
+			},
+			{
+				name: "native sidecar running and ready after prior crash stays Running",
+				initSpecs: []corev1.Container{
+					{
+						Name:          podspec.DockerContainerName,
+						RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+					},
+				},
+				initStatuses: []corev1.ContainerStatus{
+					{
+						Name:  podspec.DockerContainerName,
+						Ready: true,
+						State: corev1.ContainerState{
+							Running: &corev1.ContainerStateRunning{},
+						},
+						LastTerminationState: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{
+								ExitCode: 137,
+								Reason:   "OOMKilled",
+							},
+						},
+					},
+				},
+				podReady:    true,
+				wantHealthy: true,
+				wantReason:  reasonRuntimeRunning,
+				wantMessage: "Workspace runtime is ready",
+			},
+			{
+				name: "native sidecar in CrashLoopBackOff reports SidecarFailed instead of InitializationFailed",
+				initSpecs: []corev1.Container{
+					{
+						Name:          podspec.DockerContainerName,
+						RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+					},
+				},
+				initStatuses: []corev1.ContainerStatus{
+					{
+						Name: podspec.DockerContainerName,
+						State: corev1.ContainerState{
+							Waiting: &corev1.ContainerStateWaiting{
+								Reason: "CrashLoopBackOff",
+							},
+						},
+						LastTerminationState: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{
+								ExitCode: 137,
+								Reason:   "OOMKilled",
+							},
+						},
+					},
+				},
+				wantHealthy: false,
+				wantReason:  workspaceobj.ReasonSidecarFailed,
+				wantMessage: "Workspace sidecar docker exited with code 137",
+			},
+			{
+				name: "native sidecar terminated non-zero reports SidecarFailed instead of InitializationFailed",
+				initSpecs: []corev1.Container{
+					{
+						Name:          "mount-home",
+						RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+					},
+				},
+				initStatuses: []corev1.ContainerStatus{
+					{
+						Name: "mount-home",
+						State: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{
+								ExitCode: 1,
+								Reason:   "Error",
+							},
+						},
+					},
+				},
+				wantHealthy: false,
+				wantReason:  workspaceobj.ReasonSidecarFailed,
+				wantMessage: "Workspace sidecar mount-home exited with code 1",
+			},
+			{
+				name: "native sidecar restarting and running before readiness reports Starting instead of failure",
+				initSpecs: []corev1.Container{
+					{
+						Name:          podspec.DockerContainerName,
+						RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+					},
+				},
+				initStatuses: []corev1.ContainerStatus{
+					{
+						Name:  podspec.DockerContainerName,
+						Ready: false,
+						State: corev1.ContainerState{
+							Running: &corev1.ContainerStateRunning{},
+						},
+						LastTerminationState: corev1.ContainerState{
+							Terminated: &corev1.ContainerStateTerminated{
+								ExitCode: 137,
+							},
+						},
+					},
+				},
+				wantHealthy: false,
+				wantReason:  workspaceobj.ReasonStarting,
+				wantMessage: startingMessage,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ws := newPhaseTestWorkspace()
+				state := newPhaseTestState(t, ws)
+				state.ws.Pod = newOwnedPod(ws, tc.initSpecs, tc.initStatuses, tc.podReady)
+
+				observed, err := newPhase(t).Observe(state)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantHealthy, observed.IsHealthy())
+				assert.Equal(t, tc.wantReason, observed.Reason())
+				assert.Equal(t, tc.wantMessage, observed.Message())
+			})
+		}
+	})
 }
 
 func TestRuntimeRecovery(t *testing.T) {

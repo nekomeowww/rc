@@ -60,6 +60,8 @@ func graceLeft(now, endsAt time.Time) time.Duration {
 }
 
 // requeueAtDeadline forwards a deadline its caller chose.
+//
+// NOTICE: callers choose the deadline and state its reason at the call.
 func requeueAtDeadline(p *elsewherePass, deadline time.Time) {
 	if !deadline.IsZero() {
 		p.RequeueAt(deadline)
@@ -67,6 +69,9 @@ func requeueAtDeadline(p *elsewherePass, deadline time.Time) {
 }
 
 // requeueBlocked maps a blocked error's retry delay to a requeue.
+//
+// NOTICE: the BlockFor call that built the error chose the delay and states
+// its reason.
 func requeueBlocked(p *elsewherePass, err error) {
 	var blocked *BlockedError
 	if errors.As(err, &blocked) {

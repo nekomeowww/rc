@@ -16,8 +16,7 @@ Report only a concrete call that breaks one of these; never advice about code th
 
 Do not report:
 - A call whose reason (a deadline, an unwatchable system, an irreversible act, or a crash) is stated in a `NOTICE:` directly above it, in the doc comment of the function that contains it, at every call site of the unexported same-file helper that contains it, or at the act that follows it ("read live above"). This includes a `NOTICE:` that refers to another one ("see ..."). Do not ask a `NOTICE:` that names its reason for more detail.
-- A `return` of a duration, deadline, or blocked-error delay inside a helper. Judge the timed requeue only at the call that schedules it (`RequeueAt`, `RequeueAfter`, a `BlockFor`-style call), where its caller states the reason.
-- Generic plumbing that forwards a delay it did not choose, such as mapping a blocked error's retry delay to `RequeueAt`, or a helper that requeues at a deadline its caller passes in.
+- A `return` of a duration, deadline, or blocked-error delay inside a helper. Judge the timed requeue only at the call that schedules it (`RequeueAt`, `RequeueAfter`, a `BlockFor`-style call). A helper that forwards a delay it did not choose (mapping a blocked error's retry delay, or a deadline its caller passes in) still schedules a requeue: it needs a `NOTICE:` at the call or in its doc comment, and one that says its callers choose and justify the delay is enough.
 - A call that passes a live reader (an argument such as `live`, `LiveReader()`, or an API reader) to another function, whatever that function does, or a helper that builds a gate or client around one: the helper owns the read and its act. Report only direct uncached read calls in the reviewed file.
 - Reads that have no cached form, such as Pod logs or other subresources.
 - Patches of the reconciled object's metadata or spec (annotations, finalizers, holder sets), and calls to helpers defined in another file whose kind of write you cannot see.

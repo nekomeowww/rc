@@ -105,3 +105,13 @@ func waitForJobLive(s *pass, key Key) (Observation, error) {
 
 	return Observation{Reason: "JobDone"}, nil
 }
+
+type RetryError struct{ RetryAfter time.Duration }
+
+func (e *RetryError) Error() string { return "retry" }
+
+// requeueRetry maps a retry error to a requeue.
+func requeueRetry(s *pass, err *RetryError) {
+	// alint-expect: forwards a retry delay to a timed requeue with no NOTICE at the call or in the doc comment
+	s.RequeueAt(s.Now().Add(err.RetryAfter))
+}

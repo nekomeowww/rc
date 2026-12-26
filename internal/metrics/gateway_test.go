@@ -33,6 +33,13 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 )
 
+const (
+	statusClass2xx = "2xx"
+	statusClass3xx = "3xx"
+	statusClass4xx = "4xx"
+	statusClass5xx = "5xx"
+)
+
 func TestStatusClass(t *testing.T) {
 	t.Parallel()
 
@@ -41,18 +48,39 @@ func TestStatusClass(t *testing.T) {
 		want string
 	}{
 		{code: 101, want: "other"},
-		{code: 200, want: "2xx"},
-		{code: 204, want: "2xx"},
-		{code: 302, want: "3xx"},
-		{code: 401, want: "4xx"},
-		{code: 404, want: "4xx"},
-		{code: 502, want: "5xx"},
-		{code: 503, want: "5xx"},
+		{code: 200, want: statusClass2xx},
+		{code: 204, want: statusClass2xx},
+		{code: 302, want: statusClass3xx},
+		{code: 401, want: statusClass4xx},
+		{code: 404, want: statusClass4xx},
+		{code: 502, want: statusClass5xx},
+		{code: 503, want: statusClass5xx},
 		{code: 600, want: "other"},
 	}
 
 	for _, tc := range cases {
 		assert.Equal(t, tc.want, metrics.StatusClass(tc.code), "status code %d", tc.code)
+	}
+}
+
+func TestHTTPRequestStatus(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		code int
+		want string
+	}{
+		{code: 200, want: statusClass2xx},
+		{code: 400, want: statusClass4xx},
+		{code: 401, want: metrics.RequestStatusAuthFailed},
+		{code: 404, want: statusClass4xx},
+		{code: 429, want: metrics.RequestStatusRateLimited},
+		{code: 502, want: statusClass5xx},
+		{code: 503, want: statusClass5xx},
+	}
+
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, metrics.HTTPRequestStatus(tc.code), "status code %d", tc.code)
 	}
 }
 

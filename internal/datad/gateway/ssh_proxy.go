@@ -187,10 +187,13 @@ func proxyChannel(
 			reqStart := time.Now()
 			ok, sendErr := upChan.SendRequest(req.Type, req.WantReply, req.Payload)
 
-			status := "ok"
+			status := metrics.RequestStatusOK
 
-			if sendErr != nil || !ok {
-				status = "error"
+			switch {
+			case sendErr != nil:
+				status = metrics.RequestStatusError
+			case !ok:
+				status = metrics.RequestStatusRejected
 			}
 
 			gwMetrics.RecordRequest(ctx, metrics.ProtocolSSH, status, normalizeSSHRequestType(req.Type), time.Since(reqStart))

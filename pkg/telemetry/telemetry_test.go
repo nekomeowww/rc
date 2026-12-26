@@ -35,9 +35,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
@@ -630,4 +632,97 @@ func TestTraceparentResponseMiddlewareAndHandler(t *testing.T) { //nolint:parall
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, telemetry.TraceparentFromContext(ctx), rec.Header().Get(telemetry.TraceparentHeader))
 	})
+}
+
+func TestDefaultMetricViews(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(
+		sdkmetric.WithReader(reader),
+		sdkmetric.WithView(telemetry.DefaultMetricViews()...),
+	)
+
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	ctx := context.Background()
+	meter := mp.Meter("telemetry-views-test")
+
+	for _, dropped := range []string{
+		"http.server.request.body.size",
+		"http.server.response.body.size",
+		"http.client.request.body.size",
+		"http.client.response.body.size",
+	} {
+		h, err := meter.Int64Histogram(dropped)
+		require.NoError(t, err)
+		h.Record(ctx, 128)
+	}
+
+	rpcClientDur, err := meter.Float64Histogram("rpc.client.call.duration")
+	require.NoError(t, err)
+	rpcClientDur.Record(ctx, 0.042)
+
+	httpServerDur, err := meter.Float64Histogram("http.server.request.duration")
+	require.NoError(t, err)
+	httpServerDur.Record(ctx, 0.01,
+		metric.WithAttributes(
+			semconv.HTTPRequestMethodKey.String("GET"),
+			semconv.HTTPRouteKey.String("/*"),
+			semconv.HTTPResponseStatusCodeKey.Int(401),
+			semconv.NetworkProtocolVersionKey.String("1.1"),
+			semconv.URLSchemeKey.String("http"),
+		),
+	)
+	httpServerDur.Record(ctx, 0.02,
+		metric.WithAttributes(
+			semconv.HTTPRequestMethodKey.String("GET"),
+			semconv.HTTPRouteKey.String("/*"),
+			semconv.HTTPResponseStatusCodeKey.Int(401),
+			semconv.NetworkProtocolVersionKey.String("2"),
+			semconv.URLSchemeKey.String("https"),
+		),
+	)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(ctx, &rm))
+
+	byName := make(map[string]metricdata.Metrics)
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			byName[m.Name] = m
+		}
+	}
+
+	assert.NotContains(t, byName, "http.server.request.body.size")
+	assert.NotContains(t, byName, "http.server.response.body.size")
+	assert.NotContains(t, byName, "http.client.request.body.size")
+	assert.NotContains(t, byName, "http.client.response.body.size")
+
+	rpcMetric, ok := byName["rpc.client.call.duration"]
+	require.True(t, ok)
+	rpcHist, ok := rpcMetric.Data.(metricdata.Histogram[float64])
+	require.True(t, ok)
+	require.Len(t, rpcHist.DataPoints, 1)
+	assert.Len(t, rpcHist.DataPoints[0].Bounds, 12)
+
+	httpMetric, ok := byName["http.server.request.duration"]
+	require.True(t, ok)
+	httpHist, ok := httpMetric.Data.(metricdata.Histogram[float64])
+	require.True(t, ok)
+	// Both HTTP/1.1 http and HTTP/2 https records collapse into a single series.
+	require.Len(t, httpHist.DataPoints, 1)
+	assert.Equal(t, uint64(2), httpHist.DataPoints[0].Count)
+
+	attrs := httpHist.DataPoints[0].Attributes
+	_, hasProtoVer := attrs.Value(semconv.NetworkProtocolVersionKey)
+	_, hasScheme := attrs.Value(semconv.URLSchemeKey)
+	methodVal, hasMethod := attrs.Value(semconv.HTTPRequestMethodKey)
+
+	assert.False(t, hasProtoVer)
+	assert.False(t, hasScheme)
+	assert.True(t, hasMethod)
+	assert.Equal(t, "GET", methodVal.AsString())
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -75,6 +76,12 @@ const (
 	AuthMethodPassword  = "password"
 	AuthMethodNone      = "none"
 	AuthMethodUnknown   = "unknown"
+
+	RequestStatusOK          = "ok"
+	RequestStatusRejected    = "rejected"
+	RequestStatusError       = "error"
+	RequestStatusAuthFailed  = "auth_failed"
+	RequestStatusRateLimited = "rate_limited"
 )
 
 var (
@@ -218,6 +225,21 @@ func StatusClass(code int) string {
 		return "5xx"
 	default:
 		return "other"
+	}
+}
+
+// HTTPRequestStatus maps an HTTP response status code to a low-cardinality
+// rc.datad.status value, separating authentication failures (401) and rate
+// limits (429) from generic 4xx client errors so internet scan noise does not
+// distort application error rates.
+func HTTPRequestStatus(code int) string {
+	switch code {
+	case http.StatusUnauthorized:
+		return RequestStatusAuthFailed
+	case http.StatusTooManyRequests:
+		return RequestStatusRateLimited
+	default:
+		return StatusClass(code)
 	}
 }
 

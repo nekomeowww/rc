@@ -43,11 +43,12 @@ func tokenFileArgs(mountPath string) []string {
 	return []string{"--token-file", mountPath + "/token"}
 }
 
-// decodeManifest logs a decode error of the devices manifest Secret.
-func decodeManifest(ctx context.Context, raw []byte) {
+// decodeManifest logs a decode error of the devices manifest ConfigMap, which
+// holds no secret values.
+func decodeManifest(ctx context.Context, configMap map[string]string) {
 	var manifest map[string]any
 
-	err := json.Unmarshal(raw, &manifest)
+	err := json.Unmarshal([]byte(configMap["manifest.json"]), &manifest)
 	if err != nil {
 		slog.DebugContext(ctx, "Could not decode devices manifest", "error", err)
 	}

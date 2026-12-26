@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.64.1](https://github.com/nekomeowww/rc/compare/v0.64.0...v0.64.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* bound rc-kube stop shares and guard archive and finalizer deletes ([#644](https://github.com/nekomeowww/rc/issues/644)) ([ecdbedd](https://github.com/nekomeowww/rc/commit/ecdbedd7a2a37dbb09177233de52ef4653c5291c))
+* **controllers:** guard Docker PVC deletes, report unlabelable Secrets, use VolumeClaimLost ([#660](https://github.com/nekomeowww/rc/issues/660)) ([21c5056](https://github.com/nekomeowww/rc/commit/21c50566d41834eb1056e2409c1cb26e69f725a3))
+* **gateway:** back off failing Accept loops and keep auth plugin errors ([#645](https://github.com/nekomeowww/rc/issues/645)) ([d0cd5de](https://github.com/nekomeowww/rc/commit/d0cd5de807d660095ae7b113aa232c081c13c804))
+* **sshserver:** run remote commands with the login shell ([#657](https://github.com/nekomeowww/rc/issues/657)) ([c12096e](https://github.com/nekomeowww/rc/commit/c12096efcda0af9c656583ac472ef812a6bdc600))
+
 ## [0.64.0](https://github.com/nekomeowww/rc/compare/v0.63.2...v0.64.0) (2026-12-25)
 
 

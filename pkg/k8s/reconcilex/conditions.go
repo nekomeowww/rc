@@ -161,7 +161,7 @@ func (s *ConditionSet) DeriveReady(conds []metav1.Condition, generation int64, c
 		ready.Message = "The last pass did not finish"
 
 		if passErr != nil {
-			ready.Message = trimMessage("The last pass did not finish: " + passErr.Error())
+			ready.Message = TrimConditionMessage("The last pass did not finish: " + passErr.Error())
 		}
 	}
 
@@ -269,12 +269,14 @@ func (s *ConditionSet) build(condType string, obs Observation, generation int64)
 		Type:               condType,
 		Status:             status,
 		Reason:             obs.reason,
-		Message:            trimMessage(obs.message),
+		Message:            TrimConditionMessage(obs.message),
 		ObservedGeneration: generation,
 	}
 }
 
-func trimMessage(message string) string {
+// TrimConditionMessage caps message at the rune limit the reconciler persists
+// on metav1.Condition.Message, appending "..." when it trims.
+func TrimConditionMessage(message string) string {
 	runes := []rune(message)
 	if len(runes) <= conditionMessageLimit {
 		return message

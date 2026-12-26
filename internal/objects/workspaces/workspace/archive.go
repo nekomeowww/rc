@@ -182,7 +182,6 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 	if err != nil {
 		if volumeclaim.IsTerminating(err) {
 			msg := "Waiting for failed VolumeSnapshot home PVC to finish terminating before fallback retry"
-			ws.Plan.SetStorage(metav1.ConditionFalse, string(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback), msg)
 
 			return true, conditions.Block(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback, msg)
 		}
@@ -237,7 +236,6 @@ func (a *Archiver) TryVolumeSnapshotFallback(ctx context.Context, kube client.Cl
 		"fromStorageClass", currentSC,
 		"fallbackStorageClass", fallbackSC,
 	)
-	ws.Plan.SetStorage(metav1.ConditionFalse, string(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback), msg)
 
 	return true, conditions.Block(workspacesv1alpha1.WorkspaceReasonVolumeSnapshotFallback, msg)
 }
@@ -324,7 +322,6 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		if hasSnap {
 			msg := ws.ArchivedHomeStatusMessage()
 			plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, "")
-			plan.SetStorage(metav1.ConditionTrue, "Archived", msg)
 
 			return conditions.Block(workspaceobj.ReasonSuspended, msg)
 		}
@@ -818,7 +815,6 @@ func (a *Archiver) syncArchived(ctx context.Context, kube client.Client, live cl
 
 	msg := ws.ArchivedHomeStatusMessage()
 	plan.StorageArchiveStatus = archived
-	plan.SetStorage(metav1.ConditionTrue, "Archived", msg)
 
 	return conditions.Block(workspaceobj.ReasonSuspended, msg)
 }
@@ -916,7 +912,6 @@ func (a *Archiver) cancelSnapshotRestore(ctx context.Context, kube client.Client
 	}
 
 	ws.Plan.StorageArchiveStatus = archiveStatusWithSnapshot(ws.Raw, workspacesv1alpha1.WorkspaceStorageArchiveStateArchived, "")
-	ws.Plan.SetStorage(metav1.ConditionTrue, "Archived", archivedVolumeSnapshotMessage)
 
 	return conditions.Block(workspaceobj.ReasonSuspended, archivedVolumeSnapshotMessage)
 }
@@ -1078,8 +1073,6 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 	if ws.Home != nil {
 		plan.StorageArchiveStatus.SourceVolumeMode = ptr.Deref(ws.Home.Spec.VolumeMode, corev1.PersistentVolumeFilesystem)
 	}
-
-	plan.SetStorage(metav1.ConditionTrue, "Archived", archivedVolumeSnapshotMessage)
 
 	err := ws.requireRecorded(workspaceobj.ReasonSuspended, archivedVolumeSnapshotMessage)
 	if err != nil {
@@ -1710,7 +1703,6 @@ func (a *Archiver) completePushJob(
 		SnapshotID: snapshotID,
 		ArchivedAt: ws.recordedArchivedAt(snapshotID, now),
 	}
-	plan.SetStorage(metav1.ConditionTrue, "Archived", archivedHomeMessage)
 
 	err = ws.requireRecorded(workspaceobj.ReasonSuspended, archivedHomeMessage)
 	if err != nil {

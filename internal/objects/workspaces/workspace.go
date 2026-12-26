@@ -153,11 +153,8 @@ type ResolvedWorkspace struct {
 	DataPlane       *dataplane.Intent
 	DataPlaneStatus *workspacesv1alpha1.WorkspaceDataPlaneStatus
 	// Docker configures the DinD Native Sidecar when spec.docker.enabled is true.
-	Docker          *podspec.WorkspaceDockerPodConfig
-	DockerClaimName string
-	// StorageReady is published as StorageReady once home storage has been
-	// evaluated in this pass; nil leaves the previous condition unchanged.
-	StorageReady             *metav1.Condition
+	Docker                   *podspec.WorkspaceDockerPodConfig
+	DockerClaimName          string
 	HomeStorageCapacity      *resource.Quantity
 	StorageResizing          *metav1.Condition
 	StorageResizingEvaluated bool
@@ -166,10 +163,6 @@ type ResolvedWorkspace struct {
 	ResourcesResizingChecked bool
 	ManagerConfig            ReconciledManagerConfig
 	ObservedGeneration       int64
-}
-
-func (resolved *ResolvedWorkspace) SetStorage(status metav1.ConditionStatus, reason, message string) {
-	resolved.StorageReady = StorageReadyCondition(status, reason, message)
 }
 
 // StorageReadyCondition is the StorageReady condition shared by Workspace and

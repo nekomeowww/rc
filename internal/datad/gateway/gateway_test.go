@@ -582,6 +582,14 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 				AccessToken:  "valid-token-value",
 				Insecure:     true,
 			},
+			"team-metrics/ws-suspended": {
+				Namespace:   "team-metrics",
+				Name:        "ws-suspended",
+				Ready:       false,
+				State:       "Starting",
+				AccessToken: "valid-token-value",
+				Insecure:    true,
+			},
 		},
 	}
 
@@ -606,7 +614,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	require.NoError(t, resp1.Body.Close())
 	assert.Equal(t, http.StatusOK, resp1.StatusCode)
 
-	// 2. Unauthorized envd request -> auth_failed (separated from 4xx client errors)
+	// 2. Unauthorized envd request -> auth_failed + auth_failed error counter
 	req2, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodGet,
@@ -622,7 +630,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	require.NoError(t, resp2.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
 
-	// 3. Unknown workspace request -> 4xx
+	// 3. Unknown workspace request -> 4xx + not_found error counter
 	req3, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodGet,
@@ -636,6 +644,22 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp3.Body)
 	require.NoError(t, resp3.Body.Close())
 	assert.Equal(t, http.StatusNotFound, resp3.StatusCode)
+
+	// 4. Not-ready workspace request -> 503 + not_ready error counter
+	req4, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		srv.URL+"/namespaces/team-metrics/workspaces/ws-suspended/envd/files",
+		nil,
+	)
+	require.NoError(t, err)
+	req4.Header.Set(envd.AccessTokenHeader, "valid-token-value")
+	resp4, err := http.DefaultClient.Do(req4)
+	require.NoError(t, err)
+
+	_, _ = io.Copy(io.Discard, resp4.Body)
+	require.NoError(t, resp4.Body.Close())
+	assert.Equal(t, http.StatusServiceUnavailable, resp4.StatusCode)
 
 	collected := collectGatewayMetrics(t, reader)
 
@@ -680,6 +704,36 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	)
 	require.True(t, found)
 	assert.Equal(t, int64(1), envdNotFound.Value)
+
+	// Dedicated error counter breaks down auth_failed, not_found, and not_ready
+	// without multiplying duration histogram buckets.
+	errsM := collected[metrics.MetricDatadErrors]
+	authErrDP, found := findGWInt64DP(
+		t,
+		errsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
+		metrics.AttrDatadErrorReason.String(metrics.DatadErrorAuthFailed),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), authErrDP.Value)
+
+	notFoundErrDP, found := findGWInt64DP(
+		t,
+		errsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
+		metrics.AttrDatadErrorReason.String(metrics.DatadErrorNotFound),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), notFoundErrDP.Value)
+
+	notReadyErrDP, found := findGWInt64DP(
+		t,
+		errsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
+		metrics.AttrDatadErrorReason.String(metrics.DatadErrorNotReady),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), notReadyErrDP.Value)
 
 	// Upstream connect duration recorded for execd
 	connDurM := collected[metrics.MetricDatadConnectionDuration]

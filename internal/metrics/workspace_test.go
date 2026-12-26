@@ -440,6 +440,143 @@ func TestWorkspaceMetrics_LifecycleRecorders(t *testing.T) {
 	}, activeHistDP.Bounds)
 }
 
+func TestWorkspaceMetrics_ReasonAndArchiveTelemetry(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	wm, err := metrics.NewWorkspaceMetrics(mp.Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	reg, err := wm.RegisterWorkspaceObserver(func(_ context.Context) ([]metrics.WorkspaceSnapshot, error) {
+		return []metrics.WorkspaceSnapshot{
+			{
+				Phase:        metrics.WorkspacePhaseRunning,
+				Mode:         metrics.WorkspaceModeDedicated,
+				ArchiveState: metrics.WorkspaceArchiveStateActive,
+			},
+			{
+				Phase:        metrics.WorkspacePhaseDegraded,
+				Mode:         metrics.WorkspaceModeDedicated,
+				Reason:       metrics.WorkspaceReasonUnschedulable,
+				ArchiveState: metrics.WorkspaceArchiveStateActive,
+			},
+			{
+				Phase:        metrics.WorkspacePhaseSuspended,
+				Mode:         metrics.WorkspaceModeDedicated,
+				Reason:       metrics.WorkspaceReasonArchiveFailed,
+				ArchiveState: metrics.WorkspaceArchiveStateFailed,
+			},
+			{
+				Phase:        metrics.WorkspacePhaseSuspended,
+				Mode:         metrics.WorkspaceModeDedicated,
+				ArchiveState: metrics.WorkspaceArchiveStateArchived,
+			},
+		}, nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, reg.Unregister())
+	})
+
+	ctx := context.Background()
+	wm.RecordDegradedTransition(ctx, metrics.WorkspaceReasonUnschedulable)
+	wm.RecordDegradedTransition(ctx, "")
+	wm.RecordArchive(ctx, metrics.WorkspaceArchiveOperationArchive, metrics.WorkspaceOutcomeSuccess, 45*time.Second)
+	wm.RecordArchive(ctx, metrics.WorkspaceArchiveOperationRestore, metrics.WorkspaceOutcomeFailure, 12*time.Second)
+
+	collected := collectMetrics(t, reader)
+
+	reasonDPs := collected[metrics.MetricWorkspaceReasonCount].Data.(metricdata.Gauge[int64]).DataPoints
+	require.Len(t, reasonDPs, 2)
+
+	unschedDP, found := findInt64DataPoint(
+		t,
+		reasonDPs,
+		metrics.AttrWorkspacePhase.String(metrics.WorkspacePhaseDegraded),
+		metrics.AttrWorkspaceReason.String(metrics.WorkspaceReasonUnschedulable),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), unschedDP.Value)
+
+	archiveFailReasonDP, found := findInt64DataPoint(
+		t,
+		reasonDPs,
+		metrics.AttrWorkspacePhase.String(metrics.WorkspacePhaseSuspended),
+		metrics.AttrWorkspaceReason.String(metrics.WorkspaceReasonArchiveFailed),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), archiveFailReasonDP.Value)
+
+	archiveDPs := collected[metrics.MetricWorkspaceArchiveCount].Data.(metricdata.Gauge[int64]).DataPoints
+	activeArchDP, found := findInt64DataPoint(
+		t,
+		archiveDPs,
+		metrics.AttrWorkspaceArchiveState.String(metrics.WorkspaceArchiveStateActive),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(2), activeArchDP.Value)
+
+	failedArchDP, found := findInt64DataPoint(
+		t,
+		archiveDPs,
+		metrics.AttrWorkspaceArchiveState.String(metrics.WorkspaceArchiveStateFailed),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), failedArchDP.Value)
+
+	archivedDP, found := findInt64DataPoint(
+		t,
+		archiveDPs,
+		metrics.AttrWorkspaceArchiveState.String(metrics.WorkspaceArchiveStateArchived),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), archivedDP.Value)
+
+	degradedDPs := collected[metrics.MetricWorkspaceDegradedTransitions].Data.(metricdata.Sum[int64]).DataPoints
+	degUnschedDP, found := findInt64DataPoint(
+		t,
+		degradedDPs,
+		metrics.AttrWorkspaceReason.String(metrics.WorkspaceReasonUnschedulable),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), degUnschedDP.Value)
+
+	degOtherDP, found := findInt64DataPoint(
+		t,
+		degradedDPs,
+		metrics.AttrWorkspaceReason.String(metrics.WorkspaceReasonOther),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), degOtherDP.Value)
+
+	archTransDPs := collected[metrics.MetricWorkspaceArchiveTransitions].Data.(metricdata.Sum[int64]).DataPoints
+	archOKDP, found := findInt64DataPoint(
+		t,
+		archTransDPs,
+		metrics.AttrWorkspaceArchiveOperation.String(metrics.WorkspaceArchiveOperationArchive),
+		metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), archOKDP.Value)
+
+	archDurDPs := collected[metrics.MetricWorkspaceArchiveDuration].Data.(metricdata.Histogram[float64]).DataPoints
+	archDurDP, found := findHistogramDataPoint(
+		t,
+		archDurDPs,
+		metrics.AttrWorkspaceArchiveOperation.String(metrics.WorkspaceArchiveOperationArchive),
+		metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+	)
+	require.True(t, found)
+	assert.Equal(t, uint64(1), archDurDP.Count)
+	assert.InDelta(t, 45.0, archDurDP.Sum, 1e-6)
+}
+
 func TestWorkspaceMetrics_NilSafe(t *testing.T) {
 	t.Parallel()
 
@@ -449,6 +586,8 @@ func TestWorkspaceMetrics_NilSafe(t *testing.T) {
 	wm.RecordStart(ctx, metrics.WorkspaceStartKindCold, metrics.WorkspaceOutcomeSuccess, "", time.Second)
 	wm.RecordSuspend(ctx, metrics.SuspendTriggerManual, time.Second)
 	wm.RecordStateDuration(ctx, metrics.WorkspaceStateActive, time.Minute)
+	wm.RecordDegradedTransition(ctx, metrics.WorkspaceReasonUnschedulable)
+	wm.RecordArchive(ctx, metrics.WorkspaceArchiveOperationArchive, metrics.WorkspaceOutcomeSuccess, time.Second)
 	_, err := wm.RegisterWorkspaceObserver(func(_ context.Context) ([]metrics.WorkspaceSnapshot, error) {
 		return nil, nil
 	})
@@ -457,4 +596,5 @@ func TestWorkspaceMetrics_NilSafe(t *testing.T) {
 	noopWM, err := metrics.NewWorkspaceMetrics(nil)
 	require.NoError(t, err)
 	noopWM.RecordStart(ctx, "", "", "", -time.Second)
+	noopWM.RecordArchive(ctx, "", "", -time.Second)
 }

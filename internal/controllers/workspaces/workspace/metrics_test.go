@@ -1259,3 +1259,252 @@ func TestTransitionMetricsAfterStatusWrite(t *testing.T) {
 		assert.Equal(t, "sidecar_failed", startFailureErrorType(workspaceobj.ReasonSidecarFailed))
 	})
 }
+
+func TestWorkspaceReasonDegradedAndArchiveMetrics(t *testing.T) {
+	t.Parallel()
+
+	t.Run("snapshot reports normalized non-running reasons and archive states", func(t *testing.T) {
+		t.Parallel()
+
+		wsRunning := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionTrue,
+						Reason: testWorkspaceReadyReason,
+					},
+				},
+			},
+		}
+		runningSnap := workspaceSnapshot(wsRunning)
+		assert.Equal(t, metrics.WorkspacePhaseRunning, runningSnap.Phase)
+		assert.Empty(t, runningSnap.Reason)
+		assert.Equal(t, metrics.WorkspaceArchiveStateActive, runningSnap.ArchiveState)
+
+		wsDegraded := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable,
+					},
+				},
+			},
+		}
+		degradedSnap := workspaceSnapshot(wsDegraded)
+		assert.Equal(t, metrics.WorkspacePhaseDegraded, degradedSnap.Phase)
+		assert.Equal(t, metrics.WorkspaceReasonUnschedulable, degradedSnap.Reason)
+
+		wsArchiveFailed := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State:     workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
+					LastError: "s3 timeout",
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: string(workspacesv1alpha1.WorkspaceReasonArchiveFailed),
+					},
+				},
+			},
+		}
+		failedSnap := workspaceSnapshot(wsArchiveFailed)
+		assert.Equal(t, metrics.WorkspacePhaseSuspended, failedSnap.Phase)
+		assert.Equal(t, metrics.WorkspaceReasonArchiveFailed, failedSnap.Reason)
+		assert.Equal(t, metrics.WorkspaceArchiveStateFailed, failedSnap.ArchiveState)
+	})
+
+	t.Run("records degraded transitions without duplicating same-reason reconciles", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		key := types.NamespacedName{Namespace: testTenantA, Name: "ws-deg"}
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+		running := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionTrue,
+						Reason: testWorkspaceReadyReason,
+					},
+				},
+			},
+		}
+		unsched := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: workspacesv1alpha1.WorkspaceReasonUnschedulable,
+					},
+				},
+			},
+		}
+		terminal := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
+					},
+				},
+			},
+		}
+
+		ctx := context.Background()
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(running), unsched, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 1, now)
+		// Repeat with same degraded reason must not double count.
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(unsched), unsched, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonUnschedulable, 1, now.Add(time.Minute))
+		// Transition to a different degraded reason counts once for the new reason.
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(unsched), terminal, metav1.ConditionFalse, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, 1, now.Add(2*time.Minute))
+
+		collected := collectControllerMetrics(t, reader)
+		dps := collected[metrics.MetricWorkspaceDegradedTransitions].Data.(sdkmetricdata.Sum[int64]).DataPoints
+
+		unschedDP, found := findCtrlInt64DP(t, dps, metrics.AttrWorkspaceReason.String(metrics.WorkspaceReasonUnschedulable))
+		require.True(t, found)
+		assert.Equal(t, int64(1), unschedDP.Value)
+
+		termDP, found := findCtrlInt64DP(t, dps, metrics.AttrWorkspaceReason.String(metrics.WorkspaceReasonRuntimeTerminal))
+		require.True(t, found)
+		assert.Equal(t, int64(1), termDP.Value)
+	})
+
+	t.Run("records archive and restore completions with duration", func(t *testing.T) {
+		t.Parallel()
+
+		r, reader := newTestWorkspaceMetricsReconciler(t)
+		key := types.NamespacedName{Namespace: testTenantA, Name: "ws-arch"}
+		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+		warm := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: workspaceobj.ReasonSuspended,
+					},
+				},
+			},
+		}
+		archiving := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: string(workspacesv1alpha1.WorkspaceReasonArchiving),
+					},
+				},
+			},
+		}
+		archived := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateArchived,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: workspaceobj.ReasonSuspended,
+					},
+				},
+			},
+		}
+		restoring := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: string(workspacesv1alpha1.WorkspaceReasonRestoring),
+					},
+				},
+			},
+		}
+		active := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
+					State: workspacesv1alpha1.WorkspaceStorageArchiveStateActive,
+				},
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionTrue,
+						Reason: testWorkspaceReadyReason,
+					},
+				},
+			},
+		}
+
+		ctx := context.Background()
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(warm), archiving, metav1.ConditionFalse, string(workspacesv1alpha1.WorkspaceReasonArchiving), 1, t0)
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(archiving), archived, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 1, t0.Add(35*time.Second))
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(archived), restoring, metav1.ConditionFalse, string(workspacesv1alpha1.WorkspaceReasonRestoring), 2, t0.Add(2*time.Minute))
+		r.recordWorkspaceTransition(ctx, key, captureWorkspaceStatusSnapshot(restoring), active, metav1.ConditionTrue, testWorkspaceReadyReason, 2, t0.Add(2*time.Minute+18*time.Second))
+
+		collected := collectControllerMetrics(t, reader)
+		transDPs := collected[metrics.MetricWorkspaceArchiveTransitions].Data.(sdkmetricdata.Sum[int64]).DataPoints
+		durDPs := collected[metrics.MetricWorkspaceArchiveDuration].Data.(sdkmetricdata.Histogram[float64]).DataPoints
+
+		archOK, found := findCtrlInt64DP(
+			t,
+			transDPs,
+			metrics.AttrWorkspaceArchiveOperation.String(metrics.WorkspaceArchiveOperationArchive),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.Equal(t, int64(1), archOK.Value)
+
+		archDur, found := findCtrlHistDP(
+			t,
+			durDPs,
+			metrics.AttrWorkspaceArchiveOperation.String(metrics.WorkspaceArchiveOperationArchive),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.InDelta(t, 35.0, archDur.Sum, 1e-6)
+
+		restoreDur, found := findCtrlHistDP(
+			t,
+			durDPs,
+			metrics.AttrWorkspaceArchiveOperation.String(metrics.WorkspaceArchiveOperationRestore),
+			metrics.AttrWorkspaceOutcome.String(metrics.WorkspaceOutcomeSuccess),
+		)
+		require.True(t, found)
+		assert.InDelta(t, 18.0, restoreDur.Sum, 1e-6)
+	})
+}

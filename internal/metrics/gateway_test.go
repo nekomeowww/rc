@@ -85,6 +85,29 @@ func TestHTTPRequestStatus(t *testing.T) {
 	}
 }
 
+func TestHTTPDatadErrorReason(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		code int
+		want string
+	}{
+		{code: http.StatusOK, want: ""},
+		{code: http.StatusBadRequest, want: ""},
+		{code: http.StatusUnauthorized, want: metrics.DatadErrorAuthFailed},
+		{code: http.StatusNotFound, want: metrics.DatadErrorNotFound},
+		{code: http.StatusTooManyRequests, want: metrics.DatadErrorRateLimited},
+		{code: http.StatusInternalServerError, want: metrics.DatadErrorInternal},
+		{code: http.StatusBadGateway, want: metrics.DatadErrorUpstreamError},
+		{code: http.StatusServiceUnavailable, want: metrics.DatadErrorNotReady},
+		{code: http.StatusGatewayTimeout, want: metrics.DatadErrorTimeout},
+	}
+
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, metrics.HTTPDatadErrorReason(tc.code), "status code %d", tc.code)
+	}
+}
+
 func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 	t.Parallel()
 
@@ -115,6 +138,7 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, 1)
 			gm.RecordRequest(ctx, metrics.ProtocolEnvd, metrics.StatusClass(http.StatusOK), "files", 25*time.Millisecond)
+			gm.RecordError(ctx, metrics.ProtocolEnvd, metrics.DatadErrorNotReady)
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, -1)
 		})
 	}
@@ -198,6 +222,18 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 	assert.Equal(t, uint64(4), envdDurDP.Count)
 	assert.InDelta(t, 0.1, envdDurDP.Sum, 1e-6)
 
+	// rc.datad.errors
+	errsM := collected[metrics.MetricDatadErrors]
+	assert.Equal(t, "{error}", errsM.Unit)
+	envdErrDP, found := findInt64DataPoint(
+		t,
+		errsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
+		metrics.AttrDatadErrorReason.String(metrics.DatadErrorNotReady),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(4), envdErrDP.Value)
+
 	// rc.datad.ssh.channel.active
 	chanM := collected[metrics.MetricDatadSSHChannelActive]
 	assert.Equal(t, "{channel}", chanM.Unit)
@@ -241,6 +277,7 @@ func TestGatewayMetrics_NilSafe(t *testing.T) {
 	gm.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeSuccess, "")
 	gm.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseSession, -time.Second)
 	gm.RecordRequest(ctx, metrics.ProtocolEnvd, "2xx", "files", -time.Second)
+	gm.RecordError(ctx, metrics.ProtocolEnvd, "")
 	gm.AddActiveSSHChannel(ctx, "session", 1)
 	gm.RecordIO(ctx, metrics.ProtocolSSH, metrics.IODirectionReceive, 10)
 

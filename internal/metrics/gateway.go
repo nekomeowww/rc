@@ -35,6 +35,7 @@ const (
 	MetricDatadConnectionDuration = "rc.datad.connection.duration"
 	MetricDatadRequests           = "rc.datad.requests"
 	MetricDatadRequestDuration    = "rc.datad.request.duration"
+	MetricDatadErrors             = "rc.datad.errors"
 	MetricDatadSSHChannelActive   = "rc.datad.ssh.channel.active"
 	MetricDatadIO                 = "rc.datad.io"
 )
@@ -47,6 +48,7 @@ const (
 	AttrDatadAuthMethod     = attribute.Key("rc.datad.auth.method")
 	AttrDatadPhase          = attribute.Key("rc.datad.phase")
 	AttrDatadStatus         = attribute.Key("rc.datad.status")
+	AttrDatadErrorReason    = attribute.Key("rc.datad.error.reason")
 	AttrDatadRequestType    = attribute.Key("rc.datad.request.type")
 	AttrDatadSSHChannelType = attribute.Key("rc.datad.ssh.channel.type")
 )
@@ -82,6 +84,15 @@ const (
 	RequestStatusError       = "error"
 	RequestStatusAuthFailed  = "auth_failed"
 	RequestStatusRateLimited = "rate_limited"
+
+	DatadErrorAuthFailed      = "auth_failed"
+	DatadErrorNotFound        = "not_found"
+	DatadErrorRateLimited     = "rate_limited"
+	DatadErrorNotReady        = "not_ready"
+	DatadErrorUpstreamConnect = "upstream_connect"
+	DatadErrorUpstreamError   = "upstream_error"
+	DatadErrorTimeout         = "timeout"
+	DatadErrorInternal        = "internal"
 )
 
 var (
@@ -128,6 +139,7 @@ type GatewayMetrics struct {
 	connectionDuration metric.Float64Histogram
 	requests           metric.Int64Counter
 	requestDuration    metric.Float64Histogram
+	errors             metric.Int64Counter
 	sshChannelActive   metric.Int64UpDownCounter
 	ioBytes            metric.Int64Counter
 }
@@ -188,6 +200,15 @@ func NewGatewayMetrics(meter metric.Meter) (*GatewayMetrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricDatadRequestDuration, err)
+	}
+
+	item.errors, err = meter.Int64Counter(
+		MetricDatadErrors,
+		metric.WithUnit("{error}"),
+		metric.WithDescription("Total number of Data Plane Gateway errors by protocol and normalized error reason."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", MetricDatadErrors, err)
 	}
 
 	item.sshChannelActive, err = meter.Int64UpDownCounter(
@@ -332,6 +353,50 @@ func (m *GatewayMetrics) RecordRequest(
 		metric.WithAttributeSet(attribute.NewSet(
 			AttrNetworkProtocolName.String(protocol),
 			AttrDatadStatus.String(status),
+		)),
+	)
+}
+
+// HTTPDatadErrorReason maps an HTTP response status code to a low-cardinality
+// rc.datad.error.reason value. Returns an empty string for non-error responses.
+func HTTPDatadErrorReason(code int) string {
+	switch {
+	case code == http.StatusUnauthorized:
+		return DatadErrorAuthFailed
+	case code == http.StatusNotFound:
+		return DatadErrorNotFound
+	case code == http.StatusTooManyRequests:
+		return DatadErrorRateLimited
+	case code == http.StatusServiceUnavailable:
+		return DatadErrorNotReady
+	case code == http.StatusGatewayTimeout:
+		return DatadErrorTimeout
+	case code == http.StatusBadGateway:
+		return DatadErrorUpstreamError
+	case code >= http.StatusInternalServerError && code < http.StatusInternalServerError+100:
+		return DatadErrorInternal
+	default:
+		return ""
+	}
+}
+
+// RecordError increments the Data Plane Gateway error counter for protocol and
+// normalized reason without inflating duration histogram cardinality.
+func (m *GatewayMetrics) RecordError(ctx context.Context, protocol, reason string) {
+	if m == nil {
+		return
+	}
+
+	if reason == "" {
+		reason = DatadErrorInternal
+	}
+
+	m.errors.Add(
+		ctx,
+		1,
+		metric.WithAttributeSet(attribute.NewSet(
+			AttrNetworkProtocolName.String(protocol),
+			AttrDatadErrorReason.String(reason),
 		)),
 	)
 }

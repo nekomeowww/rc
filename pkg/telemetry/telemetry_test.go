@@ -671,7 +671,7 @@ func TestDefaultMetricViews(t *testing.T) {
 		metric.WithAttributes(
 			semconv.HTTPRequestMethodKey.String("GET"),
 			semconv.HTTPRouteKey.String("/*"),
-			semconv.HTTPResponseStatusCodeKey.Int(401),
+			semconv.HTTPResponseStatusCodeKey.Int(http.StatusUnauthorized),
 			semconv.NetworkProtocolVersionKey.String("1.1"),
 			semconv.URLSchemeKey.String("http"),
 		),
@@ -680,7 +680,7 @@ func TestDefaultMetricViews(t *testing.T) {
 		metric.WithAttributes(
 			semconv.HTTPRequestMethodKey.String("GET"),
 			semconv.HTTPRouteKey.String("/*"),
-			semconv.HTTPResponseStatusCodeKey.Int(401),
+			semconv.HTTPResponseStatusCodeKey.Int(http.StatusUnauthorized),
 			semconv.NetworkProtocolVersionKey.String("2"),
 			semconv.URLSchemeKey.String("https"),
 		),

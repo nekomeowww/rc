@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -47,15 +48,15 @@ func TestStatusClass(t *testing.T) {
 		code int
 		want string
 	}{
-		{code: 101, want: "other"},
-		{code: 200, want: statusClass2xx},
-		{code: 204, want: statusClass2xx},
-		{code: 302, want: statusClass3xx},
-		{code: 401, want: statusClass4xx},
-		{code: 404, want: statusClass4xx},
-		{code: 502, want: statusClass5xx},
-		{code: 503, want: statusClass5xx},
-		{code: 600, want: "other"},
+		{code: http.StatusSwitchingProtocols, want: "other"},
+		{code: http.StatusOK, want: statusClass2xx},
+		{code: http.StatusNoContent, want: statusClass2xx},
+		{code: http.StatusFound, want: statusClass3xx},
+		{code: http.StatusUnauthorized, want: statusClass4xx},
+		{code: http.StatusNotFound, want: statusClass4xx},
+		{code: http.StatusBadGateway, want: statusClass5xx},
+		{code: http.StatusServiceUnavailable, want: statusClass5xx},
+		{code: http.StatusInternalServerError + 100, want: "other"},
 	}
 
 	for _, tc := range cases {
@@ -70,13 +71,13 @@ func TestHTTPRequestStatus(t *testing.T) {
 		code int
 		want string
 	}{
-		{code: 200, want: statusClass2xx},
-		{code: 400, want: statusClass4xx},
-		{code: 401, want: metrics.RequestStatusAuthFailed},
-		{code: 404, want: statusClass4xx},
-		{code: 429, want: metrics.RequestStatusRateLimited},
-		{code: 502, want: statusClass5xx},
-		{code: 503, want: statusClass5xx},
+		{code: http.StatusOK, want: statusClass2xx},
+		{code: http.StatusBadRequest, want: statusClass4xx},
+		{code: http.StatusUnauthorized, want: metrics.RequestStatusAuthFailed},
+		{code: http.StatusNotFound, want: statusClass4xx},
+		{code: http.StatusTooManyRequests, want: metrics.RequestStatusRateLimited},
+		{code: http.StatusBadGateway, want: statusClass5xx},
+		{code: http.StatusServiceUnavailable, want: statusClass5xx},
 	}
 
 	for _, tc := range cases {
@@ -113,7 +114,7 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 			gm.AddActiveConnection(ctx, metrics.ProtocolSSH, -1)
 
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, 1)
-			gm.RecordRequest(ctx, metrics.ProtocolEnvd, metrics.StatusClass(200), "files", 25*time.Millisecond)
+			gm.RecordRequest(ctx, metrics.ProtocolEnvd, metrics.StatusClass(http.StatusOK), "files", 25*time.Millisecond)
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, -1)
 		})
 	}

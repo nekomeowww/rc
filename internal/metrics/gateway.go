@@ -215,13 +215,13 @@ func NewGatewayMetrics(meter metric.Meter) (*GatewayMetrics, error) {
 // ("2xx", "3xx", "4xx", "5xx", or "other").
 func StatusClass(code int) string {
 	switch {
-	case code >= 200 && code < 300:
+	case code >= http.StatusOK && code < http.StatusMultipleChoices:
 		return "2xx"
-	case code >= 300 && code < 400:
+	case code >= http.StatusMultipleChoices && code < http.StatusBadRequest:
 		return "3xx"
-	case code >= 400 && code < 500:
+	case code >= http.StatusBadRequest && code < http.StatusInternalServerError:
 		return "4xx"
-	case code >= 500 && code < 600:
+	case code >= http.StatusInternalServerError && code < http.StatusInternalServerError+100:
 		return "5xx"
 	default:
 		return "other"

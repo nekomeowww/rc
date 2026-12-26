@@ -80,17 +80,20 @@ func FormatAdmissionRetryKey(uid types.UID, generation int64, subject string) st
 }
 
 type admissionRetryEntry struct {
-	delay   time.Duration
-	retryAt time.Time
+	attempts int
+	delay    time.Duration
+	retryAt  time.Time
 }
 
 // AdmissionRetries tracks, per key, how long to wait before repeating a create
 // the API server rejected. It lives in controller memory: a restarted
 // controller retries at once, then backs off again. Its zero value is ready to
-// use with clock.RealClock{}.
+// use with clock.RealClock{} and the 5s to 1m bounds.
 type AdmissionRetries struct {
 	mu      sync.Mutex
 	clk     clock.PassiveClock
+	initial time.Duration
+	max     time.Duration
 	entries map[string]admissionRetryEntry
 }
 
@@ -102,6 +105,15 @@ type AdmissionRetryOption func(*AdmissionRetries)
 func WithAdmissionRetryClock(clk clock.PassiveClock) AdmissionRetryOption {
 	return func(retries *AdmissionRetries) {
 		retries.clk = clk
+	}
+}
+
+// WithAdmissionRetryBounds sets the first wait and the cap the doubling stops
+// at. A non-positive value keeps the default bound.
+func WithAdmissionRetryBounds(initial, maxDelay time.Duration) AdmissionRetryOption {
+	return func(retries *AdmissionRetries) {
+		retries.initial = initial
+		retries.max = maxDelay
 	}
 }
 
@@ -138,13 +150,24 @@ func (retries *AdmissionRetries) Pending(key string) (time.Duration, bool) {
 	return remaining, true
 }
 
-// Record doubles the wait for key, from 5s up to 1m, and returns it. A
-// rejection long after the previous retry starts a new series.
+// Attempts returns how many times Record was called for key since it was
+// last cleared, or 0 when no series is running.
+func (retries *AdmissionRetries) Attempts(key string) int {
+	retries.mu.Lock()
+	defer retries.mu.Unlock()
+
+	return retries.entries[key].attempts
+}
+
+// Record doubles the wait for key, from the initial bound (5s by default) up
+// to the cap (1m by default), and returns it. A rejection long after the
+// previous retry starts a new series.
 func (retries *AdmissionRetries) Record(key string) time.Duration {
 	retries.mu.Lock()
 	defer retries.mu.Unlock()
 
 	now := retries.nowLocked()
+	initial, maxDelay := retries.boundsLocked()
 
 	if retries.entries == nil {
 		retries.entries = make(map[string]admissionRetryEntry)
@@ -152,19 +175,20 @@ func (retries *AdmissionRetries) Record(key string) time.Duration {
 
 	// Drop entries of deleted objects and superseded generations.
 	for name, entry := range retries.entries {
-		if now.Sub(entry.retryAt) > 2*admissionRetryMax {
+		if now.Sub(entry.retryAt) > 2*maxDelay {
 			delete(retries.entries, name)
 		}
 	}
 
-	delay := admissionRetryInitial
+	delay, attempts := initial, 1
 	if entry, found := retries.entries[key]; found {
-		delay = min(2*entry.delay, admissionRetryMax)
+		delay, attempts = min(2*entry.delay, maxDelay), entry.attempts+1
 	}
 
 	retries.entries[key] = admissionRetryEntry{
-		delay:   delay,
-		retryAt: now.Add(delay),
+		attempts: attempts,
+		delay:    delay,
+		retryAt:  now.Add(delay),
 	}
 
 	return delay
@@ -176,6 +200,19 @@ func (retries *AdmissionRetries) Clear(key string) {
 	defer retries.mu.Unlock()
 
 	delete(retries.entries, key)
+}
+
+func (retries *AdmissionRetries) boundsLocked() (time.Duration, time.Duration) {
+	initial, maxDelay := retries.initial, retries.max
+	if initial <= 0 {
+		initial = admissionRetryInitial
+	}
+
+	if maxDelay <= 0 {
+		maxDelay = admissionRetryMax
+	}
+
+	return initial, max(initial, maxDelay)
 }
 
 func (retries *AdmissionRetries) nowLocked() time.Time {

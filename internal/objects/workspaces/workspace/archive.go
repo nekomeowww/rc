@@ -79,15 +79,11 @@ func (ws *Workspace) ArchivedHomeStatusMessage() string {
 	return archivedHomeMessage
 }
 
-type archiveRetryKey struct {
-	uid   types.UID
-	phase archiveRetryPhase
-}
-
-type archiveRetryEntry struct {
-	attempts int
-	delay    time.Duration
-	retryAt  time.Time
+// archiveRetryKey scopes a failure backoff to one archive direction of one
+// Workspace. Unlike admission retries it ignores the generation: a spec edit
+// does not make a failed push or restore succeed sooner.
+func archiveRetryKey(uid types.UID, phase archiveRetryPhase) string {
+	return string(uid) + "/" + string(phase)
 }
 
 type snapshotFallbackEntry struct {
@@ -102,14 +98,25 @@ type Archiver struct {
 	client archiveobj.Client
 	clk    clock.PassiveClock
 
+	// retries backs off push and restore failures (30s doubling to 15m).
+	retries *reconcilex.AdmissionRetries
+
 	mu                sync.Mutex
-	retries           map[archiveRetryKey]archiveRetryEntry
 	snapshotFallbacks map[types.UID]snapshotFallbackEntry
 }
 
 // NewArchiver constructs an Archiver with its STS/S3 client and clock.
 func NewArchiver(archiveClient archiveobj.Client, clk clock.PassiveClock) *Archiver {
-	return &Archiver{client: archiveClient, clk: reconcilex.ClockOrReal(clk)}
+	clk = reconcilex.ClockOrReal(clk)
+
+	return &Archiver{
+		client: archiveClient,
+		clk:    clk,
+		retries: reconcilex.NewAdmissionRetries(
+			reconcilex.WithAdmissionRetryClock(clk),
+			reconcilex.WithAdmissionRetryBounds(archiveFailureRetryInitial, archiveFailureRetryMax),
+		),
+	}
 }
 
 // snapshotSourceMode returns no constraint for non-CSI archives. Older
@@ -915,81 +922,30 @@ func (a *Archiver) cancelSnapshotRestore(ctx context.Context, kube client.Client
 }
 
 func (a *Archiver) pendingFailureBackoff(uid types.UID, phase archiveRetryPhase) (time.Duration, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	entry, ok := a.retries[archiveRetryKey{uid: uid, phase: phase}]
-	if !ok {
-		return 0, false
-	}
-
-	remaining := entry.retryAt.Sub(a.clk.Now())
-	if remaining <= 0 {
-		return 0, false
-	}
-
-	return remaining, true
+	return a.retries.Pending(archiveRetryKey(uid, phase))
 }
 
 func (a *Archiver) failureAttempts(uid types.UID, phase archiveRetryPhase) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	return a.retries[archiveRetryKey{uid: uid, phase: phase}].attempts
+	return a.retries.Attempts(archiveRetryKey(uid, phase))
 }
 
 // recordFailureBackoff advances exponential backoff (30s -> 1m -> 2m -> 4m ->
 // 8m -> 15m cap) for (uid, phase) and returns the next wait duration.
 func (a *Archiver) recordFailureBackoff(uid types.UID, phase archiveRetryPhase) time.Duration {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	now := a.clk.Now()
-	if a.retries == nil {
-		a.retries = make(map[archiveRetryKey]archiveRetryEntry)
-	}
-
-	for key, entry := range a.retries {
-		if now.Sub(entry.retryAt) > 2*archiveFailureRetryMax {
-			delete(a.retries, key)
-		}
-	}
-
-	key := archiveRetryKey{uid: uid, phase: phase}
-	prev, found := a.retries[key]
-	if !found || prev.delay <= 0 {
-		a.retries[key] = archiveRetryEntry{
-			attempts: 1,
-			delay:    archiveFailureRetryInitial,
-			retryAt:  now.Add(archiveFailureRetryInitial),
-		}
-
-		return archiveFailureRetryInitial
-	}
-
-	nextDelay := min(prev.delay*2, archiveFailureRetryMax)
-	a.retries[key] = archiveRetryEntry{
-		attempts: prev.attempts + 1,
-		delay:    nextDelay,
-		retryAt:  now.Add(nextDelay),
-	}
-
-	return nextDelay
+	return a.retries.Record(archiveRetryKey(uid, phase))
 }
 
 func (a *Archiver) clearFailureBackoff(uid types.UID, phase archiveRetryPhase) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	delete(a.retries, archiveRetryKey{uid: uid, phase: phase})
+	a.retries.Clear(archiveRetryKey(uid, phase))
 }
 
 func (a *Archiver) clearAllState(uid types.UID) {
+	a.clearFailureBackoff(uid, archiveRetryPhasePush)
+	a.clearFailureBackoff(uid, archiveRetryPhaseRestore)
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	delete(a.retries, archiveRetryKey{uid: uid, phase: archiveRetryPhasePush})
-	delete(a.retries, archiveRetryKey{uid: uid, phase: archiveRetryPhaseRestore})
 	delete(a.snapshotFallbacks, uid)
 }
 

@@ -83,7 +83,7 @@ helm upgrade --install rc charts/rc \
 ## Key Configuration Values
 
 <details>
-<summary>All chart values (21 keys)</summary>
+<summary>All chart values (22 keys)</summary>
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -91,6 +91,7 @@ helm upgrade --install rc charts/rc \
 | `crds.keep` | `true` | Annotate rendered CRDs with `helm.sh/resource-policy: keep` so `helm uninstall` preserves them |
 | `replicas` | `1` | Number of `rc-controller-manager` replicas |
 | `leaderElect` | `true` | Enable leader election across manager replicas |
+| `maxConcurrentReconciles` | `4` | Default maximum number of concurrent reconciles per controller (`--max-concurrent-reconciles`, must be `>= 1`) |
 | `image.repository` | `ghcr.io/nekomeowww/rc/controller` | Controller manager image repository |
 | `image.tag` | `""` (defaults to `Chart.appVersion`) | Controller manager image tag |
 | `needyKvmGroup` | `0` | Optional host GID for `/dev/kvm` supplemental group (`--needy-kvm-group`) |

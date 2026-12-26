@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +34,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -1347,4 +1351,146 @@ func TestReconcilerConditionOwnership(t *testing.T) {
 		_, err := reconcileWidget(t, r)
 		require.NoError(t, err)
 	})
+}
+
+func TestReconcilerConcurrentPasses(t *testing.T) {
+	t.Parallel()
+
+	const count = 12
+
+	scheme := widgetScheme(t)
+
+	objects := make([]client.Object, 0, count)
+	for i := range count {
+		objects = append(objects, newWidget(fmt.Sprintf("w-%02d", i), "busybox"))
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&Widget{}).
+		WithObjects(objects...).
+		Build()
+
+	var passCount atomic.Int64
+
+	hook := &reconcilex.Hook{
+		PassEnd: func(context.Context, reconcilex.PassInfo, reconcilex.PassResult) {
+			passCount.Add(1)
+		},
+	}
+
+	r, err := reconcilex.New(
+		"widget",
+		reconcilex.NewKube(kubeClient, reconcilex.WithLiveReader(kubeClient), reconcilex.WithScheme(scheme)),
+		newWidgetController(
+			widgetPhases(),
+			reconcilex.WithObservedGeneration(widgetObservedGeneration),
+			reconcilex.WithFinalizer("example.com/widget", func(p *reconcilex.Pass[*Widget]) (bool, error) {
+				pod, getErr := p.Get[corev1.Pod](p.Key())
+				if getErr != nil {
+					return false, getErr
+				}
+
+				if pod != nil {
+					delErr := p.Delete(pod)
+					if delErr != nil {
+						return false, delErr
+					}
+
+					return false, nil
+				}
+
+				return true, nil
+			}),
+		),
+		reconcilex.WithEventRecorder(events.NewFakeRecorder(64)),
+		reconcilex.WithHooks(hook),
+	)
+	require.NoError(t, err)
+
+	ctx := t.Context()
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, count)
+
+	for i := range count {
+		name := fmt.Sprintf("w-%02d", i)
+		key := client.ObjectKey{Namespace: testNamespace, Name: name}
+
+		wg.Go(func() {
+			// Pass 1: add finalizer, create Pod, write status.
+			_, recErr := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			if recErr != nil {
+				errs <- fmt.Errorf("%s create pass: %w", name, recErr)
+				return
+			}
+
+			// Mark Pod Running and re-reconcile to Ready=True.
+			pod := new(corev1.Pod)
+
+			getErr := kubeClient.Get(ctx, key, pod)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get pod: %w", name, getErr)
+				return
+			}
+
+			pod.Status.Phase = corev1.PodRunning
+
+			updErr := kubeClient.Status().Update(ctx, pod)
+			if updErr != nil {
+				errs <- fmt.Errorf("%s update pod status: %w", name, updErr)
+				return
+			}
+
+			_, recErr = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			if recErr != nil {
+				errs <- fmt.Errorf("%s ready pass: %w", name, recErr)
+				return
+			}
+
+			widget := new(Widget)
+
+			getErr = kubeClient.Get(ctx, key, widget)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get widget: %w", name, getErr)
+				return
+			}
+
+			ready := meta.FindStatusCondition(widget.Status.Conditions, condReady)
+			if ready == nil || ready.Status != metav1.ConditionTrue {
+				errs <- fmt.Errorf("%s expected Ready=True, got %+v", name, ready)
+				return
+			}
+
+			// Delete and finalize concurrently.
+			delErr := kubeClient.Delete(ctx, widget)
+			if delErr != nil {
+				errs <- fmt.Errorf("%s delete widget: %w", name, delErr)
+				return
+			}
+
+			for range 3 {
+				_, recErr = r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+				if recErr != nil {
+					errs <- fmt.Errorf("%s delete pass: %w", name, recErr)
+					return
+				}
+			}
+
+			getErr = kubeClient.Get(ctx, key, new(Widget))
+			if !apierrors.IsNotFound(getErr) {
+				errs <- fmt.Errorf("%s expected widget deleted, got err=%w", name, getErr)
+			}
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	assert.GreaterOrEqual(t, passCount.Load(), int64(count*4))
 }

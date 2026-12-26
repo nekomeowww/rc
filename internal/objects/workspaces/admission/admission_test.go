@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package workspaces_test
+package admission_test
 
 import (
 	"context"
@@ -29,7 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	workspacesmodel "github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 )
 
 func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Workspace, *workspacesv1alpha1.WorkspaceExec) {
@@ -121,7 +121,7 @@ func TestAdmission(t *testing.T) {
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
 		closeAdmissionFence(t, kubeClient, workspace)
 
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, stale, process), workspacesmodel.ErrAdmissionClosed, "the live read wins over a stale copy")
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, stale, process), workspacesmodel.ErrClosed, "the live read wins over a stale copy")
 	})
 
 	t.Run("cannot retarget recreated owner", func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestAdmission(t *testing.T) {
 		replacement.UID = "replacement-uid"
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(replacement, process).Build()
 
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process), workspacesmodel.ErrAdmissionOwnerChanged)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, workspace, process), workspacesmodel.ErrOwnerChanged)
 
 		controller := true
 		process.OwnerReferences = []metav1.OwnerReference{{
@@ -142,7 +142,7 @@ func TestAdmission(t *testing.T) {
 			UID:        workspace.UID,
 			Controller: &controller,
 		}}
-		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, replacement, process), workspacesmodel.ErrAdmissionOwnerChanged)
+		require.ErrorIs(t, workspacesmodel.AdmitExecution(context.Background(), kubeClient, replacement, process), workspacesmodel.ErrOwnerChanged)
 	})
 
 	t.Run("confirmation rejects a fence the server pruned", func(t *testing.T) {
@@ -165,6 +165,6 @@ func TestAdmission(t *testing.T) {
 		require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(workspace), workspace))
 		closeAdmissionFence(t, kubeClient, workspace)
 
-		require.Error(t, workspacesmodel.ConfirmAdmissionClosed(context.Background(), kubeClient, workspace), "pruned fences must never authorize automatic deletion")
+		require.Error(t, workspacesmodel.ConfirmClosed(context.Background(), kubeClient, workspace), "pruned fences must never authorize automatic deletion")
 	})
 }

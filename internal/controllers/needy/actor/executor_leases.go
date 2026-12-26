@@ -23,7 +23,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	workspacesmodel "github.com/nekomeowww/rc/internal/models/workspaces"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 	needyobj "github.com/nekomeowww/rc/internal/objects/workspaces/needy"
 )
 
@@ -36,7 +36,7 @@ const messageExecutorRefused = "Executor use refused by owner suspension, deleti
 // A lease is written only when it is due or the cached Workspace looks like
 // it refuses: a Ready Actor whose leases are fresh makes no API call. force
 // renews every lease, for example to cover the long CreateRun call.
-func (s *pass) admitExecutors(force bool, opts ...workspacesmodel.LeaseOption) (string, error) {
+func (s *pass) admitExecutors(force bool, opts ...admission.LeaseOption) (string, error) {
 	actor := s.Object()
 
 	for _, binding := range actor.Spec.Executors {
@@ -71,7 +71,7 @@ func (s *pass) isLeaseDue(cached *workspacesv1alpha1.Workspace) bool {
 		return true
 	}
 
-	renewAt, held := workspacesmodel.ExecutorLeaseRenewAt(cached, s.Object().UID)
+	renewAt, held := admission.ExecutorLeaseRenewAt(cached, s.Object().UID)
 	if !held || !s.Now().Before(renewAt) {
 		return true
 	}
@@ -84,7 +84,7 @@ func (s *pass) isLeaseDue(cached *workspacesv1alpha1.Workspace) bool {
 }
 
 // acquireLease admits the Actor to one executor Workspace.
-func (s *pass) acquireLease(name string, opts ...workspacesmodel.LeaseOption) (string, error) {
+func (s *pass) acquireLease(name string, opts ...admission.LeaseOption) (string, error) {
 	actor := s.Object()
 
 	// NOTICE: uncached read right before lease admission, which either
@@ -105,7 +105,7 @@ func (s *pass) acquireLease(name string, opts ...workspacesmodel.LeaseOption) (s
 
 	now := s.Now()
 
-	admitted, err := workspacesmodel.AcquireExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), live, actor, now, needyobj.ActorLeaseUntil(actor, now), opts...)
+	admitted, err := admission.AcquireExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), live, actor, now, needyobj.ActorLeaseUntil(actor, now), opts...)
 	if err != nil {
 		return "", err
 	}
@@ -127,11 +127,11 @@ func (s *pass) releaseExecutorLeases() error {
 			continue
 		}
 
-		if _, held := workspacesmodel.ExecutorLeaseRenewAt(cached, actor.UID); !held {
+		if _, held := admission.ExecutorLeaseRenewAt(cached, actor.UID); !held {
 			continue
 		}
 
-		err := workspacesmodel.ReleaseExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), s.key(name), actor.UID)
+		err := admission.ReleaseExecutorLease(s, s.Kube().Client(), s.Kube().LiveReader(), s.key(name), actor.UID)
 		if err != nil {
 			return fmt.Errorf("release executor lease on Workspace %s: %w", name, err)
 		}
@@ -149,7 +149,7 @@ func looksRefused(workspace *workspacesv1alpha1.Workspace, now time.Time) bool {
 	case workspace.DeletionTimestamp != nil,
 		workspace.Spec.Needy == nil || workspace.Spec.Needy.Executor == nil,
 		workspace.Spec.IsTemporary(),
-		workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended && !workspacesmodel.CanWakeExecutor(workspace):
+		workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended && !admission.CanWakeExecutor(workspace):
 		return true
 	}
 

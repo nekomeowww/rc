@@ -317,12 +317,6 @@ var exceptions = []exception{
 		Reason: "maintenance commands load the manager configuration the audit evaluates",
 	},
 	{
-		Rule:   "P8",
-		From:   "internal/rcctl/client/workspaces",
-		To:     "internal/models/workspaces",
-		Reason: "the Workspace client reuses the stateless Workspace getters the controllers use",
-	},
-	{
 		Rule:     "P5",
 		From:     "internal/datad/gateway",
 		To:       "internal/rckube/supervisor",

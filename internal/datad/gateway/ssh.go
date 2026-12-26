@@ -31,10 +31,12 @@ import (
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/pkg/netx"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/ratelimit"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/syncx"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 const (
@@ -211,14 +213,16 @@ func (s *SSHServer) ServeListener(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	for {
-		rawConn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return nil
-			}
+	logAcceptError := func(err error, retryIn time.Duration) {
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Could not accept an SSH connection", "retryIn", retryIn)
+	}
 
-			continue
+	for {
+		// Accept retries a failed Accept itself; an error means ctx ended
+		// or ln closed.
+		rawConn, err := netx.Accept(ctx, ln, logAcceptError)
+		if err != nil {
+			return nil
 		}
 
 		if !sem.TryAcquire() {

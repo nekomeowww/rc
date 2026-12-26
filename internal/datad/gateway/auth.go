@@ -47,6 +47,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 	"github.com/nekomeowww/rc/pkg/sshproto"
 	"github.com/nekomeowww/rc/pkg/telemetry"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 const (
@@ -202,6 +203,12 @@ func NewGRPCDataPlaneAuthenticator(
 		WithFailureThreshold(failureThreshold).
 		WithSuccessThreshold(defaultAuthCBSuccessThreshold).
 		WithDelay(openDelay).
+		OnOpen(func(circuitbreaker.StateChangedEvent) {
+			ctrl.Log.WithName("data-plane-gateway").Info("Opened data plane auth circuit breaker; calls fail closed until the plugin recovers", "openDelay", openDelay)
+		}).
+		OnClose(func(circuitbreaker.StateChangedEvent) {
+			ctrl.Log.WithName("data-plane-gateway").Info("Closed data plane auth circuit breaker")
+		}).
 		Build()
 
 	if auth.cacheTTL > 0 {
@@ -354,7 +361,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateSSH(ctx context.Context, req SS
 			return a.client.AuthenticateSSH(rpcCtx, pbReq)
 		})
 	if err != nil || resp == nil {
-		return AuthResult{}, sshproto.ErrUnauthorized
+		return AuthResult{}, failClosed("AuthenticateSSH", err)
 	}
 
 	return validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
@@ -389,7 +396,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 			})
 		})
 	if err != nil || resp == nil {
-		return AuthResult{}, sshproto.ErrUnauthorized
+		return AuthResult{}, failClosed("AuthenticateExecd", err)
 	}
 
 	res, err := validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
@@ -436,7 +443,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 			})
 		})
 	if err != nil || resp == nil {
-		return AuthResult{}, sshproto.ErrUnauthorized
+		return AuthResult{}, failClosed("AuthenticateE2B", err)
 	}
 
 	res, err := validateAuthDecision(resp.GetAllowed(), resp.GetNamespace(), resp.GetWorkspace(), resp.GetUserId())
@@ -447,6 +454,23 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 	a.storeCache(cacheKey, res)
 
 	return res, nil
+}
+
+// failClosed returns the error of a failed auth RPC named method. It is
+// always sshproto.ErrUnauthorized, so every caller fails closed. A backend
+// failure is also logged and wrapped, so an outage of the auth plugin stays
+// distinct from a wrong credential. A call refused by the open circuit
+// breaker is not logged again: the breaker logs when it opens and closes.
+func failClosed(method string, err error) error {
+	if !isAuthBackendFailure(err) {
+		return sshproto.ErrUnauthorized
+	}
+
+	if !errors.Is(err, circuitbreaker.ErrOpen) {
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Data plane auth plugin call failed", "method", method)
+	}
+
+	return fmt.Errorf("%w: data plane auth plugin %s: %w", sshproto.ErrUnauthorized, method, err)
 }
 
 func isAuthBackendFailure(err error) bool {

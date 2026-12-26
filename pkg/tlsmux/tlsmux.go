@@ -34,6 +34,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nekomeowww/rc/pkg/netx"
 )
 
 const (
@@ -240,6 +242,15 @@ func WithDefaultHandler(h Handler) Option {
 	}
 }
 
+// WithAcceptErrorHandler sets a function that ServeListener calls with each
+// Accept error other than a closed listener, and the delay before it calls
+// Accept again. Without it, such errors are retried without a report.
+func WithAcceptErrorHandler(handler func(err error, retryIn time.Duration)) Option {
+	return func(m *Mux) {
+		m.acceptErrorHandler = handler
+	}
+}
+
 // WithHTTPFallback serves unmatched TLS connections with an internal
 // http.Server (HTTP/1.1 + HTTP/2) backed by a ChanListener and gracefully
 // shuts it down when ServeListener exits.
@@ -253,13 +264,14 @@ func WithHTTPFallback(handler http.Handler) Option {
 // optional pre-TLS plaintext prefix, negotiated ALPN, and/or post-TLS peeked
 // plaintext prefix.
 type Mux struct {
-	tlsConfig        *tls.Config
-	handshakeTimeout time.Duration
-	peekBytes        int
-	plaintextRoutes  []route
-	routes           []route
-	defaultHandler   Handler
-	httpFallback     http.Handler
+	tlsConfig          *tls.Config
+	acceptErrorHandler func(err error, retryIn time.Duration)
+	handshakeTimeout   time.Duration
+	peekBytes          int
+	plaintextRoutes    []route
+	routes             []route
+	defaultHandler     Handler
+	httpFallback       http.Handler
 }
 
 // New creates a TLS protocol demultiplexer using a defensive clone of tlsCfg.
@@ -392,13 +404,11 @@ func (m *Mux) ServeListener(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 
 	for {
-		rawConn, err := ln.Accept()
+		// Accept retries a failed Accept itself; an error means the serve
+		// context ended or ln closed.
+		rawConn, err := netx.Accept(serveCtx, ln, m.acceptErrorHandler)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				break
-			}
-
-			continue
+			break
 		}
 
 		wg.Go(func() {

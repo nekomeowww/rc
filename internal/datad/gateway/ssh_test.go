@@ -22,6 +22,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +31,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -717,4 +720,65 @@ func TestSSHGatewayMetrics(t *testing.T) {
 	)
 	require.True(t, found)
 	assert.Equal(t, int64(len("echo:"+inputPayload)), txDP.Value)
+}
+
+// failingListener fails every Accept, as a listener does after the process
+// runs out of file descriptors, until it is closed.
+type failingListener struct {
+	mu      sync.Mutex
+	closed  bool
+	accepts atomic.Int64
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	l.accepts.Add(1)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.closed {
+		return nil, net.ErrClosed
+	}
+
+	return nil, errors.New("accept tcp: too many open files")
+}
+
+func (l *failingListener) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.closed = true
+
+	return nil
+}
+
+func (l *failingListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+}
+
+func TestSSHServerServeListener(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// ServeListener retried a failed Accept at once with no delay and no log,
+	// so an Accept error that persists, such as EMFILE, spun one CPU core and
+	// left no trace of why SSH connections were refused.
+	//
+	// The loop now logs the error and waits with a doubling delay, as
+	// net/http.Server does, before it calls Accept again.
+	t.Run("backs off while Accept keeps failing", func(t *testing.T) {
+		t.Parallel()
+
+		srv, err := gateway.NewSSHServer(&mapResolver{}, nil, gateway.SSHConfig{})
+		require.NoError(t, err)
+
+		ln := &failingListener{}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		require.NoError(t, srv.ServeListener(ctx, ln))
+		assert.Less(t, ln.accepts.Load(), int64(50), "Accept must not be retried in a tight loop")
+	})
 }

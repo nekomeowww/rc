@@ -410,6 +410,8 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	if s.ipLimiter != nil && rawConn.RemoteAddr() != nil && !s.ipLimiter.Allow(rawConn.RemoteAddr().String()) {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeRateLimited, metrics.AuthMethodNone)
+		s.metrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorRateLimited)
+
 		return
 	}
 
@@ -426,6 +428,8 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	if err != nil {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeAuthFailed, metrics.AuthMethodNone)
+		s.metrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorAuthFailed)
+
 		return
 	}
 
@@ -435,6 +439,8 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	if serverConn.Permissions == nil {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeAuthFailed, metrics.AuthMethodUnknown)
+		s.metrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorAuthFailed)
+
 		return
 	}
 
@@ -488,6 +494,8 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 	if err != nil || !target.SSHEnabled || !target.Ready || target.SSHAddress == "" {
 		s.metrics.RecordConnectionDuration(ctx, metrics.ProtocolSSH, metrics.PhaseUpstreamConnect, time.Since(upstreamStart))
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeNotReady, authMethod)
+		s.metrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorNotReady)
+		ctrl.Log.WithName("data-plane-gateway").Info("Workspace SSH target is not ready", "namespace", ns, "workspace", name, "protocol", metrics.ProtocolSSH, "state", target.State, "reason", metrics.DatadErrorNotReady)
 		rejectAndClose(rawConn, serverConn, chans, reqs, "workspace is not ready for ssh")
 
 		return
@@ -498,6 +506,8 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 
 	if err != nil {
 		s.metrics.RecordConnection(ctx, metrics.ProtocolSSH, metrics.OutcomeUpstreamError, authMethod)
+		s.metrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorUpstreamConnect)
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Failed to dial upstream workspace SSH runtime", "namespace", ns, "workspace", name, "protocol", metrics.ProtocolSSH, "reason", metrics.DatadErrorUpstreamConnect)
 		rejectAndClose(rawConn, serverConn, chans, reqs, "failed to connect to workspace ssh runtime")
 
 		return
@@ -541,7 +551,7 @@ func (s *SSHServer) handleConnWithAuthority(ctx context.Context, rawConn net.Con
 				defer chanWG.Done()
 				defer chanSem.Release()
 
-				proxyChannel(connCtx, nc, upstreamClient, connBandwidthLimiter, s.metrics)
+				proxyChannel(connCtx, ns, name, nc, upstreamClient, connBandwidthLimiter, s.metrics)
 			}(newChan)
 		default:
 			_ = newChan.Reject(ssh.UnknownChannelType, fmt.Sprintf("unsupported channel type %q", newChan.ChannelType()))

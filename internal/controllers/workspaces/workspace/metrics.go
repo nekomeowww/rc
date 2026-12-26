@@ -59,9 +59,12 @@ func RegisterWorkspaceMetricsObserver(reader client.Reader, wm *metrics.Workspac
 func workspaceSnapshot(ws *workspacesv1alpha1.Workspace) metrics.WorkspaceSnapshot {
 	// TODO: populate metrics.WorkspaceModeShared when shared/pooled Workspace
 	// runtimes are added; today every Workspace runs in a dedicated runtime Pod.
+	phase := workspaceMetricPhase(ws)
 	snap := metrics.WorkspaceSnapshot{
-		Phase:                workspaceMetricPhase(ws),
+		Phase:                phase,
 		Mode:                 metrics.WorkspaceModeDedicated,
+		Reason:               workspaceMetricReason(ws, phase),
+		ArchiveState:         workspaceMetricArchiveState(ws),
 		SecretCount:          int64(len(ws.Spec.SecretRefs)),
 		CredentialCount:      int64(len(ws.Spec.CredentialRefs)),
 		AgentCredentialCount: int64(len(ws.Spec.AgentCredentialRefs)),
@@ -147,6 +150,111 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 	}
 }
 
+func workspaceMetricReason(ws *workspacesv1alpha1.Workspace, phase string) string {
+	if phase == metrics.WorkspacePhaseRunning {
+		return ""
+	}
+
+	ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	if ready == nil {
+		if phase == metrics.WorkspacePhaseSuspended {
+			return ""
+		}
+
+		return metrics.WorkspaceReasonOther
+	}
+
+	if phase == metrics.WorkspacePhaseSuspended && ready.Reason == workspaceobj.ReasonSuspended {
+		return ""
+	}
+
+	return normalizeWorkspaceReason(ready.Reason)
+}
+
+func workspaceMetricArchiveState(ws *workspacesv1alpha1.Workspace) string {
+	if ws.Status.StorageArchive == nil {
+		return ""
+	}
+
+	ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+	if ready != nil && (ready.Reason == string(workspacesv1alpha1.WorkspaceReasonArchiveFailed) || ready.Reason == string(workspacesv1alpha1.WorkspaceReasonArchiveConfigInvalid)) {
+		return metrics.WorkspaceArchiveStateFailed
+	}
+
+	switch ws.Status.StorageArchive.State {
+	case workspacesv1alpha1.WorkspaceStorageArchiveStateActive:
+		return metrics.WorkspaceArchiveStateActive
+	case workspacesv1alpha1.WorkspaceStorageArchiveStateWarmSuspended:
+		if ws.Status.StorageArchive.LastError != "" {
+			return metrics.WorkspaceArchiveStateFailed
+		}
+
+		return metrics.WorkspaceArchiveStateWarmSuspended
+	case workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving:
+		return metrics.WorkspaceArchiveStateArchiving
+	case workspacesv1alpha1.WorkspaceStorageArchiveStateArchived:
+		return metrics.WorkspaceArchiveStateArchived
+	case workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring:
+		return metrics.WorkspaceArchiveStateRestoring
+	default:
+		return ""
+	}
+}
+
+func normalizeWorkspaceReason(reason string) string {
+	switch reason {
+	case workspacesv1alpha1.WorkspaceReasonUnschedulable:
+		return metrics.WorkspaceReasonUnschedulable
+	case workspacesv1alpha1.WorkspaceReasonAdmissionRejected:
+		return metrics.WorkspaceReasonAdmissionRejected
+	case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
+		return metrics.WorkspaceReasonRuntimeTerminal
+	case workspaceobj.ReasonInitializationFailed:
+		return metrics.WorkspaceReasonInitializationFailed
+	case workspaceobj.ReasonNotReady:
+		return metrics.WorkspaceReasonNotReady
+	case workspaceobj.ReasonRuntimePodConflict:
+		return metrics.WorkspaceReasonRuntimePodConflict
+	case workspacesv1alpha1.ReasonVolumeClaimConflict:
+		return metrics.WorkspaceReasonVolumeClaimConflict
+	case workspacesv1alpha1.ReasonVolumeClaimLost:
+		return metrics.WorkspaceReasonVolumeClaimLost
+	case workspacesv1alpha1.ReasonWaitForFirstConsumerUnsupported:
+		return metrics.WorkspaceReasonWaitForFirstConsumer
+	case workspaceobj.ReasonStarting:
+		return metrics.WorkspaceReasonStarting
+	case workspaceobj.ReasonProvisioning:
+		return metrics.WorkspaceReasonProvisioning
+	case string(workspacesv1alpha1.WorkspaceReasonRestoring):
+		return metrics.WorkspaceReasonRestoring
+	case string(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning):
+		return metrics.WorkspaceReasonDockerVolumeProvisioning
+	case string(workspacesv1alpha1.WorkspaceReasonSnapshotUnavailable):
+		return metrics.WorkspaceReasonSnapshotUnavailable
+	case string(workspacesv1alpha1.WorkspaceReasonRestoreConflict):
+		return metrics.WorkspaceReasonRestoreConflict
+	case workspaceobj.ReasonStopping:
+		return metrics.WorkspaceReasonStopping
+	case workspaceobj.ReasonUnmounting:
+		return metrics.WorkspaceReasonUnmounting
+	case string(workspacesv1alpha1.WorkspaceReasonActiveProcesses):
+		return metrics.WorkspaceReasonActiveProcesses
+	case string(workspacesv1alpha1.WorkspaceReasonArchiving):
+		return metrics.WorkspaceReasonArchiving
+	case string(workspacesv1alpha1.WorkspaceReasonArchiveFailed):
+		return metrics.WorkspaceReasonArchiveFailed
+	case string(workspacesv1alpha1.WorkspaceReasonArchiveConfigInvalid):
+		return metrics.WorkspaceReasonArchiveConfigInvalid
+	default:
+		return metrics.WorkspaceReasonOther
+	}
+}
+
+type archiveAttempt struct {
+	operation string
+	startedAt time.Time
+}
+
 type startAttempt struct {
 	kind             string
 	startedAt        time.Time
@@ -164,6 +272,7 @@ type workspaceMetricsTracker struct {
 	mu       sync.Mutex
 	starts   map[types.NamespacedName]startAttempt
 	suspends map[types.NamespacedName]suspendAttempt
+	archives map[types.NamespacedName]archiveAttempt
 }
 
 // markStart begins a resume. Transitions are recorded only from written
@@ -258,18 +367,50 @@ func (t *workspaceMetricsTracker) popSuspend(key types.NamespacedName) (suspendA
 	return attempt, ok
 }
 
+func (t *workspaceMetricsTracker) markArchive(key types.NamespacedName, operation string, startedAt time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.archives == nil {
+		t.archives = make(map[types.NamespacedName]archiveAttempt)
+	}
+	if existing, ok := t.archives[key]; ok && existing.operation == operation {
+		return
+	}
+
+	t.archives[key] = archiveAttempt{operation: operation, startedAt: startedAt}
+}
+
+func (t *workspaceMetricsTracker) popArchive(key types.NamespacedName, operation string) (archiveAttempt, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	attempt, ok := t.archives[key]
+	if !ok || attempt.operation != operation {
+		return archiveAttempt{}, false
+	}
+
+	delete(t.archives, key)
+
+	return attempt, true
+}
+
 func (t *workspaceMetricsTracker) delete(key types.NamespacedName) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	delete(t.starts, key)
 	delete(t.suspends, key)
+	delete(t.archives, key)
 }
 
 type workspaceStatusSnapshot struct {
+	phase              string
 	ready              *metav1.Condition
 	suspendedAt        *metav1.Time
 	runningSince       *metav1.Time
+	archiveState       workspacesv1alpha1.WorkspaceStorageArchiveState
+	archiveLastError   string
 	observedGeneration int64
 }
 
@@ -279,6 +420,7 @@ func (s workspaceStatusSnapshot) isSuspended() bool {
 
 func captureWorkspaceStatusSnapshot(ws *workspacesv1alpha1.Workspace) workspaceStatusSnapshot {
 	snap := workspaceStatusSnapshot{
+		phase:              workspaceMetricPhase(ws),
 		observedGeneration: ws.Status.ObservedGeneration,
 		suspendedAt:        ws.Status.SuspendedAt.DeepCopy(),
 		runningSince:       ws.Status.RunningSince.DeepCopy(),
@@ -286,6 +428,11 @@ func captureWorkspaceStatusSnapshot(ws *workspacesv1alpha1.Workspace) workspaceS
 	if cond := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady); cond != nil {
 		copied := *cond
 		snap.ready = &copied
+	}
+
+	if ws.Status.StorageArchive != nil {
+		snap.archiveState = ws.Status.StorageArchive.State
+		snap.archiveLastError = ws.Status.StorageArchive.LastError
 	}
 
 	return snap
@@ -314,7 +461,8 @@ func (s workspaceStatusSnapshot) equal(other workspaceStatusSnapshot) bool {
 		(s.ready == nil || (s.ready.Status == other.ready.Status && s.ready.Reason == other.ready.Reason))
 
 	return sameReady && s.observedGeneration == other.observedGeneration &&
-		s.suspendedAt.Equal(other.suspendedAt) && s.runningSince.Equal(other.runningSince)
+		s.suspendedAt.Equal(other.suspendedAt) && s.runningSince.Equal(other.runningSince) &&
+		s.archiveState == other.archiveState && s.archiveLastError == other.archiveLastError
 }
 
 func (r *WorkspaceReconciler) recordWorkspaceTransition(
@@ -332,6 +480,9 @@ func (r *WorkspaceReconciler) recordWorkspaceTransition(
 	}
 
 	desiredSuspended := after.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended
+
+	r.recordDegradedTransition(ctx, before, after, reason)
+	r.recordArchiveTransition(ctx, key, before, after, readyStatus, reason, now)
 
 	// Resuming from a confirmed suspension: record suspended duration and begin
 	// tracking the resume start attempt.
@@ -503,6 +654,94 @@ func suspendTriggerFor(ws *workspacesv1alpha1.Workspace) string {
 	}
 
 	return metrics.SuspendTriggerManual
+}
+
+func (r *WorkspaceReconciler) recordDegradedTransition(
+	ctx context.Context,
+	before workspaceStatusSnapshot,
+	after *workspacesv1alpha1.Workspace,
+	reason string,
+) {
+	if workspaceMetricPhase(after) != metrics.WorkspacePhaseDegraded {
+		return
+	}
+
+	afterReason := normalizeWorkspaceReason(reason)
+	if before.phase == metrics.WorkspacePhaseDegraded && before.ready != nil && normalizeWorkspaceReason(before.ready.Reason) == afterReason {
+		return
+	}
+
+	r.Metrics.RecordDegradedTransition(ctx, afterReason)
+}
+
+func (r *WorkspaceReconciler) recordArchiveTransition(
+	ctx context.Context,
+	key types.NamespacedName,
+	before workspaceStatusSnapshot,
+	after *workspacesv1alpha1.Workspace,
+	readyStatus metav1.ConditionStatus,
+	reason string,
+	now time.Time,
+) {
+	var (
+		afterState     workspacesv1alpha1.WorkspaceStorageArchiveState
+		afterLastError string
+	)
+	if after.Status.StorageArchive != nil {
+		afterState = after.Status.StorageArchive.State
+		afterLastError = after.Status.StorageArchive.LastError
+	}
+
+	if afterState == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving && before.archiveState != workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving {
+		r.metricsTracker.markArchive(key, metrics.WorkspaceArchiveOperationArchive, now)
+	}
+
+	if afterState == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring && before.archiveState != workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring {
+		r.metricsTracker.markArchive(key, metrics.WorkspaceArchiveOperationRestore, now)
+	}
+
+	if before.archiveState == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving && afterState != workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving {
+		dur := r.resolveArchiveDuration(key, metrics.WorkspaceArchiveOperationArchive, before, now)
+
+		switch {
+		case afterState == workspacesv1alpha1.WorkspaceStorageArchiveStateArchived:
+			r.Metrics.RecordArchive(ctx, metrics.WorkspaceArchiveOperationArchive, metrics.WorkspaceOutcomeSuccess, dur)
+		case reason == string(workspacesv1alpha1.WorkspaceReasonArchiveFailed) ||
+			reason == string(workspacesv1alpha1.WorkspaceReasonArchiveConfigInvalid) ||
+			(afterLastError != "" && afterLastError != before.archiveLastError):
+			r.Metrics.RecordArchive(ctx, metrics.WorkspaceArchiveOperationArchive, metrics.WorkspaceOutcomeFailure, dur)
+		}
+	}
+
+	if before.archiveState == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring && afterState != workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring {
+		dur := r.resolveArchiveDuration(key, metrics.WorkspaceArchiveOperationRestore, before, now)
+
+		switch {
+		case afterState == workspacesv1alpha1.WorkspaceStorageArchiveStateActive || readyStatus == metav1.ConditionTrue:
+			r.Metrics.RecordArchive(ctx, metrics.WorkspaceArchiveOperationRestore, metrics.WorkspaceOutcomeSuccess, dur)
+		case reason == string(workspacesv1alpha1.WorkspaceReasonRestoreConflict) ||
+			reason == string(workspacesv1alpha1.WorkspaceReasonSnapshotUnavailable) ||
+			(afterLastError != "" && afterLastError != before.archiveLastError):
+			r.Metrics.RecordArchive(ctx, metrics.WorkspaceArchiveOperationRestore, metrics.WorkspaceOutcomeFailure, dur)
+		}
+	}
+}
+
+func (r *WorkspaceReconciler) resolveArchiveDuration(
+	key types.NamespacedName,
+	operation string,
+	before workspaceStatusSnapshot,
+	now time.Time,
+) time.Duration {
+	if attempt, ok := r.metricsTracker.popArchive(key, operation); ok {
+		return now.Sub(attempt.startedAt)
+	}
+
+	if before.ready != nil && !before.ready.LastTransitionTime.IsZero() {
+		return now.Sub(before.ready.LastTransitionTime.Time)
+	}
+
+	return 0
 }
 
 func startFailureErrorType(reason string) string {

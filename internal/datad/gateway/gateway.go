@@ -38,6 +38,10 @@ import (
 	"github.com/samber/lo"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
+	"go.opentelemetry.io/otel/trace"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/nekomeowww/rc/internal/datad/gateway/middlewares"
@@ -344,6 +348,10 @@ func (s *Server) instrumentedProxy(
 
 	s.metrics.RecordRequest(ctx, protocol, metrics.HTTPRequestStatus(status), requestType, time.Since(start))
 
+	if errReason := metrics.HTTPDatadErrorReason(status); errReason != "" {
+		s.metrics.RecordError(ctx, protocol, errReason)
+	}
+
 	return resp, err
 }
 
@@ -521,10 +529,25 @@ func extractE2BToken(r *http.Request) string {
 }
 
 func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, namespace, name, protocol, upstreamRemainder string, preAuthenticated bool) (echox.Response, error) {
+	span := trace.SpanFromContext(r.Context())
+	if span.IsRecording() {
+		span.SetAttributes(
+			semconv.K8SNamespaceName(namespace),
+			attribute.String("rc.workspace.name", name),
+			metrics.AttrNetworkProtocolName.String(protocol),
+		)
+	}
+
 	target, err := s.resolver.Resolve(r.Context(), namespace, name)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, apierrors.NotFound("workspace " + namespace + "/" + name + " not found or data plane is disabled")
+		}
+
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Failed to resolve workspace data plane target", "namespace", namespace, "workspace", name, "protocol", protocol, "status", http.StatusBadGateway, "reason", metrics.DatadErrorUpstreamError)
+		if span.IsRecording() {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "resolve workspace failed")
 		}
 
 		return nil, apierrors.BadGateway("resolve workspace " + namespace + "/" + name).WithCause(err)
@@ -574,6 +597,11 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		state := target.State
 		if state == "" {
 			state = "NotReady"
+		}
+
+		ctrl.Log.WithName("data-plane-gateway").Info("Workspace data plane target is not ready", "namespace", namespace, "workspace", name, "protocol", protocol, "state", state, "status", http.StatusServiceUnavailable, "reason", metrics.DatadErrorNotReady)
+		if span.IsRecording() {
+			span.SetStatus(codes.Error, "workspace not ready: "+state)
 		}
 
 		return nil, apierrors.ServiceUnavailable(

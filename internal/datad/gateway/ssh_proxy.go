@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/time/rate"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -143,6 +144,8 @@ func rejectAndClose(rawConn net.Conn, serverConn *ssh.ServerConn, chans <-chan s
 
 func proxyChannel(
 	ctx context.Context,
+	namespace string,
+	workspace string,
 	newChan ssh.NewChannel,
 	upstream *ssh.Client,
 	bandwidthLimiter *rate.Limiter,
@@ -152,6 +155,9 @@ func proxyChannel(
 
 	upChan, upReqs, err := upstream.OpenChannel(chanType, newChan.ExtraData())
 	if err != nil {
+		gwMetrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorUpstreamError)
+		ctrl.Log.WithName("data-plane-gateway").Error(err, "Failed to open upstream SSH channel", "namespace", namespace, "workspace", workspace, "protocol", metrics.ProtocolSSH, "channelType", chanType, "reason", metrics.DatadErrorUpstreamError)
+
 		if openErr, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
 			_ = newChan.Reject(openErr.Reason, openErr.Message)
 		} else {
@@ -197,6 +203,11 @@ func proxyChannel(
 			}
 
 			gwMetrics.RecordRequest(ctx, metrics.ProtocolSSH, status, normalizeSSHRequestType(req.Type), time.Since(reqStart))
+
+			if sendErr != nil {
+				gwMetrics.RecordError(ctx, metrics.ProtocolSSH, metrics.DatadErrorUpstreamError)
+				ctrl.Log.WithName("data-plane-gateway").Error(sendErr, "Upstream SSH channel request failed", "namespace", namespace, "workspace", workspace, "protocol", metrics.ProtocolSSH, "requestType", normalizeSSHRequestType(req.Type), "reason", metrics.DatadErrorUpstreamError)
+			}
 
 			if req.WantReply {
 				_ = req.Reply(sendErr == nil && ok, nil)

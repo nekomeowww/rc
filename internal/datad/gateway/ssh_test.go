@@ -656,6 +656,16 @@ func TestSSHGatewayMetrics(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, int64(1), failConn.Value)
 
+	// Dedicated error counter recorded for SSH auth failure
+	sshAuthErrDP, found := findGWInt64DP(
+		t,
+		collected[metrics.MetricDatadErrors].Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadErrorReason.String(metrics.DatadErrorAuthFailed),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), sshAuthErrDP.Value)
+
 	// Connection durations: handshake (2), upstream_connect (1), session (1)
 	connDurDPs := collected[metrics.MetricDatadConnectionDuration].Data.(metricdata.Histogram[float64]).DataPoints
 	hsDP, found := findGWHistDP(

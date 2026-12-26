@@ -34,8 +34,13 @@ const InstrumentationName = "github.com/nekomeowww/rc/pkg/metrics"
 
 // Metric names for Workspace telemetry.
 const (
-	MetricWorkspaceCount         = "rc.workspace.count"
-	MetricWorkspaceCPULimit      = "rc.workspace.resource.cpu.limit"
+	MetricWorkspaceCount               = "rc.workspace.count"
+	MetricWorkspaceReasonCount         = "rc.workspace.reason.count"
+	MetricWorkspaceDegradedTransitions = "rc.workspace.degraded.transitions"
+	MetricWorkspaceArchiveCount        = "rc.workspace.archive.count"
+	MetricWorkspaceArchiveTransitions  = "rc.workspace.archive.transitions"
+	MetricWorkspaceArchiveDuration     = "rc.workspace.archive.duration"
+	MetricWorkspaceCPULimit            = "rc.workspace.resource.cpu.limit"
 	MetricWorkspaceCPURequest    = "rc.workspace.resource.cpu.request"
 	MetricWorkspaceMemoryLimit   = "rc.workspace.resource.memory.limit"
 	MetricWorkspaceMemoryRequest = "rc.workspace.resource.memory.request"
@@ -51,9 +56,12 @@ const (
 
 // Attribute keys for Workspace telemetry.
 const (
-	AttrWorkspacePhase          = attribute.Key("rc.workspace.phase")
-	AttrWorkspaceMode           = attribute.Key("rc.workspace.mode")
-	AttrWorkspaceMountType      = attribute.Key("rc.workspace.mount.type")
+	AttrWorkspacePhase            = attribute.Key("rc.workspace.phase")
+	AttrWorkspaceMode             = attribute.Key("rc.workspace.mode")
+	AttrWorkspaceReason           = attribute.Key("rc.workspace.reason")
+	AttrWorkspaceArchiveState     = attribute.Key("rc.workspace.archive.state")
+	AttrWorkspaceArchiveOperation = attribute.Key("rc.workspace.archive.operation")
+	AttrWorkspaceMountType        = attribute.Key("rc.workspace.mount.type")
 	AttrWorkspaceMountReadOnly  = attribute.Key("rc.workspace.mount.read_only")
 	AttrWorkspaceSecretKind     = attribute.Key("rc.workspace.secret.kind")
 	AttrWorkspaceStartKind      = attribute.Key("rc.workspace.start.kind")
@@ -96,6 +104,39 @@ const (
 
 	WorkspaceStateActive    = "active"
 	WorkspaceStateSuspended = "suspended"
+
+	WorkspaceReasonUnschedulable            = "unschedulable"
+	WorkspaceReasonAdmissionRejected        = "admission_rejected"
+	WorkspaceReasonRuntimeTerminal          = "runtime_terminal"
+	WorkspaceReasonInitializationFailed     = "initialization_failed"
+	WorkspaceReasonNotReady                 = "not_ready"
+	WorkspaceReasonRuntimePodConflict       = "runtime_pod_conflict"
+	WorkspaceReasonVolumeClaimConflict      = "volume_claim_conflict"
+	WorkspaceReasonVolumeClaimLost          = "volume_claim_lost"
+	WorkspaceReasonWaitForFirstConsumer     = "wait_for_first_consumer"
+	WorkspaceReasonStarting                 = "starting"
+	WorkspaceReasonProvisioning             = "provisioning"
+	WorkspaceReasonRestoring                = "restoring"
+	WorkspaceReasonDockerVolumeProvisioning = "docker_volume_provisioning"
+	WorkspaceReasonSnapshotUnavailable      = "snapshot_unavailable"
+	WorkspaceReasonRestoreConflict          = "restore_conflict"
+	WorkspaceReasonStopping                 = "stopping"
+	WorkspaceReasonUnmounting               = "unmounting"
+	WorkspaceReasonActiveProcesses          = "active_processes"
+	WorkspaceReasonArchiving                = "archiving"
+	WorkspaceReasonArchiveFailed            = "archive_failed"
+	WorkspaceReasonArchiveConfigInvalid     = "archive_config_invalid"
+	WorkspaceReasonOther                    = "other"
+
+	WorkspaceArchiveStateActive        = "active"
+	WorkspaceArchiveStateWarmSuspended = "warm_suspended"
+	WorkspaceArchiveStateArchiving     = "archiving"
+	WorkspaceArchiveStateArchived      = "archived"
+	WorkspaceArchiveStateRestoring     = "restoring"
+	WorkspaceArchiveStateFailed        = "failed"
+
+	WorkspaceArchiveOperationArchive = "archive"
+	WorkspaceArchiveOperationRestore = "restore"
 )
 
 var (
@@ -132,6 +173,17 @@ var (
 		43200,
 		86400,
 	}
+	workspaceArchiveDurationBuckets = []float64{
+		1,
+		5,
+		10,
+		30,
+		60,
+		120,
+		300,
+		600,
+		1800,
+	}
 )
 
 // MountSnapshot describes a single Workspace mount for low-cardinality aggregation.
@@ -145,6 +197,8 @@ type MountSnapshot struct {
 type WorkspaceSnapshot struct {
 	Phase                string
 	Mode                 string
+	Reason               string
+	ArchiveState         string
 	CPULimitCores        float64
 	CPURequestCores      float64
 	MemoryLimitBytes     int64
@@ -163,6 +217,8 @@ type WorkspaceMetrics struct {
 	meter metric.Meter
 
 	count           metric.Int64ObservableGauge
+	reasonCount     metric.Int64ObservableGauge
+	archiveCount    metric.Int64ObservableGauge
 	cpuLimit        metric.Float64ObservableGauge
 	cpuRequest      metric.Float64ObservableGauge
 	memoryLimit     metric.Int64ObservableGauge
@@ -172,10 +228,13 @@ type WorkspaceMetrics struct {
 	mountCount      metric.Int64ObservableGauge
 	secretCount     metric.Int64ObservableGauge
 
-	starts          metric.Int64Counter
-	startDuration   metric.Float64Histogram
-	suspendDuration metric.Float64Histogram
-	stateDuration   metric.Float64Histogram
+	starts              metric.Int64Counter
+	degradedTransitions metric.Int64Counter
+	archiveTransitions  metric.Int64Counter
+	startDuration       metric.Float64Histogram
+	suspendDuration     metric.Float64Histogram
+	stateDuration       metric.Float64Histogram
+	archiveDuration     metric.Float64Histogram
 }
 
 // NewWorkspaceMetrics creates all OpenTelemetry instruments for Workspace
@@ -198,6 +257,24 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceCount, err)
+	}
+
+	item.reasonCount, err = meter.Int64ObservableGauge(
+		MetricWorkspaceReasonCount,
+		metric.WithUnit("{workspace}"),
+		metric.WithDescription("Current number of non-running or abnormal Workspaces by phase and normalized reason."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceReasonCount, err)
+	}
+
+	item.archiveCount, err = meter.Int64ObservableGauge(
+		MetricWorkspaceArchiveCount,
+		metric.WithUnit("{workspace}"),
+		metric.WithDescription("Current number of Workspaces by storage archive state."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceArchiveCount, err)
 	}
 
 	item.cpuLimit, err = meter.Float64ObservableGauge(
@@ -311,7 +388,40 @@ func NewWorkspaceMetrics(meter metric.Meter) (*WorkspaceMetrics, error) {
 		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceStateDuration, err)
 	}
 
+	item.degradedTransitions, err = meter.Int64Counter(
+		MetricWorkspaceDegradedTransitions,
+		metric.WithUnit("{transition}"),
+		metric.WithDescription("Total number of transitions into degraded Workspace phase by normalized reason."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceDegradedTransitions, err)
+	}
+
+	item.archiveTransitions, err = meter.Int64Counter(
+		MetricWorkspaceArchiveTransitions,
+		metric.WithUnit("{transition}"),
+		metric.WithDescription("Total number of Workspace storage archive and restore completions by operation and outcome."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceArchiveTransitions, err)
+	}
+
+	item.archiveDuration, err = meter.Float64Histogram(
+		MetricWorkspaceArchiveDuration,
+		metric.WithUnit("s"),
+		metric.WithDescription("Duration of Workspace storage archive and restore operations in seconds."),
+		metric.WithExplicitBucketBoundaries(workspaceArchiveDurationBuckets...),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", MetricWorkspaceArchiveDuration, err)
+	}
+
 	return item, nil
+}
+
+type phaseReasonKey struct {
+	phase  string
+	reason string
 }
 
 type phaseModeKey struct {
@@ -354,6 +464,8 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 			}
 
 			byPhaseMode := make(map[phaseModeKey]*phaseModeTotals)
+			byPhaseReason := make(map[phaseReasonKey]int64)
+			byArchiveState := make(map[string]int64)
 			execByMode := make(map[string]int64)
 			mounts := make(map[mountKey]int64)
 			secrets := make(map[string]int64)
@@ -386,6 +498,17 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 				totals.memoryLimit += snap.MemoryLimitBytes
 				totals.memoryRequest += snap.MemoryRequestBytes
 				totals.storageLimit += snap.StorageLimitBytes
+
+				if snap.Reason != "" {
+					byPhaseReason[phaseReasonKey{
+						phase:  phase,
+						reason: snap.Reason,
+					}]++
+				}
+
+				if snap.ArchiveState != "" {
+					byArchiveState[snap.ArchiveState]++
+				}
 
 				execByMode[mode] += snap.ActiveExecutions
 
@@ -427,6 +550,27 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 				obs.ObserveInt64(m.storageLimit, totals.storageLimit, opt)
 			}
 
+			for key, count := range byPhaseReason {
+				obs.ObserveInt64(
+					m.reasonCount,
+					count,
+					metric.WithAttributeSet(attribute.NewSet(
+						AttrWorkspacePhase.String(key.phase),
+						AttrWorkspaceReason.String(key.reason),
+					)),
+				)
+			}
+
+			for state, count := range byArchiveState {
+				obs.ObserveInt64(
+					m.archiveCount,
+					count,
+					metric.WithAttributeSet(attribute.NewSet(
+						AttrWorkspaceArchiveState.String(state),
+					)),
+				)
+			}
+
 			for mode, active := range execByMode {
 				obs.ObserveInt64(
 					m.executionActive,
@@ -461,6 +605,8 @@ func (m *WorkspaceMetrics) RegisterWorkspaceObserver(
 			return nil
 		},
 		m.count,
+		m.reasonCount,
+		m.archiveCount,
 		m.cpuLimit,
 		m.cpuRequest,
 		m.memoryLimit,
@@ -562,4 +708,56 @@ func (m *WorkspaceMetrics) RecordStateDuration(
 			AttrWorkspaceState.String(state),
 		)),
 	)
+}
+
+// RecordDegradedTransition increments the degraded transition counter for a
+// normalized low-cardinality reason.
+func (m *WorkspaceMetrics) RecordDegradedTransition(ctx context.Context, reason string) {
+	if m == nil {
+		return
+	}
+
+	if reason == "" {
+		reason = WorkspaceReasonOther
+	}
+
+	m.degradedTransitions.Add(
+		ctx,
+		1,
+		metric.WithAttributeSet(attribute.NewSet(
+			AttrWorkspaceReason.String(reason),
+		)),
+	)
+}
+
+// RecordArchive records a completed Workspace storage archive or restore
+// operation count and duration.
+func (m *WorkspaceMetrics) RecordArchive(
+	ctx context.Context,
+	operation string,
+	outcome string,
+	duration time.Duration,
+) {
+	if m == nil {
+		return
+	}
+
+	if operation == "" {
+		operation = WorkspaceArchiveOperationArchive
+	}
+
+	if outcome == "" {
+		outcome = WorkspaceOutcomeSuccess
+	}
+
+	if duration < 0 {
+		duration = 0
+	}
+
+	opt := metric.WithAttributeSet(attribute.NewSet(
+		AttrWorkspaceArchiveOperation.String(operation),
+		AttrWorkspaceOutcome.String(outcome),
+	))
+	m.archiveTransitions.Add(ctx, 1, opt)
+	m.archiveDuration.Record(ctx, duration.Seconds(), opt)
 }

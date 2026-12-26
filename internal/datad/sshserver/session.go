@@ -262,9 +262,9 @@ func isValidEnvVar(name, value string) bool {
 }
 
 // remoteCommand returns the shell invocation that runs a client's command.
-// Like sshd, it uses the login shell named by SHELL, because clients choose
-// their syntax from the SHELL they see in the session. Without a usable SHELL,
-// it uses the shell of interactive sessions.
+// Like sshd, it uses the login shell: the SHELL of the rc-kube environment,
+// which sessions inherit and clients choose their syntax from. Without a usable
+// SHELL, it uses the shell of interactive sessions.
 func (s *Server) remoteCommand(command string) (string, []string) {
 	if runtime.GOOS == osWindows {
 		return s.env.ExecShellCommand(command)

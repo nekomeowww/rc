@@ -117,7 +117,7 @@ func runSessionCommand(t *testing.T, command string) string {
 	})
 
 	client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
-		User:            "test",
+		User:            "agent",
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // test
 		Timeout:         2 * time.Second,
 	})

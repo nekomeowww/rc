@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -28,6 +30,9 @@ import (
 
 	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
 )
+
+// bashPath is the shell of interactive sessions, when the image has it.
+const bashPath = "/bin/bash"
 
 func (s *Server) handleSession(sess charmssh.Session) {
 	if s.supervisor == nil {
@@ -43,7 +48,7 @@ func (s *Server) handleSession(sess charmssh.Session) {
 	)
 
 	if rawCmd := strings.TrimSpace(sess.RawCommand()); rawCmd != "" {
-		cmd, args = s.env.ExecShellCommand(rawCmd)
+		cmd, args = s.remoteCommand(rawCmd)
 	} else {
 		cmd, args = s.defaultShellCommand()
 	}
@@ -256,14 +261,36 @@ func isValidEnvVar(name, value string) bool {
 	return name != "" && !strings.ContainsAny(name, "=\x00") && !strings.ContainsRune(value, '\x00')
 }
 
+// remoteCommand returns the shell invocation that runs a client's command.
+// Like sshd, it uses the login shell named by SHELL, because clients choose
+// their syntax from the SHELL they see in the session. Without a usable SHELL,
+// it uses the shell of interactive sessions.
+func (s *Server) remoteCommand(command string) (string, []string) {
+	if runtime.GOOS == osWindows {
+		return s.env.ExecShellCommand(command)
+	}
+
+	shell := os.Getenv("SHELL")
+	if filepath.IsAbs(shell) {
+		_, err := exec.LookPath(shell)
+		if err == nil {
+			return shell, []string{"-c", command}
+		}
+	}
+
+	shell, _ = s.defaultShellCommand()
+
+	return shell, []string{"-c", command}
+}
+
 func (s *Server) defaultShellCommand() (string, []string) {
 	if runtime.GOOS == osWindows {
 		return s.env.DefaultShell(), nil
 	}
 
-	_, err := os.Stat("/bin/bash")
+	_, err := os.Stat(bashPath)
 	if err == nil {
-		return "/bin/bash", []string{"-l"}
+		return bashPath, []string{"-l"}
 	}
 
 	return s.env.DefaultShell(), nil

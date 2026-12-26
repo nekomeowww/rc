@@ -192,12 +192,7 @@ func (client *Client) Attach(ctx context.Context, id string, clientID string, in
 	_, err = io.Copy(output, reader)
 
 	if ctx.Err() != nil {
-		wrapErr := ctx.Err()
-		if wrapErr != nil {
-			return fmt.Errorf("err: %w", wrapErr)
-		}
-
-		return nil
+		return fmt.Errorf("attach to process %s: %w", id, ctx.Err())
 	}
 
 	if err == nil && response.State.TranscriptTruncated {

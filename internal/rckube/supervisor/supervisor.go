@@ -498,7 +498,7 @@ func (supervisor *Supervisor) Attach(ctx context.Context, id string, clientID st
 func (supervisor *Supervisor) start(ctx context.Context, request processwire.StartRequest, activity bool) (processwire.State, error) {
 	err := ctx.Err()
 	if err != nil {
-		return processwire.State{}, fmt.Errorf("err: %w", err)
+		return processwire.State{}, fmt.Errorf("start process: %w", err)
 	}
 
 	if request.ID == "" || request.UID == "" {
@@ -526,7 +526,7 @@ func (supervisor *Supervisor) start(ctx context.Context, request processwire.Sta
 
 	err = ctx.Err()
 	if err != nil {
-		return processwire.State{}, fmt.Errorf("err: %w", err)
+		return processwire.State{}, fmt.Errorf("start process: %w", err)
 	}
 
 	if existing := supervisor.processes[request.ID]; existing != nil {
@@ -756,12 +756,7 @@ func (session *attachSession) stream(ctx context.Context, input io.Reader, outpu
 				}
 			}
 		case <-ctx.Done():
-			wrapErr := ctx.Err()
-			if wrapErr != nil {
-				return fmt.Errorf("err: %w", wrapErr)
-			}
-
-			return nil
+			return fmt.Errorf("stream attach session: %w", ctx.Err())
 		}
 	}
 }

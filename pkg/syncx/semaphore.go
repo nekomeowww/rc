@@ -55,12 +55,7 @@ func (s *Semaphore) TryAcquire() bool {
 func (s *Semaphore) Acquire(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
-		wrapErr := ctx.Err()
-		if wrapErr != nil {
-			return fmt.Errorf("err: %w", wrapErr)
-		}
-
-		return nil
+		return fmt.Errorf("acquire semaphore slot: %w", ctx.Err())
 	default:
 	}
 
@@ -68,12 +63,7 @@ func (s *Semaphore) Acquire(ctx context.Context) error {
 	case s.slots <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		wrapErr := ctx.Err()
-		if wrapErr != nil {
-			return fmt.Errorf("err: %w", wrapErr)
-		}
-
-		return nil
+		return fmt.Errorf("acquire semaphore slot: %w", ctx.Err())
 	}
 }
 

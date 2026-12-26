@@ -98,7 +98,7 @@ func ComputeProposal(
 	for _, dir := range detectionDirectories(changes, optsItem) {
 		err := ctx.Err()
 		if err != nil {
-			return nil, fmt.Errorf("err: %w", err)
+			return nil, fmt.Errorf("detect proposals in %s: %w", dir, err)
 		}
 
 		sub, err := fs.Sub(files, strings.TrimPrefix(dir, "/"))

@@ -42,7 +42,7 @@ require (
 	github.com/onsi/gomega v1.47.2
 	github.com/pkg/sftp v1.13.13
 	github.com/prometheus/client_model v0.6.3
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/samber/lo v1.53.0
 	github.com/samber/mo v1.17.0
 	github.com/siderolabs/go-blockdevice/v2 v2.0.37

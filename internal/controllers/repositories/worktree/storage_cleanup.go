@@ -146,8 +146,8 @@ func reconcileStorageDeletion(req *pass, claimName string) (reconcilex.Observati
 	}
 
 	if claim == nil {
-		if condition := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady); condition != nil && condition.Reason == reasonVolumeDeleted {
-			// A clone reservation the cache shows only after VolumeDeleted
+		if condition := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady); condition != nil && condition.Reason == string(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost) {
+			// A clone reservation the cache shows only after VolumeClaimLost
 			// was recorded is still released: the Worktree exists, so the
 			// Repository's sweep of gone owners never removes it.
 			return reconcilex.Observation{}, releaseClone(req.Pass)
@@ -181,7 +181,7 @@ func reconcileStorageDeletion(req *pass, claimName string) (reconcilex.Observati
 func storageDeleted(req *pass, claimName string) (reconcilex.Observation, error) {
 	worktree := req.Object()
 
-	// NOTICE: VolumeDeleted is final, so the cached absence is confirmed
+	// NOTICE: VolumeClaimLost is final, so the cached absence is confirmed
 	// outside the cache first.
 	live, err := req.GetLive[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: claimName})
 	if err != nil || live != nil {
@@ -194,5 +194,5 @@ func storageDeleted(req *pass, claimName string) (reconcilex.Observation, error)
 		return reconcilex.Observation{}, err
 	}
 
-	return reconcilex.Unhealthy(reasonVolumeDeleted, "Storage was explicitly deleted; this Worktree will not recreate a checkout"), nil
+	return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost, "Child volume %s is gone; this Worktree will not recreate a checkout", claimName), nil
 }

@@ -125,7 +125,7 @@ func TestDirectPVCDeletionWaitsForConsumerAndNeverReclones(t *testing.T) {
 
 	assert.True(t, apierrors.IsNotFound(kube.Get(ctx, client.ObjectKeyFromObject(claim), current)))
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	require.Equal(t, "VolumeDeleted", meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
+	require.Equal(t, string(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost), meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
 	version := worktree.ResourceVersion
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
@@ -312,11 +312,11 @@ func TestWorktreeCleanupWaitsForWriterAdmittedDuringClose(t *testing.T) {
 //
 // Deleting a pending clone released the clone reservation only if the cached
 // Lease already showed it. When the Lease informer delivered the reservation
-// after the Worktree had recorded VolumeDeleted, every later pass returned
+// after the Worktree had recorded its lost volume, every later pass returned
 // early, so the reservation stayed. The Worktree still exists, so the
 // Repository's sweep of gone owners could not remove it either.
 //
-// A Worktree that recorded VolumeDeleted still releases a clone reservation
+// A Worktree that recorded VolumeClaimLost still releases a clone reservation
 // the cache shows later.
 func TestDeletedVolumeReleasesLateCloneReservation(t *testing.T) {
 	t.Parallel()
@@ -336,7 +336,7 @@ func TestDeletedVolumeReleasesLateCloneReservation(t *testing.T) {
 	}
 
 	require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-	require.Equal(t, "VolumeDeleted", meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
+	require.Equal(t, string(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost), meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady).Reason)
 
 	// The Lease informer delivers the clone reservation only now.
 	gate := volumeaccess.Gate{Client: kube, Reader: kube}

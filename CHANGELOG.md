@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.65.0](https://github.com/nekomeowww/rc/compare/v0.64.1...v0.65.0) (2026-12-26)
+
+
+### Features
+
+* **environments:** surface build Pod waiting reasons and live wait updates ([#667](https://github.com/nekomeowww/rc/issues/667)) ([921227c](https://github.com/nekomeowww/rc/commit/921227c18efae98fd2b3074b03149e0ff3f9cad6))
+* **manager:** add configurable controller max-concurrent-reconciles and serialize kwok scale spec ([#669](https://github.com/nekomeowww/rc/issues/669)) ([cf5b9cf](https://github.com/nekomeowww/rc/commit/cf5b9cf84684ccbfdb353126bb3f2fc1a5abb67d))
+* **managerconfig:** support defaults.workspace.automountServiceAccountToken ([#670](https://github.com/nekomeowww/rc/issues/670)) ([7670b99](https://github.com/nekomeowww/rc/commit/7670b99468c695ebc93eb0bc6e9467ff9efd978d))
+* **metrics:** add workspace reason/archive telemetry and gateway error breakdown with trace/log attribution ([#664](https://github.com/nekomeowww/rc/issues/664)) ([2670e64](https://github.com/nekomeowww/rc/commit/2670e642c81b027051db62855338b10ad0bfaabc))
+* **rckube:** prepare /dev/kmsg in privileged dockerd sidecars ([#666](https://github.com/nekomeowww/rc/issues/666)) ([078725a](https://github.com/nekomeowww/rc/commit/078725a77f09f2c640ae190b99241f05ca3d323b))
+
+
+### Bug Fixes
+
+* **workspaces:** distinguish native sidecars from one-shot initializers ([#668](https://github.com/nekomeowww/rc/issues/668)) ([683be53](https://github.com/nekomeowww/rc/commit/683be53660a6eda05c355f15d1a178c9be98a958))
+
+
+### Performance Improvements
+
+* **metrics:** bound OTel HTTP/RPC series cardinality and separate gateway scan/SSH-reject statuses ([#663](https://github.com/nekomeowww/rc/issues/663)) ([b19670e](https://github.com/nekomeowww/rc/commit/b19670e6347550720c63de2152e4d52eb3dbcf09))
+
 ## [0.64.1](https://github.com/nekomeowww/rc/compare/v0.64.0...v0.64.1) (2026-12-26)
 
 

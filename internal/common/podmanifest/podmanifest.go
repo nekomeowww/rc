@@ -40,6 +40,42 @@ const (
 	ContainerFlag = "container"
 )
 
+// Flags of rc-kube run that only the runtime container takes. The manager
+// renders them into the runtime container command, and rc-kube run rejects
+// them for any other container.
+const (
+	// HealthListenFlag names the TCP address of the HTTP /healthz listener.
+	HealthListenFlag = "health-listen"
+	// StateDirectoryFlag names the persistent process state directory.
+	// rc-kube health takes it too.
+	StateDirectoryFlag = "state-dir"
+	// TranscriptScopeFlag names the persistent target identity used to
+	// discard inherited transcript copies.
+	TranscriptScopeFlag = "transcript-scope"
+	// StopGraceFlag names how long the Supervisor waits for a process to
+	// stop before it ends the process tree.
+	StopGraceFlag = "stop-grace"
+	// MaxTranscriptBytesFlag names the durable transcript limit per process.
+	MaxTranscriptBytesFlag = "max-transcript-bytes"
+	// InitializeActionsFlag names the encoded lifecycle actions run before
+	// readiness.
+	InitializeActionsFlag = "initialize-actions"
+	// ServicesFlag names the encoded resident services to keep running.
+	ServicesFlag = "services"
+)
+
+// Other rc-kube subcommands the manager runs in Pods.
+const (
+	// LifecycleSubcommand runs encoded lifecycle actions. ActionsFlag names
+	// the encoded action list.
+	LifecycleSubcommand = "lifecycle"
+	ActionsFlag         = "actions"
+	// EnvSubcommand is the command group of the Environment subcommands.
+	EnvSubcommand = "env"
+	// HealthSubcommand checks local Supervisor readiness.
+	HealthSubcommand = "health"
+)
+
 // DefaultInternalLifecyclePort is the dedicated controller-only internal
 // gRPC port served by rc-kube inside Device Pods. It is never advertised in
 // Device.status.endpoints or exposed via the Workspace-facing Service.

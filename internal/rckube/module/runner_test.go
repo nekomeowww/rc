@@ -842,6 +842,200 @@ func TestRunner(t *testing.T) {
 		assert.Equal(t, "down after ready", status(runner, testDaemonModule).Message)
 	})
 
+	// ROOT CAUSE:
+	//
+	// start waited for startAndReady on result, timeout, and ctx.Done, but
+	// did not select on r.ended. When an earlier required Module's Serve
+	// returned (or reported down with FailureEndsRun) while a later Module
+	// with no StartTimeout was still starting, Run blocked in start instead
+	// of canceling the in-flight start, skipping the remaining Modules, and
+	// stopping the container.
+	//
+	// start now selects on r.ended alongside ctx.Done, canceling the
+	// in-flight start and letting stopAll wait for it within its stop share,
+	// while Run marks unstarted Modules Unavailable before shutting down.
+	t.Run("aborts an in-flight start when an earlier required Module fails after Running", func(t *testing.T) {
+		t.Parallel()
+
+		log := new(eventLog)
+		exited := make(chan struct{})
+		secondEntered := make(chan struct{})
+		secondCanceled := make(chan struct{})
+
+		runner := newTestRunner(t, []Registration{
+			reg(log, "first", nil, func(m *fakeModule) {
+				m.serve = func(context.Context) error {
+					<-exited
+
+					return errors.New("first crashed")
+				}
+			}),
+			reg(log, "second", []Name{"first"}, func(m *fakeModule) {
+				m.start = func(ctx context.Context) error {
+					close(secondEntered)
+					<-ctx.Done()
+					close(secondCanceled)
+
+					return ctx.Err()
+				}
+			}),
+			reg(log, "third", nil),
+		})
+
+		done := make(chan error, 1)
+
+		go func() { done <- runner.Run(t.Context()) }()
+
+		<-secondEntered
+		close(exited)
+
+		select {
+		case err := <-done:
+			var required *RequiredModuleError
+			require.ErrorAs(t, err, &required)
+			assert.Equal(t, Name("first"), required.Name)
+			assert.Equal(t, podmanifest.ReasonExited, required.Reason)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Run hung in start after required Module first exited")
+		}
+
+		select {
+		case <-secondCanceled:
+		default:
+			t.Fatal("in-flight Module second context was not canceled")
+		}
+
+		assert.Equal(t, podmanifest.ModuleFailed, status(runner, "first").State)
+		assert.Equal(t, podmanifest.ModuleUnavailable, status(runner, "third").State)
+		assert.Equal(t, podmanifest.ReasonDependencyUnavailable, status(runner, "third").Reason)
+		assert.Contains(t, status(runner, "third").Message, "required Module first ended the container run")
+		assert.Equal(t, []string{"start first", "start second", "stop first"}, log.list())
+	})
+
+	// ROOT CAUSE:
+	//
+	// 1. reportHealth and watchServe updated entry.downByHealth under r.mu,
+	// released r.mu, and then called r.set to write entry.status. Concurrent
+	// down/up health reports could therefore apply downByHealth and status
+	// in opposite orders, leaving status Failed with downByHealth false so
+	// future up reports could never restore Running. Similarly, an up report
+	// racing with Serve exit could overwrite watchServe's Failed state back
+	// to Running.
+	// 2. Run inferred start failures after start returned by checking
+	// state == Failed && !downByHealth. When a FailureReported Module's Serve
+	// exited right after becomeRunning (before Run inspected state),
+	// watchServe cleared downByHealth and Run wrongly treated the post-Running
+	// exit as a fatal start failure.
+	//
+	// reportHealth and watchServe now update downByHealth and status in one
+	// r.mu critical section, watchServe records serveExited so late health
+	// reports cannot revive a Module whose Serve has returned, and start
+	// returns whether starting failed directly.
+	t.Run("keeps health state consistent under concurrent reports and Serve exit", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("concurrent down and up health reports never wedge Failed", func(t *testing.T) {
+			t.Parallel()
+
+			log := new(eventLog)
+			reports := make(chan func(error), 1)
+			feature := Registration{
+				Name:         testDaemonModule,
+				Container:    testContainer,
+				Enabled:      func(*podmanifest.Manifest) bool { return true },
+				AfterRunning: FailureReported,
+				New: func(env Env) (Module, error) {
+					reports <- env.ReportHealth
+
+					return &fakeModule{name: testDaemonModule, log: log}, nil
+				},
+			}
+
+			runner := newTestRunner(t, []Registration{feature})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+
+			go func() { done <- runner.Run(ctx) }()
+
+			report := <-reports
+
+			require.Eventually(t, runner.Ready, time.Second, time.Millisecond)
+
+			for range 200 {
+				var wg sync.WaitGroup
+				wg.Go(func() { report(errors.New("down")) })
+				wg.Go(func() { report(nil) })
+				wg.Wait()
+
+				// A final up report must always restore Running.
+				report(nil)
+				require.Equal(t, podmanifest.ModuleRunning, status(runner, testDaemonModule).State)
+			}
+
+			cancel()
+			require.NoError(t, <-done)
+		})
+
+		t.Run("up health report racing with Serve exit cannot revive a dead Module", func(t *testing.T) {
+			t.Parallel()
+
+			for range 50 {
+				log := new(eventLog)
+				reports := make(chan func(error), 1)
+				exitServe := make(chan struct{})
+				feature := Registration{
+					Name:         testDaemonModule,
+					Container:    testContainer,
+					Enabled:      func(*podmanifest.Manifest) bool { return true },
+					AfterRunning: FailureReported,
+					New: func(env Env) (Module, error) {
+						reports <- env.ReportHealth
+
+						return &fakeModule{
+							name: testDaemonModule,
+							log:  log,
+							serve: func(context.Context) error {
+								<-exitServe
+								return errors.New("serve crashed")
+							},
+						}, nil
+					},
+				}
+
+				runner := newTestRunner(t, []Registration{feature})
+
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+
+				go func() { done <- runner.Run(ctx) }()
+
+				report := <-reports
+
+				require.Eventually(t, runner.Ready, time.Second, time.Millisecond)
+				report(errors.New("daemon down"))
+				require.Equal(t, podmanifest.ModuleFailed, status(runner, testDaemonModule).State)
+
+				var wg sync.WaitGroup
+				wg.Go(func() { report(nil) })
+				wg.Go(func() { close(exitServe) })
+				wg.Wait()
+
+				require.Eventually(t, func() bool {
+					s := status(runner, testDaemonModule)
+					return s.State == podmanifest.ModuleFailed && s.Message == "serve crashed"
+				}, time.Second, time.Millisecond)
+
+				// Any late up report after Serve exited must keep it Failed.
+				report(nil)
+				assert.Equal(t, podmanifest.ModuleFailed, status(runner, testDaemonModule).State)
+
+				cancel()
+				require.NoError(t, <-done)
+			}
+		})
+	})
+
 	t.Run("fails a required Module whose Serve returns before Ready", func(t *testing.T) {
 		t.Parallel()
 

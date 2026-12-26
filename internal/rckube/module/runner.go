@@ -157,9 +157,12 @@ type entry struct {
 	pending <-chan error
 	// healthErr is the last ReportHealth error, nil while the daemon serves.
 	// downByHealth says the Module is Failed because of it, so an up report
-	// may move it back to Running. Both are guarded by Runner.mu.
+	// may move it back to Running. serveExited records that Serve returned
+	// unexpectedly so late health reports cannot revive the Module. All three
+	// are guarded by Runner.mu.
 	healthErr    error
 	downByHealth bool
+	serveExited  bool
 }
 
 // NewRunner checks table and returns a Runner for the Modules of container.
@@ -375,21 +378,32 @@ func (r *Runner) Ready() bool {
 func (r *Runner) Run(ctx context.Context) error {
 	r.publish()
 
-	for _, e := range r.entries {
-		if !e.enabled {
+	for _, current := range r.entries {
+		if !current.enabled {
 			continue
 		}
 
-		if ctx.Err() != nil || r.hasEnded() {
+		if ctx.Err() != nil {
 			break
 		}
 
-		r.start(ctx, e)
+		if cause := r.causeEntry(); cause != nil {
+			r.skipRest(cause)
 
-		state := r.state(e)
-		if e.required && r.startFailed(e, state) {
-			r.endRun(e, state)
-			r.skipRest(e)
+			break
+		}
+
+		failedState, failed := r.start(ctx, current)
+
+		if cause := r.causeEntry(); cause != nil {
+			r.skipRest(cause)
+
+			break
+		}
+
+		if current.required && failed {
+			r.endRun(current, failedState)
+			r.skipRest(current)
 
 			break
 		}
@@ -407,24 +421,6 @@ func (r *Runner) Run(ctx context.Context) error {
 	defer r.mu.Unlock()
 
 	return r.fatal
-}
-
-// startFailed reports whether e did not reach Running. A Module that became
-// Running but reported its daemon down meanwhile is Failed without a start
-// failure; endOnDown already applied its policy.
-func (r *Runner) startFailed(e *entry, state podmanifest.ModuleStatus) bool {
-	r.mu.Lock()
-	down := e.downByHealth
-	r.mu.Unlock()
-
-	switch state.State {
-	case podmanifest.ModuleUnavailable:
-		return true
-	case podmanifest.ModuleFailed:
-		return !down
-	default:
-		return false
-	}
 }
 
 // endRun records the first required failure as the cause of the run and
@@ -451,6 +447,18 @@ func (r *Runner) hasEnded() bool {
 	}
 }
 
+func (r *Runner) causeEntry() *entry {
+	r.mu.Lock()
+	cause := r.cause
+	r.mu.Unlock()
+
+	if cause == "" {
+		return nil
+	}
+
+	return r.entry(cause)
+}
+
 // skipRest marks the enabled Modules after cause that never started: the
 // required Module cause ended the container run before their turn.
 func (r *Runner) skipRest(cause *entry) {
@@ -470,9 +478,10 @@ func (r *Runner) state(e *entry) podmanifest.ModuleStatus {
 	return e.status
 }
 
-// start runs one Module from dependency check to Running. It leaves the
-// Module Starting only when ctx ended meanwhile.
-func (r *Runner) start(ctx context.Context, current *entry) {
+// start runs one Module from dependency check to Running and reports whether
+// starting failed (along with the recorded failure status). It leaves the
+// Module Starting only when ctx or the run ended meanwhile.
+func (r *Runner) start(ctx context.Context, current *entry) (podmanifest.ModuleStatus, bool) {
 	for _, dep := range current.reg.Requires {
 		target := r.entry(dep)
 		if !target.enabled {
@@ -483,7 +492,7 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 			r.set(current, podmanifest.ModuleUnavailable, podmanifest.ReasonDependencyUnavailable,
 				fmt.Sprintf("requires %s, which is %s", dep, state.State))
 
-			return
+			return r.state(current), true
 		}
 	}
 
@@ -503,20 +512,31 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 	module, err := current.reg.New(env)
 	if err != nil {
 		r.set(current, podmanifest.ModuleFailed, podmanifest.ReasonStartFailed, "build: "+err.Error())
-		return
+		return r.state(current), true
 	}
 
 	current.module = module
 	// NOTICE: the Module context does not end with ctx, so Modules stop in
 	// reverse order in stopAll instead of all at once on a signal.
-	current.ctx, current.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	modCtx, modCancel := context.WithCancel(context.WithoutCancel(ctx))
+
+	r.mu.Lock()
+	current.ctx = modCtx
+	current.cancel = modCancel
+	r.mu.Unlock()
 
 	if prober, ok := module.(Prober); ok {
 		_, err := prober.Probe(current.ctx, r.host)
 		if err != nil {
 			r.probeFailed(current, err)
-			return
+			return r.state(current), true
 		}
+	}
+
+	if ctx.Err() != nil || r.hasEnded() {
+		current.cancel()
+
+		return podmanifest.ModuleStatus{}, false
 	}
 
 	r.set(current, podmanifest.ModuleStarting, "", "")
@@ -537,8 +557,8 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 	select {
 	case err := <-result:
 		if err != nil {
-			if ctx.Err() != nil {
-				return
+			if ctx.Err() != nil || r.hasEnded() {
+				return podmanifest.ModuleStatus{}, false
 			}
 
 			reason := podmanifest.ReasonStartFailed
@@ -548,22 +568,35 @@ func (r *Runner) start(ctx context.Context, current *entry) {
 
 			r.set(current, podmanifest.ModuleFailed, reason, err.Error())
 
-			return
+			return r.state(current), true
 		}
 
 		r.becomeRunning(current)
 		r.watchServe(current)
+
+		return podmanifest.ModuleStatus{}, false
 	case <-timeout:
 		current.cancel()
 		current.pending = result
 		r.set(current, podmanifest.ModuleFailed, podmanifest.ReasonStartTimeout,
 			fmt.Sprintf("start did not finish in %s", current.reg.StartTimeout))
+
+		return r.state(current), true
 	case <-ctx.Done():
 		// Shutdown during start: end the Module's context and let stopAll
 		// wait for the start result within its stop share, since a Start
 		// may ignore its context. The start result changes no state.
 		current.cancel()
 		current.pending = result
+
+		return podmanifest.ModuleStatus{}, false
+	case <-r.ended:
+		// Another required Module ended the run while this one started:
+		// cancel its start and let stopAll wait within its stop share.
+		current.cancel()
+		current.pending = result
+
+		return podmanifest.ModuleStatus{}, false
 	}
 }
 
@@ -587,12 +620,13 @@ func (r *Runner) becomeRunning(current *entry) {
 	}
 
 	r.setLocked(current, state, reason, message)
+	status := current.status
 	r.mu.Unlock()
 
 	r.announce(current, state, reason, message)
 
 	if down != nil {
-		r.endOnDown(current)
+		r.endOnDown(current, status)
 	}
 }
 
@@ -600,7 +634,7 @@ func (r *Runner) becomeRunning(current *entry) {
 func (r *Runner) reportHealth(target *entry, err error) {
 	r.mu.Lock()
 
-	if target.ctx == nil || target.ctx.Err() != nil {
+	if target.ctx == nil || target.ctx.Err() != nil || target.serveExited {
 		r.mu.Unlock()
 
 		return
@@ -630,20 +664,23 @@ func (r *Runner) reportHealth(target *entry, err error) {
 		return
 	}
 
+	r.setLocked(target, next, reason, msg)
+	status := target.status
+
 	r.mu.Unlock()
 
-	r.set(target, next, reason, msg)
+	r.announce(target, next, reason, msg)
 
 	if next == podmanifest.ModuleFailed {
-		r.endOnDown(target)
+		r.endOnDown(target, status)
 	}
 }
 
 // endOnDown ends the run for a required Module whose policy says a failure
 // after Running ends it.
-func (r *Runner) endOnDown(e *entry) {
+func (r *Runner) endOnDown(e *entry, state podmanifest.ModuleStatus) {
 	if e.required && e.reg.AfterRunning == FailureEndsRun {
-		r.endRun(e, r.state(e))
+		r.endRun(e, state)
 	}
 }
 
@@ -721,25 +758,33 @@ func describeServeResult(err error) error {
 // watchServe marks a Running Module Failed when its Serve returns before the
 // Runner stops it, and ends the run when the Module is required and its
 // AfterRunning policy says so.
-func (r *Runner) watchServe(e *entry) {
-	if e.serveDone == nil {
+func (r *Runner) watchServe(current *entry) {
+	if current.serveDone == nil {
 		return
 	}
 
 	go func() {
-		<-e.serveDone
+		<-current.serveDone
 
-		if e.ctx.Err() != nil {
+		r.mu.Lock()
+
+		if current.ctx.Err() != nil {
+			r.mu.Unlock()
+
 			return
 		}
 
-		r.mu.Lock()
 		// A Serve that returned leaves nothing for an up report to revive.
-		e.downByHealth = false
+		current.serveExited = true
+		current.downByHealth = false
+		msg := describeServeResult(current.serveErr).Error()
+		r.setLocked(current, podmanifest.ModuleFailed, podmanifest.ReasonExited, msg)
+		state := current.status
+
 		r.mu.Unlock()
 
-		r.set(e, podmanifest.ModuleFailed, podmanifest.ReasonExited, describeServeResult(e.serveErr).Error())
-		r.endOnDown(e)
+		r.announce(current, podmanifest.ModuleFailed, podmanifest.ReasonExited, msg)
+		r.endOnDown(current, state)
 	}()
 }
 

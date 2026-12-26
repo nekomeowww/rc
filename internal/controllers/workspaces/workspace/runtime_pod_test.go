@@ -5528,6 +5528,58 @@ func TestRuntimeRecovery(t *testing.T) {
 		}
 	})
 
+	// ROOT CAUSE:
+	//
+	// RuntimePodDiagnosis allows up to 8192 runes (for example, when a
+	// container exits with a long termination message), while reconcilex
+	// trims every condition message to 1024 runes ending in "...".
+	// RecoverTerminalRuntimePhase.Act checked strings.HasPrefix(recorded.Message,
+	// plan.Message), which is always false when plan.Message exceeds 1024
+	// runes, leaving the terminal Pod undeleted forever.
+	//
+	// RecoverTerminalRuntimePhase.Act now compares against the trimmed
+	// diagnosis that reconcilex persists, so recovery deletes the Pod on the
+	// next pass and creates a replacement.
+	t.Run("recovers a terminal runtime whose diagnosis exceeds the condition message limit", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newRuntimeRecoveryFixture(t)
+		ctx, kubeClient, wsObj, pod := fixture.ctx, fixture.client, fixture.workspace, fixture.pod
+		key := client.ObjectKeyFromObject(wsObj)
+
+		pod.Status.Phase = corev1.PodFailed
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{
+				Name: workspaceobj.RuntimeContainerName,
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{
+						Reason:   "Error",
+						ExitCode: 1,
+						Message:  strings.Repeat("x", 1500),
+					},
+				},
+			},
+		}
+		require.NoError(t, kubeClient.Status().Update(ctx, pod))
+
+		// Pass 1 records the trimmed RuntimeTerminal diagnosis and keeps the Pod.
+		fixture.reconcile(t)
+
+		runtimeReady := meta.FindStatusCondition(wsObj.Status.Conditions, workspacesv1alpha1.WorkspaceConditionRuntimeReady)
+		require.NotNil(t, runtimeReady)
+		require.Equal(t, workspacesv1alpha1.WorkspaceReasonRuntimeTerminal, runtimeReady.Reason)
+		require.True(t, strings.HasSuffix(runtimeReady.Message, "..."), "reconcilex trims the long diagnosis")
+		require.NoError(t, kubeClient.Get(ctx, key, new(corev1.Pod)), "persist the diagnosis before deleting the Pod")
+
+		// Pass 2 must recognize the trimmed diagnosis as persisted and delete the Pod.
+		fixture.reconcile(t)
+		require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, key, new(corev1.Pod))), "delete terminal runtime after recording its trimmed diagnosis")
+
+		// Pass 3 recreates the runtime Pod.
+		fixture.reconcile(t)
+		require.NoError(t, kubeClient.Get(ctx, key, new(corev1.Pod)), "recreate runtime Pod after deleting the terminal one")
+	})
+
 	t.Run("waits for mount cleanup and Pod deletion", func(t *testing.T) {
 		t.Parallel()
 

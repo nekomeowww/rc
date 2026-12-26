@@ -17,6 +17,7 @@ limitations under the License.
 package reconcilex_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -100,5 +101,26 @@ func TestNewObservationFromCondition(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "Starting", obs.Reason())
 		assert.Equal(t, "100% of the image is pulled", obs.Message(), "a message with a percent sign is not a format")
+	})
+}
+
+func TestTrimConditionMessage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps messages within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		exact := strings.Repeat("a", 1024)
+		assert.Equal(t, exact, reconcilex.TrimConditionMessage(exact))
+	})
+
+	t.Run("trims messages over the limit with ellipsis", func(t *testing.T) {
+		t.Parallel()
+
+		long := strings.Repeat("b", 1500)
+		trimmed := reconcilex.TrimConditionMessage(long)
+		assert.Len(t, []rune(trimmed), 1024)
+		assert.True(t, strings.HasSuffix(trimmed, "..."))
+		assert.Equal(t, strings.Repeat("b", 1021)+"...", trimmed)
 	})
 }

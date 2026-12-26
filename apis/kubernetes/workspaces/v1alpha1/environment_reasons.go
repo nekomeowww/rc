@@ -27,6 +27,10 @@ import (
 const (
 	// EnvironmentReasonBuilding means a build of the EnvSpec runs.
 	EnvironmentReasonBuilding = "Building"
+	// EnvironmentReasonBuildPodWaiting means the build Pod is waiting on a
+	// scheduling or container startup issue such as ImagePullBackOff or
+	// Unschedulable.
+	EnvironmentReasonBuildPodWaiting = "BuildPodWaiting"
 	// EnvironmentReasonBuildFailed means the latest build of the EnvSpec
 	// failed.
 	EnvironmentReasonBuildFailed = "BuildFailed"

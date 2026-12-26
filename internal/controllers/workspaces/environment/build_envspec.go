@@ -163,6 +163,10 @@ func (p *BuiltPhase) Act(pass *environmentPass) (reconcilex.Observation, error) 
 
 	env.Status.Build = build
 
+	if waiting := environmentbuild.PodWaitingMessage(pod); waiting != "" {
+		return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonBuildPodWaiting, "Build Pod %s is waiting: %s", pod.Name, waiting), nil
+	}
+
 	return reconcilex.Unhealthy(workspacesv1alpha1.EnvironmentReasonBuilding, "%s", workspaceobj.BuildingMessage(env, pod.Name)), nil
 }
 

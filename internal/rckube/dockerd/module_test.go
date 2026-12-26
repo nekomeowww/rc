@@ -140,6 +140,8 @@ type dockerPod struct {
 	config podmanifest.Docker
 	// cgroup replaces the cgroup files under the Pod root when not nil.
 	cgroup cgroupFS
+	// kmsg replaces /dev/kmsg operations under the Pod root when not nil.
+	kmsg kmsgFS
 }
 
 func newDockerPod(t *testing.T, mode runtimedef.DockerMode, lazy bool) *dockerPod {
@@ -188,8 +190,14 @@ func (p *dockerPod) runner(behavior string, opts ...module.RunnerOption) *module
 				MaxRestartBackoff: 50 * time.Millisecond,
 				Logger:            slog.New(slog.DiscardHandler),
 			})
-			if err == nil && p.cgroup != nil {
-				docker.cgroup = p.cgroup
+			if err == nil {
+				if p.cgroup != nil {
+					docker.cgroup = p.cgroup
+				}
+
+				if p.kmsg != nil {
+					docker.kmsg = p.kmsg
+				}
 			}
 
 			return docker, err

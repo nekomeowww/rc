@@ -110,8 +110,8 @@ type NewModuleParams struct {
 	RestartBackoff    time.Duration
 	MaxRestartBackoff time.Duration
 
-	// Logger receives what the cgroup nesting step did; nil means
-	// slog.Default().
+	// Logger receives what the cgroup nesting and /dev/kmsg preparation
+	// steps did; nil means slog.Default().
 	Logger *slog.Logger
 }
 
@@ -130,6 +130,9 @@ type Module struct {
 	// cgroup holds the cgroup files; Probe sets it from the Probe Host
 	// root when it is nil.
 	cgroup cgroupFS
+	// kmsg manages /dev/kmsg under the Pod root on Linux; Probe sets it
+	// from the Probe Host root when it is nil.
+	kmsg kmsgFS
 
 	listener net.Listener
 	// activate is closed by the first client connection in lazy mode.
@@ -184,7 +187,8 @@ func (m *Module) Name() module.Name { return ModuleName }
 
 // Probe confirms the decided Docker mode, and that the data root is mounted
 // on a block device when the Docker volume is in Block mode. It also takes
-// the cgroup files from the root of host, for the nesting step of Serve.
+// the cgroup and /dev/kmsg filesystem roots from host, for the preparation
+// steps of Serve.
 func (m *Module) Probe(ctx context.Context, host *module.Host) (module.Facts, error) {
 	claim, ok := module.ClaimForDockerMode(m.config.Mode)
 	if !ok {
@@ -193,6 +197,10 @@ func (m *Module) Probe(ctx context.Context, host *module.Host) (module.Facts, er
 
 	if m.cgroup == nil {
 		m.cgroup = newRootFS(host.Root())
+	}
+
+	if m.kmsg == nil {
+		m.kmsg = newKmsgFS(host.Root())
 	}
 
 	facts, err := module.ProbeClaims(ctx, host, module.NewProbes(), claim)
@@ -317,10 +325,11 @@ func (m *Module) daemonSocket() string {
 	return m.config.Socket
 }
 
-// superviseDaemon nests the cgroup, then starts dockerd and restarts it
-// whenever it exits.
+// superviseDaemon prepares the cgroup and /dev/kmsg, then starts dockerd
+// and restarts it whenever it exits.
 func (m *Module) superviseDaemon(ctx context.Context) error {
 	m.prepareCgroup()
+	m.prepareKmsg()
 
 	backoff := m.backoff
 	served := false

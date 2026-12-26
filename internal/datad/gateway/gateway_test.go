@@ -606,7 +606,7 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	require.NoError(t, resp1.Body.Close())
 	assert.Equal(t, http.StatusOK, resp1.StatusCode)
 
-	// 2. Unauthorized envd request -> 4xx
+	// 2. Unauthorized envd request -> auth_failed (separated from 4xx client errors)
 	req2, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodGet,
@@ -621,6 +621,21 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp2.Body)
 	require.NoError(t, resp2.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
+
+	// 3. Unknown workspace request -> 4xx
+	req3, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		srv.URL+"/namespaces/team-metrics/workspaces/missing/envd/health",
+		nil,
+	)
+	require.NoError(t, err)
+	resp3, err := http.DefaultClient.Do(req3)
+	require.NoError(t, err)
+
+	_, _ = io.Copy(io.Discard, resp3.Body)
+	require.NoError(t, resp3.Body.Close())
+	assert.Equal(t, http.StatusNotFound, resp3.StatusCode)
 
 	collected := collectGatewayMetrics(t, reader)
 
@@ -650,11 +665,21 @@ func TestHTTPGatewayMetrics(t *testing.T) {
 		t,
 		reqsM.Data.(metricdata.Sum[int64]).DataPoints,
 		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
-		metrics.AttrDatadStatus.String("4xx"),
+		metrics.AttrDatadStatus.String(metrics.RequestStatusAuthFailed),
 		metrics.AttrDatadRequestType.String("files"),
 	)
 	require.True(t, found)
 	assert.Equal(t, int64(1), envdUnauth.Value)
+
+	envdNotFound, found := findGWInt64DP(
+		t,
+		reqsM.Data.(metricdata.Sum[int64]).DataPoints,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolEnvd),
+		metrics.AttrDatadStatus.String("4xx"),
+		metrics.AttrDatadRequestType.String("health"),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), envdNotFound.Value)
 
 	// Upstream connect duration recorded for execd
 	connDurM := collected[metrics.MetricDatadConnectionDuration]

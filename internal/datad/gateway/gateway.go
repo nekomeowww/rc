@@ -342,7 +342,7 @@ func (s *Server) instrumentedProxy(
 		status = rec.status
 	}
 
-	s.metrics.RecordRequest(ctx, protocol, metrics.StatusClass(status), requestType, time.Since(start))
+	s.metrics.RecordRequest(ctx, protocol, metrics.HTTPRequestStatus(status), requestType, time.Since(start))
 
 	return resp, err
 }

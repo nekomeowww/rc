@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -75,6 +76,12 @@ const (
 	AuthMethodPassword  = "password"
 	AuthMethodNone      = "none"
 	AuthMethodUnknown   = "unknown"
+
+	RequestStatusOK          = "ok"
+	RequestStatusRejected    = "rejected"
+	RequestStatusError       = "error"
+	RequestStatusAuthFailed  = "auth_failed"
+	RequestStatusRateLimited = "rate_limited"
 )
 
 var (
@@ -208,16 +215,31 @@ func NewGatewayMetrics(meter metric.Meter) (*GatewayMetrics, error) {
 // ("2xx", "3xx", "4xx", "5xx", or "other").
 func StatusClass(code int) string {
 	switch {
-	case code >= 200 && code < 300:
+	case code >= http.StatusOK && code < http.StatusMultipleChoices:
 		return "2xx"
-	case code >= 300 && code < 400:
+	case code >= http.StatusMultipleChoices && code < http.StatusBadRequest:
 		return "3xx"
-	case code >= 400 && code < 500:
+	case code >= http.StatusBadRequest && code < http.StatusInternalServerError:
 		return "4xx"
-	case code >= 500 && code < 600:
+	case code >= http.StatusInternalServerError && code < http.StatusInternalServerError+100:
 		return "5xx"
 	default:
 		return "other"
+	}
+}
+
+// HTTPRequestStatus maps an HTTP response status code to a low-cardinality
+// rc.datad.status value, separating authentication failures (401) and rate
+// limits (429) from generic 4xx client errors so internet scan noise does not
+// distort application error rates.
+func HTTPRequestStatus(code int) string {
+	switch code {
+	case http.StatusUnauthorized:
+		return RequestStatusAuthFailed
+	case http.StatusTooManyRequests:
+		return RequestStatusRateLimited
+	default:
+		return StatusClass(code)
 	}
 }
 

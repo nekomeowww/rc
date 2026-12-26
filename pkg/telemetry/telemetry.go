@@ -253,6 +253,90 @@ func initTracerProvider(
 	), nil
 }
 
+var (
+	rpcDurationBuckets = []float64{
+		0.005,
+		0.01,
+		0.025,
+		0.05,
+		0.1,
+		0.25,
+		0.5,
+		1,
+		2.5,
+		5,
+		10,
+		30,
+	}
+
+	droppedHTTPBodySizeMetrics = []string{
+		"http.server.request.body.size",
+		"http.server.response.body.size",
+		"http.client.request.body.size",
+		"http.client.response.body.size",
+	}
+
+	httpServerDurationAllowedAttrs = attribute.NewAllowKeysFilter(
+		semconv.HTTPRequestMethodKey,
+		semconv.HTTPRouteKey,
+		semconv.HTTPResponseStatusCodeKey,
+		semconv.ErrorTypeKey,
+	)
+)
+
+// DefaultMetricViews returns OpenTelemetry MeterProvider views that bound
+// auto-instrumented HTTP and RPC metric cardinality:
+//   - drops unconsumed HTTP request/response body-size histograms;
+//   - bounds RPC client/server duration histograms to 12 explicit buckets;
+//   - strips protocol-version and URL-scheme labels from HTTP server duration
+//     histograms so scanner traffic does not fragment series by transport variant.
+func DefaultMetricViews() []sdkmetric.View {
+	views := make([]sdkmetric.View, 0, len(droppedHTTPBodySizeMetrics)+3)
+
+	for _, name := range droppedHTTPBodySizeMetrics {
+		views = append(views, sdkmetric.NewView(
+			sdkmetric.Instrument{Name: name},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}},
+		))
+	}
+
+	views = append(views,
+		sdkmetric.NewView(
+			sdkmetric.Instrument{
+				Name: "rpc.client.call.duration",
+				Kind: sdkmetric.InstrumentKindHistogram,
+			},
+			sdkmetric.Stream{
+				Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
+					Boundaries: rpcDurationBuckets,
+				},
+			},
+		),
+		sdkmetric.NewView(
+			sdkmetric.Instrument{
+				Name: "rpc.server.call.duration",
+				Kind: sdkmetric.InstrumentKindHistogram,
+			},
+			sdkmetric.Stream{
+				Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
+					Boundaries: rpcDurationBuckets,
+				},
+			},
+		),
+		sdkmetric.NewView(
+			sdkmetric.Instrument{
+				Name: "http.server.request.duration",
+				Kind: sdkmetric.InstrumentKindHistogram,
+			},
+			sdkmetric.Stream{
+				AttributeFilter: httpServerDurationAllowedAttrs,
+			},
+		),
+	)
+
+	return views
+}
+
 func initMeterProvider(
 	ctx context.Context,
 	res *resource.Resource,
@@ -269,5 +353,6 @@ func initMeterProvider(
 	return sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(reader),
+		sdkmetric.WithView(DefaultMetricViews()...),
 	), nil
 }

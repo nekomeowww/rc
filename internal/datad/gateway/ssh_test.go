@@ -600,6 +600,10 @@ func TestSSHGatewayMetrics(t *testing.T) {
 	sess, err := cli.NewSession()
 	require.NoError(t, err)
 
+	// Declined SSH channel request (upstream replies false, no transport error)
+	// must record status="rejected" instead of "error".
+	require.Error(t, sess.Setenv("LANG", "C"))
+
 	const inputPayload = "hello-ssh-metrics"
 
 	sess.Stdin = bytes.NewBufferString(inputPayload)
@@ -690,16 +694,36 @@ func TestSSHGatewayMetrics(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, int64(0), chanDP.Value)
 
-	// SSH exec request counted
+	// SSH exec request counted as ok, declined env request counted as rejected (not error)
+	reqDPs := collected[metrics.MetricDatadRequests].Data.(metricdata.Sum[int64]).DataPoints
 	execReqDP, found := findGWInt64DP(
 		t,
-		collected[metrics.MetricDatadRequests].Data.(metricdata.Sum[int64]).DataPoints,
+		reqDPs,
 		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
-		metrics.AttrDatadStatus.String("ok"),
+		metrics.AttrDatadStatus.String(metrics.RequestStatusOK),
 		metrics.AttrDatadRequestType.String("exec"),
 	)
 	require.True(t, found)
 	assert.Equal(t, int64(1), execReqDP.Value)
+
+	envRejectedDP, found := findGWInt64DP(
+		t,
+		reqDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadStatus.String(metrics.RequestStatusRejected),
+		metrics.AttrDatadRequestType.String("env"),
+	)
+	require.True(t, found)
+	assert.Equal(t, int64(1), envRejectedDP.Value)
+
+	_, hasEnvErr := findGWInt64DP(
+		t,
+		reqDPs,
+		metrics.AttrNetworkProtocolName.String(metrics.ProtocolSSH),
+		metrics.AttrDatadStatus.String(metrics.RequestStatusError),
+		metrics.AttrDatadRequestType.String("env"),
+	)
+	assert.False(t, hasEnvErr)
 
 	// IO bytes counted in both directions
 	ioDPs := collected[metrics.MetricDatadIO].Data.(metricdata.Sum[int64]).DataPoints

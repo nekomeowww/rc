@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,13 @@ import (
 	"github.com/nekomeowww/rc/internal/metrics"
 )
 
+const (
+	statusClass2xx = "2xx"
+	statusClass3xx = "3xx"
+	statusClass4xx = "4xx"
+	statusClass5xx = "5xx"
+)
+
 func TestStatusClass(t *testing.T) {
 	t.Parallel()
 
@@ -40,19 +48,40 @@ func TestStatusClass(t *testing.T) {
 		code int
 		want string
 	}{
-		{code: 101, want: "other"},
-		{code: 200, want: "2xx"},
-		{code: 204, want: "2xx"},
-		{code: 302, want: "3xx"},
-		{code: 401, want: "4xx"},
-		{code: 404, want: "4xx"},
-		{code: 502, want: "5xx"},
-		{code: 503, want: "5xx"},
-		{code: 600, want: "other"},
+		{code: http.StatusSwitchingProtocols, want: "other"},
+		{code: http.StatusOK, want: statusClass2xx},
+		{code: http.StatusNoContent, want: statusClass2xx},
+		{code: http.StatusFound, want: statusClass3xx},
+		{code: http.StatusUnauthorized, want: statusClass4xx},
+		{code: http.StatusNotFound, want: statusClass4xx},
+		{code: http.StatusBadGateway, want: statusClass5xx},
+		{code: http.StatusServiceUnavailable, want: statusClass5xx},
+		{code: http.StatusInternalServerError + 100, want: "other"},
 	}
 
 	for _, tc := range cases {
 		assert.Equal(t, tc.want, metrics.StatusClass(tc.code), "status code %d", tc.code)
+	}
+}
+
+func TestHTTPRequestStatus(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		code int
+		want string
+	}{
+		{code: http.StatusOK, want: statusClass2xx},
+		{code: http.StatusBadRequest, want: statusClass4xx},
+		{code: http.StatusUnauthorized, want: metrics.RequestStatusAuthFailed},
+		{code: http.StatusNotFound, want: statusClass4xx},
+		{code: http.StatusTooManyRequests, want: metrics.RequestStatusRateLimited},
+		{code: http.StatusBadGateway, want: statusClass5xx},
+		{code: http.StatusServiceUnavailable, want: statusClass5xx},
+	}
+
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, metrics.HTTPRequestStatus(tc.code), "status code %d", tc.code)
 	}
 }
 
@@ -85,7 +114,7 @@ func TestGatewayMetrics_RecordingAndCountingIO(t *testing.T) {
 			gm.AddActiveConnection(ctx, metrics.ProtocolSSH, -1)
 
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, 1)
-			gm.RecordRequest(ctx, metrics.ProtocolEnvd, metrics.StatusClass(200), "files", 25*time.Millisecond)
+			gm.RecordRequest(ctx, metrics.ProtocolEnvd, metrics.StatusClass(http.StatusOK), "files", 25*time.Millisecond)
 			gm.AddActiveConnection(ctx, metrics.ProtocolEnvd, -1)
 		})
 	}

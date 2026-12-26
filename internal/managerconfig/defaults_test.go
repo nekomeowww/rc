@@ -79,15 +79,79 @@ func TestDefaultsMerge(t *testing.T) {
 		assert.False(t, *disabled.Docker.Enabled)
 	})
 
+	t.Run("automountServiceAccountToken false overrides true, nil preserves, and rule overrides base", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			ruleKeepBase   = "keep-base"
+			ruleAllowToken = "allow-token"
+			nsTeamOps      = "team-ops"
+		)
+
+		cfg := DefaultsConfig{
+			Workspace: WorkspaceDefaults{
+				AutomountServiceAccountToken: new(false),
+			},
+			Rules: []DefaultRule{
+				{
+					Name:            ruleKeepBase,
+					MatchNamespaces: []string{globTeam},
+					Workspace: WorkspaceDefaults{
+						Image: "registry.example.com/team:1",
+					},
+				},
+				{
+					Name:            ruleAllowToken,
+					MatchNamespaces: []string{nsTeamOps},
+					Workspace: WorkspaceDefaults{
+						AutomountServiceAccountToken: new(true),
+					},
+				},
+				{
+					Name:            "deny-token-override",
+					MatchNamespaces: []string{nsTeamOps},
+					MatchLabels: map[string]string{
+						"security": "restricted",
+					},
+					Workspace: WorkspaceDefaults{
+						AutomountServiceAccountToken: new(false),
+					},
+				},
+			},
+		}
+
+		kept, matched := cfg.ResolveWorkspace(EvalContext{Namespace: "team-alpha"})
+		assert.Equal(t, []string{ruleKeepBase}, matched)
+		require.NotNil(t, kept.AutomountServiceAccountToken)
+		assert.False(t, *kept.AutomountServiceAccountToken)
+
+		enabled, matched := cfg.ResolveWorkspace(EvalContext{Namespace: nsTeamOps})
+		assert.Equal(t, []string{ruleKeepBase, ruleAllowToken}, matched)
+		require.NotNil(t, enabled.AutomountServiceAccountToken)
+		assert.True(t, *enabled.AutomountServiceAccountToken)
+
+		denied, matched := cfg.ResolveWorkspace(EvalContext{
+			Namespace: nsTeamOps,
+			Labels: map[string]string{
+				"security": "restricted",
+			},
+		})
+		assert.Equal(t, []string{ruleKeepBase, ruleAllowToken, "deny-token-override"}, matched)
+		require.NotNil(t, denied.AutomountServiceAccountToken)
+		assert.False(t, *denied.AutomountServiceAccountToken)
+	})
+
 	t.Run("mutating resolved defaults does not alias base or overlay pointers", func(t *testing.T) {
 		t.Parallel()
 
 		baseEnabled := true
 		ruleEnabled := false
+		baseAutomount := false
 
 		cfg := DefaultsConfig{
 			Workspace: WorkspaceDefaults{
-				Image: "registry.example.com/base:1",
+				Image:                        "registry.example.com/base:1",
+				AutomountServiceAccountToken: &baseAutomount,
 				Storage: &StorageDefaults{
 					StorageClassName: scFastSSD,
 					VolumeMode:       modeBlock,
@@ -122,11 +186,13 @@ func TestDefaultsMerge(t *testing.T) {
 		require.NotNil(t, ws.Storage)
 		require.NotNil(t, ws.Docker)
 		require.NotNil(t, ws.Docker.Enabled)
+		require.NotNil(t, ws.AutomountServiceAccountToken)
 		require.NotNil(t, ws.WarmPoolRef)
 
 		ws.Storage.StorageClassName = "mutated-sc"
 		ws.Storage.VolumeMode = modeFilesystem
 		*ws.Docker.Enabled = true
+		*ws.AutomountServiceAccountToken = true
 		ws.WarmPoolRef.Name = "mutated-pool"
 
 		env, _ := cfg.ResolveEnv(EvalContext{Namespace: testNSProd})
@@ -137,6 +203,7 @@ func TestDefaultsMerge(t *testing.T) {
 		assert.Equal(t, modeBlock, cfg.Workspace.Storage.VolumeMode)
 		assert.True(t, baseEnabled)
 		assert.False(t, ruleEnabled)
+		assert.False(t, baseAutomount)
 		assert.Equal(t, "pool-a", cfg.Workspace.WarmPoolRef.Name)
 		assert.Equal(t, "env-ssd", cfg.Env.Storage.StorageClassName)
 
@@ -144,6 +211,8 @@ func TestDefaultsMerge(t *testing.T) {
 		assert.Equal(t, scFastSSD, wsAgain.Storage.StorageClassName)
 		assert.Equal(t, modeBlock, wsAgain.Storage.VolumeMode)
 		assert.False(t, *wsAgain.Docker.Enabled)
+		require.NotNil(t, wsAgain.AutomountServiceAccountToken)
+		assert.False(t, *wsAgain.AutomountServiceAccountToken)
 		assert.Equal(t, "pool-a", wsAgain.WarmPoolRef.Name)
 	})
 
@@ -152,8 +221,9 @@ func TestDefaultsMerge(t *testing.T) {
 
 		base := DefaultsConfig{
 			Workspace: WorkspaceDefaults{
-				Image:            "registry.example.com/base:1",
-				RuntimeClassName: "kata",
+				Image:                        "registry.example.com/base:1",
+				RuntimeClassName:             "kata",
+				AutomountServiceAccountToken: new(false),
 				Storage: &StorageDefaults{
 					StorageClassName: scFastSSD,
 					VolumeMode:       modeBlock,
@@ -189,6 +259,8 @@ func TestDefaultsMerge(t *testing.T) {
 
 		assert.Equal(t, "registry.example.com/base:1", merged.Workspace.Image)
 		assert.Equal(t, testRuntimeClassGVisor, merged.Workspace.RuntimeClassName)
+		require.NotNil(t, merged.Workspace.AutomountServiceAccountToken)
+		assert.False(t, *merged.Workspace.AutomountServiceAccountToken)
 		require.NotNil(t, merged.Workspace.Storage)
 		assert.Equal(t, "ultra-ssd", merged.Workspace.Storage.StorageClassName)
 		assert.Equal(t, modeBlock, merged.Workspace.Storage.VolumeMode)

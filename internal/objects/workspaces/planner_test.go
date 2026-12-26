@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	"github.com/samber/lo"
@@ -179,6 +180,8 @@ func TestPlanWorkspaceServiceAccount(t *testing.T) {
 
 	linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
 	require.NoError(t, err)
+	windowsRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Windows})
+	require.NoError(t, err)
 	darwinRuntime, err := podspec.Resolve(podspec.Target{OS: podspec.Darwin})
 	require.NoError(t, err)
 	hypervRuntime, err := podspec.Resolve(podspec.Target{
@@ -191,31 +194,35 @@ func TestPlanWorkspaceServiceAccount(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	t.Run("defaults to rc-workspace with automount on linux", func(t *testing.T) {
+	t.Run("defaults to rc-workspace with automount on linux when unset", func(t *testing.T) {
 		t.Parallel()
 
-		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, linuxRuntime)
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, linuxRuntime, cfval.Field[bool]{})
 		assert.Equal(t, DefaultWorkspaceServiceAccount, sa)
 		assert.True(t, automount)
 	})
 
-	t.Run("defaults to disabled automount on darwin", func(t *testing.T) {
+	t.Run("defaults to rc-workspace with automount on native windows when unset", func(t *testing.T) {
 		t.Parallel()
 
-		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, darwinRuntime)
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, windowsRuntime, cfval.Field[bool]{})
+		assert.Equal(t, DefaultWorkspaceServiceAccount, sa)
+		assert.True(t, automount)
+	})
+
+	t.Run("honors cluster default false on linux and native windows", func(t *testing.T) {
+		t.Parallel()
+
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, linuxRuntime, cfval.Default(false))
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+
+		sa, automount = PlanServiceAccount(&workspacesv1alpha1.Workspace{}, windowsRuntime, cfval.Default(false))
 		assert.Empty(t, sa)
 		assert.False(t, automount)
 	})
 
-	t.Run("defaults to disabled automount on hyper-v vm", func(t *testing.T) {
-		t.Parallel()
-
-		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, hypervRuntime)
-		assert.Empty(t, sa)
-		assert.False(t, automount)
-	})
-
-	t.Run("honors explicit automount true on darwin with custom service account", func(t *testing.T) {
+	t.Run("explicit workspace true overrides cluster default false", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &workspacesv1alpha1.Workspace{
@@ -225,7 +232,64 @@ func TestPlanWorkspaceServiceAccount(t *testing.T) {
 			},
 		}
 
-		sa, automount := PlanServiceAccount(ws, darwinRuntime)
+		sa, automount := PlanServiceAccount(ws, linuxRuntime, cfval.Default(false))
+		assert.Equal(t, "custom-sa", sa)
+		assert.True(t, automount)
+	})
+
+	t.Run("explicit workspace false overrides cluster default true", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				AutomountServiceAccountToken: new(false),
+			},
+		}
+
+		sa, automount := PlanServiceAccount(ws, linuxRuntime, cfval.Default(true))
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+	})
+
+	t.Run("defaults to disabled automount on darwin even with cluster default true", func(t *testing.T) {
+		t.Parallel()
+
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, darwinRuntime, cfval.Field[bool]{})
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+
+		sa, automount = PlanServiceAccount(&workspacesv1alpha1.Workspace{}, darwinRuntime, cfval.Default(true))
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+	})
+
+	t.Run("defaults to disabled automount on hyper-v vm even with cluster default true", func(t *testing.T) {
+		t.Parallel()
+
+		sa, automount := PlanServiceAccount(&workspacesv1alpha1.Workspace{}, hypervRuntime, cfval.Field[bool]{})
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+
+		sa, automount = PlanServiceAccount(&workspacesv1alpha1.Workspace{}, hypervRuntime, cfval.Default(true))
+		assert.Empty(t, sa)
+		assert.False(t, automount)
+	})
+
+	t.Run("honors explicit automount true on darwin and hyper-v vm with custom service account", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				AutomountServiceAccountToken: new(true),
+				ServiceAccountName:           "custom-sa",
+			},
+		}
+
+		sa, automount := PlanServiceAccount(ws, darwinRuntime, cfval.Field[bool]{})
+		assert.Equal(t, "custom-sa", sa)
+		assert.True(t, automount)
+
+		sa, automount = PlanServiceAccount(ws, hypervRuntime, cfval.Field[bool]{})
 		assert.Equal(t, "custom-sa", sa)
 		assert.True(t, automount)
 	})

@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/cfval"
 )
 
@@ -288,4 +289,183 @@ func TestResolveDRA(t *testing.T) {
 	check.Equal("shared", cfg.ResolveDRA("  ").DeviceClassName)
 	check.Equal(" shared ", cfg.DRA.DeviceClassName)
 	check.Equal(DRADriverTypeHostDevice, GPUConfig{}.ResolveDRA("").DriverType)
+}
+
+func TestAutomountServiceAccountToken(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unset when omitted from cluster defaults and workspace spec", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+
+		view := store.Current().Resolved()
+		assert.False(t, view.ForWorkspace(new(workspacesv1alpha1.Workspace)).AutomountServiceAccountToken().IsSet())
+		assert.False(t, view.ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool)).AutomountServiceAccountToken().IsSet())
+
+		var nilHome *ResolvedHomeConfig
+		assert.False(t, nilHome.AutomountServiceAccountToken().IsSet())
+	})
+
+	t.Run("honors defaults, conditional rules, explicit overrides, and isolation", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			nsDev        = "dev"
+			labelEnabled = "true"
+			raw          = `
+defaults:
+  workspace:
+    automountServiceAccountToken: false
+  rules:
+    - name: ops-namespaces
+      matchNamespaces: ["ops-*"]
+      workspace:
+        automountServiceAccountToken: true
+    - name: cel-opt-in
+      when: '"rc.ayaka.io/allow-sa-token" in labels && labels["rc.ayaka.io/allow-sa-token"] == "true"'
+      workspace:
+        automountServiceAccountToken: true
+`
+		)
+
+		store, err := NewStore(ManagerConfig{}, []byte(raw), "1")
+		require.NoError(t, err)
+
+		view := store.Current().Resolved()
+
+		linuxWS := &workspacesv1alpha1.Workspace{}
+		linuxWS.Namespace = nsDev
+		linuxField := view.ForWorkspace(linuxWS).AutomountServiceAccountToken()
+		assert.True(t, linuxField.IsSet())
+		assert.False(t, linuxField.ToValue())
+		assert.Equal(t, cfval.SourceDefault, linuxField.Source())
+
+		winWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: corev1.Windows,
+			},
+		}
+		winWS.Namespace = nsDev
+		winField := view.ForWorkspace(winWS).AutomountServiceAccountToken()
+		assert.True(t, winField.IsSet())
+		assert.False(t, winField.ToValue())
+		assert.Equal(t, cfval.SourceDefault, winField.Source())
+
+		opsWS := &workspacesv1alpha1.Workspace{}
+		opsWS.Namespace = "ops-prod"
+		opsField := view.ForWorkspace(opsWS).AutomountServiceAccountToken()
+		assert.True(t, opsField.IsSet())
+		assert.True(t, opsField.ToValue())
+		assert.Equal(t, cfval.SourceDefault, opsField.Source())
+
+		celWS := &workspacesv1alpha1.Workspace{}
+		celWS.Namespace = nsDev
+		celWS.Labels = map[string]string{
+			"rc.ayaka.io/allow-sa-token": labelEnabled,
+		}
+		celField := view.ForWorkspace(celWS).AutomountServiceAccountToken()
+		assert.True(t, celField.IsSet())
+		assert.True(t, celField.ToValue())
+		assert.Equal(t, cfval.SourceDefault, celField.Source())
+
+		explicitVal := true
+		explicitWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				AutomountServiceAccountToken: &explicitVal,
+			},
+		}
+		explicitWS.Namespace = nsDev
+		resolvedExplicit := view.ForWorkspace(explicitWS)
+		explicitVal = false
+		explicitField := resolvedExplicit.AutomountServiceAccountToken()
+		assert.True(t, explicitField.IsExplicit())
+		assert.True(t, explicitField.ToValue())
+		assert.Equal(t, []cfval.Source{cfval.SourceDefault, cfval.SourceExplicit}, explicitField.Sources())
+
+		explicitFalseWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				AutomountServiceAccountToken: new(false),
+			},
+		}
+		explicitFalseWS.Namespace = "ops-prod"
+		explicitFalseField := view.ForWorkspace(explicitFalseWS).AutomountServiceAccountToken()
+		assert.True(t, explicitFalseField.IsExplicit())
+		assert.False(t, explicitFalseField.ToValue())
+		assert.Equal(t, []cfval.Source{cfval.SourceDefault, cfval.SourceExplicit}, explicitFalseField.Sources())
+	})
+
+	t.Run("gates cluster default off on darwin and hyper-v vm while honoring explicit spec", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{
+			Defaults: DefaultsConfig{
+				Workspace: WorkspaceDefaults{
+					AutomountServiceAccountToken: new(true),
+				},
+			},
+		}, nil, "")
+		require.NoError(t, err)
+
+		view := store.Current().Resolved()
+
+		darwinWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: podspec.Darwin,
+			},
+		}
+		assert.False(t, view.ForWorkspace(darwinWS).AutomountServiceAccountToken().IsSet())
+
+		darwinExplicitWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS:                           podspec.Darwin,
+				AutomountServiceAccountToken: new(true),
+			},
+		}
+		darwinExplicit := view.ForWorkspace(darwinExplicitWS).AutomountServiceAccountToken()
+		assert.True(t, darwinExplicit.IsExplicit())
+		assert.True(t, darwinExplicit.ToValue())
+		assert.Equal(t, []cfval.Source{cfval.SourceExplicit}, darwinExplicit.Sources())
+
+		hyperVWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: corev1.Windows,
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+			},
+		}
+		assert.False(t, view.ForWorkspace(hyperVWS).AutomountServiceAccountToken().IsSet())
+
+		hyperVExplicitWS := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: corev1.Windows,
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+				AutomountServiceAccountToken: new(true),
+			},
+		}
+		hyperVExplicit := view.ForWorkspace(hyperVExplicitWS).AutomountServiceAccountToken()
+		assert.True(t, hyperVExplicit.IsExplicit())
+		assert.True(t, hyperVExplicit.ToValue())
+		assert.Equal(t, []cfval.Source{cfval.SourceExplicit}, hyperVExplicit.Sources())
+	})
+
+	t.Run("changes runtime config hash on hot reload", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(ManagerConfig{}, nil, "")
+		require.NoError(t, err)
+
+		ws := new(workspacesv1alpha1.Workspace)
+		before := store.Current().Resolved().ForWorkspace(ws).Effective.RuntimeConfigHash()
+
+		_, err = store.ReloadFromYAML([]byte("defaults:\n  workspace:\n    automountServiceAccountToken: false\n"), "1")
+		require.NoError(t, err)
+
+		after := store.Current().Resolved().ForWorkspace(ws).Effective.RuntimeConfigHash()
+		assert.NotEqual(t, before, after)
+	})
 }

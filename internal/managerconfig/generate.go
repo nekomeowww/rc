@@ -81,6 +81,7 @@ func main() {
 					{To: "image", From: "Image"},
 					{To: "docker", From: "Docker"},
 					{To: "storage", From: "Storage"},
+					{To: "automountServiceAccountToken", From: "AutomountServiceAccountToken"},
 					{To: "os", From: "OS"},
 				},
 			},

@@ -63,6 +63,10 @@ data:
       #   coresCapacityKey: cores
     defaults:
       workspace:
+        # Set to false to disable Kubernetes ServiceAccount token automounting by
+        # default on Linux and Windows Workspaces (can be overridden per-cohort
+        # via defaults.rules or per-Workspace via spec.automountServiceAccountToken).
+        # automountServiceAccountToken: false
         storage:
           storageClassName: topolvm-thin
           volumeMode: Filesystem

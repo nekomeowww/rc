@@ -17,16 +17,20 @@ limitations under the License.
 package credentialctrl_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
@@ -111,6 +115,29 @@ func newFixture(t *testing.T, objs ...client.Object) *fixture {
 		r:      r,
 		key:    client.ObjectKeyFromObject(credential),
 	}
+}
+
+// reconcilerRejectingSecretPatch returns a Credential reconciler over the
+// fixture's objects whose Secret patches fail with err.
+func (f *fixture) reconcilerRejectingSecretPatch(err error) *credentialctrl.Reconciler {
+	f.t.Helper()
+
+	r, newErr := credentialctrl.New(reconcilex.NewKube(
+		interceptor.NewClient(f.client, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return err
+				}
+
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}),
+		reconcilex.WithLiveReader(f.client),
+		reconcilex.WithScheme(f.client.Scheme()),
+	), reconcilex.WithClock(clocktesting.NewFakePassiveClock(time.Now())))
+	require.NoError(f.t, newErr)
+
+	return r
 }
 
 func (f *fixture) reconcile() reconcile.Result {
@@ -228,6 +255,41 @@ func TestSecretsReady(t *testing.T) {
 		cond = f.condition(configsv1alpha1.CredentialConditionSecretsReady)
 		require.NotNil(t, cond)
 		assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	})
+
+	// ROOT CAUSE:
+	//
+	// The SecretsReady phase returned reconcilex.Fail when the cache label
+	// patch failed, for any error. A Secret that can never be labeled, such as
+	// one an admission policy protects, then failed every pass with backoff
+	// instead of reporting a lasting unhealthy condition.
+	//
+	// A Forbidden or Invalid patch is now an unhealthy SecretNotLabeled
+	// observation with a timed recheck; transient errors still fail the pass.
+	t.Run("reports a Secret it cannot label and rechecks it later", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixture(t, newSecret(nil, testSecretKey))
+		r := f.reconcilerRejectingSecretPatch(apierrors.NewForbidden(corev1.Resource("secrets"), testSecretName, errors.New("denied by admission policy")))
+
+		res, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: f.key})
+		require.NoError(t, err, "a lasting label rejection is an unhealthy observation, not a failed pass")
+		assert.Equal(t, secretsready.MissingSecretRecheck, res.RequeueAfter)
+
+		cond := f.condition(configsv1alpha1.CredentialConditionSecretsReady)
+		require.NotNil(t, cond)
+		assert.Equal(t, metav1.ConditionFalse, cond.Status)
+		assert.Equal(t, configsv1alpha1.CredentialReasonSecretNotLabeled, cond.Reason)
+	})
+
+	t.Run("fails the pass on a transient label patch error", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixture(t, newSecret(nil, testSecretKey))
+		r := f.reconcilerRejectingSecretPatch(apierrors.NewServiceUnavailable("API server is restarting"))
+
+		_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: f.key})
+		require.Error(t, err, "a transient error is retried with backoff")
 	})
 
 	t.Run("keeps a label value another consumer set", func(t *testing.T) {

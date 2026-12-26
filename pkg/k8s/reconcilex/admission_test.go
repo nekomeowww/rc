@@ -156,6 +156,33 @@ func TestAdmissionRetries(t *testing.T) {
 		assert.False(t, active)
 	})
 
+	t.Run("uses configured bounds and counts attempts until cleared", func(t *testing.T) {
+		t.Parallel()
+
+		clk := clocktesting.NewFakePassiveClock(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
+		retries := reconcilex.NewAdmissionRetries(
+			reconcilex.WithAdmissionRetryClock(clk),
+			reconcilex.WithAdmissionRetryBounds(30*time.Second, 90*time.Second),
+		)
+		key := "uid-1/push"
+
+		assert.Zero(t, retries.Attempts(key))
+		assert.Equal(t, 30*time.Second, retries.Record(key))
+		assert.Equal(t, time.Minute, retries.Record(key))
+		assert.Equal(t, 90*time.Second, retries.Record(key))
+		assert.Equal(t, 3, retries.Attempts(key))
+
+		retries.Clear(key)
+		assert.Zero(t, retries.Attempts(key))
+	})
+
+	t.Run("falls back to default bounds for non-positive values", func(t *testing.T) {
+		t.Parallel()
+
+		retries := reconcilex.NewAdmissionRetries(reconcilex.WithAdmissionRetryBounds(0, -1))
+		assert.Equal(t, 5*time.Second, retries.Record("key"))
+	})
+
 	t.Run("zero value and default constructor are usable concurrently", func(t *testing.T) {
 		t.Parallel()
 

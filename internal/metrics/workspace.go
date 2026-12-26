@@ -41,17 +41,17 @@ const (
 	MetricWorkspaceArchiveTransitions  = "rc.workspace.archive.transitions"
 	MetricWorkspaceArchiveDuration     = "rc.workspace.archive.duration"
 	MetricWorkspaceCPULimit            = "rc.workspace.resource.cpu.limit"
-	MetricWorkspaceCPURequest    = "rc.workspace.resource.cpu.request"
-	MetricWorkspaceMemoryLimit   = "rc.workspace.resource.memory.limit"
-	MetricWorkspaceMemoryRequest = "rc.workspace.resource.memory.request"
-	MetricWorkspaceStorageLimit  = "rc.workspace.resource.storage.limit"
-	MetricWorkspaceExecutionAct  = "rc.workspace.execution.active"
-	MetricWorkspaceMountCount    = "rc.workspace.mount.count"
-	MetricWorkspaceSecretCount   = "rc.workspace.secret.count"
-	MetricWorkspaceStarts        = "rc.workspace.starts"
-	MetricWorkspaceStartDuration = "rc.workspace.start.duration"
-	MetricWorkspaceSuspendDur    = "rc.workspace.suspend.duration"
-	MetricWorkspaceStateDuration = "rc.workspace.state.duration"
+	MetricWorkspaceCPURequest          = "rc.workspace.resource.cpu.request"
+	MetricWorkspaceMemoryLimit         = "rc.workspace.resource.memory.limit"
+	MetricWorkspaceMemoryRequest       = "rc.workspace.resource.memory.request"
+	MetricWorkspaceStorageLimit        = "rc.workspace.resource.storage.limit"
+	MetricWorkspaceExecutionAct        = "rc.workspace.execution.active"
+	MetricWorkspaceMountCount          = "rc.workspace.mount.count"
+	MetricWorkspaceSecretCount         = "rc.workspace.secret.count"
+	MetricWorkspaceStarts              = "rc.workspace.starts"
+	MetricWorkspaceStartDuration       = "rc.workspace.start.duration"
+	MetricWorkspaceSuspendDur          = "rc.workspace.suspend.duration"
+	MetricWorkspaceStateDuration       = "rc.workspace.state.duration"
 )
 
 // Attribute keys for Workspace telemetry.
@@ -62,13 +62,13 @@ const (
 	AttrWorkspaceArchiveState     = attribute.Key("rc.workspace.archive.state")
 	AttrWorkspaceArchiveOperation = attribute.Key("rc.workspace.archive.operation")
 	AttrWorkspaceMountType        = attribute.Key("rc.workspace.mount.type")
-	AttrWorkspaceMountReadOnly  = attribute.Key("rc.workspace.mount.read_only")
-	AttrWorkspaceSecretKind     = attribute.Key("rc.workspace.secret.kind")
-	AttrWorkspaceStartKind      = attribute.Key("rc.workspace.start.kind")
-	AttrWorkspaceOutcome        = attribute.Key("rc.workspace.outcome")
-	AttrWorkspaceSuspendTrigger = attribute.Key("rc.workspace.suspend.trigger")
-	AttrWorkspaceState          = attribute.Key("rc.workspace.state")
-	AttrErrorType               = attribute.Key("error.type")
+	AttrWorkspaceMountReadOnly    = attribute.Key("rc.workspace.mount.read_only")
+	AttrWorkspaceSecretKind       = attribute.Key("rc.workspace.secret.kind")
+	AttrWorkspaceStartKind        = attribute.Key("rc.workspace.start.kind")
+	AttrWorkspaceOutcome          = attribute.Key("rc.workspace.outcome")
+	AttrWorkspaceSuspendTrigger   = attribute.Key("rc.workspace.suspend.trigger")
+	AttrWorkspaceState            = attribute.Key("rc.workspace.state")
+	AttrErrorType                 = attribute.Key("error.type")
 )
 
 // Low-cardinality attribute values for Workspace telemetry.

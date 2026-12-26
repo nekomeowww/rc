@@ -349,7 +349,18 @@ func TestWorktreeCloneRecoversSourceAfterStatusWriteFailure(t *testing.T) {
 			require.NoError(t, c.Get(ctx, key, worktree))
 			ready := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 			require.NotNil(t, ready)
-			assert.Equal(t, "VolumeDeleted", ready.Reason)
+			// ROOT CAUSE:
+			//
+			// A missing recorded child was reported with the controller's own
+			// VolumeDeleted reason instead of the API reason VolumeClaimLost,
+			// which the storage design and rcctl doctor read.
+			//
+			// VolumeReady and Ready now report VolumeClaimLost.
+			assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost), ready.Reason)
+
+			volumeReady := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady)
+			require.NotNil(t, volumeReady)
+			assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonVolumeClaimLost), volumeReady.Reason)
 			assert.Equal(t, source.Name, worktree.Status.SourceVolumeClaimName)
 			assert.True(t, meta.IsStatusConditionFalse(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady))
 

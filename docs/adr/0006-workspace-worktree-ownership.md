@@ -158,7 +158,7 @@ Pods. A suspended spec reference that never acquired access does not hold an
 unused PVC forever. Only rc's finalizer is removed; Kubernetes/provisioner and
 other controllers' finalizers are preserved.
 
-After PVC absence, the live Worktree reports `VolumeDeleted` and keeps its fence.
+After PVC absence, the live Worktree reports `VolumeClaimLost` and keeps its fence.
 It does not silently clone a new checkout or delete the independent Worktree.
 An already-removed recorded PVC follows the same path. A replacement or foreign
 PVC is left untouched with `VolumeDeletionFenced`. Recovery requires explicitly

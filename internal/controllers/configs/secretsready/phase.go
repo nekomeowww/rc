@@ -24,6 +24,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -34,12 +35,15 @@ import (
 )
 
 // MissingSecretRecheck is how long a kind waits before it looks for a missing
-// Secret again with an uncached read.
+// Secret again with an uncached read, or tries again to label a Secret whose
+// label patch was refused.
 //
 // NOTICE: the manager may restrict its Secret cache to Secrets that carry
 // metadata.LabelSecretConsumer. A Secret created later without that label
 // then makes no watch event, so it is a system the controller cannot watch.
-// The recheck runs only while a referenced Secret is missing.
+// Neither does an RBAC or admission policy fix that would let the label
+// patch through. The recheck runs only while a referenced Secret is missing
+// or cannot be labeled.
 const MissingSecretRecheck = time.Minute
 
 // State is the pass state of a kind whose only phase is SecretsReady: the
@@ -125,7 +129,7 @@ func (p *Phase[T]) Act(state *State[T]) (reconcilex.Observation, error) {
 	for _, secret := range review.Unlabeled {
 		err := patchCacheLabel(state.Pass, secret)
 		if err != nil {
-			return reconcilex.Observation{}, reconcilex.Fail(configsv1alpha1.CredentialReasonSecretNotLabeled, err)
+			return labelFailure(state.Pass, secret.Name, err)
 		}
 
 		labeled = append(labeled, secret.Name)
@@ -149,7 +153,7 @@ func (p *Phase[T]) Act(state *State[T]) (reconcilex.Observation, error) {
 		case !configobj.HasCacheLabel(secret):
 			err := patchCacheLabel(state.Pass, secret)
 			if err != nil {
-				return reconcilex.Observation{}, reconcilex.Fail(configsv1alpha1.CredentialReasonSecretNotLabeled, err)
+				return labelFailure(state.Pass, secret.Name, err)
 			}
 
 			labeled = append(labeled, secret.Name)
@@ -169,6 +173,23 @@ func (p *Phase[T]) Act(state *State[T]) (reconcilex.Observation, error) {
 	}
 
 	return reconcilex.Observation{}, nil
+}
+
+// labelFailure maps a failed cache label patch of the Secret name. A refusal
+// that lasts (Forbidden, Invalid) is an unhealthy observation, not an error:
+// an error ends every pass with backoff for a Secret that may never be
+// labeled. Other errors are transient and end the pass.
+func labelFailure[T client.Object](p *reconcilex.Pass[T], name string, err error) (reconcilex.Observation, error) {
+	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+		return reconcilex.Observation{}, reconcilex.Fail(configsv1alpha1.CredentialReasonSecretNotLabeled, err)
+	}
+
+	// NOTICE: see MissingSecretRecheck. Neither a policy fix nor a change to
+	// the unlabeled Secret makes a watch event, so the label is retried at
+	// that deadline.
+	p.RequeueAt(p.Now().Add(MissingSecretRecheck))
+
+	return reconcilex.Unhealthy(configsv1alpha1.CredentialReasonSecretNotLabeled, "Could not add label %s to Secret %s: %s", metadata.LabelSecretConsumer, name, err.Error()), nil
 }
 
 // patchCacheLabel adds the cache label to a Secret this controller does not

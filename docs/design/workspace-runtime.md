@@ -1178,7 +1178,7 @@ the Worktree with an optimistic metadata patch. Cleanup closes that same gate
 and waits for admitted consumers before releasing storage protection. Direct
 Workspace API writes cannot grant runtime access to a deleting Worktree. Direct
 PVC deletion follows the same fence and cleanup path; after storage disappears,
-the live Worktree reports `VolumeDeleted` and never silently reclones data.
+the live Worktree reports `VolumeClaimLost` and never silently reclones data.
 
 See [the ownership decision](../adr/0006-workspace-worktree-ownership.md) for
 foreground GC ordering, the admission protocol, shared mounts, and migration details.

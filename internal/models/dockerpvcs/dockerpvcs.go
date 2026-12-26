@@ -139,14 +139,10 @@ func Create(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Work
 // DeleteEphemeralOf deletes all Workspace-owned ephemeral Docker PVCs (both
 // labeled claims and legacy adopted warm-pod claims). It reads the PVC cache:
 // a claim the cache has not seen yet is deleted by the pass its arrival
-// triggers. NotFound errors are ignored.
-//
-// REVIEW: the deletes have no UID precondition, so a claim replaced under the
-// same name between the cache read and the delete is deleted in its place.
-// Only the Workspace controller creates these claims, while the Workspace
-// runs, and every caller wants none left, so the risk is low today. Pass the
-// UID of the cached claim as a precondition before a caller needs to keep a
-// replacement.
+// triggers. Each delete carries the UID of the claim it read, so a claim
+// replaced under the same name after the read is kept: the replacement's
+// event triggers the pass that reads it. NotFound and UID conflicts are
+// ignored.
 func DeleteEphemeralOf(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) error {
 	claims := new(corev1.PersistentVolumeClaimList)
 
@@ -191,8 +187,8 @@ func DeleteEphemeralOf(ctx context.Context, kube client.Client, ws *workspacesv1
 			continue
 		}
 
-		err = kube.Delete(ctx, claim)
-		if err != nil && !apierrors.IsNotFound(err) {
+		err = kube.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 			return fmt.Errorf("delete ephemeral Docker PVC %s: %w", name, err)
 		}
 	}

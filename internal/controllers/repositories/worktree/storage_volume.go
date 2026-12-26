@@ -45,7 +45,6 @@ const (
 	reasonRepositoryNotReady   = "RepositoryNotReady"
 	reasonVolumeDeleting       = "VolumeDeleting"
 	reasonVolumeDeletionFenced = "VolumeDeletionFenced"
-	reasonVolumeDeleted        = "VolumeDeleted"
 )
 
 // VolumePhase owns VolumeReady: the child volume, cloned once from the

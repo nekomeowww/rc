@@ -40,6 +40,7 @@ Read each row from lowest to highest precedence. A layer that omits a leaf leave
 | Repository and Worktree runner | Manager runtime image at startup. Restart the manager to pick up changes. | [Controller registration](../../../cmd/rc-manager/main.go) |
 | Linux Workspace and WorkspaceWarmPool runner | Runtime image → Workspace defaults → matching conditional defaults in declaration order → rollout default → first matching rollout rule → explicit image | [Target tests](../../../internal/managerconfig/resolved_test.go) |
 | Workspace home volume mode | Filesystem → Workspace defaults and matching rules → rollout → explicit request | [Volume planning tests](../../../internal/controllers/workspaces/runtime_definition_test.go) |
+| Workspace ServiceAccount token automount | Runtime default (`true` on Linux/Windows, `false` on Darwin/Hyper-V VM) → Workspace defaults and matching rules (Linux and native Windows only) → explicit `spec.automountServiceAccountToken` | [Target tests](../../../internal/managerconfig/resolved_test.go) |
 | WorkspaceEnvironment storage | Environment defaults → matching Environment rules → explicit storage fields | [Default rules](../../../internal/managerconfig/defaults_test.go) |
 | Device and DeviceWarmPool storage | Built-in capacity of 10Gi → DeviceDefinition defaults → supported request fields | [Device resolution](../../../internal/managerconfig/device.go) and [tests](../../../internal/controllers/devices/config_test.go) |
 | Device Pod requirements | DeviceDefinition Pod defaults → Device Pod override, joined with the one RuntimeDefinition that applies over its RuntimeClass preset; a field set differently on both sides is a conflict | [Device runtime goldens](../../../internal/objects/devices/testdata/runtime/) |
@@ -212,7 +213,7 @@ Configures S3/object-store archiving of suspended Workspace home PVCs (so node-l
 
 Declares resource-shaped cluster defaults applied when fields are omitted on a `Workspace` or `WorkspaceEnvironment`, plus ordered conditional `rules` that overlay defaults for matching cohorts:
 
-- `defaults.workspace`: `image`, `runtimeClassName`, `storage.storageClassName`, `storage.volumeMode` (`Filesystem` | `Block`), `docker.enabled` (requires `docker.runtimeClass` or `docker.allowUnsafeDefaultRuntime`), `warmPoolRef.name`.
+- `defaults.workspace`: `image`, `runtimeClassName`, `automountServiceAccountToken` (applies to Linux and native Windows Workspaces; Darwin and Hyper-V VM runtimes stay `false` unless explicitly set on the Workspace), `storage.storageClassName`, `storage.volumeMode` (`Filesystem` | `Block`), `docker.enabled` (requires `docker.runtimeClass` or `docker.allowUnsafeDefaultRuntime`), `warmPoolRef.name`.
 - `defaults.env`: `storage.storageClassName`, `storage.volumeMode`.
 - `defaults.rules[]`: embeds the shared rule matcher (`name`, `matchNamespaces`, `matchRuntimeClasses`, `matchLabels`, `matchAnnotations`, `when`, `percentage`, `bucketBy`) plus `workspace` and/or `env` overlays. All matching rules merge in order.
 

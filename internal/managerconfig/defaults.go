@@ -187,11 +187,12 @@ type DefaultsConfig struct {
 // WorkspaceDefaults mirrors the subset of WorkspaceSpec fields that can be
 // defaulted at the cluster level when omitted on a Workspace CR.
 type WorkspaceDefaults struct {
-	Image            string                 `json:"image,omitempty"`
-	RuntimeClassName string                 `json:"runtimeClassName,omitempty"`
-	Storage          *StorageDefaults       `json:"storage,omitempty"`
-	Docker           *DockerDefaults        `json:"docker,omitempty"`
-	WarmPoolRef      *LocalReferenceDefault `json:"warmPoolRef,omitempty"`
+	Image                        string                 `json:"image,omitempty"`
+	RuntimeClassName             string                 `json:"runtimeClassName,omitempty"`
+	AutomountServiceAccountToken *bool                  `json:"automountServiceAccountToken,omitempty"`
+	Storage                      *StorageDefaults       `json:"storage,omitempty"`
+	Docker                       *DockerDefaults        `json:"docker,omitempty"`
+	WarmPoolRef                  *LocalReferenceDefault `json:"warmPoolRef,omitempty"`
 }
 
 // EnvDefaults mirrors the subset of WorkspaceEnvironmentSpec fields that can

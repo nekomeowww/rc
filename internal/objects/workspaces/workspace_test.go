@@ -153,7 +153,7 @@ func buildTestRuntimePod(t *testing.T, managerConfigYAML string, workspace *work
 	require.NoError(t, resolved.ResolveRuntime(workspace, nil, nil, false))
 
 	resolved.HomeClaimName = volumeclaim.Name(volumeclaim.WorkspaceHome, workspace.Name, 0)
-	resolved.ServiceAccount, resolved.AutomountSAToken = PlanServiceAccount(workspace, resolved.Runtime)
+	resolved.ServiceAccount, resolved.AutomountSAToken = PlanServiceAccount(workspace, resolved.Runtime, resolved.ManagerConfig.AutomountServiceAccountToken())
 
 	pod, err := BuildRuntimePod(workspace, resolved)
 	require.NoError(t, err)

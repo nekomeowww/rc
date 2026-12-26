@@ -174,7 +174,11 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Reader
 		return err
 	}
 
-	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(raw, resolved.Runtime)
+	resolved.ServiceAccount, resolved.AutomountSAToken = workspaceobj.PlanServiceAccount(
+		raw,
+		resolved.Runtime,
+		resolved.ManagerConfig.AutomountServiceAccountToken(),
+	)
 
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/nekomeowww/rc/pkg/cfval"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	corev1 "k8s.io/api/core/v1"
@@ -273,14 +274,25 @@ func PlanMountPath(mount workspacesv1alpha1.WorkspaceMount) (string, error) {
 }
 
 // PlanServiceAccount resolves the runtime ServiceAccount and token
-// automount flag from the Workspace spec and target runtime capabilities.
-func PlanServiceAccount(workspace *workspacesv1alpha1.Workspace, runtime podspec.Runtime) (string, bool) {
-	automount := runtimeCapabilities(runtime).DefaultAutomountSAToken
-	if workspace.Spec.AutomountServiceAccountToken != nil {
-		automount = *workspace.Spec.AutomountServiceAccountToken
-	}
-
-	if !automount {
+// automount flag from the Workspace spec, resolved manager configuration,
+// and target runtime capabilities.
+//
+// Precedence: explicit workspace.spec.automountServiceAccountToken >
+// manager defaults (defaults.rules > defaults.workspace, only on runtimes
+// whose default supports ServiceAccount token automounting) > runtime
+// built-in default.
+func PlanServiceAccount(
+	workspace *workspacesv1alpha1.Workspace,
+	runtime podspec.Runtime,
+	automount cfval.Field[bool],
+) (string, bool) {
+	caps := runtimeCapabilities(runtime)
+	effective := cfval.Coalesce(
+		cfval.FromPtr(workspace.Spec.AutomountServiceAccountToken, cfval.SourceExplicit),
+		automount.When(automount.IsExplicit() || caps.DefaultAutomountSAToken),
+		cfval.Of(caps.DefaultAutomountSAToken, cfval.SourceBuiltin),
+	)
+	if !effective.ToValue() {
 		return "", false
 	}
 

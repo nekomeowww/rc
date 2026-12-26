@@ -26,6 +26,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/version"
 	"github.com/nekomeowww/rc/pkg/cfval"
 )
@@ -40,14 +41,15 @@ func (s *Snapshot) Resolved() ResolvedConfig { return ResolvedConfig{snapshot: s
 // Effective and Rollouts belong to this target and are read-only.
 type ResolvedHomeConfig struct {
 	// HotMountImage uses the manager runner even when the Workspace specifies a custom image.
-	HotMountImage string
-	Effective     ManagerConfig
-	Rollouts      ResolvedRollouts
-	context       EvalContext
-	storage       resolvedStorage
-	runtimeClass  cfval.Field[string]
-	docker        cfval.Field[bool]
-	runner        cfval.Field[string]
+	HotMountImage                string
+	Effective                    ManagerConfig
+	Rollouts                     ResolvedRollouts
+	context                      EvalContext
+	storage                      resolvedStorage
+	runtimeClass                 cfval.Field[string]
+	docker                       cfval.Field[bool]
+	automountServiceAccountToken cfval.Field[bool]
+	runner                       cfval.Field[string]
 }
 
 // HomeStorageClass returns the selected home storage class.
@@ -82,6 +84,16 @@ func (c *ResolvedHomeConfig) RuntimeClassName() cfval.Field[string] { return c.r
 
 // DockerEnabled reports whether the target requests Docker.
 func (c *ResolvedHomeConfig) DockerEnabled() cfval.Field[bool] { return c.docker }
+
+// AutomountServiceAccountToken returns the resolved ServiceAccount token
+// automount policy before applying runtime built-in defaults.
+func (c *ResolvedHomeConfig) AutomountServiceAccountToken() cfval.Field[bool] {
+	if c == nil {
+		return cfval.Field[bool]{}
+	}
+
+	return c.automountServiceAccountToken
+}
 
 // RunnerImage returns the desired image before applying any revision pin.
 func (c *ResolvedHomeConfig) RunnerImage() cfval.Field[string] { return c.runner }
@@ -121,12 +133,14 @@ func targetContext(meta metav1.ObjectMeta) EvalContext {
 }
 
 type homeTarget struct {
-	ctx          EvalContext
-	runtimeClass *string
-	docker       *workspacesv1alpha1.WorkspaceDockerSpec
-	storage      *workspacesv1alpha1.PersistentStorageSpec
-	image        string
-	os           corev1.OSName
+	ctx                          EvalContext
+	runtimeClass                 *string
+	docker                       *workspacesv1alpha1.WorkspaceDockerSpec
+	storage                      *workspacesv1alpha1.PersistentStorageSpec
+	automountServiceAccountToken *bool
+	image                        string
+	os                           corev1.OSName
+	hyperVVM                     bool
 }
 
 // ForWorkspace resolves defaults and rollouts for a loaded Workspace.
@@ -137,6 +151,7 @@ func (c ResolvedConfig) ForWorkspace(ws *workspacesv1alpha1.Workspace) *Resolved
 
 	target := projectWorkspace(&ws.Spec)
 	target.ctx = ctx
+	target.hyperVVM = podspec.IsHyperVVMPlacement(ws.Spec.OS, ws.Spec.NodeSelector, ws.Spec.Tolerations)
 
 	return c.resolveHome(target)
 }
@@ -217,15 +232,26 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 
 	runner := cfg.Runtime.ResolveRunnerImage(target.os, rollouts.RunnerImage)
 
+	// Cluster defaults for ServiceAccount token automount apply to Linux and
+	// native Windows targets. Darwin and Hyper-V VM runtimes do not support
+	// Kubernetes ServiceAccount token mounting by default, so cluster defaults
+	// are ignored there while explicit Workspace specs still win.
+	supportsDefaultAutomount := target.os != podspec.Darwin && !target.hyperVVM
+	automountSAToken := cfval.Coalesce(
+		cfval.FromPtr(target.automountServiceAccountToken, cfval.SourceExplicit),
+		cfval.FromPtr(defaults.AutomountServiceAccountToken, cfval.SourceDefault).When(supportsDefaultAutomount),
+	)
+
 	return &ResolvedHomeConfig{
-		Effective:     effective,
-		HotMountImage: effective.Runtime.RunnerImage,
-		context:       target.ctx,
-		Rollouts:      rollouts,
-		runtimeClass:  class,
-		docker:        docker,
-		storage:       resolveStorage(target.storage, ptr.Deref(defaults.Storage, StorageDefaults{}), rollouts.HomeVolumeMode),
-		runner:        cfval.Explicit(target.image).When(target.image != "").Or(runner),
+		Effective:                    effective,
+		HotMountImage:                effective.Runtime.RunnerImage,
+		context:                      target.ctx,
+		Rollouts:                     rollouts,
+		runtimeClass:                 class,
+		docker:                       docker,
+		automountServiceAccountToken: automountSAToken,
+		storage:                      resolveStorage(target.storage, ptr.Deref(defaults.Storage, StorageDefaults{}), rollouts.HomeVolumeMode),
+		runner:                       cfval.Explicit(target.image).When(target.image != "").Or(runner),
 	}
 }
 

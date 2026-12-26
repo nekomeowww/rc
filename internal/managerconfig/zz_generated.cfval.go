@@ -561,32 +561,38 @@ func cloneLocalReferenceDefault(in LocalReferenceDefault) LocalReferenceDefault 
 }
 
 var fieldsWorkspaceDefaults = struct {
-	Image            cfv.Field[WorkspaceDefaults, string]
-	RuntimeClassName cfv.Field[WorkspaceDefaults, string]
-	Storage          cfv.Field[WorkspaceDefaults, StorageDefaults]
-	Docker           cfv.Field[WorkspaceDefaults, DockerDefaults]
-	WarmPoolRef      cfv.Field[WorkspaceDefaults, LocalReferenceDefault]
+	Image                        cfv.Field[WorkspaceDefaults, string]
+	RuntimeClassName             cfv.Field[WorkspaceDefaults, string]
+	AutomountServiceAccountToken cfv.Field[WorkspaceDefaults, bool]
+	Storage                      cfv.Field[WorkspaceDefaults, StorageDefaults]
+	Docker                       cfv.Field[WorkspaceDefaults, DockerDefaults]
+	WarmPoolRef                  cfv.Field[WorkspaceDefaults, LocalReferenceDefault]
 }{
-	Image:            cfvalutils.NonEmpty("image", func(c WorkspaceDefaults) string { return c.Image }),
-	RuntimeClassName: cfvalutils.NonEmpty("runtimeClassName", func(c WorkspaceDefaults) string { return c.RuntimeClassName }),
-	Storage:          cfvalutils.Optional("storage", func(c WorkspaceDefaults) *StorageDefaults { return c.Storage }),
-	Docker:           cfvalutils.Optional("docker", func(c WorkspaceDefaults) *DockerDefaults { return c.Docker }),
-	WarmPoolRef:      cfvalutils.Optional("warmPoolRef", func(c WorkspaceDefaults) *LocalReferenceDefault { return c.WarmPoolRef }),
+	Image:                        cfvalutils.NonEmpty("image", func(c WorkspaceDefaults) string { return c.Image }),
+	RuntimeClassName:             cfvalutils.NonEmpty("runtimeClassName", func(c WorkspaceDefaults) string { return c.RuntimeClassName }),
+	AutomountServiceAccountToken: cfvalutils.Optional("automountServiceAccountToken", func(c WorkspaceDefaults) *bool { return c.AutomountServiceAccountToken }),
+	Storage:                      cfvalutils.Optional("storage", func(c WorkspaceDefaults) *StorageDefaults { return c.Storage }),
+	Docker:                       cfvalutils.Optional("docker", func(c WorkspaceDefaults) *DockerDefaults { return c.Docker }),
+	WarmPoolRef:                  cfvalutils.Optional("warmPoolRef", func(c WorkspaceDefaults) *LocalReferenceDefault { return c.WarmPoolRef }),
 }
 
 func resolveWorkspaceDefaults[S any](layers cfval.Resolver[S, WorkspaceDefaults]) WorkspaceDefaults {
 	fields := &fieldsWorkspaceDefaults
 	return WorkspaceDefaults{
-		Image:            layers.Resolve(fields.Image).ToValue(),
-		RuntimeClassName: layers.Resolve(fields.RuntimeClassName).ToValue(),
-		Storage:          cfval.ResolveOptional(layers.Section(fields.Storage), resolveStorageDefaults),
-		Docker:           cfval.ResolveOptional(layers.Section(fields.Docker), resolveDockerDefaults),
-		WarmPoolRef:      cfval.ResolveOptional(layers.Section(fields.WarmPoolRef), resolveLocalReferenceDefault),
+		Image:                        layers.Resolve(fields.Image).ToValue(),
+		RuntimeClassName:             layers.Resolve(fields.RuntimeClassName).ToValue(),
+		AutomountServiceAccountToken: layers.Resolve(fields.AutomountServiceAccountToken).ToPtr(),
+		Storage:                      cfval.ResolveOptional(layers.Section(fields.Storage), resolveStorageDefaults),
+		Docker:                       cfval.ResolveOptional(layers.Section(fields.Docker), resolveDockerDefaults),
+		WarmPoolRef:                  cfval.ResolveOptional(layers.Section(fields.WarmPoolRef), resolveLocalReferenceDefault),
 	}
 }
 
 func cloneWorkspaceDefaults(in WorkspaceDefaults) WorkspaceDefaults {
 	out := in
+	if in.AutomountServiceAccountToken != nil {
+		out.AutomountServiceAccountToken = new(*in.AutomountServiceAccountToken)
+	}
 	if in.Storage != nil {
 		out.Storage = new(cloneStorageDefaults(*in.Storage))
 	}
@@ -758,6 +764,7 @@ func projectWorkspace(src *workspacesv1alpha1.WorkspaceSpec) homeTarget {
 	out.image = src.Image
 	out.docker = src.Docker
 	out.storage = src.Storage
+	out.automountServiceAccountToken = src.AutomountServiceAccountToken
 	out.os = src.OS
 	return out
 }

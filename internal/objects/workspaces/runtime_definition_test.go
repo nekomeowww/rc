@@ -641,7 +641,7 @@ func resolveRuntimeGoldenCase(t *testing.T, dir string) (*runtimeGoldenPlan, *co
 	rtPlan := resolved.RuntimeDef
 	resolved.HomeClaimName = volumeclaim.Name(volumeclaim.WorkspaceHome, ws.Name, 0)
 	resolved.HomeBlockVolume = rtPlan.HomeVolume.Effective == corev1.PersistentVolumeBlock
-	resolved.ServiceAccount, resolved.AutomountSAToken = PlanServiceAccount(ws, resolved.Runtime)
+	resolved.ServiceAccount, resolved.AutomountSAToken = PlanServiceAccount(ws, resolved.Runtime, cfg.AutomountServiceAccountToken())
 
 	if cfg.DockerEnabled().ToValue() {
 		defaultSize := cfg.Docker.DefaultStorage.DeepCopy()

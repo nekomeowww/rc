@@ -120,6 +120,13 @@ managerConfig:
       #   driverType: HostDevice  # HostDevice | VFIO
       #   memoryCapacityKey: memory
       #   coresCapacityKey: cores
+    # Cluster-level Workspace and WorkspaceEnvironment defaults (plus optional
+    # conditional rules). When unset, Linux and native Windows Workspaces default
+    # to automountServiceAccountToken: true, while Darwin and Hyper-V VM runtimes
+    # default to false.
+    # defaults:
+    #   workspace:
+    #     automountServiceAccountToken: false
 
 # Optional cluster-scoped RuntimeDefinition CRs (configs.rc.ayaka.io/v1alpha1)
 # rendered by the chart to overlay RuntimeClass capabilities and Pod scheduling.

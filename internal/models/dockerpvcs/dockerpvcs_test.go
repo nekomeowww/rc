@@ -202,6 +202,37 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		assert.True(t, dockerpvcs.IsOwnedBy(stored, ws))
 		assert.False(t, dockerpvcs.IsBound(stored))
 	})
+
+	// ROOT CAUSE:
+	//
+	// findAdoptedWarm ignored errors from reader.List and fell through to the
+	// legacy name lookup, returning (nil, nil) when no legacy claim existed.
+	// Callers then treated a transient list failure as "no adopted warm Docker
+	// PVC" and created a duplicate ephemeral Docker PVC.
+	//
+	// findAdoptedWarm now returns the list error instead of swallowing it.
+	t.Run("returns list errors when finding an adopted warm Docker PVC", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		ws.Status.PodName = ""
+
+		listErr := errors.New("apiserver unavailable")
+		base := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(ws).Build()
+		cl := interceptor.NewClient(base, interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return listErr
+			},
+		})
+
+		found, err := dockerpvcs.FindAdoptedWarmLiveOf(context.Background(), cl, ws)
+		require.ErrorIs(t, err, listErr)
+		assert.Nil(t, found)
+
+		found, err = dockerpvcs.FindAdoptedWarmOf(context.Background(), cl, ws)
+		require.ErrorIs(t, err, listErr)
+		assert.Nil(t, found)
+	})
 }
 
 func TestGettersOnNil(t *testing.T) {

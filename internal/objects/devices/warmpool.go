@@ -21,7 +21,23 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 )
+
+// EligibleForWarmPool reports whether dev may claim a replica of its
+// DeviceWarmPool.
+//
+// NOTICE: spec §4.4 invariant: a Device that resumes an existing PVC or sets
+// resourceClaims, sidecars, or pod bypasses DeviceWarmPool, because a warm
+// replica was built without them.
+func EligibleForWarmPool(dev *devicesv1alpha1.Device) bool {
+	return dev.Spec.WarmPoolName != "" &&
+		dev.Status.StateVolumeClaimName == "" &&
+		len(dev.Spec.ResourceClaims) == 0 &&
+		len(dev.Spec.Sidecars) == 0 &&
+		dev.Spec.Pod == nil
+}
 
 func HasWarmPoolProvenance(pod *corev1.Pod) bool {
 	if pod == nil {

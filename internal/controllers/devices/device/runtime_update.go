@@ -90,7 +90,7 @@ func (p *OutdatedPhase) Act(run *pass) (reconcilex.Observation, error) {
 	if run.plan == nil ||
 		run.pod == nil ||
 		run.plan.Resolution.Action != runtimedefinition.ActionReplaceWhenIdle ||
-		desiredState(dev) != devicesv1alpha1.DeviceDesiredStateRunning ||
+		deviceobj.DesiredState(dev) != devicesv1alpha1.DeviceDesiredStateRunning ||
 		dev.Status.Phase != devicesv1alpha1.DevicePhaseRunning ||
 		run.guest == nil ||
 		run.guest.GetActiveStreams() > 0 {

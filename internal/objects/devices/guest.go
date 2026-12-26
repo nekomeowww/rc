@@ -20,7 +20,19 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	devicesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/devices/v1alpha1"
 )
+
+// DesiredState returns the desired state of dev, which is Running when the
+// spec leaves it empty.
+func DesiredState(dev *devicesv1alpha1.Device) devicesv1alpha1.DeviceDesiredState {
+	if dev.Spec.DesiredState == "" {
+		return devicesv1alpha1.DeviceDesiredStateRunning
+	}
+
+	return dev.Spec.DesiredState
+}
 
 // NOTICE: reconcilex caps condition messages at 1024 runes and keeps their
 // head. A guest failure puts its cause at the end of a long log, so the

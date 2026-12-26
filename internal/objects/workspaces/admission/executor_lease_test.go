@@ -18,16 +18,20 @@ package admission_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	workspacesmodel "github.com/nekomeowww/rc/internal/objects/workspaces/admission"
@@ -133,6 +137,74 @@ func TestAcquireExecutorLeaseIncarnation(t *testing.T) {
 	assert.False(t, admitted, "maximum run cannot be extended by an Actor")
 }
 
+// ROOT CAUSE:
+//
+// AcquireExecutorLease mutated its captured until parameter inside the
+// retry.RetryOnConflict closure when clamping against MaxRunDuration or an
+// existing lease. When the first Patch conflicted because the Workspace's
+// MaxRunDuration was concurrently extended or removed, the retry reused the
+// stale clamped until from the first attempt and permanently truncated the
+// persisted lease deadline.
+//
+// Each retry attempt now computes its effective deadline from the original
+// until argument.
+func TestAcquireExecutorLeaseConflictRetry(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:      "executor",
+		Namespace: "tenant",
+		UID:       "workspace-uid",
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			MaxRunDuration: &metav1.Duration{Duration: 5 * time.Minute},
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			RunningSince: &metav1.Time{Time: now},
+		},
+	}
+	actor := &workspacesv1alpha1.Actor{
+		Name:      "actor",
+		Namespace: workspace.Namespace,
+		UID:       "actor-uid",
+	}
+
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, actor).Build()
+	conflicted := false
+	kube := interceptor.NewClient(base, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if !conflicted {
+				conflicted = true
+
+				var latest workspacesv1alpha1.Workspace
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(workspace), &latest))
+				latest.Spec.MaxRunDuration = nil
+				require.NoError(t, c.Update(ctx, &latest))
+
+				return apierrors.NewConflict(schema.GroupResource{Group: workspacesv1alpha1.GroupVersion.Group, Resource: "workspaces"}, workspace.Name, errors.New("modified"))
+			}
+
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	until := now.Add(time.Hour)
+	admitted, err := workspacesmodel.AcquireExecutorLease(ctx, kube, kube, workspace, actor, now, until)
+	require.NoError(t, err)
+	require.True(t, admitted)
+	require.True(t, conflicted)
+
+	// Past the stale 5-minute MaxRunDuration that was cleared before retry,
+	// renewing the lease must still be admitted up to the original 1-hour until.
+	admitted, err = workspacesmodel.AcquireExecutorLease(ctx, base, base, workspace, actor, now.Add(10*time.Minute), until)
+	require.NoError(t, err)
+	assert.True(t, admitted, "a conflict retry must not persist the stale MaxRunDuration clamp")
+}
+
 func TestExecutorLeaseRenewAt(t *testing.T) {
 	t.Parallel()
 
@@ -147,7 +219,7 @@ func TestExecutorLeaseRenewAt(t *testing.T) {
 	t.Run("reports no lease before the first admission", func(t *testing.T) {
 		t.Parallel()
 
-		_, held := workspacesmodel.ExecutorLeaseRenewAt(workspace, actor.UID)
+		_, held := workspacesmodel.ExecutorLeaseRenewAt(workspace, actor.UID, now)
 		assert.False(t, held)
 	})
 
@@ -160,13 +232,41 @@ func TestExecutorLeaseRenewAt(t *testing.T) {
 		require.True(t, admitted)
 		require.NoError(t, kube.Get(context.Background(), client.ObjectKeyFromObject(leased), leased))
 
-		renewAt, held := workspacesmodel.ExecutorLeaseRenewAt(leased, actor.UID)
+		renewAt, held := workspacesmodel.ExecutorLeaseRenewAt(leased, actor.UID, now)
 		require.True(t, held)
 		assert.True(t, now.Add(workspacesmodel.LeaseDuration/2).Equal(renewAt), "renew at %s", renewAt)
 
 		other := leased.DeepCopy()
 		other.UID = "other-workspace-uid"
-		_, held = workspacesmodel.ExecutorLeaseRenewAt(other, actor.UID)
+		_, held = workspacesmodel.ExecutorLeaseRenewAt(other, actor.UID, now)
 		assert.False(t, held, "a replacement Workspace does not inherit the lease")
+	})
+
+	t.Run("is due immediately when a long lease extends past LeaseDuration", func(t *testing.T) {
+		t.Parallel()
+
+		longWorkspace := workspace.DeepCopy()
+		longWorkspace.Name = "long-leased-executor"
+		longWorkspace.UID = "long-leased-workspace-uid"
+		longKube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(longWorkspace, actor).Build()
+
+		admitted, err := workspacesmodel.AcquireExecutorLease(
+			context.Background(),
+			longKube,
+			longKube,
+			longWorkspace,
+			actor,
+			now,
+			now.Add(time.Hour),
+			workspacesmodel.WithLeaseDuration(21*time.Minute),
+		)
+		require.NoError(t, err)
+		require.True(t, admitted)
+		require.NoError(t, longKube.Get(context.Background(), client.ObjectKeyFromObject(longWorkspace), longWorkspace))
+
+		later := now.Add(10 * time.Second)
+		renewAt, held := workspacesmodel.ExecutorLeaseRenewAt(longWorkspace, actor.UID, later)
+		require.True(t, held)
+		assert.True(t, later.Equal(renewAt), "long lease must be due immediately at %s, got %s", later, renewAt)
 	})
 }

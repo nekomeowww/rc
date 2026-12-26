@@ -19,6 +19,7 @@ package actorctrl
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,7 @@ import (
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	needyv1 "github.com/nekomeowww/rc/apis/sdk/go/needy/v1"
+	"github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 	"github.com/nekomeowww/rc/pkg/needy"
 )
 
@@ -53,4 +55,47 @@ func TestActorLeaseCleanup(t *testing.T) {
 			assert.Empty(t, workspace.Annotations, "only the ending Actor lease is released")
 		})
 	}
+}
+
+// ROOT CAUSE:
+//
+// RunCreatedPhase acquires a long executor lease covering CreateTimeout before
+// EnsureRun. Once the run starts, RunningPhase relies on isLeaseDue and
+// ExecutorLeaseRenewAt to skip writes while the lease is fresh. Because
+// ExecutorLeaseRenewAt only checked ExpiresAt-LeaseDuration/2, a 21-minute
+// CreateRun lease looked fresh for 20m30s and was never tightened back to
+// LeaseDuration (1m), pinning idle compute after controller loss.
+//
+// Regular reconciliation now detects a lease extending past now+LeaseDuration
+// and immediately tightens it back to LeaseDuration.
+func TestActorLeaseTightensAfterCreateRun(t *testing.T) {
+	t.Parallel()
+
+	harness := newActorHarness(t, executorWorkspace(), daemonClientSecret(), availableDaemon())
+	// Pass 1: runner is not connected yet, so ExecutorsPhase acquires the
+	// initial 1-minute lease while RunCreatedPhase stays blocked.
+	harness.daemon.offline[testActorRunner] = true
+	harness.reconcile()
+	require.Empty(t, harness.daemon.created)
+
+	// Pass 2: runner connects; RunCreatedPhase extends the lease across
+	// CreateRun (21 minutes by default) and starts the run.
+	harness.daemon.offline[testActorRunner] = false
+	harness.now = harness.now.Add(5 * time.Second)
+	harness.reconcile()
+	require.Len(t, harness.daemon.created, 1)
+
+	// Pass 3: regular reconciliation runs after CreateRun finishes and must
+	// restore the short LeaseDuration grace rather than leaving the long lease.
+	harness.now = harness.now.Add(runPoll)
+	harness.reconcile()
+
+	var workspace workspacesv1alpha1.Workspace
+	require.NoError(t, harness.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testExecutorName}, &workspace))
+
+	expired, nextExpiry, err := admission.FindExpiredExecutorLeases(context.Background(), harness.client, &workspace, harness.now)
+	require.NoError(t, err)
+	assert.Empty(t, expired)
+	require.False(t, nextExpiry.IsZero())
+	assert.False(t, nextExpiry.After(harness.now.Add(admission.LeaseDuration)), "lease expiry %s must be tightened to %s", nextExpiry, harness.now.Add(admission.LeaseDuration))
 }

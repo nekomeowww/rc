@@ -33,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -305,17 +306,19 @@ func buildPhase(environment *workspacesv1alpha1.WorkspaceEnvironment, digest str
 }
 
 // waitForBuild waits until the build of the EnvSpec with digest finishes,
-// writing each step as it completes to w. It fails with the Built
-// condition's message when the build fails.
+// writing each step as it completes and any actionable build Pod waiting
+// updates to w. It fails with the Built condition's message when the build
+// fails.
 func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey, digest string, request int64, w io.Writer, interval time.Duration) error {
 	printed := make(set.Set[string])
+	lastWaiting := ""
 	marks := map[workspacesv1alpha1.EnvironmentBuildStepStatus]string{
 		workspacesv1alpha1.EnvironmentBuildStepStatusCompleted: "✓",
 		workspacesv1alpha1.EnvironmentBuildStepStatusCached:    "✓",
 		workspacesv1alpha1.EnvironmentBuildStepStatusFailed:    "✗",
 	}
 
-	return cli.WaitUntil(ctx, interval, func(ctx context.Context) (bool, error) {
+	err := cli.WaitUntil(ctx, interval, func(ctx context.Context) (bool, error) {
 		environment := new(workspacesv1alpha1.WorkspaceEnvironment)
 
 		err := kube.Get(ctx, key, environment)
@@ -323,8 +326,12 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 			return false, fmt.Errorf("get: %w", err)
 		}
 
-		if build := environment.Status.Build; build != nil && build.EnvSpecDigest == digest && build.Request >= request {
-			for _, step := range build.Steps {
+		currentBuild := environment.Status.Build != nil &&
+			environment.Status.Build.EnvSpecDigest == digest &&
+			environment.Status.Build.Request >= request
+
+		if currentBuild {
+			for _, step := range environment.Status.Build.Steps {
 				mark, finished := marks[step.Status]
 				if !finished || printed.Contains(step.Name) {
 					continue
@@ -356,9 +363,30 @@ func waitForBuild(ctx context.Context, kube client.Client, key client.ObjectKey,
 
 			return false, fmt.Errorf("build of WorkspaceEnvironment %s failed: %s", key.Name, message)
 		default:
+			waiting := ""
+			if currentBuild && built != nil &&
+				built.Status == metav1.ConditionFalse &&
+				built.Reason == workspacesv1alpha1.EnvironmentReasonBuildPodWaiting {
+				waiting = built.Message
+			}
+
+			if waiting != "" && waiting != lastWaiting {
+				_, err := fmt.Fprintf(w, "  ! %s\n", waiting)
+				if err != nil {
+					return false, fmt.Errorf("fprintf: %w", err)
+				}
+			}
+
+			lastWaiting = waiting
+
 			return false, nil
 		}
 	})
+	if err != nil && lastWaiting != "" && ctx.Err() != nil {
+		return fmt.Errorf("build of WorkspaceEnvironment %s stayed waiting (%s): %w", key.Name, lastWaiting, err)
+	}
+
+	return err
 }
 
 func envSpecDetailFields(environment *workspacesv1alpha1.WorkspaceEnvironment, digest string, request int64) []clioutput.Field {

@@ -28,9 +28,11 @@ import (
 	"fmt"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -61,6 +63,75 @@ const (
 	// for long; rcctl env build --retry starts over.
 	MaxAttempts int32 = 3
 )
+
+// routinePodWaitingReasons are the kubelet waiting reasons reported during
+// normal Pod startup. Skipping them keeps normal builds quiet while surfacing
+// actionable stalls such as ImagePullBackOff or CreateContainerConfigError.
+//
+// Source: https://github.com/kubernetes/kubernetes/blob/v1.33.0/pkg/kubelet/kubelet_pods.go
+// Reference: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-state-waiting
+var routinePodWaitingReasons = set.Of[string](
+	"ContainerCreating",
+	"PodInitializing",
+)
+
+// PodWaitingMessage returns a concise, single-line description of why an
+// active build Pod is stuck waiting (such as PodScheduled=False / Unschedulable
+// or a container in ImagePullBackOff, ErrImagePull, CreateContainerConfigError,
+// or CrashLoopBackOff). It returns "" for terminal Pods and during routine
+// startup (ContainerCreating, PodInitializing).
+func PodWaitingMessage(pod *corev1.Pod) string {
+	if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return ""
+	}
+
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse {
+			reason := strings.TrimSpace(condition.Reason)
+			message := compactWaitingDetail(condition.Message)
+
+			switch {
+			case reason != "" && message != "":
+				return reason + ": " + message
+			case reason != "":
+				return reason
+			case message != "":
+				return message
+			}
+		}
+	}
+
+	for _, statuses := range [][]corev1.ContainerStatus{
+		pod.Status.InitContainerStatuses,
+		pod.Status.ContainerStatuses,
+	} {
+		for _, status := range statuses {
+			waiting := status.State.Waiting
+			if waiting == nil {
+				continue
+			}
+
+			reason := strings.TrimSpace(waiting.Reason)
+			if reason == "" || routinePodWaitingReasons.Contains(reason) {
+				continue
+			}
+
+			detail := compactWaitingDetail(waiting.Message)
+			if detail == "" {
+				return "container " + status.Name + " (" + reason + ")"
+			}
+
+			return "container " + status.Name + " (" + reason + "): " + detail
+		}
+	}
+
+	return ""
+}
+
+func compactWaitingDetail(message string) string {
+	compact := strings.Join(strings.Fields(message), " ")
+	return lo.Ellipsis(compact, workspaceobj.MaxBuildErrorMessageLength)
+}
 
 // Source is an EnvSpec that is ready to build.
 type Source struct {

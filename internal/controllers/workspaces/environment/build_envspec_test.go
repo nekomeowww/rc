@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -471,5 +472,210 @@ func TestEnvironmentBlockVolumePods(t *testing.T) {
 		assert.Equal(t, "/opt/rc/envs", editor.Spec.Containers[0].VolumeMounts[0].MountPath)
 		require.NotNil(t, editor.Spec.Containers[0].VolumeMounts[0].MountPropagation)
 		assert.Equal(t, corev1.MountPropagationHostToContainer, *editor.Spec.Containers[0].VolumeMounts[0].MountPropagation)
+	})
+}
+
+func TestBuildPodWaiting(t *testing.T) {
+	t.Parallel()
+
+	newBuildPod := func(t *testing.T, env *workspacesv1alpha1.WorkspaceEnvironment, status corev1.PodStatus) *corev1.Pod {
+		t.Helper()
+
+		return owned(t, env, &corev1.Pod{
+			Name:      workspaceobj.EnvironmentBuildName(env.Name),
+			Namespace: env.Namespace,
+			Annotations: map[string]string{
+				environmentbuild.DigestAnnotation:              workspacesv1alpha1.ComputeEnvSpecDigest([]byte(testValidEnvSpec)),
+				environmentbuild.ClaimAnnotation:               volumeclaim.Name(volumeclaim.EnvironmentBuild, env.Name, 2),
+				workspaceobj.EnvironmentBuildRequestAnnotation: "0",
+				workspaceobj.EnvironmentBuildAttemptAnnotation: "1",
+			},
+			Status: status,
+		})
+	}
+
+	t.Run("surfaces ImagePullBackOff on Pending build Pod and clears it once Running normally", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("waiting-image-pull")
+		withRegressionEnvSpec(env)
+
+		pod := newBuildPod(t, env, corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: podspec.BuildApplyContainerName,
+					State: corev1.ContainerState{
+						Waiting: &corev1.ContainerStateWaiting{
+							Reason:  "ImagePullBackOff",
+							Message: `Back-off pulling image "registry.example.com/runner:missing"`,
+						},
+					},
+				},
+			},
+		})
+
+		fixture := newRegressionFixture(t, env,
+			regressionEnvSpecSource(),
+			boundClaim(t, env, env.Status.CurrentVolumeClaimName),
+			pod,
+		)
+		r := fixture.reconciler(fixture.server)
+
+		require.NoError(t, fixture.reconcile(r))
+
+		waitingEnv := fixture.environment()
+		require.NotNil(t, waitingEnv.Status.Build)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, waitingEnv.Status.Build.Phase)
+		assert.Equal(t, pod.Name, waitingEnv.Status.Build.PodName)
+
+		built := meta.FindStatusCondition(waitingEnv.Status.Conditions, condBuilt)
+		require.NotNil(t, built)
+		assert.Equal(t, metav1.ConditionFalse, built.Status)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildPodWaiting, built.Reason)
+		assert.Contains(t, built.Message, pod.Name)
+		assert.Contains(t, built.Message, "ImagePullBackOff")
+		assert.Contains(t, built.Message, `Back-off pulling image "registry.example.com/runner:missing"`)
+
+		runningPod := new(corev1.Pod)
+		require.NoError(t, fixture.server.Get(context.Background(), client.ObjectKeyFromObject(pod), runningPod))
+		runningPod.Status = corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: podspec.BuildApplyContainerName,
+					State: corev1.ContainerState{
+						Running: &corev1.ContainerStateRunning{},
+					},
+				},
+			},
+		}
+		require.NoError(t, fixture.server.Status().Update(context.Background(), runningPod))
+
+		require.NoError(t, fixture.reconcile(r))
+
+		runningEnv := fixture.environment()
+		require.NotNil(t, runningEnv.Status.Build)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhaseRunning, runningEnv.Status.Build.Phase)
+
+		built = meta.FindStatusCondition(runningEnv.Status.Conditions, condBuilt)
+		require.NotNil(t, built)
+		assert.Equal(t, metav1.ConditionFalse, built.Status)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuilding, built.Reason)
+		assert.NotContains(t, built.Message, "ImagePullBackOff")
+		assert.Contains(t, built.Message, pod.Name)
+	})
+
+	t.Run("surfaces Unschedulable on Pending build Pod", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("waiting-unschedulable")
+		withRegressionEnvSpec(env)
+
+		pod := newBuildPod(t, env, corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{
+				{
+					Type:    corev1.PodScheduled,
+					Status:  corev1.ConditionFalse,
+					Reason:  corev1.PodReasonUnschedulable,
+					Message: "0/2 nodes are available: 2 Insufficient memory.",
+				},
+			},
+		})
+
+		fixture := newRegressionFixture(t, env,
+			regressionEnvSpecSource(),
+			boundClaim(t, env, env.Status.CurrentVolumeClaimName),
+			pod,
+		)
+		r := fixture.reconciler(fixture.server)
+
+		require.NoError(t, fixture.reconcile(r))
+
+		waitingEnv := fixture.environment()
+		require.NotNil(t, waitingEnv.Status.Build)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, waitingEnv.Status.Build.Phase)
+
+		built := meta.FindStatusCondition(waitingEnv.Status.Conditions, condBuilt)
+		require.NotNil(t, built)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildPodWaiting, built.Reason)
+		assert.Contains(t, built.Message, "Unschedulable")
+		assert.Contains(t, built.Message, "0/2 nodes are available: 2 Insufficient memory.")
+	})
+
+	t.Run("keeps routine ContainerCreating quiet with Building reason", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("waiting-container-creating")
+		withRegressionEnvSpec(env)
+
+		pod := newBuildPod(t, env, corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: podspec.BuildApplyContainerName,
+					State: corev1.ContainerState{
+						Waiting: &corev1.ContainerStateWaiting{
+							Reason: "ContainerCreating",
+						},
+					},
+				},
+			},
+		})
+
+		fixture := newRegressionFixture(t, env,
+			regressionEnvSpecSource(),
+			boundClaim(t, env, env.Status.CurrentVolumeClaimName),
+			pod,
+		)
+		r := fixture.reconciler(fixture.server)
+
+		require.NoError(t, fixture.reconcile(r))
+
+		built := meta.FindStatusCondition(fixture.environment().Status.Conditions, condBuilt)
+		require.NotNil(t, built)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuilding, built.Reason)
+		assert.NotContains(t, built.Message, "ContainerCreating")
+	})
+
+	t.Run("surfaces CrashLoopBackOff on Running build Pod", func(t *testing.T) {
+		t.Parallel()
+
+		env := newRegressionEnvironment("waiting-crashloop")
+		withRegressionEnvSpec(env)
+
+		pod := newBuildPod(t, env, corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name: podspec.BuildApplyContainerName,
+					State: corev1.ContainerState{
+						Waiting: &corev1.ContainerStateWaiting{
+							Reason:  "CrashLoopBackOff",
+							Message: "back-off 10s restarting failed container",
+						},
+					},
+				},
+			},
+		})
+
+		fixture := newRegressionFixture(t, env,
+			regressionEnvSpecSource(),
+			boundClaim(t, env, env.Status.CurrentVolumeClaimName),
+			pod,
+		)
+		r := fixture.reconciler(fixture.server)
+
+		require.NoError(t, fixture.reconcile(r))
+
+		waitingEnv := fixture.environment()
+		require.NotNil(t, waitingEnv.Status.Build)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhaseRunning, waitingEnv.Status.Build.Phase)
+
+		built := meta.FindStatusCondition(waitingEnv.Status.Conditions, condBuilt)
+		require.NotNil(t, built)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildPodWaiting, built.Reason)
+		assert.Contains(t, built.Message, "CrashLoopBackOff")
 	})
 }

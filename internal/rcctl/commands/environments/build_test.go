@@ -29,6 +29,7 @@ import (
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/rcctl/kubeconfig"
@@ -290,6 +291,168 @@ func TestWaitForBuild(t *testing.T) {
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, buildPhase(environment, digest, 1), "build request 1 has not started")
+	})
+
+	t.Run("prints deduplicated waiting status updates and succeeds once the build completes", func(t *testing.T) {
+		t.Parallel()
+
+		errPull := built(
+			workspacesv1alpha1.EnvironmentBuildPhasePending,
+			workspacesv1alpha1.EnvironmentReasonBuildPodWaiting,
+			`Build Pod py-build is waiting: container apply (ErrImagePull): failed to pull image`,
+		)
+		errPull.Status.Build.Steps = nil
+
+		pullBackOff := built(
+			workspacesv1alpha1.EnvironmentBuildPhasePending,
+			workspacesv1alpha1.EnvironmentReasonBuildPodWaiting,
+			`Build Pod py-build is waiting: container apply (ImagePullBackOff): Back-off pulling image`,
+		)
+		pullBackOff.Status.Build.Steps = nil
+
+		running := built(
+			workspacesv1alpha1.EnvironmentBuildPhaseRunning,
+			workspacesv1alpha1.EnvironmentReasonBuilding,
+			"Building the EnvSpec in Pod py-build",
+		)
+
+		succeeded := built(
+			workspacesv1alpha1.EnvironmentBuildPhaseSucceeded,
+			workspacesv1alpha1.EnvironmentReasonBuildSucceeded,
+			"Revision 3 was built from the EnvSpec",
+		)
+		succeeded.Status.CurrentRevision = 3
+		succeeded.Status.Revisions = append(succeeded.Status.Revisions, workspacesv1alpha1.EnvironmentRevision{
+			Revision:      3,
+			EnvSpecDigest: digest,
+		})
+
+		states := []*workspacesv1alpha1.WorkspaceEnvironment{
+			errPull,
+			errPull,
+			pullBackOff,
+			pullBackOff,
+			running,
+			succeeded,
+		}
+		poll := 0
+		base := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(errPull).Build()
+		kube := interceptor.NewClient(base, interceptor.Funcs{
+			Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				idx := min(poll, len(states)-1)
+				poll++
+
+				target, ok := obj.(*workspacesv1alpha1.WorkspaceEnvironment)
+				require.True(t, ok)
+
+				states[idx].DeepCopyInto(target)
+
+				return nil
+			},
+		})
+
+		output := new(bytes.Buffer)
+		require.NoError(t, waitForBuild(context.Background(), kube, key, digest, 0, output, time.Millisecond))
+
+		want := "  ! Build Pod py-build is waiting: container apply (ErrImagePull): failed to pull image\n" +
+			"  ! Build Pod py-build is waiting: container apply (ImagePullBackOff): Back-off pulling image\n" +
+			"  ✓ hf-home\n" +
+			"Built revision 3 of py\n"
+		assert.Equal(t, want, output.String())
+	})
+
+	t.Run("stays quiet during normal Pending startup without waiting reason", func(t *testing.T) {
+		t.Parallel()
+
+		pending := built(
+			workspacesv1alpha1.EnvironmentBuildPhasePending,
+			workspacesv1alpha1.EnvironmentReasonBuilding,
+			"Building the EnvSpec in Pod py-build",
+		)
+		pending.Status.Build.Steps = nil
+
+		succeeded := built(
+			workspacesv1alpha1.EnvironmentBuildPhaseSucceeded,
+			workspacesv1alpha1.EnvironmentReasonBuildSucceeded,
+			"Revision 3 was built from the EnvSpec",
+		)
+		succeeded.Status.CurrentRevision = 3
+		succeeded.Status.Revisions = append(succeeded.Status.Revisions, workspacesv1alpha1.EnvironmentRevision{
+			Revision:      3,
+			EnvSpecDigest: digest,
+		})
+
+		states := []*workspacesv1alpha1.WorkspaceEnvironment{
+			pending,
+			pending,
+			succeeded,
+		}
+		poll := 0
+		base := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(pending).Build()
+		kube := interceptor.NewClient(base, interceptor.Funcs{
+			Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				idx := min(poll, len(states)-1)
+				poll++
+
+				target, ok := obj.(*workspacesv1alpha1.WorkspaceEnvironment)
+				require.True(t, ok)
+
+				states[idx].DeepCopyInto(target)
+
+				return nil
+			},
+		})
+
+		output := new(bytes.Buffer)
+		require.NoError(t, waitForBuild(context.Background(), kube, key, digest, 0, output, time.Millisecond))
+
+		assert.Equal(t, "  ✓ hf-home\nBuilt revision 3 of py\n", output.String())
+	})
+
+	t.Run("ignores BuildPodWaiting from an earlier EnvSpec build", func(t *testing.T) {
+		t.Parallel()
+
+		environment := built(
+			workspacesv1alpha1.EnvironmentBuildPhasePending,
+			workspacesv1alpha1.EnvironmentReasonBuildPodWaiting,
+			"Build Pod py-build is waiting: Unschedulable: old build",
+		)
+		environment.Status.Build.EnvSpecDigest = "sha256:earlier"
+		environment.Status.Build.Steps = nil
+		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+
+		output := new(bytes.Buffer)
+		err := waitForBuild(ctx, kube, key, digest, 0, output, time.Millisecond)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Empty(t, output.String())
+		assert.NotContains(t, err.Error(), "old build")
+	})
+
+	t.Run("includes the last waiting reason when the wait times out", func(t *testing.T) {
+		t.Parallel()
+
+		waitingMessage := "Build Pod py-build is waiting: Unschedulable: 0/2 nodes are available: 2 Insufficient cpu."
+		environment := built(
+			workspacesv1alpha1.EnvironmentBuildPhasePending,
+			workspacesv1alpha1.EnvironmentReasonBuildPodWaiting,
+			waitingMessage,
+		)
+		environment.Status.Build.Steps = nil
+		kube := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(environment).Build()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+
+		output := new(bytes.Buffer)
+		err := waitForBuild(ctx, kube, key, digest, 0, output, time.Millisecond)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, waitingMessage)
+		assert.Equal(t, "  ! "+waitingMessage+"\n", output.String())
 	})
 }
 

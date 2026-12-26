@@ -82,15 +82,15 @@ func TestWorkspaceInitializationFailureReportsCrashLoopExit(t *testing.T) {
 	t.Parallel()
 
 	pod := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
-		Name: "rc-initialize-0",
+		Name: testInitializerName,
 		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
-			Reason: "CrashLoopBackOff",
+			Reason: testCrashLoopBackOffReason,
 		}},
 		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 17}},
 	}}}}
 	reason, message := WorkspaceInitializationFailure(pod)
 	assert.Equal(t, "InitializationFailed", reason)
-	assert.Contains(t, message, "rc-initialize-0")
+	assert.Contains(t, message, testInitializerName)
 	assert.Contains(t, message, "17")
 }
 

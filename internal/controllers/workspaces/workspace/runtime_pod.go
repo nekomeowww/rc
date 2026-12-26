@@ -130,6 +130,10 @@ func (p *RuntimePhase) Observe(state *workspaceState) (reconcilex.Observation, e
 		return reconcilex.Unhealthy(reason, "%s", message), nil
 	}
 
+	if reason, message := workspaceobj.WorkspaceSidecarFailure(pod); reason != "" {
+		return reconcilex.Unhealthy(reason, "%s", message), nil
+	}
+
 	if message, unschedulable := conditions.PodUnschedulable(pod); unschedulable {
 		return reconcilex.Unhealthy(workspacesv1alpha1.WorkspaceReasonUnschedulable, "Workspace runtime Pod cannot be scheduled: %s", message), nil
 	}

@@ -136,6 +136,7 @@ func workspaceMetricPhase(ws *workspacesv1alpha1.Workspace) string {
 		workspacesv1alpha1.WorkspaceReasonAdmissionRejected,
 		workspacesv1alpha1.WorkspaceReasonRuntimeTerminal,
 		workspaceobj.ReasonInitializationFailed,
+		workspaceobj.ReasonSidecarFailed,
 		workspaceobj.ReasonNotReady,
 		workspaceobj.ReasonRuntimePodConflict,
 		workspacesv1alpha1.ReasonVolumeClaimConflict,
@@ -513,6 +514,8 @@ func startFailureErrorType(reason string) string {
 	// provisioning and is not a terminal start failure.
 	case workspaceobj.ReasonInitializationFailed:
 		return "initialization_failed"
+	case workspaceobj.ReasonSidecarFailed:
+		return "sidecar_failed"
 	case workspacesv1alpha1.WorkspaceReasonRuntimeTerminal:
 		return "runtime_terminal"
 	case workspaceobj.ReasonRuntimePodConflict:

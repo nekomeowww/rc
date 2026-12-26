@@ -1236,4 +1236,26 @@ func TestTransitionMetricsAfterStatusWrite(t *testing.T) {
 		assert.Equal(t, uint64(1), suspended.Count, "a conflicting status write must not record the transition")
 		assert.InDelta(t, 600.0, suspended.Sum, 1e-6)
 	})
+
+	t.Run("classifies SidecarFailed as degraded phase and sidecar_failed start failure", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+			},
+			Status: workspacesv1alpha1.WorkspaceStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:   workspacesv1alpha1.WorkspaceConditionReady,
+						Status: metav1.ConditionFalse,
+						Reason: workspaceobj.ReasonSidecarFailed,
+					},
+				},
+			},
+		}
+
+		assert.Equal(t, metrics.WorkspacePhaseDegraded, workspaceMetricPhase(ws))
+		assert.Equal(t, "sidecar_failed", startFailureErrorType(workspaceobj.ReasonSidecarFailed))
+	})
 }

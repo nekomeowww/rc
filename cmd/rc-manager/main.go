@@ -43,6 +43,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -105,7 +106,7 @@ func newScheme() *runtime.Scheme {
 }
 
 // Supported controller-manager feature flag groups (defined in cmd/rc-manager/options_*.go):
-//   - Server:    --metrics-*, --webhook-*, --health-probe-bind-address, --leader-elect, --enable-http2
+//   - Server:    --metrics-*, --webhook-*, --health-probe-bind-address, --leader-elect, --max-concurrent-reconciles, --enable-http2
 //   - Runtime:   --runner-image, --windows/darwin-runner-image, --darwin-workspace-root,
 //     --lxcfs-dir, --rc-kube-image, --env-tools-image
 //   - GPU:       --gpu-resource, --gpu-memory-resource, --gpu-cores-resource
@@ -149,6 +150,11 @@ func main() {
 
 func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) error {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
+
+	err := mgrOpts.Server.Validate()
+	if err != nil {
+		return err
+	}
 
 	shutdownTelemetry, err := telemetry.Init(context.Background(), telemetry.Config{
 		ServiceName:    "rc-controller-manager",
@@ -231,6 +237,9 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		HealthProbeBindAddress: mgrOpts.Server.ProbeAddr,
 		LeaderElection:         mgrOpts.Server.EnableLeaderElection,
 		LeaderElectionID:       "9a17169b.rc.ayaka.io",
+		Controller: ctrlconfig.Controller{
+			MaxConcurrentReconciles: mgrOpts.Server.MaxConcurrentReconciles,
+		},
 		// NOTICE: the manager caches only Secrets labeled
 		// metadata.LabelSecretConsumer, so it does not hold every Secret in
 		// the cluster in memory (ADR 0017). Every Secret rc reads through the
@@ -364,6 +373,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 
 	setupLog.Info("Starting manager",
 		"version", version.Version,
+		"maxConcurrentReconciles", mgrOpts.Server.MaxConcurrentReconciles,
 		"rcKubeImage", startup.Runtime.RCKubeImage,
 		"envToolsImage", startup.Runtime.EnvToolsImage)
 

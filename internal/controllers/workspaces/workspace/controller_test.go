@@ -20,8 +20,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -43,6 +46,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -58,7 +62,9 @@ import (
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/metrics"
 	"github.com/nekomeowww/rc/internal/models/homepvcs"
+	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
@@ -2861,4 +2867,204 @@ func decodeLifecycleActions(t *testing.T, command []string) []lifecycle.Action {
 	require.NoError(t, err)
 
 	return actions
+}
+
+func TestWorkspaceReconcilerConcurrentReconciles(t *testing.T) {
+	t.Parallel()
+
+	const count = 8
+
+	scheme := newTestScheme(t)
+	objects := make([]client.Object, 0, count)
+
+	for i := range count {
+		name := fmt.Sprintf("concurrent-ws-%02d", i)
+		objects = append(objects, &workspacesv1alpha1.Workspace{
+			Name:       name,
+			Namespace:  testNamespace,
+			UID:        types.UID(name + "-uid"),
+			Generation: 1,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:        testRuntimeImage,
+				DesiredState: workspacesv1alpha1.WorkspaceDesiredStateRunning,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					StorageClassName: testStorageClass,
+					Size:             resource.MustParse("20Gi"),
+				},
+			},
+		})
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(
+			&workspacesv1alpha1.Workspace{},
+			&corev1.PersistentVolumeClaim{},
+			&corev1.Pod{},
+		).
+		WithObjects(objects...).
+		WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).
+		WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).
+		WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
+		Build()
+
+	wsMetrics, err := metrics.NewWorkspaceMetrics(noop.NewMeterProvider().Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	reconciler := &WorkspaceReconciler{
+		Client:        kubeClient,
+		APIReader:     kubeClient,
+		Scheme:        scheme,
+		Config:        newTestManagerConfigStore(t),
+		Metrics:       wsMetrics,
+		EventRecorder: events.NewFakeRecorder(128),
+	}
+
+	ctx := t.Context()
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, count)
+
+	for i := range count {
+		name := fmt.Sprintf("concurrent-ws-%02d", i)
+		key := client.ObjectKey{Namespace: testNamespace, Name: name}
+
+		wg.Go(func() {
+			// Pass 1: add finalizer and create Home PVC.
+			_, recErr := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			if recErr != nil {
+				errs <- fmt.Errorf("%s pass 1: %w", name, recErr)
+				return
+			}
+
+			ws := new(workspacesv1alpha1.Workspace)
+
+			getErr := kubeClient.Get(ctx, key, ws)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get after pass 1: %w", name, getErr)
+				return
+			}
+
+			// Bind Home PVC and reconcile to create the runtime Pod.
+			if ws.Status.HomeVolumeClaimName == "" {
+				errs <- fmt.Errorf("%s expected status.homeVolumeClaimName after pass 1", name)
+				return
+			}
+
+			pvc := new(corev1.PersistentVolumeClaim)
+
+			getErr = kubeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: ws.Status.HomeVolumeClaimName}, pvc)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get home pvc: %w", name, getErr)
+				return
+			}
+
+			pvc.Status.Phase = corev1.ClaimBound
+			pvc.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}
+
+			updErr := kubeClient.Status().Update(ctx, pvc)
+			if updErr != nil {
+				errs <- fmt.Errorf("%s bind pvc: %w", name, updErr)
+				return
+			}
+
+			_, recErr = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			if recErr != nil {
+				errs <- fmt.Errorf("%s pass 2: %w", name, recErr)
+				return
+			}
+
+			// Mark runtime Pod Running+Ready and reconcile to Ready=True.
+			pod := new(corev1.Pod)
+
+			getErr = kubeClient.Get(ctx, runtimepods.KeyOf(ws), pod)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get runtime pod: %w", name, getErr)
+				return
+			}
+
+			pod.Status.Phase = corev1.PodRunning
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+
+			updErr = kubeClient.Status().Update(ctx, pod)
+			if updErr != nil {
+				errs <- fmt.Errorf("%s mark pod ready: %w", name, updErr)
+				return
+			}
+
+			_, recErr = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			if recErr != nil {
+				errs <- fmt.Errorf("%s pass 3: %w", name, recErr)
+				return
+			}
+
+			getErr = kubeClient.Get(ctx, key, ws)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get ready ws: %w", name, getErr)
+				return
+			}
+
+			ready := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			if ready == nil || ready.Status != metav1.ConditionTrue {
+				errs <- fmt.Errorf("%s expected Ready=True, got %+v", name, ready)
+				return
+			}
+
+			// Suspend and confirm the runtime Pod is removed.
+			ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+			ws.Generation++
+
+			updErr = kubeClient.Update(ctx, ws)
+			if updErr != nil {
+				errs <- fmt.Errorf("%s suspend ws: %w", name, updErr)
+				return
+			}
+
+			for range 2 {
+				_, recErr = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				if recErr != nil {
+					errs <- fmt.Errorf("%s suspend pass: %w", name, recErr)
+					return
+				}
+			}
+
+			getErr = kubeClient.Get(ctx, key, ws)
+			if getErr != nil {
+				errs <- fmt.Errorf("%s get suspended ws: %w", name, getErr)
+				return
+			}
+
+			ready = meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
+			if ready == nil || ready.Reason != workspaceobj.ReasonSuspended {
+				errs <- fmt.Errorf("%s expected Suspended, got %+v", name, ready)
+				return
+			}
+
+			// Delete and run finalizer to completion.
+			delErr := kubeClient.Delete(ctx, ws)
+			if delErr != nil {
+				errs <- fmt.Errorf("%s delete ws: %w", name, delErr)
+				return
+			}
+
+			_, recErr = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			if recErr != nil {
+				errs <- fmt.Errorf("%s finalize pass: %w", name, recErr)
+				return
+			}
+
+			getErr = kubeClient.Get(ctx, key, new(workspacesv1alpha1.Workspace))
+			if !apierrors.IsNotFound(getErr) {
+				errs <- fmt.Errorf("%s expected workspace deleted, got err=%w", name, getErr)
+			}
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
 }

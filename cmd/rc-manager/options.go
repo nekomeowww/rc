@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Feature flag groups for the controller manager (keep main.go a thin wiring entrypoint):
-//   - Server    (options_server.go):    --metrics-*, --webhook-*, --health-probe-bind-address, --leader-elect, --enable-http2
+//   - Server    (options_server.go):    --metrics-*, --webhook-*, --health-probe-bind-address, --leader-elect, --max-concurrent-reconciles, --enable-http2
 //   - Runtime   (options_runtime.go):   --runner-image, --windows/darwin-runner-image, --darwin-workspace-root, --lxcfs-dir, --rc-kube-image, --env-tools-image
 //   - GPU       (options_gpu.go):       --gpu-resource, --gpu-memory-resource, --gpu-cores-resource
 //   - Needy     (options_needy.go):     --needy-*

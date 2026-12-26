@@ -175,7 +175,9 @@ globalDefault: false
 		waitSuspended(workspaceNamespace, name)
 	})
 
-	It("starts, suspends, and deletes many Workspaces at once", func() {
+	// Serial avoids contending with parallel Ginkgo procs for the shared
+	// controller-manager, API server, and static PV pool during the 30-Workspace burst.
+	It("starts, suspends, and deletes many Workspaces at once", Serial, func() {
 		const maxRun = 45 * time.Second
 		var manifest strings.Builder
 		for index := range scaleCount {

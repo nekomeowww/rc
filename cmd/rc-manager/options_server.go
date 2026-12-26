@@ -16,22 +16,31 @@ limitations under the License.
 
 package main
 
-import "github.com/spf13/pflag"
+import (
+	"fmt"
+
+	"github.com/spf13/pflag"
+)
+
+// DefaultMaxConcurrentReconciles is the default worker count applied to
+// controllers that do not configure their own concurrency.
+const DefaultMaxConcurrentReconciles = 4
 
 // ServerOptions configures the controller manager's metrics, health probe,
-// webhook server, leader election, and HTTP/2 settings.
+// webhook server, leader election, controller concurrency, and HTTP/2 settings.
 type ServerOptions struct {
-	MetricsAddr          string
-	ProbeAddr            string
-	EnableLeaderElection bool
-	SecureMetrics        bool
-	EnableHTTP2          bool
-	WebhookCertPath      string
-	WebhookCertName      string
-	WebhookCertKey       string
-	MetricsCertPath      string
-	MetricsCertName      string
-	MetricsCertKey       string
+	MetricsAddr             string
+	ProbeAddr               string
+	EnableLeaderElection    bool
+	SecureMetrics           bool
+	EnableHTTP2             bool
+	MaxConcurrentReconciles int
+	WebhookCertPath         string
+	WebhookCertName         string
+	WebhookCertKey          string
+	MetricsCertPath         string
+	MetricsCertName         string
+	MetricsCertKey          string
 }
 
 // AddFlags binds the manager server flags onto fs.
@@ -60,4 +69,15 @@ func (o *ServerOptions) AddFlags(fs *pflag.FlagSet) {
 		"The name of the metrics server key file.")
 	fs.BoolVar(&o.EnableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	fs.IntVar(&o.MaxConcurrentReconciles, "max-concurrent-reconciles", DefaultMaxConcurrentReconciles,
+		"The default maximum number of concurrent reconciles per controller (must be >= 1).")
+}
+
+// Validate checks that the manager server flags are valid.
+func (o *ServerOptions) Validate() error {
+	if o.MaxConcurrentReconciles < 1 {
+		return fmt.Errorf("--max-concurrent-reconciles must be at least 1, got %d", o.MaxConcurrentReconciles)
+	}
+
+	return nil
 }

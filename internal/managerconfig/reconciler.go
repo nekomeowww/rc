@@ -165,6 +165,9 @@ func (r *ConfigMapReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	ctrlInst, err := controller.New("rc-manager-config", mgr, controller.Options{
 		Reconciler: r,
+		// Watches a single ConfigMap (Namespace/Name), so extra concurrent
+		// reconcile workers would remain idle.
+		MaxConcurrentReconciles: 1,
 	})
 	if err != nil {
 		return fmt.Errorf("create manager config controller: %w", err)

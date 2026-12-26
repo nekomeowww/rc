@@ -33,6 +33,9 @@ imagePullSecrets: []
 # Enable leader election for high availability.
 leaderElect: true
 
+# Default maximum number of concurrent reconciles per controller (must be >= 1).
+maxConcurrentReconciles: 4
+
 # Optional host GID owning /dev/kvm on KVM nodes for needy actor runners.
 # 0 disables adding a supplemental group.
 needyKvmGroup: 0

@@ -18,16 +18,20 @@ package dockerpvcs_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
@@ -134,6 +138,52 @@ func TestFindAdoptedAndDeleteEphemeral(t *testing.T) {
 		gotPersistent, err := dockerpvcs.FindOneLive(context.Background(), cl, testNamespace, persistent.Name)
 		require.NoError(t, err)
 		assert.NotNil(t, gotPersistent, "persistent Docker PVC must not be deleted by DeleteEphemeralOf")
+	})
+
+	// ROOT CAUSE:
+	//
+	// DeleteEphemeralOf deleted each ephemeral Docker PVC it read from the
+	// cache by name only. When the cached claim was gone and a new claim with
+	// the same name had been created, it deleted the new claim.
+	//
+	// The delete now carries the observed UID as a precondition, and the
+	// conflict it gets for a replacement is left for the next pass to re-read.
+	t.Run("leaves a same-name Docker PVC created after the cache read", func(t *testing.T) {
+		t.Parallel()
+
+		ws := ws.DeepCopy()
+		observed := dockerpvcs.NewEphemeral(ws, "fast", resource.MustParse("10Gi"), false)
+		observed.OwnerReferences = []metav1.OwnerReference{ownerRef}
+		observed.UID = "observed-claim-uid"
+
+		base := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(ws, observed).Build()
+		cl := interceptor.NewClient(base, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				// The cached claim was replaced after the cache read.
+				replacement := observed.DeepCopy()
+				replacement.ResourceVersion = ""
+				replacement.UID = "replacement-claim-uid"
+
+				require.NoError(t, c.Delete(ctx, observed.DeepCopy()))
+				require.NoError(t, c.Create(ctx, replacement))
+
+				// NOTICE: the fake client checks only a resourceVersion
+				// precondition, so the API server's UID check is applied here.
+				deleteOptions := new(client.DeleteOptions).ApplyOptions(opts)
+				if deleteOptions.Preconditions != nil && deleteOptions.Preconditions.UID != nil && *deleteOptions.Preconditions.UID != replacement.UID {
+					return apierrors.NewConflict(corev1.Resource("persistentvolumeclaims"), obj.GetName(), errors.New("UID precondition failed"))
+				}
+
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		require.NoError(t, dockerpvcs.DeleteEphemeralOf(context.Background(), cl, ws), "a UID conflict is re-read next pass, not an error")
+
+		current, err := dockerpvcs.FindOneLive(context.Background(), base, testNamespace, observed.Name)
+		require.NoError(t, err)
+		require.NotNil(t, current, "the replacement Docker PVC survives")
+		assert.Equal(t, "replacement-claim-uid", string(current.UID))
 	})
 
 	t.Run("creates PVC with controller reference and reads live", func(t *testing.T) {

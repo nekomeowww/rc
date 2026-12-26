@@ -283,8 +283,6 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		if raw.Status.StorageArchive != nil {
 			err = cleanupSuspended(ctx, kube, live, ws, false)
 		} else {
-			// REVIEW: raw deletes with no UID precondition; see
-			// dockerpvcs.DeleteEphemeralOf.
 			err = dockerpvcs.DeleteEphemeralOf(ctx, kube, raw)
 		}
 		if err != nil {
@@ -1091,8 +1089,6 @@ func (a *Archiver) completeVolumeSnapshotArchive(
 		return err
 	}
 
-	// REVIEW: raw deletes with no UID precondition; see
-	// dockerpvcs.DeleteEphemeralOf.
 	err = dockerpvcs.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err
@@ -1593,8 +1589,6 @@ func cleanupSuspended(ctx context.Context, kube client.Client, live client.Reade
 		}
 	}
 
-	// REVIEW: raw deletes with no UID precondition; see
-	// dockerpvcs.DeleteEphemeralOf.
 	return dockerpvcs.DeleteEphemeralOf(ctx, kube, ws.Raw)
 }
 
@@ -1726,8 +1720,6 @@ func (a *Archiver) completePushJob(
 		return err
 	}
 
-	// REVIEW: raw deletes with no UID precondition; see
-	// dockerpvcs.DeleteEphemeralOf.
 	err = dockerpvcs.DeleteEphemeralOf(ctx, kube, raw)
 	if err != nil {
 		return err

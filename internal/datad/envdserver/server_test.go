@@ -47,35 +47,38 @@ import (
 	"github.com/nekomeowww/rc/apis/sdk/go/envd/process/processconnect"
 	"github.com/nekomeowww/rc/internal/datad/envdserver"
 	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
+	"github.com/nekomeowww/rc/internal/testutil/nettest"
 	"github.com/nekomeowww/rc/pkg/envd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-func startTestEnvdServer(t *testing.T) (string, *http.Client, *rcsupervisor.Supervisor, string) {
-	t.Helper()
-	tmp := t.TempDir()
+const testShell = "/bin/sh"
+
+func startTestEnvdServer(tb testing.TB) (string, *http.Client, *rcsupervisor.Supervisor, string) {
+	tb.Helper()
+	tmp := tb.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	workspaceDir := filepath.Join(tmp, "workspace")
 	stateDir := filepath.Join(tmp, "state")
 	runDir := filepath.Join(tmp, "run")
 
-	require.NoError(t, os.MkdirAll(homeDir, 0o755))
-	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
+	require.NoError(tb, os.MkdirAll(homeDir, 0o755))
+	require.NoError(tb, os.MkdirAll(workspaceDir, 0o755))
 
 	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
-	ca := providerspiffe.NewTestCA(t, td)
+	ca := providerspiffe.NewTestCA(tb, td)
 	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
 	wsID, err := providerspiffe.WorkspaceID(td, "default", "demo")
-	require.NoError(t, err)
-	gwSrc := ca.CreateX509Source(t, gwID)
-	wsSrc := ca.CreateX509Source(t, wsID)
+	require.NoError(tb, err)
+	gwSrc := ca.CreateX509Source(tb, gwID)
+	wsSrc := ca.CreateX509Source(tb, wsID)
 
 	supervisor := rcsupervisor.New(stateDir, 2*time.Second, rcsupervisor.WithRoots(homeDir, workspaceDir, runDir))
-	t.Cleanup(supervisor.Shutdown)
+	tb.Cleanup(supervisor.Shutdown)
 
 	srv := envdserver.NewServer(supervisor, homeDir, "agent")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -88,9 +91,9 @@ func startTestEnvdServer(t *testing.T) (string, *http.Client, *rcsupervisor.Supe
 		})
 	}()
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		cancel()
-		require.NoError(t, <-errCh)
+		require.NoError(tb, <-errCh)
 	})
 
 	tlsCfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, nil)
@@ -289,7 +292,7 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 	// 1. Start process with separate stdout and stderr.
 	stream, err := procClient.Start(ctx, &procpb.StartRequest{
 		Process: &procpb.ProcessConfig{
-			Cmd:  "/bin/sh",
+			Cmd:  testShell,
 			Args: []string{"-c", "echo out-line; echo err-line >&2"},
 		},
 	})
@@ -384,7 +387,7 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 
 	// 3. PTY process + resize + signal.
 	ptyStream, err := procClient.Start(ctx, &procpb.StartRequest{
-		Process: &procpb.ProcessConfig{Cmd: "/bin/sh", Args: []string{"-c", "sleep 30"}},
+		Process: &procpb.ProcessConfig{Cmd: testShell, Args: []string{"-c", "sleep 30"}},
 		Pty:     &procpb.PTY{Size: &procpb.PTY_Size{Cols: 80, Rows: 24}},
 	})
 	require.NoError(t, err)
@@ -422,4 +425,76 @@ func TestEnvdProcessRPCAndActivity(t *testing.T) {
 
 		require.NoError(t, recvErr)
 	}
+}
+
+func BenchmarkEnvd(b *testing.B) {
+	url, client, _, root := startTestEnvdServer(b)
+	b.Cleanup(client.CloseIdleConnections)
+	client.Timeout = 15 * time.Second
+	payload := make([]byte, 64<<10)
+
+	require.NoError(b, os.Mkdir(filepath.Join(root, "src"), 0o755))
+	require.NoError(b, os.WriteFile(filepath.Join(root, "src", "file"), payload, 0o600))
+
+	nettest.BenchmarkGet(b, client, "Health", url+"/health", http.StatusNoContent, nil)
+	nettest.BenchmarkGet(b, client, "Download64KiB", url+"/files?path=src/file", http.StatusOK, payload)
+	nettest.BenchmarkUpload(b, client, url+"/files", "", payload)
+
+	transport := connect.NewClient(connecthttp.NewTransport(client, url))
+	fs := filesystemconnect.NewFilesystemClient(transport)
+	b.Run("Stat", func(b *testing.B) {
+		req := &fspb.StatRequest{Path: "src/file"}
+		for b.Loop() {
+			result, err := fs.Stat(b.Context(), req)
+			if err != nil || result.GetEntry() == nil {
+				b.Fatalf("stat: %v", err)
+			}
+		}
+	})
+	b.Run("ListDir", func(b *testing.B) {
+		req := &fspb.ListDirRequest{Path: "src", Depth: 1}
+		for b.Loop() {
+			result, err := fs.ListDir(b.Context(), req)
+			if err != nil || len(result.GetEntries()) != 1 {
+				b.Fatalf("list: %v", err)
+			}
+		}
+	})
+	b.Run("ProcessStart", func(b *testing.B) {
+		if runtime.GOOS == "windows" {
+			b.Skip("requires /bin/sh")
+		}
+
+		proc := processconnect.NewProcessClient(transport)
+
+		req := &procpb.StartRequest{Process: &procpb.ProcessConfig{
+			Cmd:  testShell,
+			Args: []string{"-c", "true"},
+		}}
+		for b.Loop() {
+			stream, err := proc.Start(b.Context(), req)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			exited := false
+			for {
+				msg, recvErr := stream.Receive()
+				if errors.Is(recvErr, io.EOF) {
+					break
+				}
+				if recvErr != nil {
+					b.Fatal(recvErr)
+				}
+				if end := msg.GetEvent().GetEnd(); end != nil {
+					exited = end.GetExited() && end.GetExitCode() == 0
+				}
+			}
+
+			_ = stream.Close()
+			if !exited {
+				b.Fatal("process did not exit successfully")
+			}
+		}
+	})
 }

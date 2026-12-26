@@ -40,7 +40,9 @@ const (
 // what the controller adds on top of the Pod's own start or stop time.
 const (
 	// SegmentToPodCreated is from the write to the new runtime Pod appearing.
-	SegmentToPodCreated = "write->pod created"
+	SegmentToPodCreated      = "write->pod created"
+	SegmentPodCreatedToBound = "pod created->bound"
+	SegmentPodBoundToReady   = "pod bound->pod ready"
 	// SegmentPodReadyToReady is from the Pod turning Ready to the Workspace
 	// reporting Ready.
 	SegmentPodReadyToReady = "pod ready->ready"
@@ -289,6 +291,16 @@ func (b *Bench) settle(ctx context.Context, action Action, name string, started 
 
 		if pod.Name != "" {
 			out.segments[SegmentToPodCreated] = pod.Created.Sub(started).Seconds()
+		}
+
+		if !pod.Bound.IsZero() {
+			if pod.Bound.After(pod.Created) {
+				out.segments[SegmentPodCreatedToBound] = pod.Bound.Sub(pod.Created).Seconds()
+			}
+
+			if pod.Ready.After(pod.Bound) {
+				out.segments[SegmentPodBoundToReady] = pod.Ready.Sub(pod.Bound).Seconds()
+			}
 		}
 
 		if !pod.Ready.IsZero() {

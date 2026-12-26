@@ -39,35 +39,36 @@ import (
 
 	"github.com/nekomeowww/rc/internal/datad/execdserver"
 	rcsupervisor "github.com/nekomeowww/rc/internal/rckube/supervisor"
+	"github.com/nekomeowww/rc/internal/testutil/nettest"
 	"github.com/nekomeowww/rc/pkg/execd"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
-func startTestExecdServer(t *testing.T) (string, *http.Client, *rcsupervisor.Supervisor, string) {
-	t.Helper()
-	tmp := t.TempDir()
+func startTestExecdServer(tb testing.TB) (string, *http.Client, *rcsupervisor.Supervisor, string) {
+	tb.Helper()
+	tmp := tb.TempDir()
 	homeDir := filepath.Join(tmp, "home")
 	workspaceDir := filepath.Join(tmp, "workspace")
 	stateDir := filepath.Join(tmp, "state")
 	runDir := filepath.Join(tmp, "run")
 
-	require.NoError(t, os.MkdirAll(homeDir, 0o755))
-	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
+	require.NoError(tb, os.MkdirAll(homeDir, 0o755))
+	require.NoError(tb, os.MkdirAll(workspaceDir, 0o755))
 
 	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
-	ca := providerspiffe.NewTestCA(t, td)
+	ca := providerspiffe.NewTestCA(tb, td)
 	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
 	wsID, err := providerspiffe.WorkspaceID(td, "default", "demo")
-	require.NoError(t, err)
-	gwSrc := ca.CreateX509Source(t, gwID)
-	wsSrc := ca.CreateX509Source(t, wsID)
+	require.NoError(tb, err)
+	gwSrc := ca.CreateX509Source(tb, gwID)
+	wsSrc := ca.CreateX509Source(tb, wsID)
 
 	supervisor := rcsupervisor.New(stateDir, 2*time.Second, rcsupervisor.WithRoots(homeDir, workspaceDir, runDir))
-	t.Cleanup(supervisor.Shutdown)
+	tb.Cleanup(supervisor.Shutdown)
 
 	srv := execdserver.NewServer(supervisor, homeDir, workspaceDir, "agent")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -81,9 +82,9 @@ func startTestExecdServer(t *testing.T) (string, *http.Client, *rcsupervisor.Sup
 		})
 	}()
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		cancel()
-		require.NoError(t, <-errCh)
+		require.NoError(tb, <-errCh)
 	})
 
 	tlsCfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, nil)
@@ -305,4 +306,39 @@ func TestExecdFilesAndDirectories(t *testing.T) {
 
 	require.Len(t, entries, 1)
 	assert.Equal(t, "file", entries[0]["type"])
+}
+
+func BenchmarkExecd(b *testing.B) {
+	url, client, _, root := startTestExecdServer(b)
+	b.Cleanup(client.CloseIdleConnections)
+	client.Timeout = 15 * time.Second
+	payload := make([]byte, 64<<10)
+
+	require.NoError(b, os.Mkdir(filepath.Join(root, "src"), 0o755))
+	require.NoError(b, os.WriteFile(filepath.Join(root, "src", "file"), payload, 0o600))
+
+	nettest.BenchmarkGet(b, client, "Ping", url+"/ping", http.StatusOK, nil)
+	nettest.BenchmarkGet(b, client, "Download64KiB", url+"/files/download?path=src/file", http.StatusOK, payload)
+	nettest.BenchmarkGet(b, client, "ListDir", url+"/directories/list?path=src&depth=1", http.StatusOK, nil)
+	nettest.BenchmarkGet(b, client, "Search", url+"/files/search?path=src&pattern=*", http.StatusOK, nil)
+	nettest.BenchmarkUpload(b, client, url+"/files/upload", `{"path":"upload","mode":644}`, payload)
+
+	b.Run("CommandSSE", func(b *testing.B) {
+		if runtime.GOOS == "windows" {
+			b.Skip("requires POSIX true")
+		}
+
+		for b.Loop() {
+			resp, err := client.Post(url+"/command", "application/json", strings.NewReader(`{"command":"true"}`))
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			data, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK || !bytes.Contains(data, []byte("execution_complete")) {
+				b.Fatalf("command: %v %s", err, data)
+			}
+		}
+	})
 }

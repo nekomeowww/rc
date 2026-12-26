@@ -37,6 +37,13 @@ import (
 	workspacesmodel "github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 )
 
+const (
+	testExecutorName      = "executor"
+	testExecutorNamespace = "tenant"
+	testActorName         = "actor"
+	testActorUID          = "actor-uid"
+)
+
 // ROOT CAUSE:
 // Executor use had no per-Actor owner or expiry, so idle retention could stop
 // shared compute between tool calls. UID-scoped CAS leases keep each user's
@@ -49,8 +56,8 @@ func TestAcquireExecutorLease(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{Name: "executor", Namespace: "tenant", UID: "workspace-uid"}
-	actor := &workspacesv1alpha1.Actor{Name: "actor", Namespace: workspace.Namespace, UID: "actor-uid"}
+	workspace := &workspacesv1alpha1.Workspace{Name: testExecutorName, Namespace: testExecutorNamespace, UID: testWorkspaceUID}
+	actor := &workspacesv1alpha1.Actor{Name: testActorName, Namespace: workspace.Namespace, UID: testActorUID}
 	second := &workspacesv1alpha1.Actor{Name: "second", Namespace: workspace.Namespace, UID: "second-uid"}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, actor, second).Build()
 	until := now.Add(2 * workspacesmodel.LeaseDuration)
@@ -110,8 +117,8 @@ func TestAcquireExecutorLeaseIncarnation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{Name: "executor", Namespace: "tenant", UID: "original-uid"}
-	actor := &workspacesv1alpha1.Actor{Name: "actor", Namespace: workspace.Namespace, UID: "actor-uid"}
+	workspace := &workspacesv1alpha1.Workspace{Name: testExecutorName, Namespace: testExecutorNamespace, UID: "original-uid"}
+	actor := &workspacesv1alpha1.Actor{Name: testActorName, Namespace: workspace.Namespace, UID: testActorUID}
 	replacement := workspace.DeepCopy()
 	replacement.UID = "replacement-uid"
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(replacement).Build()
@@ -157,9 +164,9 @@ func TestAcquireExecutorLeaseConflictRetry(t *testing.T) {
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
 	workspace := &workspacesv1alpha1.Workspace{
-		Name:      "executor",
-		Namespace: "tenant",
-		UID:       "workspace-uid",
+		Name:      testExecutorName,
+		Namespace: testExecutorNamespace,
+		UID:       testWorkspaceUID,
 		Spec: workspacesv1alpha1.WorkspaceSpec{
 			MaxRunDuration: &metav1.Duration{Duration: 5 * time.Minute},
 		},
@@ -168,9 +175,9 @@ func TestAcquireExecutorLeaseConflictRetry(t *testing.T) {
 		},
 	}
 	actor := &workspacesv1alpha1.Actor{
-		Name:      "actor",
+		Name:      testActorName,
 		Namespace: workspace.Namespace,
-		UID:       "actor-uid",
+		UID:       testActorUID,
 	}
 
 	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, actor).Build()

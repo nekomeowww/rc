@@ -4,6 +4,12 @@ instruction = """
 Principle:
 An exported Go API should read like a well-designed library client: a caller can tell from a name alone what a call costs and what it gives back, and can create a value without memorising argument order. A name is a noun only when it returns something the value already holds, cheaply and without failing. Anything that computes, hashes, validates, converts, reads or writes outside the process, or can return an error is named for the action it performs. A conversion names its direction: the target constructs itself from the source, or the source converts itself to a named target. A constructor is named `New` or `New` plus the type it returns, takes the required inputs as parameters, and takes optional configuration through variadic functional options declared next to the type, so new options do not break callers. Configuration lives in those options or in an exported option type, not in exported mutable package variables or in long lists of positional parameters of the same type. Behavior is a method of the type whose data it uses, and interfaces stay small, declared where they are consumed.
 
+Decide in this order and stop at the first step that clears the declaration:
+1. Unexported, a test, or a required framework signature: not a finding.
+2. The first word of the name is a verb. Take the first word mechanically, up to the second capital letter (`DeleteSecret` gives `Delete`, `ResolveVolumeSnapshotRestore` gives `Resolve`, `FindJobTerminatedStatusLive` gives `Find`). If it is a verb (for example Find, Get, List, Read, Fetch, Build, New, Validate, Check, Resolve, Decode, Split, Summarize, Prune, Delete, Expire, Fail, Lookup, As, Ceil, Needs, Is, Has, Ensure, Sync): not a noun-name finding.
+3. It returns no error and does no I/O: not a noun-name finding.
+4. It is `NewXFromY`: this is the sanctioned conversion constructor.
+
 Report a finding when an exported declaration in the reviewed file breaks this shape in a way a caller would notice:
 - A function or method with a noun name that does real work: it computes or derives a value, validates, performs I/O, or returns an error.
 - A function that creates and returns a value of one of the package's types without the `New` prefix, or a `New` function whose name hides what it builds, for example one that returns another package's type or a different concept than the package's own.
@@ -28,4 +34,5 @@ Do not report:
 - The two-stage constructors this repository uses on purpose: `NewXxxPhase() func(NewXxxPhaseParams) (*XxxPhase, error)` for reconcilex phase handlers, and module builders of the same form.
 - A helper with a noun name that neither returns an error nor performs I/O.
 - A free function whose owning type lives in another package, such as an API type under `apis/`, or a generic function, which Go cannot write as a method.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

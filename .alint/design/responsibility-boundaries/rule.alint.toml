@@ -28,4 +28,5 @@ Do not report:
 - Code that re-implements something an existing library or shared package already provides, or a closed set of values that only lacks a named type. Separate rules judge those.
 - Generated code and tests.
 - A suggestion to move code that has no defect behind it. Report only when the boundary causes a concrete problem, such as a domain package importing a controller, or a copy that already differs from the original.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

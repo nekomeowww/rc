@@ -20,4 +20,5 @@ Do not report:
 - Values defined by this project's own schema or API, even when they resemble well-known names.
 - Hand-written code with a nearby comment explaining why no existing implementation fits.
 - Generated code and tests.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

@@ -410,7 +410,7 @@ func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observa
 		return reconcilex.Observation{}, nil
 	}
 
-	err = archiver.MarkActive(state, state.Kube().Client(), ws)
+	err = archiver.MarkActive(state, state.Kube().Client(), state.Kube().LiveReader(), ws)
 	state.publishArchive()
 
 	return reconcilex.Observation{}, err

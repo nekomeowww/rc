@@ -26,12 +26,22 @@ import (
 // each Module to stop (module.Registration.StopTimeout). The shares of one
 // container add up to at most its budget in podmanifest (RuntimeStopBudget,
 // DockerStopBudget, or TerminationGracePeriod for the Device container),
-// which NewRunner checks and TestStopBudget exercises.
+// which NewRunner checks and TestStopBudget exercises. The share of the
+// Supervisor Module is supervisor.Supervisor.StopTimeout, which follows
+// --stop-grace.
+//
+// NOTICE: with the default --stop-grace the runtime container uses its whole
+// budget: four start-only Modules (shell activation, edit session, initialize
+// actions, Data Plane identity) 4 * 250ms = 1s, the Supervisor 22s, three
+// Data Plane listeners 3 * 5s = 15s, and the health listener 2s: 1s + 22s +
+// 15s + 2s = 40s = RuntimeStopBudget.
 const (
-	// startOnlyStopShare is the share of a Module with neither Serve nor
-	// Stop. It only bounds the wait for a start still running at shutdown,
-	// such as initialize actions.
-	startOnlyStopShare = 500 * time.Millisecond
+	// startOnlyStopShare is the share of a Module without Serve whose Stop,
+	// if any, only closes what Start opened, such as the Data Plane identity
+	// source. It mostly bounds the wait for a start still running at
+	// shutdown, such as initialize actions, which gains nothing from a longer
+	// wait.
+	startOnlyStopShare = 250 * time.Millisecond
 	// opsServerStopShare covers the shutdown timeout of the health listener
 	// (defaultShutdownTimeout, 2s, in pkg/opshttp/server.go).
 	opsServerStopShare = 2 * time.Second
@@ -51,9 +61,3 @@ const (
 	// (shutdownTimeout in internal/datad/deviceserver/module.go): 25s.
 	deviceStopShare = 30 * time.Second
 )
-
-// supervisorStopShare is the share of the Supervisor Module: it stops the
-// resident services and then the processes, each phase within stopGrace.
-func supervisorStopShare(stopGrace time.Duration) time.Duration {
-	return 2 * stopGrace
-}

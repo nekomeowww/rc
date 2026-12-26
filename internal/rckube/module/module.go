@@ -60,7 +60,8 @@ type Readier interface {
 }
 
 // Stopper releases what Start acquired. The Runner calls it after Serve
-// returned, in reverse start order.
+// returned, in reverse start order, and waits for it only within the
+// Module's stop share (Registration.StopTimeout).
 type Stopper interface {
 	Stop(ctx context.Context) error
 }

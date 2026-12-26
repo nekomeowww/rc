@@ -536,3 +536,99 @@ func TestServerReadyLifecycle(t *testing.T) {
 	require.NoError(t, <-done)
 	assert.False(t, server.Ready(), "server must clear Ready() after shutdown")
 }
+
+func TestStopTimeout(t *testing.T) {
+	t.Parallel()
+
+	// ROOT CAUSE:
+	//
+	// The share of the Supervisor Module was 2 * stopGrace: one stop grace
+	// for the resident services, one for the processes. A run that ignores
+	// SIGTERM uses its whole stop grace before SIGKILL, and the Supervisor
+	// then still waits for the killed tree to be reaped and writes its exit
+	// state. With a service and a process that both ignore SIGTERM, Serve
+	// returned after more than 2 * stopGrace, so the Runner stopped waiting
+	// before the second phase recorded its exit state.
+	//
+	// StopTimeout now adds a headroom per phase for the kill, the reap, and
+	// the durable writes.
+	t.Run("covers a service and a process that both ignore SIGTERM", func(t *testing.T) {
+		t.Parallel()
+
+		// A short stop grace keeps the test fast; each phase still waits
+		// all of it, because both runs ignore SIGTERM.
+		const stopGrace = 200 * time.Millisecond
+
+		const ignoreTerm = `trap '' TERM; touch "$READY"; exec sleep 30`
+
+		ready := t.TempDir()
+		serviceReady := filepath.Join(ready, "service")
+		processReady := filepath.Join(ready, "process")
+		stateDirectory := t.TempDir()
+		supervisor := newTestSupervisor(t, stateDirectory, stopGrace,
+			WithRoots(t.TempDir(), t.TempDir(), t.TempDir()),
+			WithServices([]processwire.Service{
+				{
+					Name:        testServiceName,
+					Command:     []string{"sh", "-c", ignoreTerm},
+					Environment: map[string]string{"READY": serviceReady},
+				},
+			}, nil),
+		)
+
+		socketFile, err := os.CreateTemp("/tmp", "rc-kube-*.sock")
+		require.NoError(t, err)
+
+		socketPath := socketFile.Name()
+		require.NoError(t, socketFile.Close())
+		require.NoError(t, os.Remove(socketPath))
+		t.Cleanup(func() { _ = os.Remove(socketPath) })
+
+		listener, err := Listen(socketPath)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		served := make(chan error, 1)
+
+		go func() { served <- NewServer(supervisor).ServeListener(ctx, listener, socketPath) }()
+
+		_, err = supervisor.Start(t.Context(), processwire.StartRequest{
+			ID:          "ignores-term",
+			UID:         testProcessUID,
+			Command:     []string{"sh", "-c", ignoreTerm},
+			Environment: map[string]string{"READY": processReady},
+		})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			_, serviceErr := os.Stat(serviceReady)
+			_, processErr := os.Stat(processReady)
+
+			return serviceErr == nil && processErr == nil
+		}, 5*time.Second, 10*time.Millisecond, "both runs ignore SIGTERM before the stop")
+
+		started := time.Now()
+
+		cancel()
+
+		select {
+		case err := <-served:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not return after its context ended")
+		}
+
+		elapsed := time.Since(started)
+		assert.LessOrEqual(t, elapsed, supervisor.StopTimeout(), "the Supervisor stopped within its stop share")
+
+		// A fresh Supervisor reads the exit states the stop wrote.
+		entries, err := New(stateDirectory, stopGrace).List()
+		require.NoError(t, err)
+		require.Len(t, entries, 2)
+
+		for _, entry := range entries {
+			assert.Equal(t, phaseStopped, entry.Phase, "the exit state of %s was written", entry.ID)
+			assert.NotNil(t, entry.ExitCode, "%s was reaped", entry.ID)
+		}
+	})
+}

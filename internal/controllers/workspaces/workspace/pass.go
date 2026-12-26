@@ -144,6 +144,9 @@ func (s *workspaceState) podOwned() bool {
 // blocked maps a domain error to the observation it reports. A
 // *conditions.BlockedError is a reason to report; any other error fails the
 // pass.
+//
+// NOTICE: the requeue forwards the retry delay of the BlockFor call that built
+// the error; that call states why no watch covers it.
 func (s *workspaceState) blocked(err error) (reconcilex.Observation, error) {
 	if blocker, ok := conditions.AsBlockedError(err); ok {
 		if blocker.RetryAfter > 0 {
@@ -167,6 +170,8 @@ func apiStatusError(err error) error {
 }
 
 // requeueAtDeadline asks for a pass at deadline when it is set.
+//
+// NOTICE: callers choose the deadline and state its reason at the call.
 func (s *workspaceState) requeueAtDeadline(deadline time.Time) {
 	if !deadline.IsZero() {
 		s.RequeueAt(deadline)

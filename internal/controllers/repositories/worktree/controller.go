@@ -50,9 +50,9 @@ import (
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch
 
-// Conditions is the condition set of a Worktree. DeletionBlocked is retained
+// conditionSet is the condition set of a Worktree. DeletionBlocked is retained
 // and no phase owns it: only a deleting Worktree reports it.
-var Conditions = &reconcilex.ConditionSet{
+var conditionSet = &reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.WorktreeConditionReady,
 	ReadyReason: reasonWorktreeReady,
 	Types: []*reconcilex.ConditionType{
@@ -96,7 +96,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 	}
 
 	reconciler, err := reconcilex.New("worktree", kube, reconcilex.NewController[*repositoriesv1alpha1.Worktree, *pass](
-		Conditions,
+		conditionSet,
 		func(w *repositoriesv1alpha1.Worktree) *[]metav1.Condition { return &w.Status.Conditions },
 		func(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) (*pass, error) {
 			return newPass(p), nil

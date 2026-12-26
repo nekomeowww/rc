@@ -221,6 +221,26 @@ func New(stateDir string, stopGrace time.Duration, options ...Option) *Superviso
 	return supervisor
 }
 
+// stopPhaseHeadroom is how long one stop phase of Server.ServeListener may
+// take past the stop grace: SIGKILL to the process groups that ignored
+// SIGTERM, the reap, and the durable writes (transcript sync and close, and
+// the exit record written and renamed in the state directory).
+//
+// NOTICE: these steps take milliseconds on a local or block-backed state
+// directory; one second leaves room for a slow fsync. It does not cover a
+// descendant that left the process group and keeps the output pipe open:
+// the output copy then waits up to WaitDelay (the stop grace) more, and the
+// Runner stops waiting for the Supervisor at the end of its share.
+const stopPhaseHeadroom = time.Second
+
+// StopTimeout returns how long the Supervisor takes to stop once the context
+// of Server.ServeListener ends: it stops the resident services and then the
+// processes, and each phase takes the stop grace and stopPhaseHeadroom. With
+// the default 10s stop grace that is 2 * (10s + 1s) = 22s.
+func (supervisor *Supervisor) StopTimeout() time.Duration {
+	return 2 * (supervisor.stopGrace + stopPhaseHeadroom)
+}
+
 // Touch records work happening inside the runtime, such as an agent tool call
 // served by a resident service. It never moves the activity time backward.
 func (supervisor *Supervisor) Touch(now time.Time) {

@@ -53,11 +53,11 @@ import (
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktrees;repositorysyncs;repositoryexecs,verbs=get;list;watch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
-// Conditions is the condition set of a Repository. SubmodulesReady and
+// conditionSet is the condition set of a Repository. SubmodulesReady and
 // DeletionBlocked are retained results that no phase owns: the storage phase
 // sets SubmodulesReady from the bootstrap or the RepositorySync that holds
 // the Repository, and only a deleting Repository reports DeletionBlocked.
-var Conditions = &reconcilex.ConditionSet{
+var conditionSet = &reconcilex.ConditionSet{
 	Ready:       repositoriesv1alpha1.RepositoryConditionReady,
 	ReadyReason: string(repositoriesv1alpha1.RepositoryStorageReasonRepositoryReady),
 	Types: []*reconcilex.ConditionType{
@@ -90,7 +90,7 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 	}
 
 	reconciler, err := reconcilex.New("repository", kube, reconcilex.NewController[*repositoriesv1alpha1.Repository, *pass](
-		Conditions,
+		conditionSet,
 		func(r *repositoriesv1alpha1.Repository) *[]metav1.Condition { return &r.Status.Conditions },
 		newPass,
 		[]*reconcilex.Phase[*pass]{

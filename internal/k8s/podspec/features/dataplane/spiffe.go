@@ -14,9 +14,16 @@ import (
 )
 
 const (
+	// Source: https://github.com/kubernetes/api/blob/v0.37.4/core/v1/types.go#L2131-L2134
+	// Reference: PodCertificateProjection.KeyType in k8s.io/api core/v1.
 	podCertificateKeyType              = "ECDSAP256"
 	podCertificateMaxExpirationSeconds = int32(86400)
-	spiffeTrustDomainLabelKey          = "spiffe.io/trust-domain"
+	// NOTICE: rc's own label, not an upstream one. Kubernetes and SPIFFE
+	// define no standard ClusterTrustBundle label for a trust domain (the
+	// SPIFFE Filesystem Delivery spec shows only an illustrative scheme), so
+	// the operator labels the signer's ClusterTrustBundles with this key. It
+	// must match charts/rc/templates/gateway-deployment.yaml.
+	spiffeTrustDomainLabelKey = "spiffe.io/trust-domain"
 )
 
 // podCertificateVolume returns the projected volume of mode PodCertificate:

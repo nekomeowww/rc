@@ -55,6 +55,10 @@ const Darwin corev1.OSName = "darwin"
 const (
 	// VirtualKubeletProviderKey is the node label and taint key used by
 	// Virtual Kubelet providers such as macos-vz and hyperv.
+	//
+	// Source: https://github.com/virtual-kubelet/virtual-kubelet/blob/v1.14.1/cmd/virtual-kubelet/internal/commands/root/opts.go#L41
+	// NOTICE: upstream defines it as the default node taint key; the providers
+	// rc targets also set it as a node label with the provider name.
 	VirtualKubeletProviderKey = "virtual-kubelet.io/provider"
 	// HyperVVirtualKubeletProvider is the provider value registered by the
 	// Windows Hyper-V Virtual Kubelet provider (ADR 0015).

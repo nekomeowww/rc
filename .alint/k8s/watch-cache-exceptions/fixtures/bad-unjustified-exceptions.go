@@ -83,3 +83,35 @@ func startPod(s *pass, rejected bool, retryAfter time.Duration) (Observation, er
 
 	return Observation{Reason: "Starting"}, s.Create(&Pod{Name: s.Object().Name})
 }
+
+type Job struct{ Done bool }
+
+func (p *pass) GetJob(key Key) (*Job, error) { return nil, nil }
+
+// waitForJobLive is a live-read helper: its uncached reads are exempt, but a
+// timer inside it is still judged.
+func waitForJobLive(s *pass, key Key) (Observation, error) {
+	job, err := s.GetJob(key)
+	if err != nil {
+		return Observation{}, err
+	}
+
+	if job == nil || !job.Done {
+		// alint-expect: polls the Job on a timer inside a live-read helper; the Job watch reports completion
+		s.RequeueAt(s.Now().Add(podRecheck))
+
+		return Observation{Reason: "JobRunning"}, nil
+	}
+
+	return Observation{Reason: "JobDone"}, nil
+}
+
+type RetryError struct{ RetryAfter time.Duration }
+
+func (e *RetryError) Error() string { return "retry" }
+
+// requeueRetry maps a retry error to a requeue.
+func requeueRetry(s *pass, err *RetryError) {
+	// alint-expect: forwards a retry delay to a timed requeue with no NOTICE at the call or in the doc comment
+	s.RequeueAt(s.Now().Add(err.RetryAfter))
+}

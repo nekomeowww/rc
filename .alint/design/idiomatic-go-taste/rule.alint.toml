@@ -10,7 +10,7 @@ Report a finding when the reviewed file contains one of these defects:
 - Ad-hoc parameter-bag struct: an unexported struct with no methods and no struct tags, created solely to bundle local variables and pass them across private methods on the same receiver, instead of using explicit parameters or a real domain type.
 - Value-struct-on-error: a fallible helper returns a non-trivial multi-field struct by value (`return SomeStruct{}, err`) instead of a pointer (`return nil, err`).
 - Test-only exported hooks or trivial forwarding wrappers: an exported function-typed field (such as a clock or callback hook) paired with a nil-fallback helper solely for test injection; an exported function whose entire body is a single direct forwarding call to another package; or a trivial 1-3 line forwarding wrapper method that adds no validation, error context, or domain invariant.
-- Premature micro-helper fragmentation or dead boolean flags: scattering trivial 2-6 line single-use private helpers (such as tiny literal builders or thin single-step shims) that force readers to jump around a file without naming a non-obvious domain invariant or removing duplication; or unexported helpers taking constant/dead positional boolean flags.
+- Premature micro-helper fragmentation or dead boolean flags: count the call sites first; a helper called from two or more places, or passed as a value to another function (a key function, a handler, a callback), is never this case. Otherwise: scattering trivial 2-6 line single-use private helpers (such as tiny literal builders or thin single-step shims) that force readers to jump around a file without naming a non-obvious domain invariant or removing duplication; or unexported helpers taking constant/dead positional boolean flags.
 - Context business smuggling: storing business configuration, domain objects, resolved snapshots, mutable state, or service/client handles in `context.Context` via `context.WithValue`, or reading them via `ctx.Value(...)`, instead of passing explicit typed parameters or struct fields.
 - Imperative option closures or deferred errors: an option, setter, or configuration closure performs fallible or outside-world I/O work, or stores a deferred error on the value for later methods to check, instead of doing the work and returning the error directly in the constructor or action.
 
@@ -28,4 +28,8 @@ Do not report:
 - Small single-use helpers that name a step or a domain value. Extracting them is a readability choice.
 - Factory shapes that a framework in this repository requires, such as reconcilex phase constructors and module builders that return a constructor function.
 - A value returned together with an error on purpose, when the doc comment says the partial value is meaningful.
+- Methods that satisfy an interface declared in another file or package (phase `Observe`/`Act`, `Reconcile`, module `Name`, function-type adapters such as `ObserveFunc`), and adapter types whose methods forward to generic methods of a pass or client, because a Go interface cannot declare generic methods.
+- Helpers called from two or more places. Count the call sites before you call a helper single-use.
+- Exported `...Live` variants of a cached finder: the name states the uncached read on purpose.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

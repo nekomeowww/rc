@@ -757,7 +757,7 @@ func (r *Runner) probeFailed(e *entry, err error) {
 }
 
 // stopAll stops every started Module in reverse start order: it ends the
-// Module's context, waits for a pending start and for Serve, and calls Stop.
+// Module's context, waits for a pending start, for Serve, and for Stop.
 // Each Module gets its own share of the stop timeout, cut to what is left of
 // it, so a Module that overruns does not take the share of the next one.
 func (r *Runner) stopAll() {
@@ -803,9 +803,21 @@ func (r *Runner) stopEntry(ctx context.Context, current *entry) {
 		return
 	}
 
-	err := stopper.Stop(ctx)
-	if err != nil {
-		r.logger.Error("Failed to stop Module", "module", current.reg.Name, "error", err)
+	// NOTICE: a Stop that ignores ctx keeps running in its goroutine after
+	// the share ends. The goroutine leaks on purpose: the container is
+	// shutting down and the process exits once stopAll returns, while
+	// waiting would take the shares of the Modules stopped after this one.
+	stopped := make(chan error, 1)
+
+	go func() { stopped <- stopper.Stop(ctx) }()
+
+	select {
+	case err := <-stopped:
+		if err != nil {
+			r.logger.Error("Failed to stop Module", "module", current.reg.Name, "error", err)
+		}
+	case <-ctx.Done():
+		r.logger.Error("Module did not stop in time", "module", current.reg.Name)
 	}
 }
 

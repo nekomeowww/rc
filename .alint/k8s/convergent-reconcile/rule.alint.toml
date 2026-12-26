@@ -29,4 +29,5 @@ Do not report:
 - An `Update` of an object read in the same pass. It sends the resourceVersion, which is an optimistic lock.
 - A return right after `Pass.Delete`. The next pass reads the object as terminating.
 - A write whose name is deterministic, or whose effect the next pass reads and repeats safely.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

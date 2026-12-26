@@ -113,8 +113,14 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 	const (
 		ns               = "cred-ns"
 		codexAuthKey     = "auth.json"
+		codexPrimaryName = "codex-primary"
+		procSecretName   = "proc-sec"
+		procConfigKey    = "cfg"
+		procCredName     = "proc-cred"
 		sshSecretName    = "ssh-sec"
+		sshPrivateKeyKey = "id_ed25519"
 		knownHostsKey    = "known_hosts"
+		sshCredName      = "ssh-cred"
 		sharedSecretName = "shared-sec"
 		toolEnv          = "TOOL_MODE"
 		toolValueOne     = "mode-one"
@@ -139,20 +145,20 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 				Data:      map[string][]byte{codexAuthKey: []byte(`{"token":"2"}`)},
 			},
 			&corev1.Secret{
-				Name:      "proc-sec",
+				Name:      procSecretName,
 				Namespace: ns,
-				Data:      map[string][]byte{"cfg": []byte("k=v")},
+				Data:      map[string][]byte{procConfigKey: []byte("k=v")},
 			},
 			&corev1.Secret{
 				Name:      sshSecretName,
 				Namespace: ns,
 				Data: map[string][]byte{
-					"id_ed25519":  []byte("KEY"),
-					knownHostsKey: []byte("HOST"),
+					sshPrivateKeyKey: []byte("KEY"),
+					knownHostsKey:    []byte("HOST"),
 				},
 			},
 			&configsv1alpha1.AgentCredential{
-				Name:      "codex-primary",
+				Name:      codexPrimaryName,
 				Namespace: ns,
 				Spec: configsv1alpha1.AgentCredentialSpec{
 					Agent:        configsv1alpha1.AgentTypeCodex,
@@ -168,14 +174,14 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 				},
 			},
 			&configsv1alpha1.Credential{
-				Name:      "proc-cred",
+				Name:      procCredName,
 				Namespace: ns,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeProcess,
 					Process: &configsv1alpha1.ProcessCredential{
 						Files: []configsv1alpha1.CredentialFile{
 							{
-								DataRef:   configsv1alpha1.SecretKeyReference{Name: "proc-sec", Key: "cfg"},
+								DataRef:   configsv1alpha1.SecretKeyReference{Name: procSecretName, Key: procConfigKey},
 								MountPath: "/home/agent/.config/tool/cfg",
 							},
 						},
@@ -186,12 +192,12 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 				},
 			},
 			&configsv1alpha1.Credential{
-				Name:      "ssh-cred",
+				Name:      sshCredName,
 				Namespace: ns,
 				Spec: configsv1alpha1.CredentialSpec{
 					Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
 					SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
-						PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: "id_ed25519"},
+						PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshPrivateKeyKey},
 						KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: knownHostsKey},
 					},
 				},
@@ -212,12 +218,12 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			t.Context(), newCredentialTestClient(t, objs...),
 			ns,
 			[]workspacesv1alpha1.LocalReference{
-				{Name: "codex-primary"},
+				{Name: codexPrimaryName},
 				{Name: "codex-backup"},
 			},
 			[]workspacesv1alpha1.LocalReference{
-				{Name: "proc-cred"},
-				{Name: "ssh-cred"},
+				{Name: procCredName},
+				{Name: sshCredName},
 				{Name: "http-cred"},
 			},
 			linuxRuntime,
@@ -410,5 +416,109 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		envCond, ok := stderrors.AsType[*conditions.BlockedError](envErr)
 		require.True(t, ok)
 		assert.Equal(t, ReasonCredentialConflict, envCond.Reason)
+	})
+
+	t.Run("omits Secret volumes and mounts for runtimes without projection support while preserving validation and literal env", func(t *testing.T) {
+		t.Parallel()
+
+		hypervRuntime, rtErr := podspec.Resolve(podspec.Target{
+			OS: corev1.Windows,
+			Placement: podspec.Placement{
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+			},
+		})
+		require.NoError(t, rtErr)
+
+		darwinRuntime, rtErr := podspec.Resolve(podspec.Target{OS: podspec.Darwin})
+		require.NoError(t, rtErr)
+
+		newObjs := func() []client.Object {
+			return []client.Object{
+				&corev1.Secret{
+					Name:      "codex-sec",
+					Namespace: ns,
+					Data:      map[string][]byte{codexAuthKey: []byte(`{"token":"1"}`)},
+				},
+				&corev1.Secret{
+					Name:      procSecretName,
+					Namespace: ns,
+					Data:      map[string][]byte{procConfigKey: []byte("k=v")},
+				},
+				&corev1.Secret{
+					Name:      sshSecretName,
+					Namespace: ns,
+					Data: map[string][]byte{
+						sshPrivateKeyKey: []byte("KEY"),
+						knownHostsKey:    []byte("HOST"),
+					},
+				},
+				&configsv1alpha1.AgentCredential{
+					Name:      codexPrimaryName,
+					Namespace: ns,
+					Spec: configsv1alpha1.AgentCredentialSpec{
+						Agent:        configsv1alpha1.AgentTypeCodex,
+						SecretKeyRef: configsv1alpha1.SecretKeyReference{Name: "codex-sec", Key: codexAuthKey},
+					},
+				},
+				&configsv1alpha1.Credential{
+					Name:      procCredName,
+					Namespace: ns,
+					Spec: configsv1alpha1.CredentialSpec{
+						Type: configsv1alpha1.CredentialTypeProcess,
+						Process: &configsv1alpha1.ProcessCredential{
+							Files: []configsv1alpha1.CredentialFile{
+								{
+									DataRef:   configsv1alpha1.SecretKeyReference{Name: procSecretName, Key: procConfigKey},
+									MountPath: "/home/agent/.config/tool/cfg",
+								},
+							},
+							Envs: []configsv1alpha1.CredentialEnv{
+								{Name: toolEnv, Value: "ci"},
+							},
+						},
+					},
+				},
+				&configsv1alpha1.Credential{
+					Name:      sshCredName,
+					Namespace: ns,
+					Spec: configsv1alpha1.CredentialSpec{
+						Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
+						SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
+							PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshPrivateKeyKey},
+							KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: knownHostsKey},
+						},
+					},
+				},
+			}
+		}
+
+		for _, testCase := range []struct {
+			name    string
+			runtime podspec.Runtime
+		}{
+			{name: "hyperv", runtime: hypervRuntime},
+			{name: "darwin", runtime: darwinRuntime},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				t.Parallel()
+
+				creds, resolveErr := ResolveWorkspaceCredentials(
+					t.Context(), newCredentialTestClient(t, newObjs()...),
+					ns,
+					[]workspacesv1alpha1.LocalReference{{Name: codexPrimaryName}},
+					[]workspacesv1alpha1.LocalReference{
+						{Name: procCredName},
+						{Name: sshCredName},
+					},
+					testCase.runtime,
+				)
+				require.NoError(t, resolveErr)
+				assert.Empty(t, creds.Volumes)
+				assert.Empty(t, creds.Mounts)
+				assert.Equal(t, []corev1.EnvVar{{Name: toolEnv, Value: "ci"}}, creds.Environment)
+			})
+		}
 	})
 }

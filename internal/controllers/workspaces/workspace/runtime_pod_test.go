@@ -4032,12 +4032,16 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 
 	const (
 		toolMode         = "TOOL_MODE"
+		toolModeCI       = "ci"
+		configFileKey    = "config.toml"
 		codexAuthKey     = "auth.json"
 		sshSecretName    = "bot-ssh-secret"
+		sshPrivateKeyKey = "id_ed25519"
 		sshKnownHostsKey = "known_hosts"
 		httpBearerKey    = "bearer"
 		sharedSecretName = "shared-secret"
 		conflictToolPath = "/home/agent/.tool-conflict"
+		hypervTestImage  = "hyperv/win11:base"
 	)
 
 	scheme := newTestScheme(t)
@@ -4068,12 +4072,12 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		}
 		processSecret := &corev1.Secret{
 			Name: "tool-secret", Namespace: testNamespace,
-			Data: map[string][]byte{"config.toml": []byte("key=value")},
+			Data: map[string][]byte{configFileKey: []byte("key=value")},
 		}
 		sshSecret := &corev1.Secret{
 			Name: sshSecretName, Namespace: testNamespace,
 			Data: map[string][]byte{
-				"id_ed25519":     []byte("PRIVATE-KEY"),
+				sshPrivateKeyKey: []byte("PRIVATE-KEY"),
 				sshKnownHostsKey: []byte("github.com ssh-ed25519 AAAA"),
 			},
 		}
@@ -4103,12 +4107,12 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 				Process: &configsv1alpha1.ProcessCredential{
 					Files: []configsv1alpha1.CredentialFile{
 						{
-							DataRef:   configsv1alpha1.SecretKeyReference{Name: "tool-secret", Key: "config.toml"},
+							DataRef:   configsv1alpha1.SecretKeyReference{Name: "tool-secret", Key: configFileKey},
 							MountPath: "/home/agent/.config/tool/config.toml",
 						},
 					},
 					Envs: []configsv1alpha1.CredentialEnv{
-						{Name: toolMode, Value: "ci"},
+						{Name: toolMode, Value: toolModeCI},
 					},
 				},
 			},
@@ -4118,7 +4122,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			Spec: configsv1alpha1.CredentialSpec{
 				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
 				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
-					PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: "id_ed25519"},
+					PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshPrivateKeyKey},
 					KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshKnownHostsKey},
 				},
 			},
@@ -4198,7 +4202,7 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		require.True(t, ok, "process credential file mount must exist")
 		assert.True(t, procMount.ReadOnly)
 		assert.Equal(t, "data", procMount.SubPath)
-		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: toolMode, Value: "ci"})
+		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: toolMode, Value: toolModeCI})
 
 		// SSHPrivateKey Credential key & known_hosts are projected under ~/.ssh.
 		sshKeyMount, ok := mountsByPath["/home/agent/.ssh/bot-ssh"]
@@ -4346,6 +4350,223 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, workspaceobj.PodCredentials{}, credentials)
 		assert.Contains(t, err.Error(), conflictToolPath)
+	})
+
+	// ROOT CAUSE:
+	//
+	// Hyper-V VM Workspaces have SupportsProjections=false and deliver
+	// AgentCredential/Credential data through the rc process protocol rather
+	// than Kubernetes volume projections. ResolveDependencies still applied
+	// Secret Volumes and SubPath VolumeMounts onto ResolvedWorkspace, and
+	// podspec.WorkspacePod attached them onto the Hyper-V Pod.
+	t.Run("skips Secret volume projections on Hyper-V VM Workspaces while still validating credentials", func(t *testing.T) {
+		t.Parallel()
+
+		codexSecret := &corev1.Secret{
+			Name:      "codex-hyperv-secret",
+			Namespace: testNamespace,
+			Data:      map[string][]byte{codexAuthKey: []byte(`{"token":"hyperv"}`)},
+		}
+		processSecret := &corev1.Secret{
+			Name:      "tool-hyperv-secret",
+			Namespace: testNamespace,
+			Data:      map[string][]byte{configFileKey: []byte("key=value")},
+		}
+		sshSecret := &corev1.Secret{
+			Name:      sshSecretName,
+			Namespace: testNamespace,
+			Data: map[string][]byte{
+				sshPrivateKeyKey: []byte("PRIVATE-KEY"),
+				sshKnownHostsKey: []byte("github.com ssh-ed25519 AAAA"),
+			},
+		}
+		codexCred := &configsv1alpha1.AgentCredential{
+			Name:      "codex-hyperv",
+			Namespace: testNamespace,
+			Spec: configsv1alpha1.AgentCredentialSpec{
+				Agent:        configsv1alpha1.AgentTypeCodex,
+				SecretKeyRef: configsv1alpha1.SecretKeyReference{Name: "codex-hyperv-secret", Key: codexAuthKey},
+			},
+		}
+		processCred := &configsv1alpha1.Credential{
+			Name:      "tool-hyperv",
+			Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{
+							DataRef:   configsv1alpha1.SecretKeyReference{Name: "tool-hyperv-secret", Key: configFileKey},
+							MountPath: `C:\home\agent\.config\tool\config.toml`,
+						},
+					},
+					Envs: []configsv1alpha1.CredentialEnv{
+						{Name: toolMode, Value: toolModeCI},
+					},
+				},
+			},
+		}
+		sshCred := &configsv1alpha1.Credential{
+			Name:      "ssh-hyperv",
+			Namespace: testNamespace,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
+				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
+					PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshPrivateKeyKey},
+					KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshKnownHostsKey},
+				},
+			},
+		}
+		ws := &workspacesv1alpha1.Workspace{
+			Name:      "win-hyperv-creds",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: corev1.Windows,
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+				AgentCredentialRefs: []workspacesv1alpha1.LocalReference{{Name: "codex-hyperv"}},
+				CredentialRefs: []workspacesv1alpha1.LocalReference{
+					{Name: "tool-hyperv"},
+					{Name: "ssh-hyperv"},
+				},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(codexSecret, processSecret, sshSecret, codexCred, processCred, sshCred, ws).
+			Build()
+		reconciler := &WorkspaceReconciler{
+			Client:    fakeClient,
+			APIReader: fakeClient,
+			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
+		}
+
+		hypervRT, err := podspec.Resolve(podspec.Target{
+			OS: corev1.Windows,
+			Placement: podspec.Placement{
+				NodeSelector: ws.Spec.NodeSelector,
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, hypervRT.IsHyperVVM())
+
+		resolved := &workspaceobj.ResolvedWorkspace{
+			Runtime:       hypervRT,
+			Image:         hypervTestImage,
+			ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, t.Context(), ws),
+		}
+
+		err = (&workspace.Workspace{Raw: ws, Plan: resolved}).ResolveDependencies(t.Context(), reconciler.kube().Client())
+		require.NoError(t, err)
+		assert.Empty(t, resolved.Volumes, "Hyper-V VM Workspaces must not project Secret volumes")
+		assert.Empty(t, resolved.VolumeMounts, "Hyper-V VM Workspaces must not project Secret volume mounts")
+		assert.Empty(t, resolved.CredentialMounts, "Hyper-V VM Workspaces must not record projected credential mounts")
+		assert.Equal(t, []corev1.EnvVar{{Name: toolMode, Value: toolModeCI}}, resolved.CredentialEnvironment)
+
+		pod, err := workspaceobj.BuildRuntimePod(ws, resolved)
+		require.NoError(t, err)
+		assert.Empty(t, pod.Spec.Volumes, "Hyper-V VM Pods must not attach Kubernetes Secret volumes")
+		require.Len(t, pod.Spec.Containers, 1)
+		assert.Empty(t, pod.Spec.Containers[0].VolumeMounts, "Hyper-V VM Pods must not attach Kubernetes Secret SubPath mounts")
+		assert.Equal(t, []corev1.EnvVar{{Name: toolMode, Value: toolModeCI}}, pod.Spec.Containers[0].Env)
+	})
+
+	t.Run("still validates missing Secret and missing Secret key on Hyper-V VM Workspaces", func(t *testing.T) {
+		t.Parallel()
+
+		agentCredMissingSecret := &configsv1alpha1.AgentCredential{
+			Name:      "codex-missing-sec",
+			Namespace: testNamespace,
+			Spec: configsv1alpha1.AgentCredentialSpec{
+				Agent:        configsv1alpha1.AgentTypeCodex,
+				SecretKeyRef: configsv1alpha1.SecretKeyReference{Name: "absent-secret", Key: codexAuthKey},
+			},
+		}
+		secretMissingKey := &corev1.Secret{
+			Name:      "present-secret",
+			Namespace: testNamespace,
+			Data:      map[string][]byte{"other-key": []byte("x")},
+		}
+		agentCredMissingKey := &configsv1alpha1.AgentCredential{
+			Name:      "codex-missing-key",
+			Namespace: testNamespace,
+			Spec: configsv1alpha1.AgentCredentialSpec{
+				Agent:        configsv1alpha1.AgentTypeCodex,
+				SecretKeyRef: configsv1alpha1.SecretKeyReference{Name: "present-secret", Key: codexAuthKey},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(agentCredMissingSecret, secretMissingKey, agentCredMissingKey).
+			Build()
+		reconciler := &WorkspaceReconciler{
+			Client:    fakeClient,
+			APIReader: fakeClient,
+			Scheme:    scheme,
+			Config:    newTestManagerConfigStore(t),
+		}
+
+		hypervRT, err := podspec.Resolve(podspec.Target{
+			OS: corev1.Windows,
+			Placement: podspec.Placement{
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		wsMissingSecret := &workspacesv1alpha1.Workspace{
+			Name:      "win-missing-sec",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: corev1.Windows,
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+				AgentCredentialRefs: []workspacesv1alpha1.LocalReference{{Name: "codex-missing-sec"}},
+			},
+		}
+
+		err = (&workspace.Workspace{
+			Raw: wsMissingSecret,
+			Plan: &workspaceobj.ResolvedWorkspace{
+				Runtime:       hypervRT,
+				Image:         hypervTestImage,
+				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, t.Context(), wsMissingSecret),
+			},
+		}).ResolveDependencies(t.Context(), reconciler.kube().Client())
+		condErr, ok := errors.AsType[*conditions.BlockedError](err)
+		require.True(t, ok)
+		assert.Equal(t, workspaceobj.ReasonSecretNotFound, condErr.Reason)
+
+		wsMissingKey := &workspacesv1alpha1.Workspace{
+			Name:      "win-missing-key",
+			Namespace: testNamespace,
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				OS: corev1.Windows,
+				NodeSelector: map[string]string{
+					podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider,
+				},
+				AgentCredentialRefs: []workspacesv1alpha1.LocalReference{{Name: "codex-missing-key"}},
+			},
+		}
+
+		err = (&workspace.Workspace{
+			Raw: wsMissingKey,
+			Plan: &workspaceobj.ResolvedWorkspace{
+				Runtime:       hypervRT,
+				Image:         hypervTestImage,
+				ManagerConfig: resolveTestWorkspaceConfig(t, reconciler, t.Context(), wsMissingKey),
+			},
+		}).ResolveDependencies(t.Context(), reconciler.kube().Client())
+		condErr, ok = errors.AsType[*conditions.BlockedError](err)
+		require.True(t, ok)
+		assert.Equal(t, workspaceobj.ReasonSecretKeyNotFound, condErr.Reason)
 	})
 }
 

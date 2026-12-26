@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	testWindowsImage = "example/windows"
-	testDarwinImage  = "example/macos:26.3"
-	testNamespace    = "development"
-	testProcessName  = "electron"
-	testRCKubeImage  = "example/rc-kube:1.2.3"
+	testWindowsImage        = "example/windows"
+	testDarwinImage         = "example/macos:26.3"
+	testNamespace           = "development"
+	testProcessName         = "electron"
+	testRCKubeImage         = "example/rc-kube:1.2.3"
+	testAgentCredVolumeName = "agent-cred-0"
+	testCodexAuthSubPath    = "auth.json"
 )
 
 func TestResolveOwnsOSPlacement(t *testing.T) {
@@ -164,12 +166,17 @@ func TestHyperVVMWorkspacePod(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, runtime.IsHyperVVM())
 
+	const (
+		hypervImage     = "hyperv/win11:base"
+		hypervNamespace = "rc-dev"
+	)
+
 	pod, err := runtime.WorkspacePod(WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:      "win-desktop",
-			Namespace: "rc-dev",
+			Namespace: hypervNamespace,
 		},
-		Image: "hyperv/win11:base",
+		Image: hypervImage,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, pod.Spec.OS)
@@ -185,6 +192,55 @@ func TestHyperVVMWorkspacePod(t *testing.T) {
 	require.NotNil(t, container.ReadinessProbe)
 	require.NotNil(t, container.ReadinessProbe.Exec)
 	assert.Equal(t, []string{windowsExecutable, "health", `--socket=\\.\pipe\rc-kube`}, container.ReadinessProbe.Exec.Command)
+
+	t.Run("omits AdditionalVolumes and AdditionalMounts while keeping literal AdditionalEnv", func(t *testing.T) {
+		t.Parallel()
+
+		podWithExtras, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata: metav1.ObjectMeta{
+				Name:      "win-desktop-creds",
+				Namespace: hypervNamespace,
+			},
+			Image: hypervImage,
+			AdditionalVolumes: []corev1.Volume{
+				{
+					Name:   testAgentCredVolumeName,
+					Secret: &corev1.SecretVolumeSource{SecretName: "codex-auth"},
+				},
+			},
+			AdditionalMounts: []corev1.VolumeMount{
+				{
+					Name:      testAgentCredVolumeName,
+					MountPath: `C:\home\agent\.codex\auth.json`,
+					SubPath:   testCodexAuthSubPath,
+					ReadOnly:  true,
+				},
+			},
+			AdditionalEnv: []corev1.EnvVar{
+				{Name: "TOOL_MODE", Value: "ci"},
+			},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, podWithExtras.Spec.Volumes, "Hyper-V VM Pods must omit Kubernetes AdditionalVolumes")
+		require.Len(t, podWithExtras.Spec.Containers, 1)
+		assert.Empty(t, podWithExtras.Spec.Containers[0].VolumeMounts, "Hyper-V VM Pods must omit Kubernetes AdditionalMounts")
+		assert.Equal(t, []corev1.EnvVar{{Name: "TOOL_MODE", Value: "ci"}}, podWithExtras.Spec.Containers[0].Env)
+	})
+
+	t.Run("rejects DevicesSecretName on Hyper-V VM", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := runtime.WorkspacePod(WorkspacePodIntent{
+			Metadata: metav1.ObjectMeta{
+				Name:      "win-desktop-devices",
+				Namespace: hypervNamespace,
+			},
+			Image:             hypervImage,
+			DevicesSecretName: "rc-workspace-win-desktop-devices",
+		})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "device attachments")
+	})
 }
 
 func TestProcessCompilesLogicalRequest(t *testing.T) {

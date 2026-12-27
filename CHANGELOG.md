@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.65.1](https://github.com/nekomeowww/rc/compare/v0.65.0...v0.65.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/jedib0t/go-pretty/v6 to v6.10.0 ([#679](https://github.com/nekomeowww/rc/issues/679)) ([23aedfa](https://github.com/nekomeowww/rc/commit/23aedfaa253771684e8af2b4aa2ba7bedc03b149))
+* **deps:** update module github.com/prometheus/common to v0.75.0 ([#673](https://github.com/nekomeowww/rc/issues/673)) ([c0ca46f](https://github.com/nekomeowww/rc/commit/c0ca46f90ef1419eba6dafc9f29310b91ba6d5c5))
+* **environments:** keep builds pending during automatic retry backoff ([#677](https://github.com/nekomeowww/rc/issues/677)) ([2405091](https://github.com/nekomeowww/rc/commit/2405091e73e182a4dc63f165d39ccf63e00679a3))
+
 ## [0.65.0](https://github.com/nekomeowww/rc/compare/v0.64.1...v0.65.0) (2026-12-26)
 
 

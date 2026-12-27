@@ -17,6 +17,7 @@ limitations under the License.
 package gateway_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -36,6 +37,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/coder/websocket"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -842,6 +844,281 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadGateway, rec.Code)
+	})
+}
+
+func TestGatewaySPIFFEMTLSWebSocketUpgrade(t *testing.T) {
+	t.Parallel()
+
+	td := spiffeid.RequireTrustDomainFromString("cluster.example.com")
+	ca := providerspiffe.NewTestCA(t, td)
+
+	gwID := spiffeid.RequireFromString("spiffe://cluster.example.com/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, testNamespace, testWorkspaceName)
+	require.NoError(t, err)
+	wrongWsID, err := providerspiffe.WorkspaceID(td, testNamespace, "dev-impostor")
+	require.NoError(t, err)
+
+	gwSrc := ca.CreateX509Source(t, gwID)
+	wsSrc := ca.CreateX509Source(t, wsID)
+	wrongWsSrc := ca.CreateX509Source(t, wrongWsID)
+
+	startUpstream := func(src providerspiffe.X509Source) string {
+		ln, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, listenErr)
+
+		srvCtx, srvCancel := context.WithCancel(context.Background())
+
+		var wg sync.WaitGroup
+
+		tlsLn := tls.NewListener(ln, providerspiffe.MTLSServerConfig(src, gwID, nil))
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		protocols.SetHTTP2(true)
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/pty", func(w http.ResponseWriter, r *http.Request) {
+			assert.Empty(t, r.Header.Get(execd.AccessTokenHeader))
+			assert.Empty(t, r.Header.Get(envd.AccessTokenHeader))
+			assert.Empty(t, r.Header.Get("Authorization"))
+			assert.Equal(t, "HTTP/1.1", r.Proto)
+
+			conn, acceptErr := websocket.Accept(w, r, &websocket.AcceptOptions{
+				InsecureSkipVerify: true,
+			})
+			if acceptErr != nil {
+				return
+			}
+
+			wg.Add(1)
+			defer wg.Done()
+			defer func() { _ = conn.CloseNow() }()
+
+			for {
+				msgType, payload, readErr := conn.Read(srvCtx)
+				if readErr != nil {
+					return
+				}
+
+				writeErr := conn.Write(srvCtx, msgType, append([]byte("echo:"), payload...))
+				if writeErr != nil {
+					return
+				}
+			}
+		})
+		mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, r.Proto)
+		})
+
+		srv := &http.Server{
+			Protocols: protocols,
+			Handler:   mux,
+			BaseContext: func(net.Listener) context.Context {
+				return srvCtx
+			},
+		}
+
+		go func() { _ = srv.Serve(tlsLn) }()
+
+		t.Cleanup(func() {
+			srvCancel()
+			_ = srv.Close()
+			wg.Wait()
+		})
+
+		return ln.Addr().String()
+	}
+
+	validAddr := startUpstream(wsSrc)
+	impostorAddr := startUpstream(wrongWsSrc)
+
+	const accessToken = "0123456789abcdef0123456789abcdef"
+
+	resolver := staticResolver(map[string]gateway.Target{
+		"team-a/dev-1": {
+			Namespace:    testNamespace,
+			Name:         testWorkspaceName,
+			Ready:        true,
+			ExecdAddress: validAddr,
+			SPIFFEID:     wsID,
+			AccessToken:  accessToken,
+		},
+		"team-a/dev-spoofed": {
+			Namespace:    testNamespace,
+			Name:         "dev-spoofed",
+			Ready:        true,
+			ExecdAddress: impostorAddr,
+			SPIFFEID:     wsID,
+			AccessToken:  accessToken,
+		},
+	})
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() {
+		assert.NoError(t, mp.Shutdown(context.Background()))
+	})
+
+	gm, err := metrics.NewGatewayMetrics(mp.Meter(metrics.InstrumentationName))
+	require.NoError(t, err)
+
+	gw := gateway.NewServer(
+		resolver,
+		gwSrc,
+		gateway.WithMetrics(gm),
+		gateway.WithBandwidthLimitBytesPerSec(1024*1024),
+	)
+	ts := httptest.NewServer(gw.Handler())
+	t.Cleanup(ts.Close)
+
+	wsBaseURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	t.Run("websocket upgrade succeeds over SPIFFE mTLS", func(t *testing.T) {
+		t.Parallel()
+
+		wsTransport := &http.Transport{}
+		t.Cleanup(wsTransport.CloseIdleConnections)
+
+		wsClient := &http.Client{Transport: wsTransport}
+
+		conn, resp, dialErr := websocket.Dial(
+			t.Context(),
+			wsBaseURL+"/namespaces/team-a/workspaces/dev-1/execd/pty",
+			&websocket.DialOptions{
+				HTTPClient: wsClient,
+				HTTPHeader: http.Header{
+					execd.AccessTokenHeader: []string{accessToken},
+				},
+			},
+		)
+		require.NoError(t, dialErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+
+		err = conn.Write(t.Context(), websocket.MessageText, []byte("hello-mtls-ws"))
+		require.NoError(t, err)
+
+		msgType, payload, err := conn.Read(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, websocket.MessageText, msgType)
+		assert.Equal(t, "echo:hello-mtls-ws", string(payload))
+
+		require.NoError(t, conn.Close(websocket.StatusNormalClosure, "done"))
+	})
+
+	t.Run("multi-token Connection header upgrades over HTTP/1.1", func(t *testing.T) {
+		t.Parallel()
+
+		gwAddr := strings.TrimPrefix(ts.URL, "http://")
+		conn, dialErr := net.Dial("tcp", gwAddr)
+		require.NoError(t, dialErr)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		rawReq := strings.Join([]string{
+			"GET /namespaces/team-a/workspaces/dev-1/execd/pty HTTP/1.1",
+			"Host: " + gwAddr,
+			"Connection: keep-alive, Upgrade",
+			"Upgrade: websocket",
+			"Sec-WebSocket-Version: 13",
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+			execd.AccessTokenHeader + ": " + accessToken,
+			"",
+			"",
+		}, "\r\n")
+
+		_, writeErr := io.WriteString(conn, rawReq)
+		require.NoError(t, writeErr)
+
+		statusLine, readErr := bufio.NewReader(conn).ReadString('\n')
+		require.NoError(t, readErr)
+		assert.Contains(t, statusLine, "HTTP/1.1 101 Switching Protocols")
+	})
+
+	t.Run("non-upgrade mTLS request still negotiates HTTP/2.0", func(t *testing.T) {
+		t.Parallel()
+
+		transport := &http.Transport{}
+		t.Cleanup(transport.CloseIdleConnections)
+
+		client := &http.Client{Transport: transport}
+		req, reqErr := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodGet,
+			ts.URL+"/namespaces/team-a/workspaces/dev-1/execd/ping",
+			nil,
+		)
+		require.NoError(t, reqErr)
+
+		resp, doErr := client.Do(req)
+		require.NoError(t, doErr)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		body, readErr := io.ReadAll(resp.Body)
+		require.NoError(t, readErr)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "HTTP/2.0", string(body))
+	})
+
+	t.Run("unauthorized websocket upgrade is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		wsTransport := &http.Transport{}
+		t.Cleanup(wsTransport.CloseIdleConnections)
+
+		wsClient := &http.Client{Transport: wsTransport}
+
+		conn, resp, dialErr := websocket.Dial(
+			t.Context(),
+			wsBaseURL+"/namespaces/team-a/workspaces/dev-1/execd/pty",
+			&websocket.DialOptions{
+				HTTPClient: wsClient,
+				HTTPHeader: http.Header{
+					execd.AccessTokenHeader: []string{"wrong-token"},
+				},
+			},
+		)
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+
+		require.Error(t, dialErr)
+		require.NotNil(t, resp)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	})
+
+	t.Run("mismatched SPIFFE peer ID on websocket upgrade is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		wsTransport := &http.Transport{}
+		t.Cleanup(wsTransport.CloseIdleConnections)
+
+		wsClient := &http.Client{Transport: wsTransport}
+
+		conn, resp, dialErr := websocket.Dial(
+			t.Context(),
+			wsBaseURL+"/namespaces/team-a/workspaces/dev-spoofed/execd/pty",
+			&websocket.DialOptions{
+				HTTPClient: wsClient,
+				HTTPHeader: http.Header{
+					execd.AccessTokenHeader: []string{accessToken},
+				},
+			},
+		)
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+
+		require.Error(t, dialErr)
+		require.NotNil(t, resp)
+
+		defer func() { _ = resp.Body.Close() }()
+
+		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
 	})
 }
 

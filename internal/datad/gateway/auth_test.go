@@ -123,7 +123,7 @@ func TestGRPCAuthCircuitBreaker(t *testing.T) {
 		req := gateway.ExecdAuthRequest{
 			Namespace:   testSSHNamespace,
 			Workspace:   testSSHWorkspace,
-			AccessToken: "tok",
+			AccessToken: testAuthToken,
 		}
 
 		// 3 consecutive Unavailable errors open the circuit breaker.
@@ -214,7 +214,7 @@ func TestGRPCAuthCircuitBreaker(t *testing.T) {
 		req := gateway.ExecdAuthRequest{
 			Namespace:   testSSHNamespace,
 			Workspace:   testSSHWorkspace,
-			AccessToken: "tok",
+			AccessToken: testAuthToken,
 		}
 
 		canceledCtx, cancel := context.WithCancel(t.Context())
@@ -273,9 +273,12 @@ type fakeDataPlaneAuthPlugin struct {
 }
 
 const (
-	testBadPluginToken = "bad-plugin-ns"
-	testInvalidNS      = "../invalid"
-	testAuthUserID     = "uid-user"
+	testBadPluginToken   = "bad-plugin-ns"
+	testInvalidNS        = "../invalid"
+	testAuthUserID       = "uid-user"
+	testAuthToken        = "tok"
+	testFilesPath        = "/files"
+	testClientRemoteAddr = "10.0.0.1:12345"
 )
 
 func (f *fakeDataPlaneAuthPlugin) AuthenticateSSH(
@@ -361,7 +364,7 @@ func (f *fakeDataPlaneAuthPlugin) AuthenticateE2B(
 
 	validToken := req.GetAccessToken() != "" && req.GetAccessToken() == f.allowedAPIKey
 
-	validSig := req.GetPath() == "/files" &&
+	validSig := req.GetPath() == testFilesPath &&
 		req.GetSignature() != "" &&
 		req.GetSignature() == f.allowedSignature &&
 		req.GetFilePath() == "/workspace/hello.txt" &&
@@ -708,7 +711,7 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 	assert.Equal(t, int32(2), plugin.e2bCalls.Load())
 
 	// 6. E2B envd unknown Host is rejected.
-	statusCode, _ = doReq(http.MethodGet, ts.URL+"/files", "unknown.example.com", map[string]string{
+	statusCode, _ = doReq(http.MethodGet, ts.URL+testFilesPath, "unknown.example.com", map[string]string{
 		envd.AccessTokenHeader: userAPIKey,
 	})
 	assert.Equal(t, http.StatusUnauthorized, statusCode)
@@ -770,7 +773,7 @@ func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
 			execdFn: func(_ context.Context, req *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error) {
 				allowed := req.GetMethod() == http.MethodGet &&
 					req.GetPath() == "/directories/list" &&
-					req.GetRemoteAddr() == "10.0.0.1:12345"
+					req.GetRemoteAddr() == testClientRemoteAddr
 				if !allowed {
 					return &authv1alpha1.AuthenticateExecdResponse{Allowed: false}, nil
 				}
@@ -792,10 +795,10 @@ func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
 		base := gateway.ExecdAuthRequest{
 			Namespace:   testSSHNamespace,
 			Workspace:   testSSHWorkspace,
-			AccessToken: "tok",
+			AccessToken: testAuthToken,
 			Method:      http.MethodGet,
 			Path:        "/directories/list",
-			RemoteAddr:  "10.0.0.1:12345",
+			RemoteAddr:  testClientRemoteAddr,
 		}
 
 		res, err := auth.AuthenticateExecd(t.Context(), base)
@@ -833,8 +836,8 @@ func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
 		client := &stubAuthClient{
 			e2bFn: func(_ context.Context, req *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error) {
 				allowed := req.GetMethod() == http.MethodGet &&
-					req.GetPath() == "/files" &&
-					req.GetRemoteAddr() == "10.0.0.1:12345"
+					req.GetPath() == testFilesPath &&
+					req.GetRemoteAddr() == testClientRemoteAddr
 				if !allowed {
 					return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
 				}
@@ -856,10 +859,10 @@ func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
 		base := gateway.E2BAuthRequest{
 			Namespace:   testSSHNamespace,
 			Workspace:   testSSHWorkspace,
-			AccessToken: "tok",
+			AccessToken: testAuthToken,
 			Method:      http.MethodGet,
-			Path:        "/files",
-			RemoteAddr:  "10.0.0.1:12345",
+			Path:        testFilesPath,
+			RemoteAddr:  testClientRemoteAddr,
 		}
 
 		res, err := auth.AuthenticateE2B(t.Context(), base)
@@ -917,9 +920,9 @@ func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
 		first := gateway.E2BAuthRequest{
 			Namespace:   testSSHNamespace,
 			Workspace:   testSSHWorkspace,
-			AccessToken: "tok",
+			AccessToken: testAuthToken,
 			Method:      http.MethodGet,
-			Path:        "/files",
+			Path:        testFilesPath,
 			FilePath:    "a\x00b",
 			Username:    "c",
 		}
@@ -968,7 +971,7 @@ func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
 		invalidReq := gateway.ExecdAuthRequest{
 			Namespace:   testSSHNamespace,
 			Workspace:   testSSHWorkspace,
-			AccessToken: "tok",
+			AccessToken: testAuthToken,
 			Method:      http.MethodGet,
 			Path:        "/\xff",
 		}

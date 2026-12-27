@@ -19,7 +19,6 @@ package supervisor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"time"
 
@@ -84,7 +83,8 @@ func NewModule() func(params NewModuleParams) (*Module, error) {
 func (m *Module) Name() module.Name { return ModuleName }
 
 // Start prepares the transcript scope, recovers the process history, and
-// binds the local endpoint.
+// binds the local endpoint. History recovery is fail-open: an unrecoverable
+// history error is logged and does not prevent the supervisor from starting.
 func (m *Module) Start(context.Context) error {
 	err := PrepareTranscriptScope(m.stateDirectory, m.transcriptScope)
 	if err != nil {
@@ -93,7 +93,11 @@ func (m *Module) Start(context.Context) error {
 
 	err = m.supervisor.RecoverHistory(time.Now())
 	if err != nil {
-		return fmt.Errorf("recover process history: %w", err)
+		m.supervisor.log().Warn(
+			"recover process history failed; continuing without recovered history",
+			"stateDir", m.stateDirectory,
+			"error", err,
+		)
 	}
 
 	m.listener, err = Listen(m.socketPath)
@@ -106,9 +110,11 @@ func (m *Module) Serve(ctx context.Context) error {
 	return m.server.ServeListener(ctx, m.listener, m.socketPath)
 }
 
-// Stop closes the endpoint when Serve never ran.
+// Stop closes the endpoint and history store when Serve never ran.
 func (m *Module) Stop(context.Context) error {
-	_ = m.listener.Close()
+	if m.listener != nil {
+		_ = m.listener.Close()
+	}
 
-	return nil
+	return m.supervisor.CloseHistory()
 }

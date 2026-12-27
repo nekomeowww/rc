@@ -53,6 +53,8 @@ func (attempt *processStart) launchLocked(ctx context.Context, request processwi
 		startOptions.Stderr = processOutput{process: process, kind: DataPlaneStreamStderr}
 	}
 
+	_ = attempt.supervisor.ensureHistoryOpen()
+
 	native, err := osprocess.Start(command, startOptions)
 	if err != nil {
 		exitCode := int32(125)

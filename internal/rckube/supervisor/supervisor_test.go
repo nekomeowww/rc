@@ -44,6 +44,8 @@ func TestSupervisorRetainsSSHPreparationFailure(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal(failed, inspected)
 
+	requirements.NoError(supervisor.CloseHistory())
+
 	restarted := newTestSupervisor(t, stateDirectory, time.Second)
 	_, err = restarted.Start(t.Context(), request)
 	requirements.ErrorIs(err, processwire.ErrNotFound, "retain ownership across supervisor restarts")

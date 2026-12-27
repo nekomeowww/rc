@@ -106,6 +106,9 @@ Fork and Dependabot PRs use the read-only summary.
   runs two batches of five samples per revision on one runner in base, head,
   head, base order. Each sample targets 200 ms. A timing is the median of
   sample means in time per operation. These are not request latency percentiles.
+  When a PR predates the comparison script, CI uses the base revision’s
+  benchmark tools. Each checkout still runs its own Go benchmarks. Cases
+  added to main after the branch split can appear under “Missing from head”.
 - **Signal.** The first table prioritizes possible slowdowns and noisy cases.
   A change needs at least six samples on each side, a significant benchstat
   comparison at 0.05 and at least 5% change to count as faster or slower.

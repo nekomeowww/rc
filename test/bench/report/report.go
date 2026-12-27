@@ -155,6 +155,10 @@ func summarize(name string, head, base *samples, test comparison, past history, 
 		historyCell = fmt.Sprintf("%s (%+.1f%%, %dd)", duration(ref), delta(ref, now), len(recent))
 	}
 
+	if url := past.charts[name]; url != "" {
+		historyCell += "\n![Main timing trend](" + url + ")"
+	}
+
 	pair := func(a, b []float64) string { return number("%.6g", median(a)) + " → " + number("%.6g", median(b)) }
 	cv := number("%.1f%%", after)
 
@@ -241,6 +245,10 @@ func render(head, base map[string]*samples, tests map[string]comparison, past hi
 	fmt.Fprintln(&out, "\nTime/op medians. Lower is better. Slower/faster requires ≥5% and a benchstat signal (α=0.05, ≥6 samples per side). CV >10% on either side takes priority. Advisory only.")
 	fmt.Fprintln(&out, "\nMain uses the median of matching daily medians for the previous seven full UTC days. Missing days stay blank. No matching history means no trend estimate.")
 
+	if len(past.charts) > 0 {
+		fmt.Fprintln(&out, "\nEach chart shows seven UTC days from left to right. The dashed line marks the median. Lower is faster. Gaps indicate missing days. Each row uses its own scale.")
+	}
+
 	section := func(title string, columns table.Row, body []table.Row) {
 		if len(body) > 0 {
 			fmt.Fprintf(&out, "\n<details><summary>%s</summary>\n\n%s\n\n</details>\n", title, markdown(columns, body))
@@ -286,7 +294,13 @@ func generate(dir string, today time.Time) error {
 
 	machine["go"] = os.Getenv("GO_VERSION")
 	machine["profile"] = "go-200ms-v1"
-	past, err := readHistory(filepath.Join(dir, "history"), today, machine)
+	snapshots, err := readHistory(filepath.Join(dir, "history"), today)
+	if err != nil {
+		return err
+	}
+
+	past := window(today, machine, snapshots)
+	err = past.linkCharts(dir, machine)
 	if err != nil {
 		return err
 	}
@@ -305,12 +319,20 @@ func generate(dir string, today time.Time) error {
 		medians[name] = median(s.times)
 	}
 
-	daily, err := json.MarshalIndent(snapshot{
+	current := snapshot{
 		Date:    today.UTC().Format(time.DateOnly),
 		Machine: machine,
 		SHA:     os.Getenv("HEAD_SHA"),
 		Medians: medians,
-	}, "", "  ")
+	}
+	if os.Getenv("GITHUB_EVENT_NAME") == "schedule" {
+		err = writeCharts(filepath.Join(dir, "charts"), today, append(snapshots, current))
+		if err != nil {
+			return err
+		}
+	}
+
+	daily, err := json.MarshalIndent(current, "", "  ")
 	if err != nil {
 		return fmt.Errorf("generate report: %w", err)
 	}

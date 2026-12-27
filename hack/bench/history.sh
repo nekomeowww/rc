@@ -12,3 +12,9 @@ while read -r day run; do
   gh run download "$run" -R "$GITHUB_REPOSITORY" -n main-daily -D "results/history/$day" ||
     echo "::warning::No snapshot for $day (run $run)"
 done <<< "$runs"
+
+# Read only the public index. A failed fetch leaves the numeric report intact.
+if [[ "$GITHUB_EVENT_NAME" == pull_request && ${BENCH_CHART_URL:-} == https://* && -d results/history ]]; then
+  curl -fsS --max-time 10 --max-filesize 1048576 "${BENCH_CHART_URL%/}/charts.txt" -o results/charts.tmp &&
+    mv results/charts.tmp results/charts.txt
+fi

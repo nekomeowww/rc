@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,33 +165,33 @@ func comparisons(path string) (map[string]comparison, error) {
 }
 
 type history struct {
-	days  []string
-	daily map[string]map[string]float64
+	days   []string
+	daily  map[string]map[string]float64
+	charts map[string]string
 }
 
-func readHistory(dir string, today time.Time, machine map[string]string) (history, error) {
-	past := history{daily: make(map[string]map[string]float64)}
+func readHistory(dir string, today time.Time) ([]snapshot, error) {
+	var snapshots []snapshot
 	for i := 7; i > 0; i-- {
 		day := today.UTC().AddDate(0, 0, -i).Format(time.DateOnly)
-		past.days = append(past.days, day)
 		raw, err := os.ReadFile(filepath.Join(dir, day, "daily.json"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return past, fmt.Errorf("read history for %s: %w", day, err)
+			return nil, fmt.Errorf("read history for %s: %w", day, err)
 		}
 
 		var s snapshot
 
 		err = json.Unmarshal(raw, &s)
 		if err != nil {
-			return past, fmt.Errorf("read history for %s: %w", day, err)
+			return nil, fmt.Errorf("read history for %s: %w", day, err)
 		}
-		if day == s.Date && maps.Equal(machine, s.Machine) {
-			past.daily[day] = s.Medians
+		if s.Date == day {
+			snapshots = append(snapshots, s)
 		}
 	}
 
-	return past, nil
+	return snapshots, nil
 }

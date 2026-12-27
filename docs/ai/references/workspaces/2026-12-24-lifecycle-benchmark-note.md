@@ -125,6 +125,34 @@ Fork and Dependabot PRs use the read-only summary.
   failure leaves the same-runner comparison intact. The scheduled workflow
   requires main to be the default branch.
 
+### Optional SVG history in PR comments
+
+Scheduled main runs render [sparklines](../../../../test/bench/report/chart.go)
+in the Go artifact for series with at least two matching days. The Main 7d
+cell shows the numeric comparison and, when published, the chart. Read left
+to right over seven UTC days. Each row has its own scale around the dashed
+median. Lower is faster. A missing day breaks the line.
+
+To enable [publishing](../../../../hack/bench/publish.sh), use a dedicated
+S3 or R2 bucket. Give the publisher write access only to chart objects and
+allow anonymous HTTPS reads of the published files. Keep raw samples in
+Actions. Configure the following repository variables.
+
+| Variable | Value |
+| --- | --- |
+| `BENCH_CHART_BUCKET` | Bucket name without a scheme |
+| `BENCH_CHART_URL` | Public HTTPS base URL mapped to the bucket's `benchmarks/` prefix |
+| `BENCH_CHART_REGION` | AWS region for S3, defaults to `auto` for R2 |
+| `BENCH_CHART_ENDPOINT` | S3 API endpoint for R2, leave unset for AWS |
+
+Restrict the `benchmark-charts` GitHub environment to main and set its
+`BENCH_CHART_ACCESS_KEY_ID` and `BENCH_CHART_SECRET_ACCESS_KEY` secrets.
+Only the scheduled publisher uses them. It uploads immutable SVGs, checks
+one through the public URL and publishes `charts.txt` last. The PR job
+matches filenames against the exact days, measurements, machine and SVG.
+A missing index or match leaves the numeric table intact. Keep existing
+objects for as long as old PR comments should display their charts.
+
 ### Data plane coverage
 
 The benchmarks start real loopback servers with test identities and mTLS.

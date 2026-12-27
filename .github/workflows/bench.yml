@@ -41,6 +41,7 @@ jobs:
       contents: read
       actions: read
     env:
+      BENCH_CHART_URL: ${{ vars.BENCH_CHART_URL }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -63,7 +64,7 @@ jobs:
       - name: Test report calculations
         run: cd head && go test ./test/bench/...
       - name: Fetch daily baselines
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,6 +84,36 @@ jobs:
         with:
           name: go-benchmarks
           path: results/
+
+  publish-charts:
+    needs: go
+    if: >-
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      vars.BENCH_CHART_BUCKET != '' && vars.BENCH_CHART_URL != ''
+    runs-on: ubuntu-latest
+    environment: benchmark-charts
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: hack/bench
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-benchmarks
+          path: results
+      - name: Publish main timing charts to S3 or R2
+        continue-on-error: true
+        env:
+          BENCH_CHART_BUCKET: ${{ vars.BENCH_CHART_BUCKET }}
+          BENCH_CHART_URL: ${{ vars.BENCH_CHART_URL }}
+          BENCH_CHART_ENDPOINT: ${{ vars.BENCH_CHART_ENDPOINT }}
+          AWS_DEFAULT_REGION: ${{ vars.BENCH_CHART_REGION || 'auto' }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_ACCESS_KEY_ID: ${{ secrets.BENCH_CHART_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BENCH_CHART_SECRET_ACCESS_KEY }}
+        run: bash hack/bench/publish.sh
 
   comment:
     needs: go

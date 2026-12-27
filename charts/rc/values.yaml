@@ -345,12 +345,31 @@ kata-deploy:
     disableAll: true
     clh-runtime-rs:
       enabled: true
+      runtimeClass:
+        overhead:
+          # NOTICE:
+          # Raise kata-clh-runtime-rs RuntimeClass podFixed memory overhead from kata-deploy's 130Mi default to 1536Mi.
+          # Root cause: Kubernetes sets the Pod cgroup memory.max to (guest RAM limit + overhead.podFixed.memory).
+          # Under multi-worktree monorepo workloads over virtio-fs, host-side virtiofsd + cloud-hypervisor + kata-shim
+          # anon memory (~570MiB peak) plus KVM pagetables and dentry/inode slab (~313MiB peak) reach ~883MiB inside
+          # the same Pod cgroup. Once guest page cache fills guest shmem, the host memcg OOM killer terminates
+          # cloud-hypervisor (SandboxChanged, exit 255), which also drops active hot-mount submounts on in-place restart.
+          # Context: Stress-tested across 6 x 12Gi Workspaces (15 worktrees each): 130Mi OOM-killed 6/6 within 30-100m;
+          # 1Gi eliminated OOMs on 5/6 over 2h (oom_kill=0) with ~140MiB margin; 1536Mi provides safe headroom.
+          # Removal condition: Lower only if Kata/virtiofsd bounds host memory well below 512MiB or isolates host VMM
+          # accounting outside the guest shmem memcg.
+          memory: "1536Mi"
       dropIn: |
         [hypervisor.clh]
         reclaim_guest_freed_memory = true
         overhead_vcpus = 0
         block_device_cache_direct = true
-        virtio_fs_extra_args = ["--announce-submounts", "--thread-pool-size=16", "--inode-file-handles=prefer"]
+        # NOTICE:
+        # Keep --announce-submounts (required for hot Worktree bind-mount propagation) and --inode-file-handles=prefer,
+        # and cap --thread-pool-size at 8 (down from 16) to bound host-side virtiofsd anonymous memory inside the Pod
+        # cgroup while preserving multi-worktree I/O throughput.
+        # Removal condition: Revisit once virtiofsd worker memory overhead is reduced or podFixed memory is >= 2Gi.
+        virtio_fs_extra_args = ["--announce-submounts", "--thread-pool-size=8", "--inode-file-handles=prefer"]
 
 # SPIRE Server, Controller Manager, Agent, and csi.spiffe.io driver for Data Plane mTLS.
 # SPIRE CRDs are bundled under charts/rc/crds/ so single-release cold installs work cleanly.

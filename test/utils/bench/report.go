@@ -50,9 +50,10 @@ type PhaseResult struct {
 
 // PhaseSummary sums the windows of one phase across cycles.
 type PhaseSummary struct {
-	Phase   string `json:"phase"`
-	Ops     int    `json:"ops"`
-	Latency Stats  `json:"latencySeconds"`
+	AuditQPS *float64 `json:"auditQPS,omitempty"`
+	Phase    string   `json:"phase"`
+	Ops      int      `json:"ops"`
+	Latency  Stats    `json:"latencySeconds"`
 	// Segments summarizes PhaseResult.Segments by segment name.
 	Segments map[string]Stats `json:"segmentsSeconds,omitempty"`
 	Metrics  WindowMetrics    `json:"metrics"`
@@ -153,6 +154,13 @@ func (v *VariantResult) Summarize() {
 	if len(order) > 1 {
 		v.Summary = append(v.Summary, total)
 	}
+
+	for i := range v.Summary {
+		summary := &v.Summary[i]
+		if m := summary.Metrics; m.Audit != nil && m.Seconds > 0 {
+			summary.AuditQPS = new(m.Audit.Total / m.Seconds)
+		}
+	}
 }
 
 // WriteFiles writes the report as results.json and results.md into dir and
@@ -200,30 +208,35 @@ func (r Report) Markdown() string {
 		r.Config.Cycles, r.Config.Concurrency, r.Config.SteadyCount, r.Config.SteadyWindow)
 
 	out.WriteString("Latency is from the API write to the observed state. Per-op columns divide the window counts by the number of Workspace operations. ")
-	out.WriteString("REST counts the manager's client-go requests; audit counts the API server's audit events for the manager ServiceAccount (reads = get+list, writes = create/update/patch/delete). Leases are leader election.\n\n")
+	out.WriteString("REST counts the manager's client-go requests; audit counts the API server's audit events for the manager ServiceAccount (reads = get+list, writes = create/update/patch/delete). Audit QPS includes Lease requests and divides the request count by total measured seconds.\n\n")
 
 	for _, variant := range r.Variants {
 		fmt.Fprintf(&out, "## %s (%d Workspaces x %d cycles)\n\n", variant.Name, variant.Workspaces, variant.Cycles)
-		out.WriteString("| phase | ops | p50 s | p95 s | max s | reconciles/op | errors | REST/op | audit/op | reads/op | writes/op | watches | leases |\n")
-		out.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+		out.WriteString("| phase | ops | p50 s | p95 s | max s | reconciles/op | errors | REST/op | audit/op | reads/op | writes/op | watches | leases | audit QPS |\n")
+		out.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 
 		for _, summary := range variant.Summary {
 			ops := float64(max(summary.Ops, 1))
 			metrics := summary.Metrics
+
+			qps := "-"
+			if summary.AuditQPS != nil {
+				qps = fmt.Sprintf("%.2f", *summary.AuditQPS)
+			}
 
 			audit := AuditCounts{}
 			if metrics.Audit != nil {
 				audit = *metrics.Audit
 			}
 
-			fmt.Fprintf(&out, "| %s | %d | %s | %s | %s | %.1f | %.0f | %.1f | %.1f | %.1f | %.1f | %.0f | %.0f |\n",
+			fmt.Fprintf(&out, "| %s | %d | %s | %s | %s | %.1f | %.0f | %.1f | %.1f | %.1f | %.1f | %.0f | %.0f | %s |\n",
 				summary.Phase, summary.Ops,
 				latencyCell(summary.Latency.P50, summary.Latency.Count),
 				latencyCell(summary.Latency.P95, summary.Latency.Count),
 				latencyCell(summary.Latency.Max, summary.Latency.Count),
 				metrics.Reconciles()/ops, metrics.ReconcileErrors(),
 				metrics.ManagerRESTTotal()/ops,
-				audit.Total/ops, audit.Reads/ops, audit.Writes/ops, audit.Watches, audit.Leases)
+				audit.Total/ops, audit.Reads/ops, audit.Writes/ops, audit.Watches, audit.Leases, qps)
 		}
 
 		out.WriteString("\n")

@@ -16,13 +16,18 @@ when `RC_BENCH=1` is set, so the ordinary e2e suites skip them.
 - `test/utils/bench` holds the driver, the metric and audit parsers, and the
   report writer.
 
-Each run has three variants:
+Each run has three lifecycle variants and six interruption scenarios:
 
 | Variant | Workspaces | What it does |
 | --- | --- | --- |
 | `sequential` | 1 | `BENCH_CYCLES` loops of create, suspend, wake, delete |
 | `concurrent` | `BENCH_CONCURRENCY` | The same loops, with all Workspaces moving through each phase together |
 | `steady` | `BENCH_STEADY_COUNT` | Ready Workspaces sit unchanged for `BENCH_STEADY_SECONDS` |
+
+The interruption scenarios exercise suspend, wake, delete, and rapid
+toggles during an unfinished transition. Their latency covers the final
+transition. Request counts cover the whole round, including cleanup.
+`BENCH_RACE_ROUNDS` defaults to 3.
 
 The defaults are 5 cycles, 5 concurrent Workspaces, and 3 Workspaces for 60
 seconds. A Workspace name is never reused, so a home volume claim from an
@@ -38,7 +43,12 @@ earlier cycle that is still being deleted cannot slow a later create.
   - delete: the Workspace is gone
 
   The report gives p50, p95, and max for each phase, as nearest-rank
-  percentiles.
+  percentiles. For create and wake, the Pod watch records creation,
+  binding (first nonempty `spec.nodeName`), and Ready. The creation-to-binding
+  interval includes API and watch delivery. The report omits intervals whose
+  endpoints arrived in the same observation. Compare segment sample counts
+  before interpreting percentiles. For suspend and delete, compare the time
+  to the deletion timestamp with the time from Pod disappearance to convergence.
 - **Manager metrics.** The benchmark scrapes the manager before and after each
   phase and takes the difference:
   - `controller_runtime_reconcile_total` by controller and result
@@ -82,9 +92,125 @@ an uncached read, because cached reads never reach the API server.
   and the suite has no in-cluster Git remote. `test/e2e/bench_test.go` has a
   `TODO:` marker for this.
 
+## Continuous benchmarks
+
+The [Benchmark workflow](../../../../.github/workflows/bench.yml) runs Go
+benchmarks on relevant pull requests, pushes to main and a daily UTC schedule.
+The job summary and artifact contain the report and samples. On same-repository
+PRs, a separate job updates one bot comment after checking the current head SHA.
+Fork and Dependabot PRs use the read-only summary.
+
+### Reading the PR comment
+
+- **Base and head.** The [comparison script](../../../../hack/bench/compare.sh)
+  runs two batches of five samples per revision on one runner in base, head,
+  head, base order. Each sample targets 200 ms. A timing is the median of
+  sample means in time per operation. These are not request latency percentiles.
+- **Signal.** The first table prioritizes possible slowdowns and noisy cases.
+  A change needs at least six samples on each side, a significant benchstat
+  comparison at 0.05 and at least 5% change to count as faster or slower.
+  A coefficient of variation (sample standard deviation divided by mean)
+  over 10% on either side takes precedence. These heuristics flag cases for
+  retesting. They do not gate merges or adjust for multiple comparisons.
+  New benchmarks have no base delta. Removed cases are listed separately.
+- **Details.** Expand the data plane and other timing tables, sample counts,
+  CV, head sample variance in ns², benchstat confidence ranges and p-values,
+  or bytes and allocations per operation. The memory columns include both
+  sides of a loopback request in the same test process.
+- **Main history.** A scheduled run saves one daily snapshot. The reference
+  is the median of daily medians over the previous seven complete UTC days.
+  Match OS, architecture, CPU, Go version, benchmark profile and benchmark
+  name including its parallelism suffix. Daily CV measures variation across
+  those medians. Days without a comparable run stay empty. A history lookup
+  failure leaves the same-runner comparison intact. The scheduled workflow
+  requires main to be the default branch.
+
+### Optional SVG history in PR comments
+
+Scheduled main runs render [sparklines](../../../../test/bench/report/chart.go)
+in the Go artifact for series with at least two matching days. The Main 7d
+cell shows the numeric comparison. When both SVGs are published, click the
+SVGo sparkline to open the Gonum plot with dates, daily timings and units.
+Read left to right over seven UTC days. Each row has its own scale around
+the dashed median. Lower is faster. A missing day breaks both lines.
+
+To enable [publishing](../../../../hack/bench/publish.sh), use a dedicated
+S3 or R2 bucket. Give the publisher write access only to chart objects and
+allow anonymous HTTPS reads of the published files. Keep raw samples in
+Actions. The `CB_DATA_` prefix identifies continuous benchmark storage.
+Configure the following repository variables.
+
+| Variable | Value |
+| --- | --- |
+| `CB_DATA_BUCKET` | Bucket name without a scheme |
+| `CB_DATA_URL` | Public HTTPS bucket origin (CI appends `/benchmarks`) or explicit URL mapped to that prefix |
+| `CB_DATA_REGION` | AWS region for S3, defaults to `auto` for R2 |
+| `CB_DATA_ENDPOINT` | S3 API endpoint for R2, leave unset for AWS |
+
+Restrict the `benchmark-charts` GitHub environment to main and set its
+`CB_DATA_ACCESS_KEY_ID` and `CB_DATA_SECRET_ACCESS_KEY` secrets.
+Repository secrets also work but lack the environment's branch restrictions.
+Only the scheduled publisher in this workflow uses them. It uploads immutable SVGs, checks
+one through the public URL and publishes `charts.txt` last. The PR job
+matches filenames against the exact days, measurements, machine and SVG.
+A missing index or match leaves the numeric table intact. Keep existing
+objects for as long as old PR comments should display their charts.
+
+### Data plane coverage
+
+The benchmarks start real loopback servers with test identities and mTLS.
+They exercise the Pod-side protocol without a Gateway, cluster or WAN.
+The HTTP clients reuse connections. File transfers use 64 KiB payloads.
+
+| Server | Measured operations |
+| --- | --- |
+| envd | Health, upload, download, filesystem Stat and ListDir, process start through successful exit |
+| execd | Ping, upload, download, directory list, search, command through the SSE completion event |
+| SSH | Fresh mTLS and SSH handshake, exec on an existing connection, SFTP stat, read and write |
+
+Run the workflow manually with `go`, `profile`, `kwok`, `kind`, `archive`, or
+`all`. The [profile job](../../../../hack/bench/profile.sh) collects Go execution
+traces, CPU, heap, blocking and mutex profiles for the three servers and
+reconcilex. Timings under instrumentation stay out of the PR comparison.
+Use `go tool trace trace.out` and `go tool pprof bench.test cpu.pprof`
+in an extracted package directory. Profiles cover the benchmark process.
+
+### Cluster and storage runs
+
+The cluster jobs publish separate JSON and Markdown artifacts. Compare
+`auditQPS` (total manager requests divided by the sum of measured window
+seconds) with requests per operation. Faster completion can increase QPS
+without increasing calls per operation. Short windows include instrumentation
+overhead. Check Lease counts and controller queue wait before attributing
+traffic to Workspace reconciliation.
+
+The Kind job also runs [a CLI probe](../../../../test/bench/command/main.go)
+after the audited windows. It measures one create and two wakes through
+the first successful `rcctl exec true`, plus three hot commands each.
+These samples include client startup and waiting for Ready. The probe
+uses the suite's preloaded images and a retained home PVC.
+
+The [archive probe](../../../../hack/bench-archive.sh) uses Docker to run
+the Kopia push and restore scripts against an isolated SeaweedFS S3 service.
+Each of five runs writes one 64 MiB random file to a fresh repository prefix,
+clears the client cache, restores by snapshot ID and compares bytes. Timings
+include repository setup and connection. They exclude fixture generation,
+verification, Pod scheduling, PVC provisioning and controller transitions.
+Measure incremental backups and many-small-file workloads separately before
+extrapolating to user homes.
+
 ## How to run
 
 ```bash
+# Go time, bytes and allocations per operation. Override BENCH_TIME or BENCH_COUNT.
+bash hack/bench-go.sh
+# Rebuild the Markdown and daily snapshot from a downloaded Go artifact.
+GO_VERSION=$(go env GOVERSION) go run ./test/bench/report path/to/results
+
+# File archive and restore on an isolated Docker network.
+bash hack/bench-archive.sh
+
+# Use Kind v0.32.0 for the audited kubeadm configuration.
 # kwok: creates the audited cluster rc-bench-kwok, builds and loads the
 # manager image, runs the benchmark, and deletes the cluster.
 make bench-e2e-kwok

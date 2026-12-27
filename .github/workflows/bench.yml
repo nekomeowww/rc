@@ -1,0 +1,243 @@
+name: Benchmark
+
+on:
+  pull_request:
+    paths:
+      - '**/*.go'
+      - 'go.*'
+      - 'hack/bench-go.sh'
+      - 'hack/bench/**'
+      - 'enva/go.*'
+      - '.github/workflows/bench.yml'
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Benchmark suite
+        type: choice
+        options: [go, profile, kwok, kind, archive, all]
+        default: go
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: bench-${{ github.event_name }}-${{ github.ref }}-${{ inputs.suite }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'go' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: head/go.mod
+          cache-dependency-path: head/go.sum
+      - name: Test report calculations
+        run: cd head && go test ./test/bench/...
+      - &chart-url
+        name: Resolve the public benchmark prefix
+        env:
+          PUBLIC_URL: ${{ vars.CB_DATA_URL }}
+        run: |
+          url=${PUBLIC_URL%/}
+          if [[ "$url" =~ ^https://[^/]+$ ]]; then
+            url="$url/benchmarks"
+          fi
+          echo "CB_DATA_URL=$url" >> "$GITHUB_ENV"
+      - name: Fetch daily baselines
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash head/hack/bench/history.sh
+      - name: Measure both revisions on this runner
+        run: |
+          bash head/hack/bench/compare.sh
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        with:
+          name: main-daily
+          path: results/daily.json
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: go-benchmarks
+          path: results/
+
+  publish-charts:
+    needs: go
+    if: >-
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      vars.CB_DATA_BUCKET != '' && vars.CB_DATA_URL != ''
+    runs-on: ubuntu-latest
+    environment: benchmark-charts
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: hack/bench
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-benchmarks
+          path: results
+      - *chart-url
+      - name: Publish main timing charts to S3 or R2
+        continue-on-error: true
+        env:
+          CB_DATA_BUCKET: ${{ vars.CB_DATA_BUCKET }}
+          CB_DATA_ENDPOINT: ${{ vars.CB_DATA_ENDPOINT }}
+          AWS_DEFAULT_REGION: ${{ vars.CB_DATA_REGION || 'auto' }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_ACCESS_KEY_ID: ${{ secrets.CB_DATA_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CB_DATA_SECRET_ACCESS_KEY }}
+        run: bash hack/bench/publish.sh
+
+  comment:
+    needs: go
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      # Do not check out or execute PR code with a write token.
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-benchmarks
+          path: results
+      - name: Refresh the benchmark comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          marker='<!-- rc-go-benchmarks -->'
+          [[ "$(gh api "$repo/pulls/$PR" --jq .head.sha)" == "$SHA" ]] || exit 0
+          endpoint="$repo/issues/$PR/comments"
+          id=$(gh api --paginate "$endpoint" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- rc-go-benchmarks -->"))) | .id' | sed -n '1p')
+          method=POST
+          if [[ -n "$id" ]]; then
+            endpoint="$repo/issues/comments/$id"
+            method=PATCH
+          fi
+          jq -n --arg marker "$marker" --rawfile report results/comment.md \
+            '{body: ($marker + "\n" + $report)}' | gh api -X "$method" "$endpoint" --input - --silent
+
+  profile:
+    if: inputs.suite == 'profile' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Capture profiles separately from timings
+        run: bash hack/bench/profile.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-profiles
+          path: bin/profiles/
+          retention-days: 7
+
+  archive:
+    if: inputs.suite == 'archive' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify five cold Kopia round trips
+        run: |
+          echo '## Kopia on local S3, 64 MiB per snapshot' >> "$GITHUB_STEP_SUMMARY"
+          bash hack/bench-archive.sh | tee archive.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: archive-benchmark
+          path: archive.md
+
+  lifecycle:
+    if: inputs.suite == 'kind' || inputs.suite == 'kwok' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suite == 'all' && '["kwok","kind"]' || format('["{0}"]', inputs.suite)) }}
+    env:
+      SUITE: ${{ matrix.suite }}
+      KUBECONFIG: ${{ github.workspace }}/bin/bench-kubeconfig
+      E2E_SKIP_CLEANUP: '1'
+      E2E_IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Kind with kubeadm v1beta4 support
+        run: |
+          mkdir -p bin
+          go install sigs.k8s.io/kind@v0.32.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Run audited lifecycle suite
+        run: make "bench-e2e-$SUITE"
+      - name: Measure cold and hot commands on real Pods
+        if: matrix.suite == 'kind'
+        run: |
+          go build -o bin/rcctl ./cmd/rcctl
+          go run ./test/bench/command | tee bin/bench/kind/commands.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Delete the isolated cluster
+        if: always()
+        run: kind delete cluster --name "rc-bench-$SUITE"
+      - name: Summarize measured phases
+        if: always()
+        run: |
+          if [[ -f "bin/bench/$SUITE/results.md" ]]; then
+            cat "bin/bench/$SUITE/results.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lifecycle-${{ matrix.suite }}
+          path: bin/bench/

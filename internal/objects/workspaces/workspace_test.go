@@ -17,6 +17,7 @@ limitations under the License.
 package workspaces
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/samber/lo"
@@ -739,6 +740,37 @@ func TestWorkspaceInitializationAndSidecarFailure(t *testing.T) {
 			sidecarReason, sidecarMessage := WorkspaceSidecarFailure(tc.pod)
 			assert.Equal(t, tc.wantSidecarReason, sidecarReason)
 			assert.Equal(t, tc.wantSidecarMessage, sidecarMessage)
+		})
+	}
+}
+
+func BenchmarkComputePlanFingerprint(b *testing.B) {
+	linux, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
+	require.NoError(b, err)
+
+	resolved := &ResolvedWorkspace{Runtime: linux, Image: "registry.example.com/runner:test"}
+
+	for _, count := range []int{0, 16} {
+		b.Run(fmt.Sprintf("mounts=%d", count), func(b *testing.B) {
+			ws := &workspacesv1alpha1.Workspace{Name: "ws", Namespace: testPlannerNamespace}
+			for i := range count {
+				name := fmt.Sprintf("repo-%d", i)
+				ws.Spec.Mounts = append(ws.Spec.Mounts, workspacesv1alpha1.WorkspaceMount{
+					Name:          name,
+					Path:          name,
+					RepositoryRef: &workspacesv1alpha1.LocalReference{Name: name},
+					ReadOnly:      true,
+				})
+			}
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				_, err := ComputePlanFingerprint(ws, resolved)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 	}
 }

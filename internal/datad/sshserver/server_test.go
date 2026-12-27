@@ -21,8 +21,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"io"
 	"net"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -83,44 +86,7 @@ func TestIsValidEnvVar(t *testing.T) {
 func TestServerEnforcesMTLSAndALPN(t *testing.T) {
 	t.Parallel()
 
-	tmp := t.TempDir()
-	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
-	ca := providerspiffe.NewTestCA(t, td)
-	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
-	wsID, err := providerspiffe.WorkspaceID(td, "team-a", "ws-1")
-	require.NoError(t, err)
-
-	rogueID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/team-a/ws/rogue")
-
-	gwSrc := ca.CreateX509Source(t, gwID)
-	wsSrc := ca.CreateX509Source(t, wsID)
-	rogueSrc := ca.CreateX509Source(t, rogueID)
-
-	supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
-	t.Cleanup(supervisor.Shutdown)
-
-	srv := NewServer(supervisor, tmp, tmp)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	errCh := make(chan error, 1)
-
-	go func() {
-		errCh <- srv.ServeListener(ctx, ln, Config{
-			SPIFFESource:          wsSrc,
-			AllowedClientSPIFFEID: gwID,
-			HomeDir:               tmp,
-			WorkspaceDir:          tmp,
-			HandshakeTimeout:      2 * time.Second,
-		})
-	}()
-
-	t.Cleanup(func() {
-		cancel()
-		require.NoError(t, <-errCh)
-	})
+	ln, gwSrc, rogueSrc, wsID, _ := startSSHServer(t)
 
 	const testUser = "test"
 
@@ -324,5 +290,147 @@ func TestDirectTCPIPAndSFTPKeepsActivityAdvancing(t *testing.T) {
 
 			return settled.Equal(supervisor.LastActivity())
 		}, time.Second, 20*time.Millisecond, "activity should stop advancing after SFTP session closes")
+	})
+}
+
+func startSSHServer(tb testing.TB) (net.Listener, *providerspiffe.StaticSource, *providerspiffe.StaticSource, spiffeid.ID, string) {
+	tb.Helper()
+	tmp := tb.TempDir()
+	td := spiffeid.RequireTrustDomainFromString("test.rc.internal")
+	ca := providerspiffe.NewTestCA(tb, td)
+	gwID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/rc-system/sa/data-plane-gateway")
+	wsID, err := providerspiffe.WorkspaceID(td, "team-a", "ws-1")
+	require.NoError(tb, err)
+
+	rogueID := spiffeid.RequireFromString("spiffe://test.rc.internal/ns/team-a/ws/rogue")
+
+	gwSrc := ca.CreateX509Source(tb, gwID)
+	wsSrc := ca.CreateX509Source(tb, wsID)
+	rogueSrc := ca.CreateX509Source(tb, rogueID)
+
+	supervisor := rcsupervisor.New(filepath.Join(tmp, "state"), 2*time.Second, rcsupervisor.WithRoots(tmp, tmp, filepath.Join(tmp, "run")))
+	tb.Cleanup(supervisor.Shutdown)
+
+	srv := NewServer(supervisor, tmp, tmp)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(tb, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- srv.ServeListener(ctx, ln, Config{
+			SPIFFESource:          wsSrc,
+			AllowedClientSPIFFEID: gwID,
+			HomeDir:               tmp,
+			WorkspaceDir:          tmp,
+			HandshakeTimeout:      2 * time.Second,
+		})
+	}()
+
+	tb.Cleanup(func() {
+		cancel()
+		require.NoError(tb, <-errCh)
+	})
+
+	return ln, gwSrc, rogueSrc, wsID, tmp
+}
+
+func BenchmarkSSH(b *testing.B) {
+	ln, src, _, id, root := startSSHServer(b)
+	addr := ln.Addr().String()
+	cfg := providerspiffe.MTLSClientConfig(src, id, []string{sshproto.ProtocolALPN})
+	dial := func(b *testing.B) *ssh.Client {
+		b.Helper()
+
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, cfg)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		c, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
+			User:            "agent",
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // The test verifies the server identity through mTLS.
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		return ssh.NewClient(c, chans, reqs)
+	}
+	b.Run("HandshakeMTLS", func(b *testing.B) {
+		for b.Loop() {
+			_ = dial(b).Close()
+		}
+	})
+	client := dial(b)
+	b.Cleanup(func() { _ = client.Close() })
+	b.Run("Exec", func(b *testing.B) {
+		if runtime.GOOS == "windows" {
+			b.Skip("requires POSIX true")
+		}
+
+		for b.Loop() {
+			session, err := client.NewSession()
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			err = session.Run("true")
+			_ = session.Close()
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	path := filepath.Join(root, "file")
+
+	const size = 64 << 10
+	require.NoError(b, os.WriteFile(path, make([]byte, size), 0o600))
+
+	fs, err := sftp.NewClient(client)
+	require.NoError(b, err)
+	b.Cleanup(func() { _ = fs.Close() })
+	b.Run("SFTPStat", func(b *testing.B) {
+		for b.Loop() {
+			info, err := fs.Stat(path)
+			if err != nil || info.Size() != size {
+				b.Fatalf("stat: %v", err)
+			}
+		}
+	})
+	b.Run("SFTPRead64KiB", func(b *testing.B) {
+		for b.Loop() {
+			file, err := fs.Open(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			n, err := io.Copy(io.Discard, file)
+			_ = file.Close()
+			if err != nil || n != size {
+				b.Fatalf("read %d bytes: %v", n, err)
+			}
+		}
+	})
+
+	b.Run("SFTPWrite64KiB", func(b *testing.B) {
+		dst := filepath.Join(root, "upload")
+
+		payload := make([]byte, size)
+		for b.Loop() {
+			file, err := fs.Create(dst)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			n, err := file.Write(payload)
+			closeErr := file.Close()
+			if err != nil || closeErr != nil || n != size {
+				b.Fatalf("write %d bytes: %v, close: %v", n, err, closeErr)
+			}
+		}
 	})
 }

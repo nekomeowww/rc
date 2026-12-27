@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +41,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	authv1alpha1 "github.com/nekomeowww/rc/apis/sdk/go/datad/auth/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
@@ -374,7 +374,17 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
-	cacheKey := a.execdCacheKey(req)
+	pbReq := &authv1alpha1.AuthenticateExecdRequest{
+		Authority:   req.Authority,
+		Namespace:   req.Namespace,
+		Workspace:   req.Workspace,
+		AccessToken: req.AccessToken,
+		Method:      req.Method,
+		Path:        req.Path,
+		RemoteAddr:  req.RemoteAddr,
+	}
+
+	cacheKey := a.protoCacheKey(protocolExecd, pbReq)
 	if cached, ok := a.lookupCache(cacheKey); ok {
 		return cached, nil
 	}
@@ -385,15 +395,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateExecd(ctx context.Context, req 
 			rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
 			defer cancel()
 
-			return a.client.AuthenticateExecd(rpcCtx, &authv1alpha1.AuthenticateExecdRequest{
-				Authority:   req.Authority,
-				Namespace:   req.Namespace,
-				Workspace:   req.Workspace,
-				AccessToken: req.AccessToken,
-				Method:      req.Method,
-				Path:        req.Path,
-				RemoteAddr:  req.RemoteAddr,
-			})
+			return a.client.AuthenticateExecd(rpcCtx, pbReq)
 		})
 	if err != nil || resp == nil {
 		return AuthResult{}, failClosed("AuthenticateExecd", err)
@@ -416,7 +418,22 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 		return AuthResult{}, sshproto.ErrUnauthorized
 	}
 
-	cacheKey := a.e2bCacheKey(req)
+	pbReq := &authv1alpha1.AuthenticateE2BRequest{
+		Authority:           req.Authority,
+		Namespace:           req.Namespace,
+		Workspace:           req.Workspace,
+		AccessToken:         req.AccessToken,
+		Method:              req.Method,
+		Path:                req.Path,
+		RemoteAddr:          req.RemoteAddr,
+		Signature:           req.Signature,
+		SignatureExpiration: req.SignatureExpiration,
+		FilePath:            req.FilePath,
+		Username:            req.Username,
+		Operation:           req.Operation,
+	}
+
+	cacheKey := a.protoCacheKey(protocolEnvd, pbReq)
 	if cached, ok := a.lookupCache(cacheKey); ok {
 		return cached, nil
 	}
@@ -427,20 +444,7 @@ func (a *GRPCDataPlaneAuthenticator) AuthenticateE2B(ctx context.Context, req E2
 			rpcCtx, cancel := context.WithTimeout(ctx, a.timeout)
 			defer cancel()
 
-			return a.client.AuthenticateE2B(rpcCtx, &authv1alpha1.AuthenticateE2BRequest{
-				Authority:           req.Authority,
-				Namespace:           req.Namespace,
-				Workspace:           req.Workspace,
-				AccessToken:         req.AccessToken,
-				Method:              req.Method,
-				Path:                req.Path,
-				RemoteAddr:          req.RemoteAddr,
-				Signature:           req.Signature,
-				SignatureExpiration: req.SignatureExpiration,
-				FilePath:            req.FilePath,
-				Username:            req.Username,
-				Operation:           req.Operation,
-			})
+			return a.client.AuthenticateE2B(rpcCtx, pbReq)
 		})
 	if err != nil || resp == nil {
 		return AuthResult{}, failClosed("AuthenticateE2B", err)
@@ -513,47 +517,22 @@ func validateAuthDecision(allowed bool, ns, ws, userID string) (AuthResult, erro
 	}, nil
 }
 
-func (a *GRPCDataPlaneAuthenticator) execdCacheKey(req ExecdAuthRequest) string {
-	if a.cacheTTL <= 0 {
+func (a *GRPCDataPlaneAuthenticator) protoCacheKey(protocol string, msg proto.Message) string {
+	if a.cache == nil || msg == nil {
 		return ""
 	}
 
-	return hashCacheParts(
-		protocolExecd,
-		req.Authority,
-		req.Namespace,
-		req.Workspace,
-		req.AccessToken,
-	)
-}
-
-func (a *GRPCDataPlaneAuthenticator) e2bCacheKey(req E2BAuthRequest) string {
-	if a.cacheTTL <= 0 {
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(msg)
+	if err != nil {
 		return ""
 	}
 
-	return hashCacheParts(
-		protocolEnvd,
-		req.Authority,
-		req.Namespace,
-		req.Workspace,
-		req.AccessToken,
-		req.Signature,
-		strconv.FormatInt(req.SignatureExpiration, 10),
-		req.FilePath,
-		req.Username,
-		req.Operation,
-	)
-}
+	sum := sha256.New()
+	_, _ = sum.Write([]byte(protocol))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write(raw)
 
-func hashCacheParts(parts ...string) string {
-	h := sha256.New()
-	for _, p := range parts {
-		_, _ = h.Write([]byte(p))
-		_, _ = h.Write([]byte{0})
-	}
-
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func (a *GRPCDataPlaneAuthenticator) lookupCache(key string) (AuthResult, bool) {

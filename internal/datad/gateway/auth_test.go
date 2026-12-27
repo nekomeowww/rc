@@ -54,6 +54,7 @@ type stubAuthClient struct {
 	mu      sync.Mutex
 	calls   atomic.Int32
 	execdFn func(context.Context, *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error)
+	e2bFn   func(context.Context, *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error)
 }
 
 func (s *stubAuthClient) AuthenticateSSH(
@@ -84,12 +85,21 @@ func (s *stubAuthClient) AuthenticateExecd(
 }
 
 func (s *stubAuthClient) AuthenticateE2B(
-	_ context.Context,
-	_ *authv1alpha1.AuthenticateE2BRequest,
+	ctx context.Context,
+	in *authv1alpha1.AuthenticateE2BRequest,
 	_ ...grpc.CallOption,
 ) (*authv1alpha1.AuthenticateE2BResponse, error) {
 	s.calls.Add(1)
-	return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+
+	s.mu.Lock()
+	fn := s.e2bFn
+	s.mu.Unlock()
+
+	if fn == nil {
+		return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+	}
+
+	return fn(ctx, in)
 }
 
 func TestGRPCAuthCircuitBreaker(t *testing.T) {
@@ -617,6 +627,11 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 	ts := httptest.NewServer(gw.Handler())
 	t.Cleanup(ts.Close)
 
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	client := &http.Client{Transport: transport}
+
 	doReq := func(method, url, host string, headers map[string]string) (int, string) {
 		t.Helper()
 
@@ -631,7 +646,7 @@ func TestHTTPGatewayWithGRPCAuthExecdAndE2B(t *testing.T) {
 			req.Header.Set(k, v)
 		}
 
-		resp, doErr := http.DefaultClient.Do(req)
+		resp, doErr := client.Do(req)
 		require.NoError(t, doErr)
 
 		defer func() { _ = resp.Body.Close() }()
@@ -742,5 +757,243 @@ func TestGRPCDataPlaneAuthenticatorBackendFailure(t *testing.T) {
 		})
 		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
 		assert.Equal(t, codes.Unknown, status.Code(err))
+	})
+}
+
+func TestGRPCAuthCacheKeyIsolation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("execd isolates cache by method path and remote address", func(t *testing.T) {
+		t.Parallel()
+
+		client := &stubAuthClient{
+			execdFn: func(_ context.Context, req *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error) {
+				allowed := req.GetMethod() == http.MethodGet &&
+					req.GetPath() == "/directories/list" &&
+					req.GetRemoteAddr() == "10.0.0.1:12345"
+				if !allowed {
+					return &authv1alpha1.AuthenticateExecdResponse{Allowed: false}, nil
+				}
+
+				return &authv1alpha1.AuthenticateExecdResponse{
+					Allowed:   true,
+					Namespace: testSSHNamespace,
+					Workspace: testSSHWorkspace,
+				}, nil
+			},
+		}
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(
+			client,
+			time.Second,
+			gateway.WithAuthCacheTTL(5*time.Second),
+		)
+
+		base := gateway.ExecdAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: "tok",
+			Method:      http.MethodGet,
+			Path:        "/directories/list",
+			RemoteAddr:  "10.0.0.1:12345",
+		}
+
+		res, err := auth.AuthenticateExecd(t.Context(), base)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		res, err = auth.AuthenticateExecd(t.Context(), base)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		diffMethod := base
+		diffMethod.Method = http.MethodPost
+		_, err = auth.AuthenticateExecd(t.Context(), diffMethod)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(2), client.calls.Load())
+
+		diffPath := base
+		diffPath.Path = "/command"
+		_, err = auth.AuthenticateExecd(t.Context(), diffPath)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(3), client.calls.Load())
+
+		diffRemote := base
+		diffRemote.RemoteAddr = "10.0.0.2:12345"
+		_, err = auth.AuthenticateExecd(t.Context(), diffRemote)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(4), client.calls.Load())
+	})
+
+	t.Run("e2b isolates cache by method path and remote address", func(t *testing.T) {
+		t.Parallel()
+
+		client := &stubAuthClient{
+			e2bFn: func(_ context.Context, req *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error) {
+				allowed := req.GetMethod() == http.MethodGet &&
+					req.GetPath() == "/files" &&
+					req.GetRemoteAddr() == "10.0.0.1:12345"
+				if !allowed {
+					return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+				}
+
+				return &authv1alpha1.AuthenticateE2BResponse{
+					Allowed:   true,
+					Namespace: testSSHNamespace,
+					Workspace: testSSHWorkspace,
+				}, nil
+			},
+		}
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(
+			client,
+			time.Second,
+			gateway.WithAuthCacheTTL(5*time.Second),
+		)
+
+		base := gateway.E2BAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: "tok",
+			Method:      http.MethodGet,
+			Path:        "/files",
+			RemoteAddr:  "10.0.0.1:12345",
+		}
+
+		res, err := auth.AuthenticateE2B(t.Context(), base)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		res, err = auth.AuthenticateE2B(t.Context(), base)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		diffMethod := base
+		diffMethod.Method = http.MethodPost
+		_, err = auth.AuthenticateE2B(t.Context(), diffMethod)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(2), client.calls.Load())
+
+		diffPath := base
+		diffPath.Path = "/process.Process/Start"
+		_, err = auth.AuthenticateE2B(t.Context(), diffPath)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(3), client.calls.Load())
+
+		diffRemote := base
+		diffRemote.RemoteAddr = "10.0.0.2:54321"
+		_, err = auth.AuthenticateE2B(t.Context(), diffRemote)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(4), client.calls.Load())
+	})
+
+	t.Run("e2b avoids NUL delimiter collisions across adjacent fields", func(t *testing.T) {
+		t.Parallel()
+
+		client := &stubAuthClient{
+			e2bFn: func(_ context.Context, req *authv1alpha1.AuthenticateE2BRequest) (*authv1alpha1.AuthenticateE2BResponse, error) {
+				if req.GetFilePath() == "a\x00b" && req.GetUsername() == "c" {
+					return &authv1alpha1.AuthenticateE2BResponse{
+						Allowed:   true,
+						Namespace: testSSHNamespace,
+						Workspace: testSSHWorkspace,
+					}, nil
+				}
+
+				return &authv1alpha1.AuthenticateE2BResponse{Allowed: false}, nil
+			},
+		}
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(
+			client,
+			time.Second,
+			gateway.WithAuthCacheTTL(5*time.Second),
+		)
+
+		first := gateway.E2BAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: "tok",
+			Method:      http.MethodGet,
+			Path:        "/files",
+			FilePath:    "a\x00b",
+			Username:    "c",
+		}
+
+		res, err := auth.AuthenticateE2B(t.Context(), first)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		second := first
+		second.FilePath = "a"
+		second.Username = "b\x00c"
+
+		_, err = auth.AuthenticateE2B(t.Context(), second)
+		require.ErrorIs(t, err, sshproto.ErrUnauthorized)
+		assert.Equal(t, int32(2), client.calls.Load())
+	})
+
+	t.Run("skips cache cleanly on invalid UTF-8 fields", func(t *testing.T) {
+		t.Parallel()
+
+		client := &stubAuthClient{
+			execdFn: func(_ context.Context, req *authv1alpha1.AuthenticateExecdRequest) (*authv1alpha1.AuthenticateExecdResponse, error) {
+				if req.GetPath() == "/\xff" {
+					return &authv1alpha1.AuthenticateExecdResponse{
+						Allowed:   true,
+						Namespace: testSSHNamespace,
+						Workspace: testSSHWorkspace,
+					}, nil
+				}
+
+				return &authv1alpha1.AuthenticateExecdResponse{
+					Allowed:   true,
+					Namespace: testSSHNamespace,
+					Workspace: "ws-other",
+				}, nil
+			},
+		}
+
+		auth := gateway.NewGRPCDataPlaneAuthenticator(
+			client,
+			time.Second,
+			gateway.WithAuthCacheTTL(5*time.Second),
+		)
+
+		invalidReq := gateway.ExecdAuthRequest{
+			Namespace:   testSSHNamespace,
+			Workspace:   testSSHWorkspace,
+			AccessToken: "tok",
+			Method:      http.MethodGet,
+			Path:        "/\xff",
+		}
+
+		res, err := auth.AuthenticateExecd(t.Context(), invalidReq)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(1), client.calls.Load())
+
+		res, err = auth.AuthenticateExecd(t.Context(), invalidReq)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHWorkspace, res.Workspace)
+		assert.Equal(t, int32(2), client.calls.Load())
+
+		validReq := invalidReq
+		validReq.Path = "/valid"
+
+		res, err = auth.AuthenticateExecd(t.Context(), validReq)
+		require.NoError(t, err)
+		assert.Equal(t, "ws-other", res.Workspace)
+		assert.Equal(t, int32(3), client.calls.Load())
+
+		res, err = auth.AuthenticateExecd(t.Context(), validReq)
+		require.NoError(t, err)
+		assert.Equal(t, "ws-other", res.Workspace)
+		assert.Equal(t, int32(3), client.calls.Load())
 	})
 }

@@ -14,7 +14,7 @@ for tree in "${trees[@]}"; do
   (cd "$tree" && BENCH_COUNT=5 BENCH_TIME=200ms bash ../head/hack/bench-go.sh) | tee -a "results/$tree.txt"
 done
 
-go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce
-benchstat "${files[@]}" > results/benchstat.txt
-benchstat -format csv "${files[@]}" > results/benchstat.csv
-GO_VERSION=$(go env GOVERSION) python3 head/hack/bench/report.py results
+(cd head && go build -o ../benchstat golang.org/x/perf/cmd/benchstat)
+./benchstat "${files[@]}" > results/benchstat.txt
+./benchstat -format csv "${files[@]}" > results/benchstat.csv
+(cd head && GO_VERSION=$(go env GOVERSION) go run ./test/bench/report ../results)

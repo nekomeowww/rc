@@ -153,7 +153,7 @@ without increasing calls per operation. Short windows include instrumentation
 overhead. Check Lease counts and controller queue wait before attributing
 traffic to Workspace reconciliation.
 
-The Kind job also runs [a CLI probe](../../../../hack/bench-command.py)
+The Kind job also runs [a CLI probe](../../../../test/bench/command/main.go)
 after the audited windows. It measures one create and two wakes through
 the first successful `rcctl exec true`, plus three hot commands each.
 These samples include client startup and waiting for Ready. The probe
@@ -173,6 +173,8 @@ extrapolating to user homes.
 ```bash
 # Go time, bytes and allocations per operation. Override BENCH_TIME or BENCH_COUNT.
 bash hack/bench-go.sh
+# Rebuild the Markdown and daily snapshot from a downloaded Go artifact.
+GO_VERSION=$(go env GOVERSION) go run ./test/bench/report path/to/results
 
 # File archive and restore on an isolated Docker network.
 bash hack/bench-archive.sh

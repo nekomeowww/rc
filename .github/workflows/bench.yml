@@ -61,7 +61,7 @@ jobs:
           go-version-file: head/go.mod
           cache-dependency-path: head/go.sum
       - name: Test report calculations
-        run: python3 -m unittest discover -s head/hack/bench
+        run: cd head && go test ./test/bench/...
       - name: Fetch daily baselines
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -186,7 +186,7 @@ jobs:
         if: matrix.suite == 'kind'
         run: |
           go build -o bin/rcctl ./cmd/rcctl
-          python3 hack/bench-command.py | tee bin/bench/kind/commands.md >> "$GITHUB_STEP_SUMMARY"
+          go run ./test/bench/command | tee bin/bench/kind/commands.md >> "$GITHUB_STEP_SUMMARY"
       - name: Delete the isolated cluster
         if: always()
         run: kind delete cluster --name "rc-bench-$SUITE"

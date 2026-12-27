@@ -21,16 +21,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
+
+	"go.etcd.io/bbolt"
+	bbolterrors "go.etcd.io/bbolt/errors"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 const (
-	recordFileName = "record.json"
+	historyDBFileName      = "history.db"
+	historyProcessesBucket = "processes"
+	historyOpenTimeout     = 5 * time.Second
 	// phaseLost marks a record whose supervisor stopped before the process
 	// finished. The process cannot be observed again.
 	phaseLost                 = "Lost"
@@ -40,6 +48,176 @@ const (
 // historyTerminal reports a phase that no supervisor will change again.
 func historyTerminal(phase string) bool {
 	return phase == phaseExited || phase == phaseStopped || phase == phaseLost
+}
+
+func validProcessID(id string) bool {
+	return id != "" && filepath.Base(id) == id && id != "." && id != ".."
+}
+
+func degradedLostEntry(id string, completed time.Time) processwire.HistoryEntry {
+	timestamp := completed.UTC()
+
+	return processwire.HistoryEntry{
+		ID:          id,
+		Phase:       phaseLost,
+		Reason:      reasonSupervisorRestarted,
+		StartedAt:   &timestamp,
+		CompletedAt: &timestamp,
+	}
+}
+
+func isCorruptHistoryDBError(err error) bool {
+	if err == nil || errors.Is(err, bbolterrors.ErrTimeout) {
+		return false
+	}
+
+	if errors.Is(err, bbolterrors.ErrInvalid) ||
+		errors.Is(err, bbolterrors.ErrChecksum) ||
+		errors.Is(err, bbolterrors.ErrVersionMismatch) ||
+		errors.Is(err, bbolterrors.ErrInvalidMapping) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+
+	// bbolt's internal fileSize check returns an untyped formatted error
+	// ("file size too small %d") when the file is at least 4 KiB (page 0 is
+	// readable) but smaller than two pages.
+	return strings.Contains(err.Error(), "file size too small")
+}
+
+// CloseHistory releases the open bbolt history database handle, if any.
+// Calling CloseHistory multiple times is safe and idempotent.
+func (supervisor *Supervisor) CloseHistory() error {
+	supervisor.historyMu.Lock()
+	defer supervisor.historyMu.Unlock()
+
+	if supervisor.historyDB == nil {
+		return nil
+	}
+
+	err := supervisor.historyDB.Close()
+	supervisor.historyDB = nil
+
+	if err != nil {
+		return fmt.Errorf("close process history database: %w", err)
+	}
+
+	return nil
+}
+
+// ensureHistoryOpen opens and initializes history.db ahead of child process
+// launch so first-open setup and directory sync do not add latency after a
+// short-lived child starts running.
+func (supervisor *Supervisor) ensureHistoryOpen() error {
+	return supervisor.withHistoryDB(true, func(*bbolt.DB) error {
+		return nil
+	})
+}
+
+func (supervisor *Supervisor) withHistoryDB(create bool, fn func(*bbolt.DB) error) error {
+	supervisor.historyMu.RLock()
+	if supervisor.historyDB != nil {
+		defer supervisor.historyMu.RUnlock()
+
+		return fn(supervisor.historyDB)
+	}
+
+	supervisor.historyMu.RUnlock()
+
+	supervisor.historyMu.Lock()
+	defer supervisor.historyMu.Unlock()
+
+	store, err := supervisor.openHistoryDBLocked(create)
+	if err != nil || store == nil {
+		return err
+	}
+
+	return fn(store)
+}
+
+func (supervisor *Supervisor) openHistoryDBLocked(create bool) (*bbolt.DB, error) {
+	if supervisor.historyDB != nil {
+		return supervisor.historyDB, nil
+	}
+
+	if supervisor.stateDir == "" {
+		if !create {
+			return nil, nil
+		}
+
+		return nil, errors.New("state directory is required")
+	}
+
+	dbPath := filepath.Join(supervisor.stateDir, historyDBFileName)
+
+	info, statErr := os.Stat(dbPath)
+	if statErr != nil {
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat process history database: %w", statErr)
+		}
+
+		if !create {
+			return nil, nil
+		}
+
+		err := os.MkdirAll(supervisor.stateDir, 0o700)
+		if err != nil {
+			return nil, fmt.Errorf("create process history directory: %w", err)
+		}
+	} else if !info.IsDir() && info.Size() == 0 {
+		supervisor.log().Warn(
+			"process history database was empty; reinitializing",
+			"path", dbPath,
+		)
+	}
+
+	created := errors.Is(statErr, os.ErrNotExist)
+
+	store, err := openHistoryBbolt(dbPath)
+	if err != nil {
+		if !isCorruptHistoryDBError(err) {
+			return nil, fmt.Errorf("open process history database: %w", err)
+		}
+
+		supervisor.log().Warn(
+			"corrupt process history database; rebuilding",
+			"path", dbPath,
+			"error", err,
+		)
+
+		removeErr := os.Remove(dbPath)
+		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("remove corrupt process history database: %w", removeErr)
+		}
+
+		store, err = openHistoryBbolt(dbPath)
+		if err != nil {
+			return nil, fmt.Errorf("rebuild process history database: %w", err)
+		}
+
+		created = true
+	}
+
+	if created {
+		syncDir(supervisor.stateDir)
+	}
+
+	supervisor.historyDB = store
+
+	return store, nil
+}
+
+func openHistoryBbolt(dbPath string) (*bbolt.DB, error) {
+	options := &bbolt.Options{
+		Timeout: historyOpenTimeout,
+	}
+
+	store, err := bbolt.Open(dbPath, 0o600, options)
+	if err != nil {
+		return nil, fmt.Errorf("bbolt open: %w", err)
+	}
+
+	return store, nil
 }
 
 // recordLocked replaces the process record with its current state. The caller
@@ -56,150 +234,285 @@ func (process *supervisedProcess) recordLocked() error {
 	}
 	entry.AttachedClients = 0
 
-	return writeRecord(process.supervisor.stateDir, entry)
+	return process.supervisor.writeRecord(entry)
 }
 
-func writeRecord(stateDirectory string, entry processwire.HistoryEntry) error {
+func (supervisor *Supervisor) writeRecord(entry processwire.HistoryEntry) error {
+	if !validProcessID(entry.ID) {
+		return fmt.Errorf("invalid process ID %q", entry.ID)
+	}
+
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("encode process record: %w", err)
 	}
 
-	root, err := os.OpenRoot(stateDirectory)
-	if err != nil {
-		return fmt.Errorf("open root: %w", err)
-	}
+	return supervisor.withHistoryDB(true, func(store *bbolt.DB) error {
+		err := store.Update(func(txn *bbolt.Tx) error {
+			bucket, createErr := txn.CreateBucketIfNotExists([]byte(historyProcessesBucket))
+			if createErr != nil {
+				return fmt.Errorf("create processes bucket: %w", createErr)
+			}
 
-	defer func() { _ = root.Close() }()
+			putErr := bucket.Put([]byte(entry.ID), data)
+			if putErr != nil {
+				return fmt.Errorf("put process record %s: %w", entry.ID, putErr)
+			}
 
-	temporary := filepath.Join(entry.ID, recordFileName+".tmp")
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("write process record: %w", err)
+		}
 
-	err = root.WriteFile(temporary, data, 0o600)
-	if err != nil {
-		return fmt.Errorf("write process record: %w", err)
-	}
-
-	wrapErr := root.Rename(temporary, filepath.Join(entry.ID, recordFileName))
-	if wrapErr != nil {
-		return fmt.Errorf("rename: %w", wrapErr)
-	}
-
-	return nil
+		return nil
+	})
 }
 
-func readRecord(root *os.Root, id string) (processwire.HistoryEntry, bool, error) {
-	data, err := root.ReadFile(filepath.Join(id, recordFileName))
-	if errors.Is(err, os.ErrNotExist) {
-		return processwire.HistoryEntry{}, false, nil
+func (supervisor *Supervisor) deleteRecords(ids []string) error {
+	if len(ids) == 0 {
+		return nil
 	}
 
-	if err != nil {
-		return processwire.HistoryEntry{}, false, fmt.Errorf("read file: %w", err)
-	}
+	return supervisor.withHistoryDB(false, func(store *bbolt.DB) error {
+		err := store.Update(func(txn *bbolt.Tx) error {
+			bucket := txn.Bucket([]byte(historyProcessesBucket))
+			if bucket == nil {
+				return nil
+			}
 
-	entry := processwire.HistoryEntry{}
+			for _, id := range ids {
+				delErr := bucket.Delete([]byte(id))
+				if delErr != nil {
+					return fmt.Errorf("delete process record %s: %w", id, delErr)
+				}
+			}
 
-	err = json.Unmarshal(data, &entry)
-	if err != nil {
-		return processwire.HistoryEntry{}, false, fmt.Errorf("decode process record %s: %w", id, err)
-	}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("delete process records: %w", err)
+		}
 
-	return entry, true, nil
+		return nil
+	})
 }
 
-// readRecords returns every process record in the state directory. Legacy
-// directories without a record are skipped.
-func readRecords(stateDirectory string) ([]processwire.HistoryEntry, error) {
-	root, err := os.OpenRoot(stateDirectory)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+// readRecords returns every valid process record in the history database.
+// Corrupt entries are logged and skipped.
+func (supervisor *Supervisor) readRecords() ([]processwire.HistoryEntry, error) {
+	var records []processwire.HistoryEntry
 
-	if err != nil {
-		return nil, fmt.Errorf("open root: %w", err)
-	}
+	err := supervisor.withHistoryDB(false, func(store *bbolt.DB) error {
+		viewErr := store.View(func(txn *bbolt.Tx) error {
+			bucket := txn.Bucket([]byte(historyProcessesBucket))
+			if bucket == nil {
+				return nil
+			}
 
-	defer func() { _ = root.Close() }()
+			return bucket.ForEach(func(key, value []byte) error {
+				id := string(key)
 
-	directory, err := root.Open(".")
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
+				var record processwire.HistoryEntry
 
-	entries, readErr := directory.ReadDir(-1)
+				unmarshalErr := json.Unmarshal(value, &record)
+				if unmarshalErr != nil {
+					supervisor.log().Warn(
+						"skipping corrupt process history record",
+						"id", id,
+						"error", unmarshalErr,
+					)
 
-	closeErr := directory.Close()
+					return nil
+				}
 
-	err = errors.Join(readErr, closeErr)
+				if !validProcessID(record.ID) || record.ID != id {
+					supervisor.log().Warn(
+						"skipping process history record with invalid ID",
+						"key", id,
+						"recordID", record.ID,
+					)
+
+					return nil
+				}
+
+				records = append(records, record)
+
+				return nil
+			})
+		})
+		if viewErr != nil {
+			return fmt.Errorf("read process records: %w", viewErr)
+		}
+
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-
-	records := make([]processwire.HistoryEntry, 0, len(entries))
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		record, found, err := readRecord(root, entry.Name())
-		if err != nil {
-			return nil, err
-		}
-
-		if found {
-			records = append(records, record)
-		}
 	}
 
 	return records, nil
 }
 
 // RecoverHistory marks records left Starting or Running by a previous
-// supervisor as Lost. Run it before the supervisor accepts requests.
+// supervisor as Lost, and repairs any corrupt record values in place to Lost.
+// Run it before the supervisor accepts requests.
 func (supervisor *Supervisor) RecoverHistory(now time.Time) error {
-	records, err := readRecords(supervisor.stateDir)
-	if err != nil {
-		return err
-	}
+	completed := now.UTC()
 
-	for _, record := range records {
-		if historyTerminal(record.Phase) {
-			continue
-		}
+	return supervisor.withHistoryDB(false, func(store *bbolt.DB) error {
+		err := store.Update(func(txn *bbolt.Tx) error {
+			bucket, createErr := txn.CreateBucketIfNotExists([]byte(historyProcessesBucket))
+			if createErr != nil {
+				return fmt.Errorf("create processes bucket: %w", createErr)
+			}
 
-		record.Phase = phaseLost
-		record.Reason = reasonSupervisorRestarted
-		record.PID = 0
-		completed := now.UTC()
+			type recordUpdate struct {
+				key   []byte
+				value []byte
+			}
 
-		record.CompletedAt = &completed
+			var (
+				updates  []recordUpdate
+				toDelete [][]byte
+			)
 
-		err := writeRecord(supervisor.stateDir, record)
+			iterErr := bucket.ForEach(func(key, value []byte) error {
+				id := string(key)
+				if !validProcessID(id) {
+					supervisor.log().Warn(
+						"removing process history entry with invalid key",
+						"key", id,
+					)
+
+					toDelete = append(toDelete, slices.Clone(key))
+
+					return nil
+				}
+
+				var record processwire.HistoryEntry
+
+				unmarshalErr := json.Unmarshal(value, &record)
+				switch {
+				case unmarshalErr != nil:
+					supervisor.log().Warn(
+						"corrupt process history record; marking Lost",
+						"id", id,
+						"error", unmarshalErr,
+					)
+					record = degradedLostEntry(id, completed)
+				case !validProcessID(record.ID) || record.ID != id:
+					supervisor.log().Warn(
+						"process history record ID mismatch; marking Lost",
+						"key", id,
+						"recordID", record.ID,
+					)
+					record = degradedLostEntry(id, completed)
+				case !historyTerminal(record.Phase):
+					record.Phase = phaseLost
+					record.Reason = reasonSupervisorRestarted
+					record.PID = 0
+					record.CompletedAt = &completed
+				default:
+					return nil
+				}
+
+				encoded, marshalErr := json.Marshal(record)
+				if marshalErr != nil {
+					return fmt.Errorf("encode recovered process record %s: %w", id, marshalErr)
+				}
+
+				updates = append(updates, recordUpdate{
+					key:   slices.Clone(key),
+					value: encoded,
+				})
+
+				return nil
+			})
+			if iterErr != nil {
+				return fmt.Errorf("iterate process records: %w", iterErr)
+			}
+
+			for _, key := range toDelete {
+				delErr := bucket.Delete(key)
+				if delErr != nil {
+					return fmt.Errorf("delete invalid process record key: %w", delErr)
+				}
+			}
+
+			for _, update := range updates {
+				putErr := bucket.Put(update.key, update.value)
+				if putErr != nil {
+					return fmt.Errorf("update recovered process record %s: %w", string(update.key), putErr)
+				}
+			}
+
+			return nil
+		})
 		if err != nil {
-			return err
+			return fmt.Errorf("recover process history transaction: %w", err)
 		}
-	}
 
-	return nil
+		return nil
+	})
 }
 
 // inspectRecord returns a finished process that a previous supervisor
-// recorded. Lost and unfinished records stay ErrNotFound, so the controller
-// still treats them as lost.
+// recorded. Lost, corrupt, and unfinished records stay ErrNotFound, so the
+// controller still treats them as lost.
 func (supervisor *Supervisor) inspectRecord(id string) (processwire.State, error) {
-	if filepath.Base(id) != id || id == "." || id == ".." {
+	if !validProcessID(id) {
 		return processwire.State{}, processwire.ErrNotFound
 	}
 
-	root, err := os.OpenRoot(supervisor.stateDir)
-	if err != nil {
-		return processwire.State{}, processwire.ErrNotFound
-	}
+	var (
+		record processwire.HistoryEntry
+		found  bool
+	)
 
-	defer func() { _ = root.Close() }()
+	err := supervisor.withHistoryDB(false, func(store *bbolt.DB) error {
+		viewErr := store.View(func(txn *bbolt.Tx) error {
+			bucket := txn.Bucket([]byte(historyProcessesBucket))
+			if bucket == nil {
+				return nil
+			}
 
-	record, found, err := readRecord(root, id)
+			raw := bucket.Get([]byte(id))
+			if raw == nil {
+				return nil
+			}
+
+			unmarshalErr := json.Unmarshal(raw, &record)
+			if unmarshalErr != nil {
+				supervisor.log().Warn(
+					"corrupt process history record on inspect",
+					"id", id,
+					"error", unmarshalErr,
+				)
+
+				return nil
+			}
+
+			if record.ID != id {
+				supervisor.log().Warn(
+					"process history record ID mismatch on inspect",
+					"key", id,
+					"recordID", record.ID,
+				)
+
+				return nil
+			}
+
+			found = true
+
+			return nil
+		})
+		if viewErr != nil {
+			return fmt.Errorf("inspect process record %s: %w", id, viewErr)
+		}
+
+		return nil
+	})
 	if err != nil {
 		return processwire.State{}, err
 	}
@@ -217,7 +530,7 @@ func (supervisor *Supervisor) List() ([]processwire.HistoryEntry, error) {
 	supervisor.mu.RLock()
 	defer supervisor.mu.RUnlock()
 
-	records, err := readRecords(supervisor.stateDir)
+	records, err := supervisor.readRecords()
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +589,7 @@ func (supervisor *Supervisor) pruneHistory(policy processwire.HistoryPolicy, now
 	supervisor.mu.Lock()
 	defer supervisor.mu.Unlock()
 
-	records, err := readRecords(supervisor.stateDir)
+	records, err := supervisor.readRecords()
 	if err != nil {
 		return 0, err
 	}
@@ -295,8 +608,16 @@ func (supervisor *Supervisor) pruneHistory(policy processwire.HistoryPolicy, now
 		finished = append(finished, record)
 	}
 
+	if len(finished) == 0 {
+		return 0, nil
+	}
+
 	slices.SortFunc(finished, func(left, right processwire.HistoryEntry) int {
-		return compareTimes(right.CompletedAt, left.CompletedAt)
+		if order := compareTimes(right.CompletedAt, left.CompletedAt); order != 0 {
+			return order
+		}
+
+		return cmp.Compare(left.ID, right.ID)
 	})
 
 	root, err := os.OpenRoot(supervisor.stateDir)
@@ -306,23 +627,30 @@ func (supervisor *Supervisor) pruneHistory(policy processwire.HistoryPolicy, now
 
 	defer func() { _ = root.Close() }()
 
-	removed := 0
+	var (
+		removedIDs []string
+		pruneErr   error
+	)
 
 	for index, record := range finished {
+		if !validProcessID(record.ID) {
+			continue
+		}
+
 		age := now.Sub(*record.CompletedAt)
 		expired := policy.TTLAfterFinished > 0 && age > policy.TTLAfterFinished
-
 		overflow := policy.MaxEntries > 0 && index >= policy.MaxEntries
 
 		if expired || overflow {
 			err := root.RemoveAll(record.ID)
 			if err != nil {
-				return removed, fmt.Errorf("remove process history %s: %w", record.ID, err)
+				pruneErr = fmt.Errorf("remove process history %s: %w", record.ID, err)
+
+				break
 			}
 
 			delete(supervisor.processes, record.ID)
-
-			removed++
+			removedIDs = append(removedIDs, record.ID)
 
 			continue
 		}
@@ -330,17 +658,28 @@ func (supervisor *Supervisor) pruneHistory(policy processwire.HistoryPolicy, now
 		if policy.TranscriptTTL > 0 && age > policy.TranscriptTTL {
 			err := root.Remove(filepath.Join(record.ID, "transcript.log"))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return removed, fmt.Errorf("remove process transcript %s: %w", record.ID, err)
+				pruneErr = fmt.Errorf("remove process transcript %s: %w", record.ID, err)
+
+				break
 			}
 
 			err = root.Remove(filepath.Join(record.ID, dataPlaneLogFileName))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return removed, fmt.Errorf("remove data plane log %s: %w", record.ID, err)
+				pruneErr = fmt.Errorf("remove data plane log %s: %w", record.ID, err)
+
+				break
 			}
 		}
 	}
 
-	return removed, nil
+	if len(removedIDs) > 0 {
+		delErr := supervisor.deleteRecords(removedIDs)
+		if delErr != nil {
+			return len(removedIDs), errors.Join(pruneErr, delErr)
+		}
+	}
+
+	return len(removedIDs), pruneErr
 }
 
 func (process *supervisedProcess) finished() bool {
@@ -363,4 +702,95 @@ func compareTimes(left, right *time.Time) int {
 	default:
 		return left.Compare(*right)
 	}
+}
+
+// writeFileAtomic durably replaces name inside root with mode 0o600 using a
+// sibling temporary file, fsync, atomic rename, and best-effort POSIX parent
+// directory sync.
+func writeFileAtomic(root *os.Root, name string, data []byte) error {
+	temporary := name + ".tmp"
+
+	file, err := root.OpenFile(temporary, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temp file %s: %w", temporary, err)
+	}
+
+	cleanup := true
+
+	defer func() {
+		if cleanup {
+			_ = root.Remove(temporary)
+		}
+	}()
+
+	_, writeErr := file.Write(data)
+
+	var syncErr error
+	if writeErr == nil {
+		syncErr = file.Sync()
+	}
+
+	closeErr := file.Close()
+
+	err = errors.Join(writeErr, syncErr, closeErr)
+	if err != nil {
+		return fmt.Errorf("write temp file %s: %w", temporary, err)
+	}
+
+	err = root.Rename(temporary, name)
+	if err != nil {
+		return fmt.Errorf("rename %s: %w", name, err)
+	}
+
+	cleanup = false
+
+	syncRootDir(root, filepath.Dir(name))
+
+	return nil
+}
+
+func writeOwnerUID(stateDirectory, id, uid string) error {
+	root, err := os.OpenRoot(stateDirectory)
+	if err != nil {
+		return fmt.Errorf("open root: %w", err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	err = writeFileAtomic(root, filepath.Join(id, "owner.uid"), []byte(uid))
+	if err != nil {
+		return err
+	}
+
+	syncRootDir(root, ".")
+
+	return nil
+}
+
+func syncRootDir(root *os.Root, dir string) {
+	if runtime.GOOS == runtimeOSWindows {
+		return
+	}
+
+	directory, err := root.Open(dir)
+	if err != nil {
+		return
+	}
+
+	_ = directory.Sync()
+	_ = directory.Close()
+}
+
+func syncDir(path string) {
+	if runtime.GOOS == runtimeOSWindows {
+		return
+	}
+
+	directory, err := os.Open(path)
+	if err != nil {
+		return
+	}
+
+	_ = directory.Sync()
+	_ = directory.Close()
 }

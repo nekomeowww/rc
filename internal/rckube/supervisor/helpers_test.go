@@ -48,6 +48,8 @@ func newTestSupervisor(t *testing.T, stateDirectory string, stopGrace time.Durat
 		for _, id := range ids {
 			_, _ = supervisor.Stop(id)
 		}
+
+		_ = supervisor.CloseHistory()
 	})
 
 	return supervisor

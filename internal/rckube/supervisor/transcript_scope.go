@@ -8,10 +8,11 @@ import (
 )
 
 // PrepareTranscriptScope prevents Environment PVC clones from carrying another
-// target's transcripts indefinitely. Call before starting the supervisor.
-// A matching scope preserves history on restart. An absent legacy marker adopts
-// the existing history without deleting it, for explicit upgrade compatibility.
-// Ownership tombstones are always retained, even when copied from another scope.
+// target's transcripts and history indefinitely. Call before starting the
+// supervisor. A matching scope preserves history on restart. An absent legacy
+// marker adopts the existing history without deleting it, for explicit upgrade
+// compatibility. Ownership tombstones are always retained, even when copied
+// from another scope.
 func PrepareTranscriptScope(stateDirectory, scope string) error {
 	if scope == "" {
 		return nil
@@ -41,6 +42,12 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 	}
 
 	if len(previous) > 0 {
+		// An inherited history database describes another target's processes.
+		err := root.Remove(historyDBFileName)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove inherited process history database: %w", err)
+		}
+
 		directory, err := root.Open(".")
 		if err != nil {
 			return fmt.Errorf("open: %w", err)
@@ -64,24 +71,15 @@ func PrepareTranscriptScope(stateDirectory, scope string) error {
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove inherited transcript: %w", err)
 			}
-			// An inherited record describes another target's process.
-			err = root.Remove(filepath.Join(entry.Name(), recordFileName))
+
+			err = root.Remove(filepath.Join(entry.Name(), dataPlaneLogFileName))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("remove inherited process record: %w", err)
+				return fmt.Errorf("remove inherited data plane log: %w", err)
 			}
 		}
 	}
+
 	// Publish only after pruning succeeds. A crash before this rename repeats
 	// idempotent cleanup before any new process can write its own transcript.
-	err = root.WriteFile(".scope.tmp", []byte(scope), 0o600)
-	if err != nil {
-		return fmt.Errorf("write file: %w", err)
-	}
-
-	wrapErr := root.Rename(".scope.tmp", marker)
-	if wrapErr != nil {
-		return fmt.Errorf("rename: %w", wrapErr)
-	}
-
-	return nil
+	return writeFileAtomic(root, marker, []byte(scope))
 }

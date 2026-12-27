@@ -25,6 +25,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -347,16 +348,16 @@ func (supervisor *Supervisor) StartDataPlaneProcess(ctx context.Context, cfg Dat
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("start data plane process: %w", err)
 	}
 
-	stateDirectory := supervisor.stateDir + "/" + request.ID
+	stateDirectory := filepath.Join(supervisor.stateDir, request.ID)
 
 	err = os.MkdirAll(stateDirectory, 0o700)
 	if err != nil {
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("create persistent process state directory: %w", err)
 	}
 
-	ownerPath := stateDirectory + "/owner.uid"
+	ownerPath := filepath.Join(stateDirectory, "owner.uid")
 
-	err = os.WriteFile(ownerPath, []byte(request.UID), 0o600)
+	err = writeOwnerUID(supervisor.stateDir, request.ID, request.UID)
 	if err != nil {
 		return DataPlaneProcessInfo{}, nil, fmt.Errorf("record persistent process ownership: %w", err)
 	}

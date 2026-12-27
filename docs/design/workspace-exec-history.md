@@ -52,8 +52,10 @@ a WorkspaceExec finalizer waits until it is recorded and never writes the
 Workspace. No new counter is added: a monotonic start count would write
 Workspace status on every start.
 
-**The supervisor keeps history.** rc-kube writes `record.json` next to each
-transcript under the state directory:
+**The supervisor keeps history.** rc-kube stores process records in a single
+`bbolt` database (`history.db`, bucket `processes`) under the state directory,
+keyed by process ID, while keeping each process's `transcript.log` and
+`owner.uid` under `<stateDir>/<id>/`:
 
 ```json
 {
@@ -70,12 +72,18 @@ transcript under the state directory:
 }
 ```
 
-The record is replaced atomically at start, at a start failure, and at exit. It
-never contains environment values or credential data. When rc-kube starts, a
-record that is still Running or Starting belongs to a supervisor that no longer
-exists; it becomes `Lost` with reason `SupervisorRestarted`. Inspect returns a
-terminal record after a supervisor restart, so a process that exited before the
-controller observed it reports its real exit code instead of Lost.
+Each record is committed transactionally in `history.db` (copy-on-write B+Tree
+with dual meta pages, checksums, and `fdatasync`) at start, at a start failure,
+and at exit. It never contains environment values or credential data. When
+rc-kube starts, a record that is still Running or Starting belongs to a
+supervisor that no longer exists; `RecoverHistory` transitions it to `Lost`
+with reason `SupervisorRestarted` in a single atomic transaction. If
+`history.db` is truncated or corrupted, recovery logs a warning and rebuilds a
+clean database rather than failing startup; if a single record value cannot be
+decoded, it is repaired in place as `Lost` so it stays visible in `list` and
+prunable. Inspect returns a terminal record (`Exited` or `Stopped`) after a
+supervisor restart, so a process that exited before the controller observed it
+reports its real exit code instead of Lost.
 
 A `list` protocol action returns every record, newest first, with live state
 for processes the current supervisor owns.
@@ -113,7 +121,7 @@ far exceeds any delayed start request.
 History shares the home PVC lifecycle. Deleting a Workspace deletes its history,
 as it does today. Moving `.rc/processes` off the cloneable home PVC is a later,
 independent change; the inherited-copy scope marker also removes inherited
-records.
+`history.db` and transcripts while retaining `owner.uid` tombstones.
 
 ## What this removed
 
@@ -129,8 +137,9 @@ never removes the transcript, which stays under supervisor retention.
 
 Each stage is deployable alone.
 
-1. **Supervisor history.** `record.json`, restart recovery, the `list` action,
-   and supervisor retention (#69). The protocol version stays at 4.
+1. **Supervisor history.** Durable history storage (`history.db`), restart
+   recovery, the `list` action, and supervisor retention (#69). The protocol
+   version stays at 4.
 2. **Read history from the supervisor.** `ps` aggregates every running
    supervisor and reads no WorkspaceExec. `inspect` and `logs` fall back to the
    inventory when no WorkspaceExec matches (#70).

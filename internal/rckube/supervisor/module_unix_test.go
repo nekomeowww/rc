@@ -19,8 +19,11 @@ limitations under the License.
 package supervisor
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	processwire "github.com/nekomeowww/rc/internal/common/process"
 )
 
 // shortSocketPath returns a Unix socket path short enough for macOS.
@@ -53,11 +57,12 @@ func TestModule(t *testing.T) {
 
 		report := podmanifest.ModuleReport{Modules: []podmanifest.ModuleStatus{{Name: "supervisor", State: podmanifest.ModuleRunning}}}
 		socketPath := shortSocketPath(t)
+		stateDir := t.TempDir()
 
 		m, err := NewModule()(NewModuleParams{
-			Supervisor:     newTestSupervisor(t, t.TempDir(), 100*time.Millisecond),
+			Supervisor:     newTestSupervisor(t, stateDir, 100*time.Millisecond),
 			SocketPath:     socketPath,
-			StateDirectory: t.TempDir(),
+			StateDirectory: stateDir,
 			Modules:        func() podmanifest.ModuleReport { return report },
 		})
 		require.NoError(t, err)
@@ -96,5 +101,87 @@ func TestModule(t *testing.T) {
 
 		cancel()
 		require.NoError(t, <-done)
+	})
+
+	t.Run("recovers corrupt history database on Start and serves requests", func(t *testing.T) {
+		t.Parallel()
+
+		stateDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(stateDir, historyDBFileName), []byte("corrupt-history-bytes"), 0o600))
+
+		var logBuf bytes.Buffer
+
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+		sup := newTestSupervisor(t, stateDir, 100*time.Millisecond, WithLogger(logger))
+		socketPath := shortSocketPath(t)
+
+		m, err := NewModule()(NewModuleParams{
+			Supervisor:     sup,
+			SocketPath:     socketPath,
+			StateDirectory: stateDir,
+		})
+		require.NoError(t, err)
+		require.NoError(t, m.Start(t.Context()), "Start must rebuild corrupt history.db instead of failing")
+		assert.Contains(t, logBuf.String(), testCorruptDBLog)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- m.Serve(ctx) }()
+
+		client := NewClient(socketPath)
+		_, err = client.Start(t.Context(), processwire.StartRequest{
+			ID:      "after-corrupt-start",
+			UID:     testProcessUID,
+			Command: []string{testTrueCommand},
+		})
+		require.NoError(t, err)
+		waitForExit(t, sup, "after-corrupt-start")
+
+		entries, err := client.List(t.Context())
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "after-corrupt-start", entries[0].ID)
+
+		cancel()
+		require.NoError(t, <-done)
+		require.NoError(t, m.Stop(t.Context()))
+	})
+
+	t.Run("fails open when RecoverHistory hits an unrecoverable path error", func(t *testing.T) {
+		t.Parallel()
+
+		stateDir := t.TempDir()
+		// A directory at history.db causes open to fail with EISDIR even when
+		// tests run as root, exercising the non-corrupt fail-open path in Start.
+		require.NoError(t, os.MkdirAll(filepath.Join(stateDir, historyDBFileName), 0o700))
+
+		var logBuf bytes.Buffer
+
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+		sup := newTestSupervisor(t, stateDir, 100*time.Millisecond, WithLogger(logger))
+		socketPath := shortSocketPath(t)
+
+		m, err := NewModule()(NewModuleParams{
+			Supervisor:     sup,
+			SocketPath:     socketPath,
+			StateDirectory: stateDir,
+		})
+		require.NoError(t, err)
+		require.NoError(t, m.Start(t.Context()), "Start must fail open on unrecoverable RecoverHistory errors")
+		assert.Contains(t, logBuf.String(), "recover process history failed")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- m.Serve(ctx) }()
+
+		require.NoError(t, NewClient(socketPath).Ping(t.Context()))
+
+		cancel()
+		require.NoError(t, <-done)
+		require.NoError(t, m.Stop(t.Context()))
 	})
 }

@@ -504,6 +504,7 @@ func TestSupervisorRestartNeverRerunsPersistedProcessIdentity(t *testing.T) {
 		state, inspectErr := first.Inspect(request.ID)
 		return inspectErr == nil && state.Phase == phaseExited
 	}, 3*time.Second, 10*time.Millisecond, "wait for original process")
+	requirements.NoError(first.CloseHistory())
 
 	second := newTestSupervisor(t, stateDirectory, 100*time.Millisecond)
 	_, err = second.Start(t.Context(), request)

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"go.etcd.io/bbolt"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/rckube/osprocess"
@@ -117,7 +120,7 @@ type supervisedProcess struct {
 	agentCredentialLink string
 	supervisor          *Supervisor
 	processID           string
-	// Recorded in record.json; never environment or credential data.
+	// Recorded in history.db; never environment or credential data.
 	command          []string
 	workingDirectory string
 	tty              bool
@@ -155,6 +158,10 @@ type Supervisor struct {
 	processes    map[string]*supervisedProcess
 	maxLog       int64
 	aliases      map[string]*credentialAlias
+	logger       *slog.Logger
+
+	historyMu sync.RWMutex
+	historyDB *bbolt.DB
 	// services are started by Serve and kept running until it returns.
 	services        []processwire.Service
 	serviceLog      io.Writer
@@ -199,6 +206,16 @@ func WithRoots(home, workspace, runtimeRoot string) Option {
 	}
 }
 
+// WithLogger sets the structured logger used for non-fatal supervisor
+// diagnostics such as history corruption recovery. Nil keeps slog.Default().
+func WithLogger(logger *slog.Logger) Option {
+	return func(supervisor *Supervisor) {
+		if logger != nil {
+			supervisor.logger = logger
+		}
+	}
+}
+
 // New creates a process owner whose durable records live in stateDir.
 func New(stateDir string, stopGrace time.Duration, options ...Option) *Supervisor {
 	supervisor := &Supervisor{
@@ -208,6 +225,7 @@ func New(stateDir string, stopGrace time.Duration, options ...Option) *Superviso
 		processes:       make(map[string]*supervisedProcess),
 		maxLog:          64 << 20,
 		aliases:         make(map[string]*credentialAlias),
+		logger:          slog.Default(),
 		serviceLog:      io.Discard,
 		serviceBackoff:  defaultServiceBackoff,
 		serviceStatuses: make(map[string]*ServiceStatus),
@@ -224,7 +242,7 @@ func New(stateDir string, stopGrace time.Duration, options ...Option) *Superviso
 // stopPhaseHeadroom is how long one stop phase of Server.ServeListener may
 // take past the stop grace: SIGKILL to the process groups that ignored
 // SIGTERM, the reap, and the durable writes (transcript sync and close, and
-// the exit record written and renamed in the state directory).
+// the exit record committed to history.db in the state directory).
 //
 // NOTICE: these steps take milliseconds on a local or block-backed state
 // directory; one second leaves room for a slow fsync. It does not cover a
@@ -312,6 +330,8 @@ func (supervisor *Supervisor) Shutdown() {
 	}
 
 	pending.Wait()
+
+	_ = supervisor.CloseHistory()
 }
 
 // Start launches a command once for the (ID, UID) identity and records the
@@ -492,6 +512,14 @@ func (supervisor *Supervisor) Attach(ctx context.Context, id string, clientID st
 	return session.stream(ctx, input, output)
 }
 
+func (supervisor *Supervisor) log() *slog.Logger {
+	if supervisor.logger != nil {
+		return supervisor.logger
+	}
+
+	return slog.Default()
+}
+
 // start launches a command once. Only requested work records activity: a
 // resident service starting or restarting is not work, or a crash loop would
 // keep the Workspace awake.
@@ -560,7 +588,7 @@ func (supervisor *Supervisor) start(ctx context.Context, request processwire.Sta
 		return processwire.State{}, fmt.Errorf("read persistent process ownership: %w", err)
 	}
 
-	err = os.WriteFile(ownerPath, []byte(request.UID), 0o600)
+	err = writeOwnerUID(supervisor.stateDir, request.ID, request.UID)
 	if err != nil {
 		return processwire.State{}, fmt.Errorf("record persistent process ownership: %w", err)
 	}

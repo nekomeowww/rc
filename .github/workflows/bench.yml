@@ -41,7 +41,6 @@ jobs:
       contents: read
       actions: read
     env:
-      CB_DATA_URL: ${{ vars.CB_DATA_URL }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -63,6 +62,16 @@ jobs:
           cache-dependency-path: head/go.sum
       - name: Test report calculations
         run: cd head && go test ./test/bench/...
+      - &chart-url
+        name: Resolve the public benchmark prefix
+        env:
+          PUBLIC_URL: ${{ vars.CB_DATA_URL }}
+        run: |
+          url=${PUBLIC_URL%/}
+          if [[ "$url" =~ ^https://[^/]+$ ]]; then
+            url="$url/benchmarks"
+          fi
+          echo "CB_DATA_URL=$url" >> "$GITHUB_ENV"
       - name: Fetch daily baselines
         if: github.event_name == 'pull_request' || github.event_name == 'schedule'
         continue-on-error: true
@@ -103,11 +112,11 @@ jobs:
         with:
           name: go-benchmarks
           path: results
+      - *chart-url
       - name: Publish main timing charts to S3 or R2
         continue-on-error: true
         env:
           CB_DATA_BUCKET: ${{ vars.CB_DATA_BUCKET }}
-          CB_DATA_URL: ${{ vars.CB_DATA_URL }}
           CB_DATA_ENDPOINT: ${{ vars.CB_DATA_ENDPOINT }}
           AWS_DEFAULT_REGION: ${{ vars.CB_DATA_REGION || 'auto' }}
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required

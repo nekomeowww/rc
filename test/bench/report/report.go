@@ -156,7 +156,7 @@ func summarize(name string, head, base *samples, test comparison, past history, 
 	}
 
 	if url := past.charts[name]; url != "" {
-		historyCell += "\n![Main timing trend](" + url + ")"
+		historyCell += "\n[![Main timing trend](" + url + ".svg)](" + url + "-full.svg)"
 	}
 
 	pair := func(a, b []float64) string { return number("%.6g", median(a)) + " → " + number("%.6g", median(b)) }
@@ -246,7 +246,7 @@ func render(head, base map[string]*samples, tests map[string]comparison, past hi
 	fmt.Fprintln(&out, "\nMain uses the median of matching daily medians for the previous seven full UTC days. Missing days stay blank. No matching history means no trend estimate.")
 
 	if len(past.charts) > 0 {
-		fmt.Fprintln(&out, "\nEach chart shows seven UTC days from left to right. The dashed line marks the median. Lower is faster. Gaps indicate missing days. Each row uses its own scale.")
+		fmt.Fprintln(&out, "\nClick a chart for daily values. Each chart shows seven UTC days from left to right. The dashed line marks the median. Lower is faster. Gaps indicate missing days. Each row uses its own scale.")
 	}
 
 	section := func(title string, columns table.Row, body []table.Row) {

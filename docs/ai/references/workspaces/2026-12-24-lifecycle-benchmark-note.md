@@ -129,9 +129,10 @@ Fork and Dependabot PRs use the read-only summary.
 
 Scheduled main runs render [sparklines](../../../../test/bench/report/chart.go)
 in the Go artifact for series with at least two matching days. The Main 7d
-cell shows the numeric comparison and, when published, the chart. Read left
-to right over seven UTC days. Each row has its own scale around the dashed
-median. Lower is faster. A missing day breaks the line.
+cell shows the numeric comparison. When both SVGs are published, click the
+SVGo sparkline to open the Gonum plot with dates, daily timings and units.
+Read left to right over seven UTC days. Each row has its own scale around
+the dashed median. Lower is faster. A missing day breaks both lines.
 
 To enable [publishing](../../../../hack/bench/publish.sh), use a dedicated
 S3 or R2 bucket. Give the publisher write access only to chart objects and
@@ -142,13 +143,14 @@ Configure the following repository variables.
 | Variable | Value |
 | --- | --- |
 | `CB_DATA_BUCKET` | Bucket name without a scheme |
-| `CB_DATA_URL` | Public HTTPS base URL mapped to the bucket's `benchmarks/` prefix |
+| `CB_DATA_URL` | Public HTTPS bucket origin (CI appends `/benchmarks`) or explicit URL mapped to that prefix |
 | `CB_DATA_REGION` | AWS region for S3, defaults to `auto` for R2 |
 | `CB_DATA_ENDPOINT` | S3 API endpoint for R2, leave unset for AWS |
 
 Restrict the `benchmark-charts` GitHub environment to main and set its
 `CB_DATA_ACCESS_KEY_ID` and `CB_DATA_SECRET_ACCESS_KEY` secrets.
-Only the scheduled publisher uses them. It uploads immutable SVGs, checks
+Repository secrets also work but lack the environment's branch restrictions.
+Only the scheduled publisher in this workflow uses them. It uploads immutable SVGs, checks
 one through the public URL and publishes `charts.txt` last. The PR job
 matches filenames against the exact days, measurements, machine and SVG.
 A missing index or match leaves the numeric table intact. Keep existing

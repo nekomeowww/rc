@@ -37,10 +37,10 @@ func TestSparkline(t *testing.T) {
 	svg := sparkline(series)
 	require.Equal(t, 3, strings.Count(svg, "<circle"))
 	require.Equal(t, 1, strings.Count(svg, "stroke-width"))
-	require.Contains(t, svg, `cx="63" cy="16.00"`)
+	require.Contains(t, svg, `cx="63.00" cy="16.00"`)
 
 	series[6] = new(120.0)
-	require.Contains(t, sparkline(series), `cx="123" cy="4.00"`)
+	require.Contains(t, sparkline(series), `cx="123.00" cy="4.00"`)
 }
 
 func TestWriteCharts(t *testing.T) {
@@ -59,24 +59,34 @@ func TestWriteCharts(t *testing.T) {
 	require.NoError(t, writeCharts(dir, today, records))
 	files, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	require.Len(t, files, 2)
+	require.Len(t, files, 4)
 
 	past := window(today, machine, records)
 	require.NoError(t, past.linkCharts(dir, machine))
 	require.Empty(t, past.charts)
 
-	index := files[0].Name() + "\n" + files[1].Name()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "charts.txt"), []byte(index), 0o600))
+	var index strings.Builder
+	for _, file := range files {
+		index.WriteString(file.Name() + "\n")
+	}
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "charts.txt"), []byte(index.String()), 0o600))
 	require.NoError(t, past.linkCharts(dir, machine))
 	require.Contains(t, past.charts[name], "https://example.com/benchmarks/")
 
 	body := render(map[string]*samples{name: {times: []float64{100}}}, nil, nil, past, machine)
-	require.Contains(t, body, "![Main timing trend]("+past.charts[name]+")")
+	require.Contains(t, body, "[![Main timing trend]("+past.charts[name]+".svg)]("+past.charts[name]+"-full.svg)")
 
 	next := window(today.AddDate(0, 0, 1), machine, records)
 	require.NoError(t, next.linkCharts(dir, machine))
 	require.NotEmpty(t, next.charts[name])
 	require.NotEqual(t, past.charts[name], next.charts[name])
+
+	onlySmall := strings.TrimPrefix(past.charts[name], "https://example.com/benchmarks/") + ".svg"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "charts.txt"), []byte(onlySmall), 0o600))
+	require.NoError(t, past.linkCharts(dir, machine))
+	require.Empty(t, past.charts)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "charts.txt"), []byte(index.String()), 0o600))
 
 	records[1].Medians[name] = 121
 

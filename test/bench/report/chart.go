@@ -17,12 +17,19 @@ package main
 
 import (
 	"fmt"
+	"image/color"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	svg "github.com/ajstarks/svgo/float"
+	"gonum.org/v1/plot"
+	"gonum.org/v1/plot/plotter"
+	"gonum.org/v1/plot/vg"
+	"gonum.org/v1/plot/vg/draw"
 
 	"github.com/nekomeowww/rc/pkg/utils/digest"
 )
@@ -61,8 +68,12 @@ func sparkline(values [7]*float64) string {
 		span = 1
 	}
 
-	var svg strings.Builder
-	svg.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" width="126" height="32" viewBox="0 0 126 32"><title>Main daily time per operation, oldest to newest</title><path d="M3 16H123" stroke="#89929b" stroke-dasharray="3 3"/>`)
+	var out strings.Builder
+
+	canvas := svg.New(&out)
+	canvas.Startview(126, 32, 0, 0, 126, 32)
+	canvas.Title("Main daily time per operation, oldest to newest")
+	canvas.Line(3, 16, 123, 16, "stroke:#89929b;stroke-dasharray:3 3")
 
 	var lastY float64
 	for i, v := range values {
@@ -70,22 +81,114 @@ func sparkline(values [7]*float64) string {
 			continue
 		}
 
-		x := 3 + i*20
+		x := float64(3 + i*20)
 		y := 16 - 12*(*v-center)/span
 		if i > 0 && values[i-1] != nil {
-			fmt.Fprintf(&svg, `<path d="M%d %.2fL%d %.2f" fill="none" stroke="#388bfd" stroke-width="2"/>`, x-20, lastY, x, y)
+			canvas.Line(x-20, lastY, x, y, "stroke:#388bfd;stroke-width:2")
 		}
 
-		fmt.Fprintf(&svg, `<circle cx="%d" cy="%.2f" r="2.6" fill="#388bfd"/>`, x, y)
+		canvas.Circle(x, y, 2.6, "fill:#388bfd")
 		lastY = y
 	}
 
-	svg.WriteString("</svg>")
+	canvas.End()
 
-	return svg.String()
+	return out.String()
 }
 
-type chart struct{ file, svg string }
+func fullChart(name string, days []string, values [7]*float64) (string, error) {
+	var observed []float64
+	for _, v := range values {
+		if v != nil {
+			observed = append(observed, *v)
+		}
+	}
+
+	center := median(observed)
+
+	unit, scale := "ns", 1.0
+	switch {
+	case center >= 1e6:
+		unit, scale = "ms", 1e6
+	case center >= 1e3:
+		unit, scale = "µs", 1e3
+	}
+
+	graph := plot.New()
+	graph.Title.Text = strings.Trim(label(name), "`") + "  ·  main"
+	graph.Y.Label.Text = "Time per operation (" + unit + ")"
+	graph.X.Label.Text = "UTC day   ·   dashed median " + duration(center) + "   ·   lower is faster"
+	graph.Title.Padding = 8
+	graph.Title.TextStyle.Font.Size = 14
+	graph.X.Label.Padding = 8
+	graph.Y.Label.Padding = 6
+
+	ticks := slices.Clone(days)
+	for i, v := range values {
+		value := missing
+		if v != nil {
+			value = duration(*v)
+		}
+
+		ticks[i] += "\n" + value
+	}
+
+	graph.NominalX(ticks...)
+
+	grid := plotter.NewGrid()
+	grid.Vertical.Color = nil
+	grid.Horizontal.Color = color.Gray{Y: 230}
+	reference := plotter.NewFunction(func(float64) float64 { return center / scale })
+	reference.Samples = 2
+	reference.Color = color.Gray{Y: 120}
+	reference.Dashes = []vg.Length{4, 4}
+	graph.Add(grid, reference)
+	// Draw each consecutive run separately so missing days stay blank.
+	for i := 0; i < len(values); {
+		if values[i] == nil {
+			i++
+			continue
+		}
+
+		var points plotter.XYs
+		for i < len(values) && values[i] != nil {
+			points = append(points, plotter.XY{X: float64(i), Y: *values[i] / scale})
+			i++
+		}
+
+		line, dots, err := plotter.NewLinePoints(points)
+		if err != nil {
+			return "", fmt.Errorf("plot daily measurements: %w", err)
+		}
+
+		line.Color = color.RGBA{R: 30, G: 100, B: 210, A: 255}
+		line.Width = 2
+		dots.Color = line.Color
+		dots.Shape = draw.CircleGlyph{}
+		dots.Radius = 4
+		graph.Add(line, dots)
+	}
+
+	graph.X.Min, graph.X.Max = -.2, 6.2
+	padding := max((graph.Y.Max-graph.Y.Min)*.15, center/scale*.05, 0.001)
+	graph.Y.Min = max(0, graph.Y.Min-padding)
+	graph.Y.Max += padding
+	writer, err := graph.WriterTo(8*vg.Inch, 3.5*vg.Inch, "svg")
+	if err != nil {
+		return "", fmt.Errorf("create SVG plot: %w", err)
+	}
+
+	var out strings.Builder
+
+	_, err = writer.WriteTo(&out)
+	if err != nil {
+		return "", fmt.Errorf("write SVG plot: %w", err)
+	}
+
+	return out.String(), nil
+}
+
+type chart struct{ key, small, full string }
 
 func chartFiles(past history, machine map[string]string) (map[string]chart, error) {
 	series := make(map[string][7]*float64)
@@ -99,17 +202,22 @@ func chartFiles(past history, machine map[string]string) (map[string]chart, erro
 
 	files := make(map[string]chart)
 	for name, values := range series {
-		svg := sparkline(values)
-		if svg == "" {
+		small := sparkline(values)
+		if small == "" {
 			continue
 		}
 
-		key, err := digest.SHA256JSONHex([]any{machine, name, past.days, values, svg})
+		full, err := fullChart(name, past.days, values)
+		if err != nil {
+			return nil, err
+		}
+
+		key, err := digest.SHA256JSONHex([]any{machine, name, past.days, values, small, full})
 		if err != nil {
 			return nil, fmt.Errorf("identify chart: %w", err)
 		}
 
-		files[name] = chart{file: key + ".svg", svg: svg}
+		files[name] = chart{key: key, small: small, full: full}
 	}
 
 	return files, nil
@@ -139,9 +247,11 @@ func writeCharts(dir string, today time.Time, snapshots []snapshot) error {
 					return fmt.Errorf("create charts: %w", err)
 				}
 
-				err = os.WriteFile(filepath.Join(dir, image.file), []byte(image.svg), 0o600)
-				if err != nil {
-					return fmt.Errorf("write chart: %w", err)
+				for suffix, body := range map[string]string{".svg": image.small, "-full.svg": image.full} {
+					err = os.WriteFile(filepath.Join(dir, image.key+suffix), []byte(body), 0o600)
+					if err != nil {
+						return fmt.Errorf("write chart: %w", err)
+					}
 				}
 			}
 		}
@@ -172,8 +282,8 @@ func (past *history) linkCharts(dir string, machine map[string]string) error {
 
 	past.charts = make(map[string]string)
 	for name, image := range files {
-		if slices.Contains(entries, image.file) {
-			past.charts[name] = base + "/" + image.file
+		if slices.Contains(entries, image.key+".svg") && slices.Contains(entries, image.key+"-full.svg") {
+			past.charts[name] = base + "/" + image.key
 		}
 	}
 

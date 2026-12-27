@@ -26,3 +26,22 @@ func TestComputeStats(t *testing.T) {
 		assert.Equal(t, Stats{}, ComputeStats(nil))
 	})
 }
+
+func TestVariantResultSummarize(t *testing.T) {
+	t.Parallel()
+
+	variant := VariantResult{Phases: []PhaseResult{
+		{Phase: "wake", Metrics: WindowMetrics{Seconds: 1, Audit: &AuditCounts{Total: 6}}},
+		{Phase: "wake", Metrics: WindowMetrics{Seconds: 3, Audit: &AuditCounts{Total: 2}}},
+		{Phase: "suspend", Metrics: WindowMetrics{Seconds: 2, Audit: &AuditCounts{Total: 1}}},
+	}}
+	variant.Summarize()
+	assert.Equal(t, new(2.0), variant.Summary[0].AuditQPS)
+	assert.Equal(t, new(1.5), variant.Summary[2].AuditQPS)
+
+	for _, m := range []WindowMetrics{{Seconds: 2}, {Audit: &AuditCounts{}}} {
+		variant.Phases = []PhaseResult{{Metrics: m}}
+		variant.Summarize()
+		assert.Nil(t, variant.Summary[0].AuditQPS)
+	}
+}

@@ -72,3 +72,19 @@ func TestPodWatch(t *testing.T) {
 		assert.Empty(t, watch.Overlaps())
 	})
 }
+
+func TestPodBinding(t *testing.T) {
+	t.Parallel()
+
+	watch := &PodWatch{records: map[string]*PodRecord{}, live: map[string][]string{}}
+	pod := runtimePod("ws", "a", false)
+	watch.observe(pod, false)
+	assert.Zero(t, watch.Records("ws")[0].Bound)
+
+	pod.Spec.NodeName = "node"
+	watch.observe(pod, false)
+	bound := watch.Records("ws")[0].Bound
+	require.NotZero(t, bound)
+	watch.observe(pod, false)
+	assert.Equal(t, bound, watch.Records("ws")[0].Bound)
+}

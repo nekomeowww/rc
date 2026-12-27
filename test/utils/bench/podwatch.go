@@ -35,6 +35,7 @@ type PodRecord struct {
 	// Created, Ready, Deleting, and Gone are the bench host's observation
 	// times. Ready, Deleting, and Gone are zero until observed.
 	Created  time.Time
+	Bound    time.Time // First observation of a nonempty spec.nodeName.
 	Ready    time.Time
 	Deleting time.Time
 	Gone     time.Time
@@ -177,6 +178,10 @@ func (w *PodWatch) observe(obj any, deleted bool) {
 		if len(w.live[workspace]) > 1 {
 			w.overlaps = append(w.overlaps, Overlap{Workspace: workspace, Pods: w.namesLocked(w.live[workspace]), At: now})
 		}
+	}
+
+	if record.Bound.IsZero() && pod.Spec.NodeName != "" {
+		record.Bound = now
 	}
 
 	if record.Ready.IsZero() && podReady(pod) {

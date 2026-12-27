@@ -17,6 +17,7 @@ limitations under the License.
 package environmentbuild_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,17 @@ func TestPlanFailure(t *testing.T) {
 		failure := environmentbuild.PlanFailure(env, pod, build, now)
 		assert.False(t, failure.RetryNow)
 		assert.Equal(t, now.Add(20*time.Second), failure.RetryAt, "the 30s backoff of attempt 1 ends 20s after now")
-		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildFailed, failure.Reason)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhasePending, failure.Build.Phase, "rcctl --wait treats Failed as terminal")
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuilding, failure.Reason)
+		assert.Equal(t, int32(1), failure.Build.Attempt, "the next attempt starts only after backoff")
+
+		pod.Annotations[workspaceobj.EnvironmentBuildAttemptAnnotation] = strconv.Itoa(int(environmentbuild.MaxAttempts))
+		build.Attempt = environmentbuild.MaxAttempts
+		exhausted := environmentbuild.PlanFailure(env, pod, build, now)
+		assert.False(t, exhausted.RetryNow)
+		assert.Zero(t, exhausted.RetryAt)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentBuildPhaseFailed, exhausted.Build.Phase)
+		assert.Equal(t, workspacesv1alpha1.EnvironmentReasonBuildFailed, exhausted.Reason)
 	})
 
 	t.Run("requests immediate retry once backoff elapsed", func(t *testing.T) {

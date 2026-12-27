@@ -700,3 +700,29 @@ func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 		assert.True(t, IsBlockPushJob(pushJob))
 	})
 }
+
+func BenchmarkArchiveJobs(b *testing.B) {
+	ws := &workspacesv1alpha1.Workspace{Name: "ws", Namespace: "bench"}
+	target := Target{
+		Bucket:     testBucket,
+		Region:     testRegion,
+		Prefix:     "cluster/bench/ws",
+		SnapshotID: Ext4BlockSnapshotPrefix + "abc123",
+	}
+	cfg := Config{Format: FormatExt4Block}
+
+	b.Run("push", func(b *testing.B) {
+		b.ReportAllocs()
+
+		for b.Loop() {
+			BuildPushJob(ws, "ws-home", true, "rc-kube:test", cfg, target, podspec.Placement{})
+		}
+	})
+	b.Run("restore", func(b *testing.B) {
+		b.ReportAllocs()
+
+		for b.Loop() {
+			BuildRestoreJob(ws, "ws-home", true, "rc-kube:test", cfg, target, podspec.Placement{})
+		}
+	})
+}

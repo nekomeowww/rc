@@ -404,6 +404,10 @@ func PlanFailure(env *workspacesv1alpha1.WorkspaceEnvironment, pod *corev1.Pod, 
 
 	retryAt := workspaceobj.EnvironmentBuildPodFinishedAt(pod).Add(workspaceobj.EnvironmentBuildRetryDelay(attempt))
 	if wait := retryAt.Sub(now); wait > 0 {
+		// Only the attempt failed. Publishing Failed here would stop rcctl
+		// --wait before the controller starts the next attempt.
+		build.Phase = workspacesv1alpha1.EnvironmentBuildPhasePending
+		failure.Reason = workspacesv1alpha1.EnvironmentReasonBuilding
 		failure.Message = fmt.Sprintf("%s; this looks transient, so the build is retried automatically in %s (attempt %d of %d)", failure.Message, wait.Round(time.Second), attempt+1, MaxAttempts)
 		failure.RetryAt = retryAt
 

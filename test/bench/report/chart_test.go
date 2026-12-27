@@ -46,7 +46,7 @@ func TestSparkline(t *testing.T) {
 func TestWriteCharts(t *testing.T) {
 	const name = "case"
 
-	t.Setenv("BENCH_CHART_URL", "https://example.com/benchmarks/")
+	t.Setenv("CB_DATA_URL", "https://example.com/benchmarks/")
 	dir := t.TempDir()
 	today := time.Date(2026, 1, 8, 2, 0, 0, 0, time.UTC)
 	machine := map[string]string{"cpu": "a"}

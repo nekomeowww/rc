@@ -136,17 +136,18 @@ median. Lower is faster. A missing day breaks the line.
 To enable [publishing](../../../../hack/bench/publish.sh), use a dedicated
 S3 or R2 bucket. Give the publisher write access only to chart objects and
 allow anonymous HTTPS reads of the published files. Keep raw samples in
-Actions. Configure the following repository variables.
+Actions. The `CB_DATA_` prefix identifies continuous benchmark storage.
+Configure the following repository variables.
 
 | Variable | Value |
 | --- | --- |
-| `BENCH_CHART_BUCKET` | Bucket name without a scheme |
-| `BENCH_CHART_URL` | Public HTTPS base URL mapped to the bucket's `benchmarks/` prefix |
-| `BENCH_CHART_REGION` | AWS region for S3, defaults to `auto` for R2 |
-| `BENCH_CHART_ENDPOINT` | S3 API endpoint for R2, leave unset for AWS |
+| `CB_DATA_BUCKET` | Bucket name without a scheme |
+| `CB_DATA_URL` | Public HTTPS base URL mapped to the bucket's `benchmarks/` prefix |
+| `CB_DATA_REGION` | AWS region for S3, defaults to `auto` for R2 |
+| `CB_DATA_ENDPOINT` | S3 API endpoint for R2, leave unset for AWS |
 
 Restrict the `benchmark-charts` GitHub environment to main and set its
-`BENCH_CHART_ACCESS_KEY_ID` and `BENCH_CHART_SECRET_ACCESS_KEY` secrets.
+`CB_DATA_ACCESS_KEY_ID` and `CB_DATA_SECRET_ACCESS_KEY` secrets.
 Only the scheduled publisher uses them. It uploads immutable SVGs, checks
 one through the public URL and publishes `charts.txt` last. The PR job
 matches filenames against the exact days, measurements, machine and SVG.

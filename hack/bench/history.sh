@@ -14,7 +14,7 @@ while read -r day run; do
 done <<< "$runs"
 
 # Read only the public index. A failed fetch leaves the numeric report intact.
-if [[ "$GITHUB_EVENT_NAME" == pull_request && ${BENCH_CHART_URL:-} == https://* && -d results/history ]]; then
-  curl -fsS --max-time 10 --max-filesize 1048576 "${BENCH_CHART_URL%/}/charts.txt" -o results/charts.tmp &&
+if [[ "$GITHUB_EVENT_NAME" == pull_request && ${CB_DATA_URL:-} == https://* && -d results/history ]]; then
+  curl -fsS --max-time 10 --max-filesize 1048576 "${CB_DATA_URL%/}/charts.txt" -o results/charts.tmp &&
     mv results/charts.tmp results/charts.txt
 fi

@@ -160,7 +160,7 @@ func (past *history) linkCharts(dir string, machine map[string]string) error {
 	}
 
 	entries := strings.Fields(string(raw))
-	base := strings.TrimSuffix(os.Getenv("BENCH_CHART_URL"), "/")
+	base := strings.TrimSuffix(os.Getenv("CB_DATA_URL"), "/")
 	if !strings.HasPrefix(base, "https://") || len(entries) == 0 {
 		return nil
 	}

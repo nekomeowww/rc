@@ -41,7 +41,7 @@ jobs:
       contents: read
       actions: read
     env:
-      BENCH_CHART_URL: ${{ vars.BENCH_CHART_URL }}
+      CB_DATA_URL: ${{ vars.CB_DATA_URL }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -89,7 +89,7 @@ jobs:
     needs: go
     if: >-
       github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
-      vars.BENCH_CHART_BUCKET != '' && vars.BENCH_CHART_URL != ''
+      vars.CB_DATA_BUCKET != '' && vars.CB_DATA_URL != ''
     runs-on: ubuntu-latest
     environment: benchmark-charts
     permissions:
@@ -106,13 +106,13 @@ jobs:
       - name: Publish main timing charts to S3 or R2
         continue-on-error: true
         env:
-          BENCH_CHART_BUCKET: ${{ vars.BENCH_CHART_BUCKET }}
-          BENCH_CHART_URL: ${{ vars.BENCH_CHART_URL }}
-          BENCH_CHART_ENDPOINT: ${{ vars.BENCH_CHART_ENDPOINT }}
-          AWS_DEFAULT_REGION: ${{ vars.BENCH_CHART_REGION || 'auto' }}
+          CB_DATA_BUCKET: ${{ vars.CB_DATA_BUCKET }}
+          CB_DATA_URL: ${{ vars.CB_DATA_URL }}
+          CB_DATA_ENDPOINT: ${{ vars.CB_DATA_ENDPOINT }}
+          AWS_DEFAULT_REGION: ${{ vars.CB_DATA_REGION || 'auto' }}
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_ACCESS_KEY_ID: ${{ secrets.BENCH_CHART_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BENCH_CHART_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CB_DATA_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CB_DATA_SECRET_ACCESS_KEY }}
         run: bash hack/bench/publish.sh
 
   comment:

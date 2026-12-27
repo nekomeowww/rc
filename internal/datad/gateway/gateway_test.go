@@ -923,7 +923,9 @@ func TestGatewaySPIFFEMTLSWebSocketUpgrade(t *testing.T) {
 
 		t.Cleanup(func() {
 			srvCancel()
+
 			_ = srv.Close()
+
 			wg.Wait()
 		})
 
@@ -982,7 +984,10 @@ func TestGatewaySPIFFEMTLSWebSocketUpgrade(t *testing.T) {
 
 		wsClient := &http.Client{Transport: wsTransport}
 
-		conn, resp, dialErr := websocket.Dial(
+		// NOTICE: coder/websocket documents that callers never need to close the
+		// handshake response body Dial returns.
+		// Source: https://github.com/coder/websocket/blob/v1.8.17/dial.go#L111
+		conn, resp, dialErr := websocket.Dial( //nolint:bodyclose // see NOTICE above
 			t.Context(),
 			wsBaseURL+"/namespaces/team-a/workspaces/dev-1/execd/pty",
 			&websocket.DialOptions{

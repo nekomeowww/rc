@@ -323,6 +323,20 @@ func TestRecoverHistoryRebuildsCorruptDatabase(t *testing.T) {
 			wantLog: testCorruptDBLog,
 		},
 		{
+			name: "valid metadata but missing data pages",
+			prepareDB: func(t *testing.T, dbPath string) {
+				t.Helper()
+
+				store, err := openHistoryBbolt(dbPath)
+				require.NoError(t, err)
+
+				pageSize := store.Info().PageSize
+				require.NoError(t, store.Close())
+				require.NoError(t, os.Truncate(dbPath, 2*int64(pageSize)))
+			},
+			wantLog: testCorruptDBLog,
+		},
+		{
 			name: "random garbage bytes",
 			prepareDB: func(t *testing.T, dbPath string) {
 				t.Helper()

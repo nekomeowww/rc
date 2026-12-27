@@ -173,7 +173,19 @@ func (supervisor *Supervisor) openHistoryDBLocked(create bool) (*bbolt.DB, error
 
 	created := errors.Is(statErr, os.ErrNotExist)
 
-	store, err := openHistoryBbolt(dbPath)
+	var (
+		store *bbolt.DB
+		err   error
+	)
+
+	if info != nil && info.Mode().IsRegular() && info.Size() > 0 {
+		err = checkHistorySize(dbPath)
+	}
+
+	if err == nil {
+		store, err = openHistoryBbolt(dbPath)
+	}
+
 	if err != nil {
 		if !isCorruptHistoryDBError(err) {
 			return nil, fmt.Errorf("open process history database: %w", err)
@@ -205,6 +217,34 @@ func (supervisor *Supervisor) openHistoryDBLocked(create bool) (*bbolt.DB, error
 	supervisor.historyDB = store
 
 	return store, nil
+}
+
+// NOTICE: A writable bbolt.Open loads the freelist from the memory map.
+// If truncation spared the metadata but removed the freelist, that access
+// can fault before Open returns. A read-only transaction needs only metadata.
+func checkHistorySize(dbPath string) error {
+	store, err := bbolt.Open(dbPath, 0o600, &bbolt.Options{
+		ReadOnly: true,
+		Timeout:  historyOpenTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("open process history metadata: %w", err)
+	}
+
+	err = store.View(func(tx *bbolt.Tx) error {
+		info, err := os.Stat(dbPath)
+		if err != nil {
+			return fmt.Errorf("stat process history database: %w", err)
+		}
+
+		if info.Size() < tx.Size() {
+			return fmt.Errorf("process history database has %d bytes, expected at least %d: %w", info.Size(), tx.Size(), io.ErrUnexpectedEOF)
+		}
+
+		return nil
+	})
+
+	return errors.Join(err, store.Close())
 }
 
 func openHistoryBbolt(dbPath string) (*bbolt.DB, error) {

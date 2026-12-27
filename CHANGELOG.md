@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.65.2](https://github.com/nekomeowww/rc/compare/v0.65.1...v0.65.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **ci:** use base benchmark tools for PRs that predate the suite ([#682](https://github.com/nekomeowww/rc/issues/682)) ([41eaeaa](https://github.com/nekomeowww/rc/commit/41eaeaa110a2c299f1f133d933f246fad829d6dd))
+* **deps:** update module gonum.org/v1/gonum to v0.18.0 ([#681](https://github.com/nekomeowww/rc/issues/681)) ([a078187](https://github.com/nekomeowww/rc/commit/a078187eca2be6945dfb715fae1f93878dc3d316))
+* **supervisor:** store process history in bbolt with fail-open recovery ([#674](https://github.com/nekomeowww/rc/issues/674)) ([2c0c133](https://github.com/nekomeowww/rc/commit/2c0c1333ddcfb47dac15cceba2a5f2711e26f8d4))
+
 ## [0.65.1](https://github.com/nekomeowww/rc/compare/v0.65.0...v0.65.1) (2026-12-27)
 
 

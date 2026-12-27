@@ -159,6 +159,7 @@ helm upgrade --install kata-deploy \
   --namespace kube-system \
   --set shims.clh-runtime-rs.enabled=true \
   --set shims.clh-runtime-rs.supportedArches="{amd64,arm64}" \
+  --set shims.clh-runtime-rs.runtimeClass.overhead.memory=1536Mi \
   --set runtimeClasses.enabled=true \
   --set runtimeClasses.createDefault=false
 ```
@@ -178,9 +179,10 @@ overhead_vcpus = 0
 # memory caching between host and guest.
 block_device_cache_direct = true
 
-# Tune virtio-fs thread pool and file handles for shared mounts
-# (ImageVolume, ConfigMaps, Secrets).
-virtio_fs_extra_args = ["--thread-pool-size=4", "--inode-file-handles=mandatory"]
+# Tune virtio-fs submount propagation, worker threads, and file handles for
+# shared mounts (hot Worktrees, ImageVolume, ConfigMaps, Secrets).
+# Cap thread-pool-size at 8 to bound host-side virtiofsd memory inside the Pod cgroup.
+virtio_fs_extra_args = ["--announce-submounts", "--thread-pool-size=8", "--inode-file-handles=prefer"]
 ```
 
 </details>
@@ -191,11 +193,12 @@ virtio_fs_extra_args = ["--thread-pool-size=4", "--inode-file-handles=mandatory"
 > **Size Kata KVM nodes for `limits.memory`, not `requests.memory`.**
 > Under `kata-clh-runtime-rs`, Cloud Hypervisor allocates guest VM RAM up to the Pod's **total memory `limits`** (including sidecars such as `docker:28-dind`), regardless of lower `requests.memory`.
 
-Follow three invariants on Kata NodePools:
+Follow four invariants on Kata NodePools:
 
 1. Never schedule Kata Workspaces onto instance families whose allocatable RAM is smaller than the largest Workspace class's total `limits.memory` (runtime container + `dockerd` sidecar + overhead).
-2. Keep `reclaim_guest_freed_memory = true` enabled in `kata-deploy` so memory freed inside the guest is returned to the host.
-3. Account for concurrent active memory across co-located microVMs before raising memory overcommit ratios.
+2. Raise `kata-clh-runtime-rs` `RuntimeClass` `overhead.podFixed.memory` above `kata-deploy`'s `130Mi` default (recommended `1536Mi`, matching `charts/rc/values.yaml`). Host-side `virtiofsd`, `cloud-hypervisor`, `kata-shim`, KVM pagetables, and dentry/inode slab share the Pod cgroup with guest `shmem`; under `130Mi`, full guest page cache triggers host memcg OOM kills of `cloud-hypervisor` (`SandboxChanged`, exit `255`).
+3. Keep `reclaim_guest_freed_memory = true` enabled in `kata-deploy` so memory freed inside the guest is returned to the host.
+4. Account for concurrent active memory across co-located microVMs before raising memory overcommit ratios.
 
 ## Verification
 

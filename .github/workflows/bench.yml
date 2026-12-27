@@ -60,8 +60,16 @@ jobs:
         with:
           go-version-file: head/go.mod
           cache-dependency-path: head/go.sum
+      - name: Select benchmark tools
+        run: |
+          # An older PR can inherit this workflow from main without its tooling.
+          tools="head"
+          if [[ ! -f head/hack/bench/compare.sh && -f base/hack/bench/compare.sh ]]; then
+            tools="base"
+          fi
+          echo "BENCH_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: Test report calculations
-        run: cd head && go test ./test/bench/...
+        run: cd "$BENCH_TOOLS" && go test ./test/bench/...
       - &chart-url
         name: Resolve the public benchmark prefix
         env:
@@ -77,10 +85,10 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash head/hack/bench/history.sh
+        run: bash "$BENCH_TOOLS/hack/bench/history.sh"
       - name: Measure both revisions on this runner
         run: |
-          bash head/hack/bench/compare.sh
+          bash "$BENCH_TOOLS/hack/bench/compare.sh"
           cat results/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'

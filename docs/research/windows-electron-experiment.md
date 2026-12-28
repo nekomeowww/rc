@@ -22,7 +22,7 @@ A programmatic DOM button click also succeeded.
 The implementation adds Windows Workspace/Environment placement, native paths,
 PowerShell lifecycle actions, named-pipe transport, ConPTY, and Job Object
 process ownership. The experiment used a temporary Electron development application.
-See the [integration guide](../guides/deployment/targets/for-windows-11-cluster.md) and
+See the [integration guide](../content/en/guide/deploy/targets/for-windows-11-cluster.md) and
 [sample](../../config/samples/workspaces_v1alpha1_workspace_windows.yaml).
 
 Both final Windows image targets built with the repository's native rc binaries:

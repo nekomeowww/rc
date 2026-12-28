@@ -459,7 +459,7 @@ The manager flag `--lxcfs-dir` adds read-only LXCFS file mounts to Linux
 runtime Pods. The directory is part of the plan fingerprint, so a change
 follows the same topology rules. An empty value does not change the
 fingerprint. See
-the [LXCFS guide](../guides/deployment/features/lxcfs.md).
+the [LXCFS guide](../content/en/guide/deploy/features/lxcfs.md).
 
 ### Start, suspend, and topology changes
 

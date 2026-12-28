@@ -825,6 +825,67 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 
 	gw := gateway.NewServer(resolver, gwSrc)
 
+	// ROOT CAUSE:
+	//
+	// net/http ignores Transport.TLSHandshakeTimeout when a custom DialTLSContext
+	// is configured and detaches dial cancellation via context.WithoutCancel.
+	// A silent peer held the handshake goroutine and TCP socket open indefinitely
+	// until the gateway applied its own deadline to tlsConn.HandshakeContext.
+	t.Run("times out a stalled SPIFFE handshake", func(t *testing.T) {
+		t.Parallel()
+
+		ln, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, listenErr)
+
+		t.Cleanup(func() { _ = ln.Close() })
+
+		type peerResult struct {
+			bytesRead int64
+			err       error
+		}
+
+		peerDone := make(chan peerResult, 1)
+
+		go func() {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				peerDone <- peerResult{err: acceptErr}
+				return
+			}
+
+			defer func() { _ = conn.Close() }()
+
+			// Bound the read so a regression cannot leak the test goroutine.
+			_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+
+			// Read ClientHello bytes without sending ServerHello so TLS stalls
+			// until the gateway enforces its 10s handshake timeout and closes.
+			n, copyErr := io.Copy(io.Discard, conn)
+			peerDone <- peerResult{bytesRead: n, err: copyErr}
+		}()
+
+		target := resolver["team-a/dev-1"]
+		target.Address = ln.Addr().String()
+		server := gateway.NewServer(staticResolver{"team-a/dev-1": target}, gwSrc)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/namespaces/team-a/workspaces/dev-1/health", nil)
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		require.NoError(t, ctx.Err(), "the handshake must time out before the caller")
+		assert.Equal(t, http.StatusBadGateway, rec.Code)
+
+		select {
+		case res := <-peerDone:
+			require.NoError(t, res.err, "gateway should close the stalled connection")
+			assert.Positive(t, res.bytesRead, "gateway should send a TLS ClientHello")
+		case <-time.After(2 * time.Second):
+			require.Fail(t, "timed out waiting for gateway to close stalled upstream connection")
+		}
+	})
+
 	t.Run("valid SPIFFE mTLS request succeeds", func(t *testing.T) {
 		t.Parallel()
 

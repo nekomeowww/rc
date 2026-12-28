@@ -698,7 +698,6 @@ func newSPIFFETransport(src providerspiffe.X509Source, nextProtos []string, forc
 		MaxIdleConns:        512,
 		MaxIdleConnsPerHost: 32,
 		IdleConnTimeout:     60 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dt, ok := ctx.Value(spiffeDialTargetKey{}).(spiffeDialTarget)
 			if !ok || dt.addr == "" || dt.spiffeID.IsZero() {
@@ -714,7 +713,14 @@ func newSPIFFETransport(src providerspiffe.X509Source, nextProtos []string, forc
 
 			tlsConn := tls.Client(rawConn, tlsCfg)
 
-			err = tlsConn.HandshakeContext(ctx)
+			// NOTICE: net/http ignores Transport.TLSHandshakeTimeout when DialTLSContext is set,
+			// and detaches dial contexts via context.WithoutCancel. Apply the 10s handshake
+			// deadline explicitly so stalled upstream peers cannot hang dials indefinitely.
+			// Remove only if Go's http.Transport applies TLSHandshakeTimeout to DialTLSContext.
+			handshakeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+
+			err = tlsConn.HandshakeContext(handshakeCtx)
 			if err != nil {
 				_ = rawConn.Close()
 				return nil, fmt.Errorf("handshake context: %w", err)

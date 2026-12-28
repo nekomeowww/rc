@@ -36,7 +36,11 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: WorkspaceExec is the Schema for the workspaceexecs API
+        description: |-
+          WorkspaceExec is one rc-managed command, run at most once, in a Workspace or
+          in the draft of a WorkspaceEnvironment. rc-kube runs the exact argv in
+          spec.command, and the status reports its phase. rcctl exec and rcctl run
+          create WorkspaceExecs.
         properties:
           apiVersion:
             description: |-

@@ -40,7 +40,11 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Repository is the Schema for the repositories API
+        description: |-
+          Repository is a Git remote mirrored into a persistent parent volume in its
+          namespace. The controller clones the remote into that volume, and a
+          RepositorySync synchronizes it again later. Worktrees clone from the parent
+          volume, and Workspaces can mount a Repository read-only.
         properties:
           apiVersion:
             description: |-

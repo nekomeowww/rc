@@ -842,7 +842,11 @@ type WorkspaceStatus struct {
 // +kubebuilder:printcolumn:name="Delete-At",type=date,JSONPath=".status.lifecycle.deleteAt",priority=1
 // +kubebuilder:printcolumn:name="Blocked",type=string,JSONPath=".status.conditions[?(@.type=='DeletionBlocked')].reason",priority=1
 
-// Workspace is the Schema for the workspaces API
+// Workspace is a persistent development machine: a home volume, mounted
+// Worktrees and Repositories, credentials, and a runtime Pod in which rc-kube
+// runs processes, services, and agents. Setting spec.desiredState to Suspended
+// stops the runtime Pod and keeps its storage; Running starts it again.
+// Commands reach it through rcctl, WorkspaceExecs, and the optional Data Plane.
 type Workspace struct {
 	metav1.TypeMeta `json:",inline"`
 

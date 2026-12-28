@@ -35,8 +35,12 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: WorkspaceEnvironment is the Schema for the workspaceenvironments
-          API
+        description: |-
+          WorkspaceEnvironment is a reusable environment, defined by an EnvSpec, that
+          Workspaces list in spec.environments. A Home environment provides the image
+          and home of a Workspace; a Prefix environment adds tools under a prefix. A
+          change to the EnvSpec builds a new revision, and incrementing spec.commit
+          promotes the draft edited in the editor Pod.
         properties:
           apiVersion:
             description: |-

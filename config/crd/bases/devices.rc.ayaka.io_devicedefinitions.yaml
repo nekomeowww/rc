@@ -36,8 +36,11 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: DeviceDefinition declares a supported virtual or physical device
-          configuration and its pre-packaged assets.
+        description: |-
+          DeviceDefinition is a cluster-scoped description of a supported virtual or
+          physical device: its platform, model, guest operating system, driver, runtime
+          image, form factor, and pre-packaged assets. Devices and DeviceWarmPools
+          reference it in spec.definitionRef and can override parts of it.
         properties:
           apiVersion:
             description: |-

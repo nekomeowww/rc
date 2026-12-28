@@ -477,7 +477,11 @@ type EnvironmentBuildStep struct {
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".status.currentImage"
 // +kubebuilder:printcolumn:name="Current PVC",type=string,JSONPath=".status.currentVolumeClaimName"
 
-// WorkspaceEnvironment is the Schema for the workspaceenvironments API
+// WorkspaceEnvironment is a reusable environment, defined by an EnvSpec, that
+// Workspaces list in spec.environments. A Home environment provides the image
+// and home of a Workspace; a Prefix environment adds tools under a prefix. A
+// change to the EnvSpec builds a new revision, and incrementing spec.commit
+// promotes the draft edited in the editor Pod.
 type WorkspaceEnvironment struct {
 	metav1.TypeMeta `json:",inline"`
 

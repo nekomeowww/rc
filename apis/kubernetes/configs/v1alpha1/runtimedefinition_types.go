@@ -168,8 +168,10 @@ type RuntimeDefinitionStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
 // RuntimeDefinition declares cluster-wide RuntimeClass capabilities and Pod
-// requirements. Exactly one RuntimeDefinition, the selecting one with the
-// highest priority, applies to a workload.
+// requirements. It selects Workspaces, WorkspaceWarmPools, and Devices by
+// RuntimeClass, namespace, labels, annotations, or a CEL expression. Exactly one
+// RuntimeDefinition, the selecting one with the highest priority, applies to a
+// workload, on top of the built-in preset of its RuntimeClass.
 type RuntimeDefinition struct {
 	metav1.TypeMeta `json:",inline"`
 

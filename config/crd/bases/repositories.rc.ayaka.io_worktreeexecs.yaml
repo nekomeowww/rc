@@ -30,7 +30,10 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: WorktreeExec is the Schema for the worktreeexecs API
+        description: |-
+          WorktreeExec is a one-time command run in a Job that mounts the child volume
+          of a Worktree. spec.command is the exact argv; no shell is added. The status
+          reports whether the command succeeded.
         properties:
           apiVersion:
             description: |-

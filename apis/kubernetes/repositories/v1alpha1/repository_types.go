@@ -212,7 +212,10 @@ type RepositoryStatus struct {
 // +kubebuilder:printcolumn:name="Access",type=string,JSONPath=".status.access.mode"
 // +kubebuilder:printcolumn:name="Blocked",type=string,JSONPath=".status.conditions[?(@.type=='DeletionBlocked')].reason",priority=1
 
-// Repository is the Schema for the repositories API
+// Repository is a Git remote mirrored into a persistent parent volume in its
+// namespace. The controller clones the remote into that volume, and a
+// RepositorySync synchronizes it again later. Worktrees clone from the parent
+// volume, and Workspaces can mount a Repository read-only.
 type Repository struct {
 	metav1.TypeMeta `json:",inline"`
 

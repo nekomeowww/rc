@@ -44,6 +44,12 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: |-
+          Worktree is an isolated checkout of a Repository in its own child volume,
+          cloned from the parent volume of the Repository. Its spec follows the options
+          of git worktree add (ref, branch, detach, orphan, noCheckout, lock).
+          Workspaces mount Worktrees in spec.mounts, and status.usedBy lists the
+          Workspaces and Jobs that hold it.
         properties:
           apiVersion:
             description: |-

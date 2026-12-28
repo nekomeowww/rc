@@ -30,7 +30,10 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: RepositorySync is the Schema for the repositorysyncs API
+        description: |-
+          RepositorySync is a one-time request to synchronize the parent volume of a
+          Repository with its remote. It runs once, reports whether it succeeded, and is
+          kept for spec.ttlSecondsAfterFinished after it finishes.
         properties:
           apiVersion:
             description: |-

@@ -71,7 +71,11 @@ type AgentCredentialStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
-// AgentCredential is the Schema for the agentcredentials API
+// AgentCredential is the credential file of one coding agent, such as the
+// auth.json of Codex, kept in a key of a Secret in the same namespace.
+// Workspaces list AgentCredentials in spec.agentCredentialRefs and a
+// WorkspaceExec selects one in spec.agentCredentialRef, so the agent process
+// receives the file.
 type AgentCredential struct {
 	metav1.TypeMeta `json:",inline"`
 

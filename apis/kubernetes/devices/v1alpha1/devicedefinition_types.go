@@ -191,7 +191,10 @@ type DeviceDefinitionStatus struct {
 // +kubebuilder:printcolumn:name="Build",type=string,JSONPath=".spec.os.build"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
-// DeviceDefinition declares a supported virtual or physical device configuration and its pre-packaged assets.
+// DeviceDefinition is a cluster-scoped description of a supported virtual or
+// physical device: its platform, model, guest operating system, driver, runtime
+// image, form factor, and pre-packaged assets. Devices and DeviceWarmPools
+// reference it in spec.definitionRef and can override parts of it.
 type DeviceDefinition struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitzero"`

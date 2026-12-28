@@ -89,7 +89,9 @@ type RepositoryExecStatus struct {
 // +kubebuilder:printcolumn:name="Job",type=string,JSONPath=".status.jobName"
 // +kubebuilder:printcolumn:name="Completed",type=date,JSONPath=".status.completedAt"
 
-// RepositoryExec is the Schema for the repositoryexecs API
+// RepositoryExec is a one-time command run in a Job that mounts the parent
+// volume of a Repository. spec.command is the exact argv; no shell is added.
+// The status reports whether the command succeeded.
 type RepositoryExec struct {
 	metav1.TypeMeta `json:",inline"`
 

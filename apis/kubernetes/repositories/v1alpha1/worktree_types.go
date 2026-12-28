@@ -187,6 +187,12 @@ type WorktreeStatus struct {
 // +kubebuilder:printcolumn:name="Usage",type=string,JSONPath=".status.conditions[?(@.type=='InUse')].reason",priority=1
 // +kubebuilder:printcolumn:name="Blocked",type=string,JSONPath=".status.conditions[?(@.type=='DeletionBlocked')].reason",priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+
+// Worktree is an isolated checkout of a Repository in its own child volume,
+// cloned from the parent volume of the Repository. Its spec follows the options
+// of git worktree add (ref, branch, detach, orphan, noCheckout, lock).
+// Workspaces mount Worktrees in spec.mounts, and status.usedBy lists the
+// Workspaces and Jobs that hold it.
 type Worktree struct {
 	metav1.TypeMeta `json:",inline"`
 
